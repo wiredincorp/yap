@@ -13,7 +13,7 @@ headphones, or a virtual cable so Discord, OBS and every other app hear the
 processed voice. The window is native WinUI 3; the audio engine is Rust and
 keeps running in the notification area after you close the window.
 
-**Version 1.0.0-alpha.1** · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
+**Version 1.0.0-alpha.1** · [Website](https://yap-wiredin.vercel.app) · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
 
 > [!NOTE]
 > yap is in **alpha**. It works day to day, but expect rough edges and changes
