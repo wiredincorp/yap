@@ -5,7 +5,6 @@ import { useRise } from '../lib/useRise';
 const EASE = [0.16, 1, 0.3, 1] as const;
 
 const ROUTE = ['Your mic', 'yap', 'Virtual cable', 'Every app'];
-const APPS = ['Discord', 'OBS', 'Zoom', 'Teams', 'Steam', 'Twitch', 'Meet', 'VRChat'];
 
 function Line({ children, from, className = '' }: { children: React.ReactNode; from: string; className?: string }) {
   const ref = useRef<HTMLParagraphElement>(null);
@@ -75,17 +74,6 @@ export function Apps() {
             </m.li>
           ))}
         </ol>
-      </div>
-
-      {/* App names marquee. Decorative; the list is in the copy above. */}
-      <div className="mt-20 overflow-hidden border-y border-day/15 py-5 md:mt-28" aria-hidden="true">
-        <div className="marquee flex w-max gap-10 pr-10">
-          {[...APPS, ...APPS].map((a, i) => (
-            <span key={`${a}-${i}`} className="label quoted text-[13px] text-day/70">
-              {a}
-            </span>
-          ))}
-        </div>
       </div>
     </m.section>
   );

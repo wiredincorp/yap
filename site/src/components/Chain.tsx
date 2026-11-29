@@ -70,16 +70,10 @@ function Module({ fx, i }: { fx: Effect; i: number }) {
       whileInView={{ opacity: 1, y: 0 }}
       viewport={{ once: true, amount: 0.3 }}
       transition={{ duration: 0.9, ease: EASE, delay: (i % 3) * 0.08 }}
-      className={`group relative flex flex-col gap-5 rounded-[22px] border bg-paper p-5 transition-colors duration-300 md:p-6 ${
+      className={`flex flex-col gap-5 rounded-[22px] border bg-paper p-5 transition-colors duration-300 md:p-6 ${
         on ? 'border-ink/10' : 'border-dashed border-ink/20'
       }`}
     >
-      {/* Signal: a soft light sweeping around the card's border, staggered down the chain. */}
-      <span
-        aria-hidden="true"
-        className="sweep transition-opacity duration-500"
-        style={{ opacity: on ? 1 : 0, animationDelay: `${-i * 0.8}s` }}
-      />
       <div className="flex items-start justify-between gap-4">
         <div>
           <p className="label text-ink/60">{String(i + 1).padStart(2, '0')}</p>

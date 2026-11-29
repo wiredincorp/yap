@@ -107,56 +107,6 @@
   }
 }
 
-/* Signal on each chain module: a conic gradient spun around the card and clipped to its 1px
-   border, so a soft light travels the whole rounded edge with no hard ends. */
-@property --sweep {
-  syntax: "<angle>";
-  inherits: false;
-  initial-value: 0deg;
-}
-
-.sweep {
-  --sweep-color: var(--color-volt-deep);
-  position: absolute;
-  inset: -1px;
-  padding: 1px;
-  border-radius: 23px;
-  pointer-events: none;
-  background: conic-gradient(
-    from var(--sweep),
-    transparent 0deg,
-    transparent 230deg,
-    color-mix(in oklab, var(--sweep-color) 25%, transparent) 290deg,
-    var(--sweep-color) 340deg,
-    transparent 360deg
-  );
-  mask:
-    linear-gradient(#000 0 0) content-box exclude,
-    linear-gradient(#000 0 0);
-  -webkit-mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  animation: sweep 5.5s linear infinite;
-}
-
-[data-theme="dark"] .sweep {
-  --sweep-color: var(--color-volt);
-}
-
-@keyframes sweep {
-  to { --sweep: 360deg; }
-}
-
-@keyframes marquee {
-  from { transform: translate3d(0, 0, 0); }
-  to { transform: translate3d(-50%, 0, 0); }
-}
-
-.marquee {
-  animation: marquee 28s linear infinite;
-}
-
 /* Theme switch: the new theme grows out of the toggle as a circle (see lib/theme.ts). */
 ::view-transition-old(root),
 ::view-transition-new(root) {
