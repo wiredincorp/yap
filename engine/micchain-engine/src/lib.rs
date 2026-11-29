@@ -1,0 +1,20 @@
+//! MicChain engine process library: the control protocol, the named-pipe
+//! server that exposes the audio core to the UI and other local clients, and
+//! the controller that keeps the microphone path running.
+
+pub mod audio;
+pub mod log;
+pub mod pipe;
+pub mod protocol;
+pub mod server;
+pub mod settings;
+pub mod soak;
+pub mod tray;
+
+pub mod meters;
+pub mod presets;
+
+pub mod host;
+pub mod plugin_chain;
+pub mod plugin_probe;
+pub mod plugins;

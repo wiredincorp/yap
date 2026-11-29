@@ -1,0 +1,23 @@
+# Rust
+/target/
+
+# .NET
+bin/
+obj/
+*.user
+.vs/
+
+# Local benchmark captures and results (bench/ and tools/ scripts write here)
+/bench/tmp/
+/bench/results/*
+!/bench/results/.gitkeep
+
+# Installer staging and output (installer/build-installer.ps1)
+/dist/
+
+# Local editor and assistant settings
+/.claude/
+
+# Website dependencies and build output (site/)
+/site/node_modules/
+/site/dist/

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#F7F7F2" />
+    <script>
+      // Set the theme before first paint so there's no flash of the wrong one.
+      (function () {
+        var t;
+        try { t = localStorage.getItem('yap-theme'); } catch (e) {}
+        if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.dataset.theme = t;
+        if (t === 'dark') document.querySelector('meta[name="theme-color"]').setAttribute('content', '#121211');
+      })();
+    </script>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>yap: your microphone, your chain</title>
+    <meta name="description" content="yap is a native Windows 11 microphone processor. Build a chain of effects or VST3 plugins and send your cleaned-up voice to Discord, OBS and every other app." />
+    <meta property="og:title" content="yap: your microphone, your chain" />
+    <meta property="og:description" content="A native Windows 11 microphone processor, built with WinUI 3 and Rust." />
+    <meta property="og:type" content="website" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

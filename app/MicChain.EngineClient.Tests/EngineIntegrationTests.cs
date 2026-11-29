@@ -1,0 +1,349 @@
+using System.Diagnostics;
+using Xunit;
+
+namespace MicChain.EngineClient.Tests;
+
+/// <summary>
+/// Exercises the client against the real engine process over a real named pipe:
+/// the same seam the WinUI app uses. Each test gets its own pipe name so tests
+/// never share an engine with each other or with a running app.
+/// </summary>
+[System.Runtime.Versioning.SupportedOSPlatform("windows")]
+public sealed class EngineIntegrationTests
+{
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+    public EngineIntegrationTests(Xunit.Abstractions.ITestOutputHelper output) => _output = output;
+    private static EngineLaunchOptions UniqueEngine() => new()
+    {
+        PipeName = $"MicChain.Engine.test.{Environment.ProcessId}.{Guid.NewGuid():N}",
+        Ephemeral = true,
+        ExitWhenIdle = true,
+    };
+
+    [Fact]
+    public async Task Starts_the_engine_and_completes_the_handshake()
+    {
+        await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
+
+        Assert.Equal("yap-engine", engine.Info.Engine);
+        Assert.Equal(EngineProtocol.Version, engine.Info.Protocol);
+        Assert.NotEqual((uint)Environment.ProcessId, engine.Info.Pid);
+    }
+
+    [Fact]
+    public async Task Lists_audio_devices_from_the_engine()
+    {
+        await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
+
+        var list = await engine.ListDevicesAsync();
+
+        // Holds on any machine, including one with no audio endpoints.
+        Assert.All(list.Devices, device =>
+        {
+            Assert.False(string.IsNullOrEmpty(device.Id));
+            Assert.False(string.IsNullOrEmpty(device.Name));
+            Assert.True(Enum.IsDefined(device.Flow));
+        });
+        Assert.True(list.Devices.Count(d => d is { Flow: DataFlow.Capture, IsDefault: true }) <= 1);
+        Assert.True(list.Devices.Count(d => d is { Flow: DataFlow.Render, IsDefault: true }) <= 1);
+    }
+
+    [Fact]
+    public async Task A_second_client_reuses_the_running_engine()
+    {
+        var options = UniqueEngine();
+        await using var first = await EngineLauncher.ConnectOrStartAsync(options);
+
+        await using var second = await EngineLauncher.ConnectOrStartAsync(options);
+
+        Assert.Equal(first.Info.Pid, second.Info.Pid);
+    }
+
+    [Fact]
+    public async Task Engine_errors_surface_as_EngineException()
+    {
+        await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
+
+        var error = await Assert.ThrowsAsync<EngineException>(() =>
+            engine.RequestAsync("no.such.method", EngineJsonContext.Default.EngineInfo, CancellationToken.None));
+
+        Assert.Equal("unknown_method", error.Code);
+    }
+
+    [Fact]
+    public async Task The_engine_exits_when_its_last_client_leaves()
+    {
+        var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
+        using var process = Process.GetProcessById((int)engine.Info.Pid);
+
+        await engine.DisposeAsync();
+
+        Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)), "engine process should exit once idle");
+    }
+
+    [Fact]
+    public async Task Losing_the_engine_raises_Disconnected_and_fails_requests()
+    {
+        await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
+        var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.Disconnected += (_, _) => disconnected.TrySetResult();
+        using var process = Process.GetProcessById((int)engine.Info.Pid);
+
+        process.Kill();
+
+        await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.ThrowsAsync<EngineDisconnectedException>(() => engine.ListDevicesAsync());
+    }
+
+    [Fact]
+    public async Task Looking_for_an_engine_finds_its_pipe_without_connecting()
+    {
+        var name = UniqueEngine().PipeName;
+        Assert.False(EngineLauncher.PipeExists(name));
+
+        // One instance, so a check that connected would leave no room for the client below.
+        await using var server = new System.IO.Pipes.NamedPipeServerStream(name, System.IO.Pipes.PipeDirection.InOut, 1,
+            System.IO.Pipes.PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous);
+        var connected = server.WaitForConnectionAsync();
+        Assert.True(EngineLauncher.PipeExists(name));
+        Assert.True(EngineLauncher.PipeExists(name));
+        Assert.False(connected.IsCompleted);
+
+        await using var client = new System.IO.Pipes.NamedPipeClientStream(".", name, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous);
+        await client.ConnectAsync(5000);
+        await connected.WaitAsync(TimeSpan.FromSeconds(5));
+        // The only instance is in use: an engine that is busy still exists.
+        Assert.True(EngineLauncher.PipeExists(name));
+    }
+
+    [Fact]
+    public async Task A_missing_engine_binary_is_reported_clearly()
+    {
+        var options = UniqueEngine() with { EnginePath = Path.Combine(Path.GetTempPath(), "no-such-engine.exe") };
+
+        var error = await Assert.ThrowsAsync<EngineStartException>(() => EngineLauncher.ConnectOrStartAsync(options));
+
+        Assert.Contains("no-such-engine.exe", error.Message);
+    }
+
+    [Fact]
+    public async Task Configuration_round_trips_and_null_restores_default_devices()
+    {
+        await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
+        var configuration = new AudioConfiguration("missing-mic", "missing-output", 1, -9, true, false);
+        var state = await engine.ConfigureAudioAsync(configuration);
+        Assert.Equal("missing-mic", state.Settings.CaptureDeviceId);
+        Assert.Equal(1, state.Settings.CaptureChannel);
+        Assert.Equal(-9, state.Settings.GainDb);
+        Assert.True(state.Settings.Muted);
+
+        var error = await Assert.ThrowsAsync<EngineException>(() =>
+            engine.ConfigureAudioAsync(configuration with { GainDb = 999 }));
+        Assert.Equal("invalid_params", error.Code);
+        state = await engine.ConfigureAudioAsync(configuration with { CaptureDeviceId = null, RenderDeviceId = null, CaptureChannel = null });
+        Assert.Null(state.Settings.CaptureDeviceId);
+        Assert.Null(state.Settings.RenderDeviceId);
+        Assert.Null(state.Settings.CaptureChannel);
+        Assert.Equal(-9, state.Settings.GainDb);
+    }
+
+    [Fact]
+    public async Task Missing_device_enters_recovery_and_can_be_stopped()
+    {
+        await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
+        await engine.ConfigureAudioAsync(new("no-such-microphone", null, null, 0, true, true));
+        var state = await engine.StartAudioAsync();
+        Assert.Equal(AudioStatus.Recovering, state.Status);
+        Assert.True(state.Settings.Enabled);
+        Assert.False(string.IsNullOrEmpty(state.Error));
+        state = await engine.StopAudioAsync();
+        Assert.Equal(AudioStatus.Stopped, state.Status);
+        Assert.Null(state.Error);
+    }
+
+    [Fact]
+    public async Task Muted_hardware_stream_survives_disconnect_and_pushes_meters_after_reconnect()
+    {
+        var options = UniqueEngine();
+        await using var first = await EngineLauncher.ConnectOrStartAsync(options);
+        using var process = Process.GetProcessById((int)first.Info.Pid);
+        await first.ConfigureAudioAsync(new(null, null, null, 0, true, true));
+        var state = await first.StartAudioAsync();
+        Assert.True(state.Settings.Enabled);
+        await first.DisposeAsync();
+        Assert.False(process.HasExited);
+        await using var second = await EngineLauncher.ConnectOrStartAsync(options);
+        try
+        {
+            Assert.Equal((uint)process.Id, second.Info.Pid);
+            if (state.Status == AudioStatus.Running)
+            {
+                var meter = new TaskCompletionSource<AudioMeters>(TaskCreationOptions.RunContinuationsAsynchronously);
+                second.AudioMetersChanged += (_, value) =>
+                {
+                    if (value.CaptureFrames > 0 && value.RenderFrames > 0) { meter.TrySetResult(value); }
+                };
+                var value = await meter.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(0, value.OutputPeak);
+                Assert.True(value.LatencyMs > 0);
+            }
+            else
+            {
+                Assert.Equal(AudioStatus.Recovering, state.Status);
+                Assert.NotNull(state.Error);
+            }
+        }
+        finally { await second.StopAudioAsync(); }
+    }
+
+    [Fact]
+    public async Task Shutdown_replies_then_exits_a_persistent_engine()
+    {
+        await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine() with { ExitWhenIdle = false });
+        using var process = Process.GetProcessById((int)engine.Info.Pid);
+        await engine.ShutdownAsync();
+        Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public async Task Settings_and_enabled_intent_survive_an_engine_restart()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"micchain-persist-{Guid.NewGuid():N}");
+        var options = UniqueEngine() with
+        {
+            Ephemeral = false, ExitWhenIdle = false, SettingsPath = Path.Combine(folder, "settings.json")
+        };
+        try
+        {
+            await using (var first = await EngineLauncher.ConnectOrStartAsync(options))
+            {
+                await first.ConfigureAudioAsync(new("missing-persistence-test-mic", null, 0, -12, true, false));
+                await first.StartAudioAsync();
+                using var process = Process.GetProcessById((int)first.Info.Pid);
+                await first.ShutdownAsync();
+                Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)));
+            }
+            await using var second = await EngineLauncher.ConnectOrStartAsync(options);
+            try
+            {
+                var state = await second.GetAudioStateAsync();
+                Assert.True(state.Settings.Enabled);
+                Assert.True(state.Settings.Muted);
+                Assert.Equal(-12, state.Settings.GainDb);
+                Assert.Equal(0, state.Settings.CaptureChannel);
+                Assert.Equal(AudioStatus.Recovering, state.Status);
+                Assert.NotNull(state.Error);
+                state = await second.ConfigureAudioAsync(new(null, null, null, -12, true, false));
+                Assert.True(state.Settings.Enabled);
+                Assert.True(state.Status is AudioStatus.Running or AudioStatus.Recovering);
+            }
+            finally
+            {
+                using var process = Process.GetProcessById((int)second.Info.Pid);
+                await second.ShutdownAsync();
+                Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)));
+            }
+        }
+        finally { if (Directory.Exists(folder)) { Directory.Delete(folder, recursive: true); } }
+    }
+
+    [Fact]
+    public async Task Chain_presets_round_trip_exactly_and_reject_invalid_updates()
+    {
+        await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
+        var effects = Enum.GetValues<EffectKind>().Where(kind => kind != EffectKind.Plugin).Select(kind => new EffectConfig { Kind = kind }).ToArray();
+        var state = await engine.SetChainAsync(new(false, effects));
+        Assert.Equal(effects, state.Settings.Chain!.Effects);
+        await engine.SavePresetAsync("voice");
+        var document = await engine.ExportPresetAsync("voice");
+        Assert.Contains("\"highPass\"", document.Json);
+        var imported = "  " + document.Json.Replace("\n", "\r\n");
+        await engine.ImportPresetAsync(imported);
+        Assert.Equal(imported, (await engine.ExportPresetAsync("voice")).Json);
+        await engine.SetChainAsync(new(true, []));
+        state = await engine.LoadPresetAsync("voice");
+        Assert.False(state.Settings.Chain!.Bypassed);
+        Assert.Equal(effects, state.Settings.Chain.Effects);
+        var error = await Assert.ThrowsAsync<EngineException>(() =>
+            engine.SetChainAsync(new(false, [new EffectConfig { GainDb = 99 }])));
+        Assert.Equal("invalid_params", error.Code);
+        Assert.Equal(effects, (await engine.GetAudioStateAsync()).Settings.Chain!.Effects);
+        await Assert.ThrowsAsync<EngineException>(() => engine.SavePresetAsync("../escape"));
+        await Assert.ThrowsAsync<EngineException>(() => engine.ImportPresetAsync(document.Json.Replace("\"version\": 1", "\"version\": 999")));
+        Assert.Contains("voice", (await engine.ListPresetsAsync()).Names);
+    }
+
+    [Fact]
+    public async Task Live_chain_edits_and_preset_switches_keep_streams_open()
+    {
+        await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
+        var chain = new ChainConfig(false, Enum.GetValues<EffectKind>().Where(kind => kind != EffectKind.Plugin).Select(kind => new EffectConfig { Kind = kind }).ToArray());
+        await engine.SetChainAsync(chain);
+        await engine.SavePresetAsync("voice");
+        await engine.SetChainAsync(new(true, chain.Effects));
+        await engine.SavePresetAsync("bypass");
+        var state = await engine.StartAudioAsync();
+        if (state.Status != AudioStatus.Running)
+        {
+            _output.WriteLine($"Hardware unavailable: {state.Error}");
+            Assert.NotNull(state.Error); await engine.StopAudioAsync(); return;
+        }
+        AudioMeters? latest = null;
+        engine.AudioMetersChanged += (_, value) => Volatile.Write(ref latest, value);
+        try
+        {
+            await Task.Delay(1000);
+            var before = Volatile.Read(ref latest);
+            Assert.NotNull(before);
+            for (var edit = 0; edit < 60; edit++)
+            {
+                if (edit % 3 == 0) { await engine.LoadPresetAsync(edit % 2 == 0 ? "voice" : "bypass"); }
+                else
+                {
+                    var effects = chain.Effects.Select(e => e with { GainDb = edit % 2 == 0 ? -3 : 0 }).ToArray();
+                    await engine.SetChainAsync(new(false, effects));
+                }
+                await Task.Delay(60);
+            }
+            await Task.Delay(200);
+            var after = Volatile.Read(ref latest)!;
+            _output.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { state.Streams, Before = before, After = after }));
+            Assert.Equal(AudioStatus.Running, (await engine.GetAudioStateAsync()).Status);
+            Assert.True(after.CaptureFrames > before.CaptureFrames);
+            Assert.True(after.RenderFrames > before.RenderFrames);
+            Assert.True(after.ChainUpdates >= before.ChainUpdates + 60);
+            Assert.Equal(before.CaptureGlitches, after.CaptureGlitches);
+            Assert.Equal(before.DroppedFrames, after.DroppedFrames);
+            Assert.Equal(before.Underruns, after.Underruns);
+            Assert.Equal(0, after.OutputPeak); // Mute remains outside the effects/bypass path.
+        }
+        finally { await engine.StopAudioAsync(); }
+    }    [Fact]
+    public async Task Monitor_failure_does_not_unmute_or_restart_the_processed_output()
+    {
+        await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
+        var state = await engine.StartAudioAsync();
+        if (state.Status != AudioStatus.Running) { Assert.NotNull(state.Error); await engine.StopAudioAsync(); return; }
+        AudioMeters? meter = null;
+        engine.AudioMetersChanged += (_, value) => Volatile.Write(ref meter, value);
+        try
+        {
+            await Task.Delay(700);
+            var before = Volatile.Read(ref meter);
+            Assert.NotNull(before);
+            state = await engine.ConfigureAudioAsync(new(null,null,null,0,true,true,true,"missing-monitor-device"));
+            Assert.True(state.Settings.Muted);
+            Assert.True(state.Settings.MonitorEnabled);
+            Assert.Equal(AudioStatus.Running,state.Status);
+            Assert.NotNull(state.MonitorError);
+            await Task.Delay(150);
+            Assert.True(Volatile.Read(ref meter)!.CaptureFrames > before.CaptureFrames);
+            Assert.Equal(0,Volatile.Read(ref meter)!.OutputPeak);
+            state = await engine.ConfigureAudioAsync(new(null,null,null,0,true,true,false,null));
+            Assert.False(state.Settings.MonitorEnabled);
+            Assert.True(state.Settings.Muted);
+            Assert.Null(state.MonitorError);
+        }
+        finally { await engine.StopAudioAsync(); }
+    }
+}

@@ -1,0 +1,165 @@
+<p align="center">
+  <img src="assets/yap-icon.svg" width="88" height="88" alt="yap icon">
+</p>
+<h1 align="center">yap</h1>
+<p align="center">Your microphone. Your chain.</p>
+<p align="center">A native Windows 11 microphone processor, built with WinUI 3 and Rust.</p>
+
+![The yap mixer running on Windows](assets/screenshots/yap-mixer.png)
+
+yap cleans up your microphone before anyone hears it. Pick your mic, build a
+chain of effects or VST3 plugins, and send the result to your speakers,
+headphones, or a virtual cable so Discord, OBS and every other app hear the
+processed voice. The window is native WinUI 3; the audio engine is Rust and
+keeps running in the notification area after you close the window.
+
+**Version 1.0.0-alpha.1** · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
+
+> [!NOTE]
+> yap is in **alpha**. It works day to day, but expect rough edges and changes
+> between builds. Please [report bugs and ideas](https://github.com/wiredincorp/yap/issues).
+
+## Features
+
+- **Built-in effects:** high-pass, gate, parametric EQ (up to 8 bands you drag
+  on the response curve), compressor, gain and sample-peak limiter. Each has a
+  graphical editor with sliders and exact values, docked or in its own window.
+- **VST3 plugins** run in the same chain. A plugin's own interface opens inside
+  yap or in a separate window, and its state is saved with your settings and
+  presets. Plugins without an interface get yap's parameter controls.
+- **Safe with third-party code:** every plugin is first loaded and run in a
+  throwaway process before it joins your chain. A plugin that crashes is
+  stopped on its own, the rest of the chain keeps playing, and **Retry** brings
+  it back. Plugin windows belong to the engine, so they cannot take the app down.
+- **Use yap as a microphone in other apps** through a virtual cable you already
+  have (VB-CABLE, Virtual Audio Cable or Steam's). **Settings › Audio** finds the
+  cable, turns it on, matches its formats and levels, and tells you which
+  microphone to pick in the other app. The button beside **Output** switches
+  between cables in one click.
+- **Monitoring** on a second device (use headphones), a mute for the processed
+  output, chain and per-effect bypass, and versioned JSON presets you can save,
+  load, import and export.
+- **Meters** with real ballistics: instant attack, steady release, peak hold.
+- **A clean, adaptive window.** Routing, presets and Settings share one toolbar
+  with the title bar. The effect list sits beside a glass editor pane; drag
+  effects to reorder them and drag the divider to resize. On narrow windows yap
+  shows **Effects**, **Editor** and **Routing** one at a time. Light, dark or
+  system theme; Solid, Mica, Mica Alt, Acrylic or Gradient backgrounds with a
+  tint; 100–150% interface scale.
+- **Tray menu** with the essentials, so the window can stay closed: status and
+  route at a glance, mute, monitor, bypass, input and output pickers, presets,
+  start/stop and exit. It follows the Windows light or dark mode and stays sharp
+  at any display scale.
+
+<p>
+  <img src="assets/screenshots/yap-narrow-effects.png" width="210" alt="Effects on a narrow window">
+  <img src="assets/screenshots/yap-narrow-editor.png" width="210" alt="Editor on a narrow window">
+  <img src="assets/screenshots/yap-narrow-routing.png" width="210" alt="Routing on a narrow window">
+  <img src="assets/screenshots/yap-tray-menu.png" width="220" alt="The yap tray menu">
+</p>
+
+More: [plugin library](assets/screenshots/yap-plugin-library.png) ·
+[appearance](assets/screenshots/yap-appearance.png) ·
+[audio settings](assets/screenshots/yap-audio.png) ·
+[about](assets/screenshots/yap-about.png)
+
+## Install
+
+You need **Windows 11 x64**, the
+[.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0) and the
+[Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist).
+
+Download `yap-setup-1.0.0-alpha.1-x64-unsigned.exe` from
+[Releases](https://github.com/wiredincorp/yap/releases) and run it. It installs for your user only, into
+`%LOCALAPPDATA%\Programs\yap`, with no admin prompt, and warns if a runtime is
+missing. The installer is not code-signed, so SmartScreen may ask you to
+confirm. Upgrading from an earlier build keeps your settings and presets.
+
+To build the installer yourself, see [distribution](docs/DISTRIBUTION.md)
+(`./installer/build-installer.ps1`, needs Inno Setup).
+
+## Use
+
+1. Choose your microphone as **Input** and where to hear it as **Output**.
+2. Choose **+** beside **Effects** to add effects or plugins, then **Start**.
+   New setups start muted with monitoring off; choose **Mute** to unmute, and
+   use headphones for **Monitor**.
+3. Select an effect to edit it. Edits apply as you make them.
+
+**Discord, OBS and other apps:** open **Settings › Audio** and choose
+**Use this cable** on the **Use yap in other apps** card. In the other app,
+choose the microphone the card names (for Steam's cable: **Microphone (Steam
+Streaming Microphone)**). The card keeps checking the route and offers a
+one-click fix for each problem it finds: muted, stopped, mismatched formats,
+cable levels, or an input that is unplugged or is the cable itself. With no
+cable installed it links to [VB-CABLE](https://vb-audio.com/Cable/).
+
+**Closing the window** leaves audio running in the notification area. Click the
+yap icon to reopen the window, or right-click it for the menu. **Stop audio and
+exit** there ends everything.
+
+Shortcuts: **Ctrl+,** or **Alt+S** opens Settings and **Esc** goes back.
+Access keys **I** and **O** open Input and Output, and **V** opens the virtual
+microphone menu.
+
+Your settings and presets are in `%APPDATA%\MicChain`, and logs are in
+`%LOCALAPPDATA%\MicChain\logs`. The folder names come from yap's earlier name
+and stay so existing setups carry over.
+
+## Known limitations
+
+- yap does not include its own virtual microphone driver; it uses a virtual
+  cable that is already installed. An unsigned WaveRT driver
+  ([driver/](driver/README.md)) is in the repository but is not part of this release.
+- Plugin latency is reported but not compensated.
+- Monitoring plays the same processed signal as the main output.
+- The installer and binaries are not code-signed.
+
+## Build from source
+
+| Prerequisite | Needed for |
+|---|---|
+| Rust stable 1.88+ with the MSVC toolchain | Audio engine |
+| Visual Studio Build Tools, **Desktop development with C++**, Windows SDK 10.0.26100 or newer | MSVC linker and Windows APIs |
+| .NET 10 SDK | WinUI app and client |
+
+```powershell
+./build.ps1 -Configuration Release -Run
+```
+
+This builds the engine (`yap-engine.exe`) and the app (`yap.exe`), runs
+formatting, lint and test checks, and starts the app. The output folder holds
+everything yap needs, including the Windows App SDK files. To build while yap
+is running, use a separate output folder so the running copy stays untouched:
+`./build.ps1 -Configuration Release -OutputRoot app/bin/Preview`.
+
+Diagnostics and UI checks:
+
+```powershell
+target/release/yap-engine.exe --list-devices
+target/release/yap-engine.exe --inspect-vst3 "C:/path/to/plugin.vst3"
+./bench/soak.ps1 -Seconds 3600 -Configuration Release
+./tools/verify-native-plugins.ps1 -SkipPlugins   # mixer, Settings, layouts, scales
+./tools/verify-minimal-ui.ps1 -AppPath <path-to-yap.exe>
+./tools/verify-cable-setup.ps1 -AppPath <path-to-yap.exe>
+./tools/verify-relaunch.ps1 -AppPath <path-to-yap.exe>
+./bench/launch-close.ps1 -AppPath <path-to-yap.exe>   # launch and close times
+```
+
+The UI checks run yap in an isolated, muted session through UI Automation;
+they never touch your own settings.
+
+See [architecture](docs/ARCHITECTURE.md), the [control protocol and DSP](docs/M2.md),
+[VST3 hosting](docs/VST3-HOSTING.md), [distribution](docs/DISTRIBUTION.md)
+and the [contribution guide](CONTRIBUTING.md).
+
+## License and artwork
+
+Code is **MIT OR Apache-2.0**: [MIT](LICENSE-MIT), [Apache-2.0](LICENSE-APACHE).
+Dependencies retain their own terms; see [third-party notices](THIRD-PARTY-NOTICES.md).
+The separate sample-derived kernel driver is [MS-PL](driver/kernel/LICENSE-MS-PL.txt).
+User-installed plugins are never redistributed.
+
+The original [yap brand board](assets/yap.svg) is preserved byte-for-byte.
+The app and README icon are derived from its black glyph and chartreuse
+artwork. [Reproduce the derived assets](tools/derive-brand.py) with Python and Pillow.

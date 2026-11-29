@@ -1,0 +1,15 @@
+<Project>
+  <!-- Shared settings for every .NET project under app/. -->
+  <PropertyGroup>
+    <!-- One place to move the whole app to a newer .NET. -->
+    <MicChainTargetNet>net10.0</MicChainTargetNet>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>12</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Version>1.0.0-alpha.1</Version>
+    <Company>wired-in</Company>
+    <Authors>wired-in</Authors>
+    <Product>yap</Product>
+  </PropertyGroup>
+</Project>

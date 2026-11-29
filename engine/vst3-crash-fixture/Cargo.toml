@@ -1,0 +1,18 @@
+[package]
+name = "yap-vst3-crash-fixture"
+description = "Test-only VST3 effect that crashes on request. Used to verify per-plugin quarantine; never shipped."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "yap_crash_fixture"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+vst3 = "0.3.0"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }

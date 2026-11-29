@@ -1,0 +1,386 @@
+using System.Buffers;
+using System.Collections.Concurrent;
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+
+namespace MicChain.EngineClient;
+
+/// <summary>
+/// A live control connection to the engine. Requests may be issued from any thread;
+/// events are raised on a thread-pool thread.
+/// </summary>
+[System.Runtime.Versioning.SupportedOSPlatform("windows")]
+public sealed class EngineConnection : IAsyncDisposable
+{
+    private readonly NamedPipeClientStream _pipe;
+    private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _pending = new();
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly CancellationTokenSource _closing = new();
+    private Task _readLoop = Task.CompletedTask;
+    private Task _meterLoop = Task.CompletedTask;
+    private MeterReader? _meters;
+    private long _nextId;
+    private int _disposed;
+
+    private EngineConnection(NamedPipeClientStream pipe) => _pipe = pipe;
+
+    /// <summary>Identity reported by the engine during the handshake.</summary>
+    public EngineInfo Info { get; private set; } = null!;
+
+    /// <summary>Raised with the full, current device list whenever it changes.</summary>
+    public event EventHandler<DeviceList>? DevicesChanged;
+    public event EventHandler<AudioState>? AudioStateChanged;
+    public event EventHandler<AudioMeters>? AudioMetersChanged;
+    /// <summary>A plugin's own editor changed parameter values.</summary>
+    public event EventHandler<PluginParametersChanged>? PluginParametersChanged;
+    /// <summary>A native plugin editor window opened or closed.</summary>
+    public event EventHandler<PluginEditorChanged>? PluginEditorChanged;
+    /// <summary>An embedded plugin editor changed its own size.</summary>
+    public event EventHandler<PluginEditorResized>? PluginEditorResized;
+
+    /// <summary>Raised once when the engine goes away. Not raised for a local dispose.</summary>
+    public event EventHandler? Disconnected;
+
+    /// <summary>
+    /// Connects to a running engine and performs the handshake.
+    /// </summary>
+    /// <exception cref="TimeoutException">No engine was serving the pipe within <paramref name="timeout"/>.</exception>
+    /// <exception cref="EngineStartException">The engine speaks a different protocol version.</exception>
+    public static async Task<EngineConnection> ConnectAsync(
+        string pipeName,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        var connection = new EngineConnection(pipe);
+        try
+        {
+            await pipe.ConnectAsync(timeout, cancellationToken).ConfigureAwait(false);
+            connection._readLoop = Task.Run(connection.ReadLoopAsync, CancellationToken.None);
+
+            using var handshake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            handshake.CancelAfter(timeout);
+            connection.Info = await connection
+                .RequestAsync(EngineProtocol.EngineHello, EngineJsonContext.Default.EngineInfo, handshake.Token)
+                .ConfigureAwait(false);
+
+            if (connection.Info.Protocol != EngineProtocol.Version)
+            {
+                throw new EngineStartException(
+                    $"The engine speaks protocol {connection.Info.Protocol}, but this app needs protocol " +
+                    $"{EngineProtocol.Version}. Engine version: {connection.Info.Version}.");
+            }
+
+            if (connection.Info.Capabilities is not { } capabilities
+                || !capabilities.Contains("chain.v1") || !capabilities.Contains("meters.shared.v1") || !capabilities.Contains("monitor.v1"))
+            {
+                throw new EngineStartException("This app needs the current yap engine. Choose 'Stop audio and exit' in the old yap/MicChain tray menu, then reconnect.");
+            }
+            var descriptor = await connection.RequestAsync("meters.open", EngineJsonContext.Default.MeterDescriptor, handshake.Token).ConfigureAwait(false);
+            connection._meters = new MeterReader(descriptor);
+            connection._meterLoop = Task.Run(connection.PollMetersAsync, CancellationToken.None);
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    public Task<DeviceList> ListDevicesAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync(EngineProtocol.DevicesList, EngineJsonContext.Default.DeviceList, cancellationToken);
+
+    public Task<AudioState> GetAudioStateAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync("audio.getState", EngineJsonContext.Default.AudioState, cancellationToken);
+
+    public Task<AudioState> StartAudioAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync("audio.start", EngineJsonContext.Default.AudioState, cancellationToken);
+
+    public Task<AudioState> StopAudioAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync("audio.stop", EngineJsonContext.Default.AudioState, cancellationToken);
+
+    public Task<AudioState> ConfigureAudioAsync(AudioConfiguration configuration, CancellationToken cancellationToken = default) =>
+        RequestAsync("audio.configure", EngineJsonContext.Default.AudioState, cancellationToken,
+            JsonSerializer.SerializeToElement(configuration, EngineJsonContext.Default.AudioConfiguration));
+
+    public Task<JsonElement> ShutdownAsync(CancellationToken cancellationToken = default) =>
+        RequestAsync("engine.shutdown", EngineJsonContext.Default.JsonElement, cancellationToken);
+
+    public Task<AudioState> SetChainAsync(ChainConfig chain, CancellationToken token = default) =>
+        RequestAsync("chain.set", EngineJsonContext.Default.AudioState, token,
+            JsonSerializer.SerializeToElement(chain, EngineJsonContext.Default.ChainConfig));
+
+    public Task<PresetList> ListPresetsAsync(CancellationToken token = default) =>
+        RequestAsync("presets.list", EngineJsonContext.Default.PresetList, token);
+
+    public Task<PresetList> SavePresetAsync(string name, CancellationToken token = default) =>
+        RequestAsync("presets.save", EngineJsonContext.Default.PresetList, token,
+            JsonSerializer.SerializeToElement(new PresetName(name), EngineJsonContext.Default.PresetName));
+
+    public Task<AudioState> LoadPresetAsync(string name, CancellationToken token = default) =>
+        RequestAsync("presets.load", EngineJsonContext.Default.AudioState, token,
+            JsonSerializer.SerializeToElement(new PresetName(name), EngineJsonContext.Default.PresetName));
+
+    public Task<PresetDocument> ExportPresetAsync(string name, CancellationToken token = default) =>
+        RequestAsync("presets.export", EngineJsonContext.Default.PresetDocument, token,
+            JsonSerializer.SerializeToElement(new PresetName(name), EngineJsonContext.Default.PresetName));
+
+    public Task<PresetList> ImportPresetAsync(string json, CancellationToken token = default) =>
+        RequestAsync("presets.import", EngineJsonContext.Default.PresetList, token,
+            JsonSerializer.SerializeToElement(new PresetDocument(json), EngineJsonContext.Default.PresetDocument));
+
+    public Task<AudioState> ResumePluginsAsync(CancellationToken token = default) =>
+        RequestAsync("plugins.resume", EngineJsonContext.Default.AudioState, token);
+
+    /// <summary>
+    /// Retries one quarantined plugin instance (it crashed and was turned off) with a fresh
+    /// instance, leaving the rest of the chain running. Needs "plugins.quarantine.v1".
+    /// </summary>
+    public Task<AudioState> RetryPluginAsync(string id, CancellationToken token = default) =>
+        RequestAsync("plugins.resume", EngineJsonContext.Default.AudioState, token,
+            JsonSerializer.SerializeToElement(new PluginInstance(id), EngineJsonContext.Default.PluginInstance));
+
+    /// <summary>Opens the plugin's own editor window in the engine process.</summary>
+    public Task<JsonElement> OpenPluginEditorAsync(string id, CancellationToken token = default) =>
+        RequestAsync("plugins.openEditor", EngineJsonContext.Default.JsonElement, token,
+            JsonSerializer.SerializeToElement(new PluginInstance(id), EngineJsonContext.Default.PluginInstance));
+
+    /// <summary>
+    /// Embeds the plugin's editor as a child of the app window <paramref name="parent"/> at
+    /// (<paramref name="x"/>, <paramref name="y"/>) physical pixels in its client area. It stays
+    /// hidden until placed with <see cref="PlacePluginEditorAsync"/>.
+    /// </summary>
+    public Task<PluginEditorSize> EmbedPluginEditorAsync(string id, nint parent, int x, int y, CancellationToken token = default) =>
+        RequestAsync("plugins.embedEditor", EngineJsonContext.Default.PluginEditorSize, token,
+            JsonSerializer.SerializeToElement(new PluginEmbed(id, (ulong)parent, x, y), EngineJsonContext.Default.PluginEmbed));
+
+    /// <summary>Fits a resizable embedded editor to the given physical size; returns the size it took.</summary>
+    public Task<PluginEditorSize> ResizePluginEditorAsync(string id, int width, int height, CancellationToken token = default) =>
+        RequestAsync("plugins.resizeEditor", EngineJsonContext.Default.PluginEditorSize, token,
+            JsonSerializer.SerializeToElement(new PluginEditorFit(id, width, height), EngineJsonContext.Default.PluginEditorFit));
+
+    /// <summary>Moves an embedded editor, clips it to the visible part of its pane and shows or hides it.</summary>
+    public Task<JsonElement> PlacePluginEditorAsync(string id, int x, int y, int clipX, int clipY, int clipWidth, int clipHeight, bool visible, CancellationToken token = default) =>
+        RequestAsync("plugins.placeEditor", EngineJsonContext.Default.JsonElement, token,
+            JsonSerializer.SerializeToElement(new PluginPlacement(id, x, y, clipX, clipY, clipWidth, clipHeight, visible), EngineJsonContext.Default.PluginPlacement));
+
+    /// <summary>Closes the plugin's editor. With <paramref name="embeddedOnly"/>, only an editor embedded in the app.</summary>
+    public Task<JsonElement> ClosePluginEditorAsync(string id, CancellationToken token = default, bool embeddedOnly = false) =>
+        RequestAsync("plugins.closeEditor", EngineJsonContext.Default.JsonElement, token,
+            JsonSerializer.SerializeToElement(new PluginEditorClose(id, embeddedOnly), EngineJsonContext.Default.PluginEditorClose));
+
+    public async Task<IReadOnlyList<PluginParameter>> GetPluginParametersAsync(string id, CancellationToken token = default) =>
+        (await RequestAsync("plugins.parameters", EngineJsonContext.Default.PluginParameterList, token,
+            JsonSerializer.SerializeToElement(new PluginInstance(id), EngineJsonContext.Default.PluginInstance)).ConfigureAwait(false)).Parameters;
+
+    /// <summary>Sets a normalized parameter value and returns the plugin's text for it.</summary>
+    public async Task<string> SetPluginParameterAsync(string id, uint parameter, double value, CancellationToken token = default) =>
+        (await RequestAsync("plugins.setParameter", EngineJsonContext.Default.PluginParameterText, token,
+            JsonSerializer.SerializeToElement(new PluginParameterEdit(id, parameter, value), EngineJsonContext.Default.PluginParameterEdit)).ConfigureAwait(false)).Text;
+
+    private async Task PollMetersAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
+        ulong previous = ulong.MaxValue;
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_closing.Token).ConfigureAwait(false))
+            {
+                if (_meters?.Read() is { } meters && meters.Sequence != previous)
+                {
+                    previous = meters.Sequence;
+                    AudioMetersChanged?.Invoke(this, meters);
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    internal async Task<T> RequestAsync<T>(
+        string method,
+        JsonTypeInfo<T> resultType,
+        CancellationToken cancellationToken,
+        JsonElement? parameters = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+
+        var id = Interlocked.Increment(ref _nextId);
+        var completion = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pending[id] = completion;
+
+        try
+        {
+            // Covers the gap where the connection died before this request was registered.
+            if (_closing.IsCancellationRequested)
+            {
+                throw new EngineDisconnectedException("The engine connection is closed.");
+            }
+
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _closing.Token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(15));
+            await using var cancelRegistration = deadline.Token
+                .Register(() => completion.TrySetCanceled(deadline.Token))
+                .ConfigureAwait(false);
+
+            await WriteRequestAsync(id, method, parameters, deadline.Token).ConfigureAwait(false);
+            var result = await completion.Task.ConfigureAwait(false);
+
+            return result.Deserialize(resultType)
+                ?? throw new EngineException("invalid_response", $"The engine returned no result for '{method}'.");
+        }
+        finally
+        {
+            _pending.TryRemove(id, out _);
+        }
+    }
+
+    private async Task WriteRequestAsync(long id, string method, JsonElement? parameters, CancellationToken cancellationToken)
+    {
+        var buffer = new ArrayBufferWriter<byte>(128);
+        using (var json = new Utf8JsonWriter(buffer))
+        {
+            json.WriteStartObject();
+            json.WriteNumber("id", id);
+            json.WriteString("method", method);
+            if (parameters is { } value)
+            {
+                json.WritePropertyName("params");
+                value.WriteTo(json);
+            }
+            json.WriteEndObject();
+        }
+        buffer.Write("\n"u8);
+
+        await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _pipe.WriteAsync(buffer.WrittenMemory, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is IOException or ObjectDisposedException)
+        {
+            throw new EngineDisconnectedException("The engine connection was lost while sending a request.", error);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    private async Task ReadLoopAsync()
+    {
+        Exception? failure = null;
+        try
+        {
+            using var reader = new StreamReader(_pipe, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+            while (await reader.ReadLineAsync(_closing.Token).ConfigureAwait(false) is { } line)
+            {
+                if (line.Length > 0)
+                {
+                    HandleMessage(line);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Local dispose.
+        }
+        catch (Exception error) when (error is IOException or ObjectDisposedException or JsonException)
+        {
+            failure = error;
+        }
+
+        var closedLocally = _closing.IsCancellationRequested;
+        await _closing.CancelAsync().ConfigureAwait(false);
+
+        var disconnected = new EngineDisconnectedException("The engine connection was closed.", failure);
+        foreach (var pending in _pending.Values)
+        {
+            pending.TrySetException(disconnected);
+        }
+
+        if (!closedLocally)
+        {
+            Disconnected?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    private void HandleMessage(string line)
+    {
+        using var document = JsonDocument.Parse(line);
+        var root = document.RootElement;
+
+        if (root.TryGetProperty("event", out var eventName))
+        {
+            if (!root.TryGetProperty("data", out var data)) { return; }
+            if (eventName.ValueEquals(EngineProtocol.DevicesChanged)
+                && data.Deserialize(EngineJsonContext.Default.DeviceList) is { } devices)
+            {
+                DevicesChanged?.Invoke(this, devices);
+            }
+            else if (eventName.ValueEquals("audio.state")
+                && data.Deserialize(EngineJsonContext.Default.AudioState) is { } state)
+            {
+                AudioStateChanged?.Invoke(this, state);
+            }
+            else if (eventName.ValueEquals("audio.meters")
+                && data.Deserialize(EngineJsonContext.Default.AudioMeters) is { } meters)
+            {
+                AudioMetersChanged?.Invoke(this, meters);
+            }
+            else if (eventName.ValueEquals("plugins.parameters")
+                && data.Deserialize(EngineJsonContext.Default.PluginParametersChanged) is { } parameters)
+            {
+                PluginParametersChanged?.Invoke(this, parameters);
+            }
+            else if (eventName.ValueEquals("plugins.editor")
+                && data.Deserialize(EngineJsonContext.Default.PluginEditorChanged) is { } editor)
+            {
+                PluginEditorChanged?.Invoke(this, editor);
+            }
+            else if (eventName.ValueEquals("plugins.editorSize")
+                && data.Deserialize(EngineJsonContext.Default.PluginEditorResized) is { } resized)
+            {
+                PluginEditorResized?.Invoke(this, resized);
+            }
+            // Unknown events are ignored so newer engines can add them freely.
+            return;
+        }
+
+        if (!root.TryGetProperty("id", out var idElement)
+            || idElement.ValueKind != JsonValueKind.Number
+            || !_pending.TryGetValue(idElement.GetInt64(), out var completion))
+        {
+            return;
+        }
+
+        if (root.TryGetProperty("error", out var errorElement)
+            && errorElement.Deserialize(EngineJsonContext.Default.ErrorBody) is { } error)
+        {
+            completion.TrySetException(new EngineException(error.Code, error.Message));
+        }
+        else if (root.TryGetProperty("result", out var result))
+        {
+            // The document is disposed when this method returns.
+            completion.TrySetResult(result.Clone());
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        await _closing.CancelAsync().ConfigureAwait(false);
+        await _pipe.DisposeAsync().ConfigureAwait(false);
+        await _readLoop.ConfigureAwait(false);
+        await _meterLoop.ConfigureAwait(false);
+        _meters?.Dispose();
+        _closing.Dispose();
+        _writeLock.Dispose();
+    }
+}

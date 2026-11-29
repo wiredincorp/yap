@@ -1,0 +1,649 @@
+//! Drives the engine's control server through a real named pipe, the same way
+//! the UI does. These run against the machine's actual audio stack and only
+//! assert things that hold on any machine.
+
+use std::io;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use micchain_engine::server::{Server, ServerConfig};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+fn unique_pipe_name() -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    format!(
+        r"\\.\pipe\MicChain.Engine.test.{}.{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+struct RunningServer {
+    pipe_name: String,
+    stop: Option<oneshot::Sender<()>>,
+    task: JoinHandle<io::Result<()>>,
+}
+
+impl RunningServer {
+    fn start(exit_when_idle: bool) -> Self {
+        let pipe_name = unique_pipe_name();
+        let server = Server::bind(ServerConfig {
+            pipe_name: pipe_name.clone(),
+            exit_when_idle,
+            settings_path: None,
+            plugin_probe: None,
+        })
+        .expect("server binds");
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn(server.run(async {
+            let _ = stopped.await;
+        }));
+        Self {
+            pipe_name,
+            stop: Some(stop),
+            task,
+        }
+    }
+
+    async fn stop(mut self) {
+        let _ = self.stop.take().expect("not stopped yet").send(());
+        tokio::time::timeout(TIMEOUT, self.task)
+            .await
+            .expect("server stops promptly")
+            .expect("server task does not panic")
+            .expect("server exits cleanly");
+    }
+}
+
+struct Client {
+    reader: BufReader<ReadHalf<NamedPipeClient>>,
+    writer: WriteHalf<NamedPipeClient>,
+}
+
+impl Client {
+    async fn connect(pipe_name: &str) -> Self {
+        // ERROR_PIPE_BUSY: every instance is taken until the server stands up
+        // the next one. Clients are expected to retry, as the UI's client does.
+        const ERROR_PIPE_BUSY: i32 = 231;
+        let pipe = loop {
+            match ClientOptions::new().open(pipe_name) {
+                Ok(pipe) => break pipe,
+                Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                Err(error) => panic!("client connects: {error}"),
+            }
+        };
+        let (reader, writer) = tokio::io::split(pipe);
+        Self {
+            reader: BufReader::new(reader),
+            writer,
+        }
+    }
+
+    async fn send_line(&mut self, line: &str) {
+        self.writer.write_all(line.as_bytes()).await.unwrap();
+        self.writer.write_all(b"\n").await.unwrap();
+    }
+
+    async fn read_message(&mut self) -> Value {
+        let mut line = String::new();
+        let read = tokio::time::timeout(TIMEOUT, self.reader.read_line(&mut line))
+            .await
+            .expect("engine replies promptly")
+            .expect("pipe stays readable");
+        assert!(read > 0, "engine closed the pipe");
+        serde_json::from_str(&line).expect("engine sends valid JSON")
+    }
+
+    /// Sends a request and returns its response, skipping any events that
+    /// arrive in between.
+    async fn request(&mut self, request: Value) -> Value {
+        self.send_line(&request.to_string()).await;
+        loop {
+            let message = self.read_message().await;
+            if message.get("event").is_none() {
+                return message;
+            }
+        }
+    }
+
+    /// Reads until the named event arrives and returns its data.
+    async fn next_event(&mut self, name: &str) -> Value {
+        loop {
+            let message = self.read_message().await;
+            if message["event"] == name {
+                return message["data"].clone();
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn hello_reports_engine_identity_and_protocol_version() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+
+    let reply = client
+        .request(json!({ "id": 7, "method": "engine.hello" }))
+        .await;
+
+    assert_eq!(reply["id"], 7);
+    assert_eq!(reply["result"]["engine"], "yap-engine");
+    assert_eq!(reply["result"]["protocol"], 2);
+    assert_eq!(reply["result"]["pid"], std::process::id());
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn devices_list_returns_well_formed_devices() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+
+    let reply = client
+        .request(json!({ "id": 1, "method": "devices.list", "params": {} }))
+        .await;
+
+    assert_eq!(reply["id"], 1);
+    let devices = reply["result"]["devices"]
+        .as_array()
+        .expect("result carries a device array");
+    for device in devices {
+        assert!(device["id"].is_string());
+        assert!(device["name"].is_string());
+        assert!(matches!(
+            device["flow"].as_str(),
+            Some("capture" | "render")
+        ));
+        assert!(device["isDefault"].is_boolean());
+        assert!(device["isDefaultCommunications"].is_boolean());
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn errors_are_reported_without_dropping_the_connection() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+
+    let unknown = client
+        .request(json!({ "id": 2, "method": "nope.nothing" }))
+        .await;
+    assert_eq!(unknown["id"], 2);
+    assert_eq!(unknown["error"]["code"], "unknown_method");
+
+    client.send_line("this is not json").await;
+    let malformed = client.read_message().await;
+    assert_eq!(malformed["id"], Value::Null);
+    assert_eq!(malformed["error"]["code"], "invalid_request");
+
+    let still_alive = client
+        .request(json!({ "id": 3, "method": "engine.hello" }))
+        .await;
+    assert_eq!(still_alive["id"], 3);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn serves_several_clients_at_once() {
+    let server = RunningServer::start(false);
+    let mut first = Client::connect(&server.pipe_name).await;
+    let mut second = Client::connect(&server.pipe_name).await;
+
+    let second_reply = second
+        .request(json!({ "id": 20, "method": "engine.hello" }))
+        .await;
+    let first_reply = first
+        .request(json!({ "id": 10, "method": "engine.hello" }))
+        .await;
+
+    assert_eq!(first_reply["id"], 10);
+    assert_eq!(second_reply["id"], 20);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_second_engine_cannot_claim_the_same_pipe() {
+    let server = RunningServer::start(false);
+
+    let second = Server::bind(ServerConfig {
+        pipe_name: server.pipe_name.clone(),
+        exit_when_idle: false,
+        settings_path: None,
+        plugin_probe: None,
+    });
+
+    let error = second.err().expect("second bind is rejected");
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn exit_when_idle_stops_the_engine_after_the_last_client_leaves() {
+    let server = RunningServer::start(true);
+    let mut client = Client::connect(&server.pipe_name).await;
+    client
+        .request(json!({ "id": 1, "method": "engine.hello" }))
+        .await;
+
+    drop(client);
+
+    tokio::time::timeout(TIMEOUT, server.task)
+        .await
+        .expect("engine exits once idle")
+        .expect("server task does not panic")
+        .expect("engine exits cleanly");
+}
+
+#[tokio::test]
+async fn audio_starts_out_stopped_with_default_settings() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+
+    let reply = client
+        .request(json!({ "id": 1, "method": "audio.getState" }))
+        .await;
+
+    let state = &reply["result"];
+    assert_eq!(state["status"], "stopped");
+    assert_eq!(state["error"], Value::Null);
+    assert_eq!(state["streams"], Value::Null);
+    assert_eq!(
+        state["settings"],
+        json!({
+            "chain": { "bypassed": false, "effects": [] },
+            "enabled": false,
+            "captureDeviceId": null,
+            "renderDeviceId": null,
+            "captureChannel": null,
+            "gainDb": 0.0,
+            "muted": true,
+            "lowLatency": true,
+            "monitorEnabled": false,
+            "monitorDeviceId": null
+        })
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn audio_configure_applies_partial_updates_and_rejects_bad_ones() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+
+    let reply = client
+        .request(json!({
+            "id": 1,
+            "method": "audio.configure",
+            "params": { "gainDb": -12.0, "muted": true, "captureChannel": 0 }
+        }))
+        .await;
+    assert_eq!(reply["result"]["settings"]["gainDb"], -12.0);
+    assert_eq!(reply["result"]["settings"]["muted"], true);
+    assert_eq!(reply["result"]["settings"]["captureChannel"], 0);
+
+    // A null clears a nullable setting; fields that are absent stay as they were.
+    let reply = client
+        .request(json!({
+            "id": 2,
+            "method": "audio.configure",
+            "params": { "captureChannel": null }
+        }))
+        .await;
+    assert_eq!(reply["result"]["settings"]["captureChannel"], Value::Null);
+    assert_eq!(reply["result"]["settings"]["gainDb"], -12.0);
+
+    let out_of_range = client
+        .request(json!({ "id": 3, "method": "audio.configure", "params": { "gainDb": 400 } }))
+        .await;
+    assert_eq!(out_of_range["error"]["code"], "invalid_params");
+
+    let unknown_field = client
+        .request(json!({ "id": 4, "method": "audio.configure", "params": { "volume": 1 } }))
+        .await;
+    assert_eq!(unknown_field["error"]["code"], "invalid_params");
+    server.stop().await;
+}
+
+/// Opens the machine's real default devices, muted so nothing is audible.
+/// On a machine without audio devices the engine must report that instead.
+#[tokio::test]
+async fn audio_start_streams_or_explains_why_it_cannot() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    client
+        .request(json!({ "id": 1, "method": "audio.configure", "params": { "muted": true } }))
+        .await;
+
+    let started = client
+        .request(json!({ "id": 2, "method": "audio.start" }))
+        .await;
+
+    let state = &started["result"];
+    assert_eq!(state["settings"]["enabled"], true);
+    match state["status"].as_str() {
+        Some("running") => {
+            assert_eq!(state["error"], Value::Null);
+            assert!(state["streams"]["sampleRate"].as_u64().unwrap() > 0);
+            assert!(state["streams"]["capture"]["deviceName"].is_string());
+
+            // Audio is really flowing: counters advance between meter events.
+            let descriptor = client
+                .request(json!({"id": 20, "method": "meters.open"}))
+                .await;
+            let name = descriptor["result"]["name"].as_str().unwrap();
+            let first = read_meters(name);
+            let later = loop {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                let meters = read_meters(name);
+                if meters["captureFrames"].as_u64() > first["captureFrames"].as_u64()
+                    && meters["renderFrames"].as_u64() > Some(0)
+                {
+                    break meters;
+                }
+            };
+            assert!(later["latencyMs"].as_f64().unwrap() > 0.0);
+            assert_eq!(later["outputPeak"], 0.0, "muted output must be silent");
+        }
+        Some("recovering") => {
+            assert!(state["error"].is_string(), "a reason must be given");
+            assert_eq!(state["streams"], Value::Null);
+        }
+        other => panic!("unexpected status {other:?}"),
+    }
+
+    let stopped = client
+        .request(json!({ "id": 3, "method": "audio.stop" }))
+        .await;
+    assert_eq!(stopped["result"]["status"], "stopped");
+    assert_eq!(stopped["result"]["error"], Value::Null);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn state_changes_are_pushed_to_other_clients() {
+    let server = RunningServer::start(false);
+    let mut actor = Client::connect(&server.pipe_name).await;
+    let mut observer = Client::connect(&server.pipe_name).await;
+    // Make sure the observer is fully attached before the change happens.
+    observer
+        .request(json!({ "id": 1, "method": "engine.hello" }))
+        .await;
+
+    actor
+        .request(json!({ "id": 1, "method": "audio.configure", "params": { "gainDb": -3.0 } }))
+        .await;
+
+    let pushed = observer.next_event("audio.state").await;
+    assert_eq!(pushed["settings"]["gainDb"], -3.0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn engine_shutdown_replies_before_the_engine_stops() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+
+    let reply = client
+        .request(json!({ "id": 9, "method": "engine.shutdown" }))
+        .await;
+
+    assert_eq!(reply["id"], 9);
+    assert!(reply["result"].is_object());
+    tokio::time::timeout(TIMEOUT, server.task)
+        .await
+        .expect("engine stops after the request")
+        .expect("server task does not panic")
+        .expect("engine exits cleanly");
+}
+
+#[tokio::test]
+async fn an_idle_engine_stays_up_while_audio_is_enabled() {
+    let server = RunningServer::start(true);
+    let mut client = Client::connect(&server.pipe_name).await;
+    client
+        .request(json!({ "id": 1, "method": "audio.configure", "params": { "muted": true } }))
+        .await;
+    client
+        .request(json!({ "id": 2, "method": "audio.start" }))
+        .await;
+
+    // The last client leaves, but the microphone path is still wanted.
+    drop(client);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!server.task.is_finished(), "engine must keep running");
+
+    // Turning audio off with nobody connected leaves nothing to do.
+    let mut client = Client::connect(&server.pipe_name).await;
+    client
+        .request(json!({ "id": 3, "method": "audio.stop" }))
+        .await;
+    drop(client);
+    tokio::time::timeout(TIMEOUT, server.task)
+        .await
+        .expect("engine exits once idle")
+        .expect("server task does not panic")
+        .expect("engine exits cleanly");
+}
+
+fn read_meters(name: &str) -> Value {
+    use std::sync::atomic::AtomicU64;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Memory::{
+        FILE_MAP_READ, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
+    };
+    use windows::core::HSTRING;
+    // SAFETY: a read-only view of the initialized meter block. Aligned payload
+    // slots are AtomicU64, written by the controller.
+    unsafe {
+        let handle = OpenFileMappingW(FILE_MAP_READ.0, false, &HSTRING::from(name)).unwrap();
+        let view = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 112);
+        assert!(!view.Value.is_null());
+        let slots = view.Value.cast::<AtomicU64>();
+        let values = loop {
+            let before = (*slots.add(1)).load(Ordering::SeqCst);
+            if before % 2 != 0 {
+                continue;
+            }
+            let values: [u64; 12] =
+                std::array::from_fn(|i| (*slots.add(i + 2)).load(Ordering::SeqCst));
+            if before == (*slots.add(1)).load(Ordering::SeqCst) {
+                break values;
+            }
+        };
+        UnmapViewOfFile(view).unwrap();
+        CloseHandle(handle).unwrap();
+        json!({"captureFrames":values[0], "renderFrames":values[1],
+            "outputPeak":f32::from_bits(values[8] as u32), "latencyMs":f32::from_bits(values[9] as u32)})
+    }
+}
+
+/// A real plugin in the live chain, through the same requests the app sends.
+/// Needs the locally built gain fixture (`YAP_VST3_FIXTURE`); skipped without it.
+#[tokio::test]
+async fn a_vst3_plugin_runs_in_the_live_chain_and_takes_parameter_edits() {
+    let Ok(fixture) = std::env::var("YAP_VST3_FIXTURE") else {
+        eprintln!("YAP_VST3_FIXTURE not set; skipping");
+        return;
+    };
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    client
+        .request(json!({ "id": 1, "method": "audio.configure", "params": { "muted": true } }))
+        .await;
+    let chain = json!({
+        "bypassed": false,
+        "effects": [
+            { "kind": "gain", "gainDb": -3.0 },
+            { "kind": "plugin", "plugin": {
+                "path": fixture,
+                "classId": "5222336E2254004AAA69301AF318797D",
+                "name": "Gain", "vendor": "Vendor"
+            } }
+        ]
+    });
+    let set = client
+        .request(json!({ "id": 2, "method": "chain.set", "params": chain }))
+        .await;
+    let state = &set["result"];
+    let effects = state["settings"]["chain"]["effects"].as_array().unwrap();
+    let id = effects[1]["plugin"]["id"]
+        .as_str()
+        .expect("the engine assigned an ID")
+        .to_owned();
+    assert!(
+        effects[1]["plugin"].get("state").is_none(),
+        "state stays in the engine"
+    );
+    assert_eq!(state["plugins"][0]["id"], id.as_str());
+    assert_eq!(state["plugins"][0]["loaded"], true, "{state}");
+
+    let started = client
+        .request(json!({ "id": 3, "method": "audio.start" }))
+        .await;
+    if started["result"]["status"] != "running" {
+        eprintln!("no audio devices here; plugin loading was still verified");
+        server.stop().await;
+        return;
+    }
+    assert_eq!(started["result"]["plugins"][0]["error"], Value::Null);
+    // The fixture reports no latency; the field is always present.
+    assert_eq!(started["result"]["pluginLatencySamples"], 0, "{started}");
+
+    let parameters = client
+        .request(json!({ "id": 4, "method": "plugins.parameters", "params": { "id": id } }))
+        .await;
+    let list = parameters["result"]["parameters"]
+        .as_array()
+        .expect("parameters");
+    assert!(!list.is_empty());
+    let edited = client
+        .request(json!({
+            "id": 5,
+            "method": "plugins.setParameter",
+            "params": { "id": id, "paramId": 0, "value": 0.5 }
+        }))
+        .await;
+    assert!(edited["result"]["text"].is_string(), "{edited}");
+    let unknown = client
+        .request(json!({ "id": 6, "method": "plugins.parameters", "params": { "id": "nope" } }))
+        .await;
+    assert_eq!(unknown["error"]["code"], "plugin_error");
+
+    // Re-sending the chain (as the app does for any edit) keeps the instance.
+    let mut resent = set["result"]["settings"]["chain"].clone();
+    resent["effects"][0]["gainDb"] = json!(-6.0);
+    let again = client
+        .request(json!({ "id": 7, "method": "chain.set", "params": resent }))
+        .await;
+    assert_eq!(
+        again["result"]["settings"]["chain"]["effects"][1]["plugin"]["id"],
+        id.as_str()
+    );
+    let still = client
+        .request(json!({ "id": 8, "method": "plugins.parameters", "params": { "id": id } }))
+        .await;
+    assert_eq!(
+        still["result"]["parameters"][0]["value"], 0.5,
+        "same instance, same value"
+    );
+
+    // Removing it releases the instance while audio keeps running.
+    let removed = client
+        .request(json!({
+            "id": 9,
+            "method": "chain.set",
+            "params": { "bypassed": false, "effects": [{ "kind": "gain" }] }
+        }))
+        .await;
+    assert_eq!(removed["result"]["status"], "running");
+    assert_eq!(removed["result"]["plugins"], json!([]));
+    // The instance is released once the audio thread hands its node back.
+    let mut released = false;
+    for attempt in 0..40 {
+        let gone = client
+            .request(json!({ "id": 100 + attempt, "method": "plugins.parameters", "params": { "id": id } }))
+            .await;
+        if gone["error"]["code"] == "plugin_error" {
+            released = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(released, "the removed plugin instance was released");
+    client
+        .request(json!({ "id": 11, "method": "audio.stop" }))
+        .await;
+    server.stop().await;
+}
+
+/// Plugins report latency only once processing is set up, so the state must
+/// carry the value from after the node was prepared, both when audio starts
+/// with the plugin and when the plugin is added to running audio.
+/// Needs `YAP_VST3_LATENT=PATH|CLASSID` of a plugin that reports latency
+/// (soothe2 does); skipped without it or without audio devices.
+#[tokio::test]
+async fn a_latent_plugin_reports_its_latency_once_audio_runs() {
+    let Ok(spec) = std::env::var("YAP_VST3_LATENT") else {
+        eprintln!("YAP_VST3_LATENT not set; skipping");
+        return;
+    };
+    let (path, class) = spec.split_once('|').expect("PATH|CLASSID");
+    let plugin = json!({ "kind": "plugin", "plugin": {
+        "path": path, "classId": class, "name": "Latent", "vendor": "Vendor"
+    } });
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    client
+        .request(json!({ "id": 1, "method": "audio.configure", "params": { "muted": true } }))
+        .await;
+    client
+        .request(json!({ "id": 2, "method": "chain.set", "params": { "bypassed": false, "effects": [plugin.clone()] } }))
+        .await;
+    let started = client
+        .request(json!({ "id": 3, "method": "audio.start" }))
+        .await;
+    if started["result"]["status"] != "running" {
+        eprintln!("no audio devices here; skipping");
+        server.stop().await;
+        return;
+    }
+    let at_start = started["result"]["pluginLatencySamples"].as_u64().unwrap();
+    assert!(at_start > 0, "{started}");
+    assert_eq!(started["result"]["plugins"][0]["latencySamples"], at_start);
+
+    // Added to a running path: a second instance after a built-in effect.
+    let added = client
+        .request(json!({
+            "id": 4,
+            "method": "chain.set",
+            "params": {
+                "bypassed": false,
+                "effects": [started["result"]["settings"]["chain"]["effects"][0].clone(), { "kind": "gain" }, plugin]
+            }
+        }))
+        .await;
+    let plugins = added["result"]["plugins"].as_array().expect("plugins");
+    assert_eq!(plugins.len(), 2, "{added}");
+    assert!(
+        plugins[1]["latencySamples"].as_u64().unwrap() > 0,
+        "{added}"
+    );
+    assert_eq!(
+        added["result"]["pluginLatencySamples"].as_u64().unwrap(),
+        plugins
+            .iter()
+            .map(|p| p["latencySamples"].as_u64().unwrap())
+            .sum::<u64>()
+    );
+    client
+        .request(json!({ "id": 5, "method": "audio.stop" }))
+        .await;
+    server.stop().await;
+}

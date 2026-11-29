@@ -1,0 +1,17 @@
+[package]
+name = "micchain-core"
+description = "MicChain audio core: device discovery now; capture, DSP graph and routing later."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rtrb = "0.4.1"
+serde = { version = "1.0.229", features = ["derive"] }
+windows = { version = "0.62.2", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Devices_FunctionDiscovery", "Win32_UI_Shell_PropertiesSystem", "Win32_Foundation", "Win32_Devices_Properties", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_System_Threading", "Win32_Security"] }
+windows-core = "0.62"
+
+[dev-dependencies]
+serde_json = "1.0.154"

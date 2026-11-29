@@ -1,0 +1,90 @@
+# Release build, tests, dependency policy and the unsigned installer.
+#
+# Everything runs through build.ps1 and installer/build-installer.ps1, the same
+# entry points used locally. Left out on purpose, because hosted runners lack
+# what they need:
+#   * audio hardware and cable checks (bench/soak.ps1, tools/verify-cable-setup.ps1,
+#     extended M1 acceptance). The engine tests already pass on machines with
+#     no audio endpoints.
+#   * installed third-party VST3 plugins: YAP_VST3_FIXTURE / YAP_VST3_EDITOR are
+#     not set, so those tests report "skipping" and pass.
+#   * native UI harness scripts under tools/ (need an interactive desktop).
+#   * the WaveRT kernel driver under driver/ (needs the WDK and test signing).
+# Nothing is signed. See docs/DISTRIBUTION.md.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+  # Pinned Inno Setup used to compile installer/yap.iss.
+  INNO_SETUP_URL: https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe
+  INNO_SETUP_SHA256: 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0
+
+jobs:
+  build:
+    name: Build, test and package (Release)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust (stable, MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install .NET 10 SDK
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      # Engine build, rustfmt, clippy -D warnings, cargo test, cargo-deny,
+      # then app build and dotnet test.
+      - name: Build and test
+        run: ./build.ps1 -Configuration Release -Deny
+
+      - name: Install Inno Setup
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+          Invoke-WebRequest $env:INNO_SETUP_URL -OutFile $setup
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
+          if ($hash -ne $env:INNO_SETUP_SHA256) { throw "Inno Setup hash mismatch: $hash" }
+          $dir = Join-Path $env:RUNNER_TEMP 'inno'
+          Start-Process $setup -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$dir"
+          $iscc = Join-Path $dir 'ISCC.exe'
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found in $dir" }
+          "ISCC_PATH=$iscc" >> $env:GITHUB_ENV
+
+      - name: Build unsigned installer
+        run: ./installer/build-installer.ps1 -SkipBuild -IsccPath $env:ISCC_PATH
+
+      - name: Upload unsigned installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: yap-setup-unsigned
+          path: dist/yap-setup-*-x64-unsigned.exe
+          if-no-files-found: error
+          retention-days: 14

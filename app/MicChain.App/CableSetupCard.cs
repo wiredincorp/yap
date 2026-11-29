@@ -1,0 +1,295 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+
+namespace MicChain.App;
+
+/// <summary>
+/// Guided setup for using yap in other apps through a virtual cable: finds an
+/// installed cable, sets it up in one step, keeps checking it, and names the
+/// microphone to choose in the other app.
+/// </summary>
+public sealed class CableSetupCard : UserControl
+{
+    private const string SteamDriverInstall = "steam://installaudiocapturedriver";
+    private readonly TextBlock _summary = TextStyles.Text("Looking for a virtual cable…", TextStyles.Body, wrap: true);
+    private readonly StackPanel _others = new() { Spacing = 8, Visibility = Visibility.Collapsed };
+    private readonly StackPanel _otherRows = new() { Spacing = 8 };
+    private readonly StackPanel _checks = new() { Spacing = 8, Visibility = Visibility.Collapsed };
+    private readonly Button _primary = new() { Style = TextStyles.Get("AccentButtonStyle"), Visibility = Visibility.Collapsed };
+    private readonly StackPanel _appMicrophone = new() { Spacing = 4, Visibility = Visibility.Collapsed };
+    private readonly TextBlock _microphoneName = TextStyles.Text("", TextStyles.BodyStrong, wrap: true);
+    private readonly TextBlock _result = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
+    private readonly HyperlinkButton _soundSettings = new() { Content = "Open Windows sound settings", Padding = new(0), Visibility = Visibility.Collapsed };
+    private readonly HyperlinkButton _setupOptions = new() { Content = "Cable setup options", Padding = new(0), Visibility = Visibility.Collapsed };
+    private string? _renderDeviceId, _inputDeviceId, _audioProblem;
+    private bool _running, _muted, _connected, _loaded;
+    private CableRouting? _routing;
+
+    internal void BindRouting(CableRouting routing)
+    {
+        _routing = routing;
+        routing.BusyChanged += Render;
+    }
+
+    /// <summary>Takes the user to yap's Input picker.</summary>
+    public Action? ChooseInput { get; set; }
+
+    /// <summary>The cables Windows has, turned on or off; empty until the first look has finished.</summary>
+    public IReadOnlyList<Cable> Cables => _routing?.Cables ?? [];
+    /// <summary>A change to Windows or the engine is under way; another one would be ignored.</summary>
+    public bool Busy => _routing?.Busy == true;
+
+    /// <summary>The latest evaluation, or null until the first look at Windows has finished.</summary>
+    public CableStatus? Status { get; private set; }
+    public event EventHandler? StatusChanged;
+
+    public CableSetupCard()
+    {
+        AutomationProperties.SetAutomationId(_summary, "CableSummary");
+        AutomationProperties.SetAutomationId(_primary, "CablePrimary");
+        AutomationProperties.SetAutomationId(_microphoneName, "CableMicrophone");
+        AutomationProperties.SetAutomationId(_otherRows, "CableOthers");
+        _result.Visibility = Visibility.Collapsed;
+        _microphoneName.IsTextSelectionEnabled = true;
+
+        var copy = new Button { Content = "Copy name", VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetName(copy, "Copy microphone name");
+        copy.Click += (_, _) =>
+        {
+            var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            package.SetText(_microphoneName.Text);
+            try { Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package); ShowResult("Microphone name copied."); }
+            catch (System.Runtime.InteropServices.COMException) { ShowResult("The clipboard is busy. Try again."); }
+        };
+        var microphoneRow = new Grid { ColumnSpacing = 12 };
+        microphoneRow.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        microphoneRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        _microphoneName.VerticalAlignment = VerticalAlignment.Center;
+        microphoneRow.Children.Add(_microphoneName);
+        microphoneRow.Children.Add(copy); Grid.SetColumn(copy, 1);
+        _appMicrophone.Children.Add(TextStyles.Text("In Discord, OBS or any other app, choose this microphone:", TextStyles.Body, wrap: true));
+        _appMicrophone.Children.Add(microphoneRow);
+        _appMicrophone.Children.Add(TextStyles.Text("yap's Input stays on your own microphone. Turn on Monitor to hear yourself.", TextStyles.SecondaryCaption, wrap: true));
+
+        var again = new Button { Content = "Check again" };
+        again.Click += async (_, _) => { ShowResult(string.Empty); await RefreshAsync(); };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        actions.Children.Add(_primary);
+        actions.Children.Add(again);
+
+        _primary.Click += async (_, _) => await RunAsync(Status?.Primary ?? CableAction.None);
+        _others.Children.Add(TextStyles.Text("Other cables on this PC", TextStyles.BodyStrong));
+        _others.Children.Add(_otherRows);
+        _soundSettings.Click += (_, _) => OpenLink("ms-settings:sound");
+        _setupOptions.Click += async (_, _) => await ShowSetupOptionsAsync();
+
+        var root = new StackPanel { Spacing = 12 };
+        var title = TextStyles.Text("Use yap in other apps", "CardTitleTextStyle");
+        root.Children.Add(title);
+        root.Children.Add(_summary);
+        root.Children.Add(_checks);
+        root.Children.Add(_appMicrophone);
+        root.Children.Add(actions);
+        root.Children.Add(_others);
+        root.Children.Add(_result);
+        root.Children.Add(_soundSettings);
+        root.Children.Add(_setupOptions);
+        Content = root;
+    }
+
+    /// <summary>What the engine is doing now. Called whenever its state or the device list changes.</summary>
+    /// <param name="inputDeviceId">The microphone yap listens to, with Windows default resolved.</param>
+    /// <param name="audioProblem">The engine's error while audio cannot run, such as an unplugged input.</param>
+    public void SetAudio(bool connected, string? renderDeviceId, bool running, bool muted, string? inputDeviceId = null, string? audioProblem = null)
+    {
+        (_connected, _renderDeviceId, _running, _muted, _inputDeviceId, _audioProblem) = (connected, renderDeviceId, running, muted, inputDeviceId, audioProblem);
+        Render();
+    }
+
+    /// <summary>Looks at Windows again. Safe to call often; only the latest look is shown.</summary>
+    public async Task RefreshAsync()
+    {
+        if (_routing is not { } routing || await routing.RefreshAsync() is null) { return; }
+        _loaded = true;
+        Render();
+    }
+
+    private void Render()
+    {
+        if (!_loaded) { return; }
+        var cable = CableSetup.Choose(Cables, _renderDeviceId);
+        Status = CableSetup.Evaluate(cable, _renderDeviceId, _running, _muted, _inputDeviceId, _audioProblem);
+
+        // The card is about one cable; the others are one click away.
+        var usingCable = CableSetup.InUse(Cables, _renderDeviceId) is not null;
+        _otherRows.Children.Clear();
+        foreach (var other in Cables.Where(other => other != cable)) { _otherRows.Children.Add(OtherRow(other, usingCable)); }
+        _others.Visibility = _otherRows.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        _summary.Text = Status.Summary;
+        _checks.Children.Clear();
+        foreach (var check in Status.Checks) { _checks.Children.Add(CheckRow(check)); }
+        _checks.Visibility = Status.Checks.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        _primary.Content = Status.PrimaryLabel;
+        _primary.Visibility = Status.Primary == CableAction.None ? Visibility.Collapsed : Visibility.Visible;
+        // Getting a cable only opens a web page; everything else needs the engine.
+        _primary.IsEnabled = !Busy && (_connected || Status.Primary == CableAction.GetCable);
+        _setupOptions.Visibility = Status.Stage == CableStage.NoCable ? Visibility.Collapsed : Visibility.Visible;
+        _setupOptions.IsEnabled = !Busy;
+
+        _microphoneName.Text = cable?.Recording.Name ?? string.Empty;
+        _appMicrophone.Visibility = Status.Stage == CableStage.Routed ? Visibility.Visible : Visibility.Collapsed;
+        StatusChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private Grid CheckRow(CableCheck check)
+    {
+        var row = new Grid { ColumnSpacing = 12 };
+        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var icon = new FontIcon { Glyph = check.Ok ? "" : "", FontSize = 16, VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetName(icon, check.Ok ? "OK" : "Needs attention");
+        var text = TextStyles.Text(check.Text, check.Ok ? TextStyles.SecondaryBody : TextStyles.Body, wrap: true);
+        text.VerticalAlignment = VerticalAlignment.Center;
+        row.Children.Add(icon);
+        row.Children.Add(text); Grid.SetColumn(text, 1);
+        if (check.Fix != CableAction.None)
+        {
+            var fix = new Button { Content = check.FixLabel, VerticalAlignment = VerticalAlignment.Center, IsEnabled = !Busy && _connected, Style = TextStyles.Get("AccentButtonStyle") };
+            AutomationProperties.SetName(fix, $"{check.FixLabel}: {check.Text}");
+            fix.Click += async (_, _) => await RunAsync(check.Fix);
+            row.Children.Add(fix); Grid.SetColumn(fix, 2);
+        }
+        return row;
+    }
+
+    private Grid OtherRow(Cable cable, bool usingAnotherCable)
+    {
+        var row = new Grid { ColumnSpacing = 12 };
+        row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(TextStyles.Text(cable.Name, TextStyles.Body, wrap: true));
+        text.Children.Add(TextStyles.Text(CableSetup.Describe(cable, _renderDeviceId), TextStyles.SecondaryCaption, wrap: true));
+        var label = CableSetup.SwitchLabel(cable, usingAnotherCable);
+        var use = new Button { Content = label, VerticalAlignment = VerticalAlignment.Center, IsEnabled = !Busy && _connected };
+        AutomationProperties.SetName(use, $"{label}: {cable.Name}");
+        use.Click += async (_, _) => await RunAsync(CableAction.Use, cable);
+        row.Children.Add(text);
+        row.Children.Add(use); Grid.SetColumn(use, 1);
+        return row;
+    }
+
+    private async Task RunAsync(CableAction action, Cable? target = null)
+    {
+        if (Busy || Status is not { } status || _routing is not { } routing) { return; }
+        if (action == CableAction.GetCable) { await ShowSetupOptionsAsync(); return; }
+        if (action == CableAction.ChooseInput) { ChooseInput?.Invoke(); return; }
+        var cable = target ?? status.Cable;
+        var change = action == CableAction.Use && cable is not null
+            ? await routing.UseAsync(cable)
+            : await routing.RepairAsync(action, cable);
+        await PresentResultAsync(change.Problem, action is CableAction.Use or CableAction.MatchFormats or CableAction.ResetLevels);
+    }
+
+    /// <param name="changedWindows">The change touched Windows endpoints: wait for them to settle, and offer sound settings on a problem.</param>
+    internal async Task PresentResultAsync(string? problem, bool changedWindows = false)
+    {
+        // Windows settles a changed endpoint over a few hundred milliseconds.
+        if (changedWindows) { await Task.Delay(600); }
+        await RefreshAsync();
+        ShowResult(problem ?? string.Empty, changedWindows && problem is not null);
+    }
+
+    private void ShowResult(string text, bool offerSoundSettings = false)
+    {
+        _result.Text = text;
+        _result.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        _soundSettings.Visibility = offerSoundSettings ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private ContentDialog? _setupDialog;
+
+    private async Task ShowSetupOptionsAsync()
+    {
+        if (XamlRoot is not { } root || _setupDialog is not null) { return; }
+        var options = new StackPanel { Spacing = 12 };
+        var launchProblem = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
+
+        AddOption("Steam Streaming Microphone",
+            "Steam can install its audio driver directly. Keep Steam updated and approve the Valve installer if Windows asks.",
+            "Install Steam audio driver", SteamDriverInstall);
+        AddLink("Download Steam", "https://store.steampowered.com/about/");
+        AddLink("Steam Remote Play help", "https://help.steampowered.com/en/faqs/view/0689-74B8-92AC-10F2");
+        var checkSteam = new HyperlinkButton { Content = "Check for Steam microphone", Padding = new(0) };
+        checkSteam.Click += async (_, _) =>
+        {
+            await RefreshAsync();
+            var steam = Cables.FirstOrDefault(cable => cable.Playback.Name.Contains("Steam Streaming Microphone", StringComparison.OrdinalIgnoreCase));
+            launchProblem.Text = steam is null
+                ? "Steam’s microphone hasn’t appeared yet. If you declined the Windows prompt, try Install Steam audio driver again. If Steam opens without installing anything, update Steam or use VB-CABLE."
+                : "Steam’s cable is available. Choose Done, then select it in Audio settings.";
+        };
+        options.Children.Add(checkSteam);
+        options.Children.Add(launchProblem);
+
+        AddOption("VB-CABLE",
+            "The vendor installer needs administrator approval and a restart. Choose Check again afterward.",
+            "Get VB-CABLE", "https://vb-audio.com/Cable/");
+
+        AddOption("yap test driver",
+            "For a Windows test machine. Windows can show Code 52 (can’t verify the driver signature), or report that Secure Boot policy blocks enabling test mode. For normal Windows setup, choose Steam or VB-CABLE.",
+            "About Windows test signing", "https://learn.microsoft.com/en-us/windows-hardware/drivers/install/the-testsigning-boot-configuration-option");
+
+        _setupDialog = new ContentDialog
+        {
+            Title = "Set up a virtual cable",
+            XamlRoot = root,
+            Content = new ScrollViewer { Content = options, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
+            CloseButtonText = "Done",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        try { await _setupDialog.ShowAsync(); }
+        finally { _setupDialog = null; }
+        await RefreshAsync();
+
+        void AddOption(string title, string description, string button, string target)
+        {
+            options.Children.Add(TextStyles.Text(title, TextStyles.BodyStrong, wrap: true));
+            options.Children.Add(TextStyles.Text(description, TextStyles.SecondaryBody, wrap: true));
+            AddLink(button, target);
+        }
+
+        void AddLink(string label, string target)
+        {
+            var link = new HyperlinkButton { Content = label, Padding = new(0) };
+            link.Click += (_, _) =>
+            {
+                var problem = TryOpenLink(target);
+                if (target == SteamDriverInstall)
+                {
+                    launchProblem.Text = problem is null
+                        ? "Installation requested in Steam. When it finishes, choose Check for Steam microphone."
+                        : $"Could not open Steam’s installer. Install or update the Steam desktop client and try again. Windows reported: {problem}";
+                }
+                else { launchProblem.Text = problem is null ? string.Empty : $"Could not open {label}. {problem}"; }
+            };
+            options.Children.Add(link);
+        }
+    }
+
+    private void OpenLink(string target)
+    {
+        if (TryOpenLink(target) is { } problem) { ShowResult($"Could not open Windows sound settings. {problem}"); }
+    }
+
+    private static string? TryOpenLink(string target)
+    {
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(target) { UseShellExecute = true })?.Dispose(); }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { return error.Message; }
+        return null;
+    }
+}

@@ -1,0 +1,195 @@
+# Live VST3 hosting and the redesigned mixer
+
+## How it works
+
+- **One plugin thread** in the engine owns every plugin instance, controller
+  and editor window, with a Win32 message loop (VST3 requires controllers and
+  views on a UI thread). Requests reach it through a channel and a
+  message-only window, which keeps working during plugin modal loops.
+- **Audio** runs on the capture thread. A plugin stage is a slot in the
+  `PreparedChain`; its `ProcessorNode` owns planar buffers, a fixed-capacity
+  `IParameterChanges` list and a lock-free queue of parameter edits, all
+  allocated before audio starts. Blocks are at most 1024 frames.
+- **Chain edits** crossfade per built-in segment when plugin positions are
+  unchanged, so a plugin still runs exactly once per block. Adding, removing
+  or moving a plugin fades the old chain out with its plugin stages passed
+  through. Replaced nodes go back to the control side through a bounded return
+  queue and are freed there, never on the audio thread.
+- **Single-capture fan-out:** one capture stream feeds one chain; the monitor
+  is a second output tapped from the processed signal. The earlier design
+  opened a second capture and chain for monitoring, which cannot share one
+  stateful plugin instance and doubled the cost.
+- **State:** component and controller state are stored as base64 in the
+  engine's settings and presets. Clients never send or receive state blobs;
+  the engine merges its copy by instance ID. Editor edits are saved at most
+  every 2 seconds. A loaded preset gets fresh instances built from its state.
+
+## Native editors
+
+- **Embedded (default):** the editor is a child window of yap's main window,
+  owned by the engine process. The app reserves its space in the editor pane,
+  reports the position and visible region whenever layout or scrolling changes
+  (`plugins.placeEditor`), and the engine clips the window to the pane.
+  Plugins that allow host resizing are fitted to the pane; plugins that resize
+  themselves report new sizes (`plugins.editorSize`). XAML cannot draw over a
+  native window, so the editor hides while a menu, dropdown or Settings would
+  overlap it.
+- **Own window:** a separate top-level window; closing it returns the editor
+  to the pane.
+- **Fallback:** plugins without an editor, or by choice, get yap's parameter
+  list, filtered to automatable parameters (editor-only and MIDI proxy
+  parameters behind a checkbox).
+
+## Safety
+
+1. Before a plugin first joins a chain, the engine runs
+   `yap-engine --probe-vst3 PATH --class ID` in a disposable process with
+   a 20-second limit. It must initialize, accept stereo float buses and
+   process audio. Results are cached per module path, class, size and date.
+2. **Per-plugin quarantine, in process.** Every `process` call runs inside a
+   structured exception handler (`engine/micchain-engine/src/host/guard.c`,
+   compiled with MSVC through `cc`; Rust has no `__try`). The plugin is called
+   directly from the `__try` block, so unwinding never crosses Rust frames, and
+   exceptions a plugin handles itself never reach the handler. When a call ends
+   in an exception (access violation, illegal instruction, stack overflow, an
+   escaped C++ exception and so on), that block passes through dry and the
+   node bypasses the plugin from then on. The control side notices within one
+   50 ms tick, clears the slot from the running path, and reports the instance
+   as quarantined. Every other effect keeps processing; audio is never
+   reopened. A crashed instance is never called again, not even to release it:
+   its node and instance are leaked, and its module stays loaded.
+3. **Per-plugin quarantine after a hard crash.** Some failures end the process
+   anyway (`abort`/`__fastfail`, heap corruption found later, a crash on the
+   plugin thread). Before calling into a plugin, the audio thread and the plugin
+   thread write the instance's key to `plugins-crash-site.bin`, a 32-byte
+   file-backed mapping next to the settings. The audio thread only does a
+   single atomic store into memory that is already mapped. The pages belong
+   to the system file cache, so they survive the process dying. After an
+   unexpected exit, the engine quarantines only the instance named there and
+   loads the rest normally. The plugin thread also sets the record while
+   dispatching queued Windows messages to an editor container, its children
+   or owned popups. An editor fault that ends the engine uses this restart path.
+4. `plugins-active.marker` exists while plugins are loaded. If it is found at
+   startup and the crash site names no instance in the chain (for example, a
+   crash in the engine's own code or on an untracked plugin thread), plugins
+   stay paused as before. Audio runs without them, and the app offers
+   **Resume plugins**.
+5. Modules load from plain drive paths. Rust's verbatim `\\?\C:\...` form made
+   RC-20 show a "wrong binary location" dialog.
+
+Quarantine is per instance, kept in `plugins-quarantined.json` across
+restarts, and lasts until that instance is retried or removed from the chain.
+Protocol (additive; advertised as `plugins.quarantine.v1`):
+
+- Each `plugins[]` entry in `AudioState` has `quarantined: bool`. When it is
+  `true`, `loaded` is `false` and `error` says what happened, for example
+  "Turned off after it crashed while processing audio (access violation
+  0xC0000005). The rest of the chain keeps running." An `audio.state` event is
+  pushed when an instance is quarantined.
+- `plugins.resume` takes an optional `{ "id" }`: with it, only that instance
+  is retried with a fresh instance, through a normal chain update, without
+  interrupting the others. Without it, the request behaves as before and also
+  retries every quarantined instance.
+- `MicChain.EngineClient`: `PluginStatus.Quarantined` (defaults to `false` for
+  older engines) and `EngineConnection.RetryPluginAsync(id)`. The mixer marks
+  the affected row **Stopped after a crash** and shows the reason in the effect
+  pane. **Retry** is available there and in the row menu when the engine
+  advertises `plugins.quarantine.v1`.
+
+This is crash containment, not a security sandbox: plugins run in the engine
+process once they pass the check. A plugin that corrupts memory without
+faulting can still harm the engine before anything notices.
+
+## Verification
+
+```powershell
+$env:YAP_VST3_FIXTURE = "bench/tmp/vst3-fixture/release/examples/gain.dll"   # tools/verify-vst3-fixture.ps1 builds it
+$env:YAP_VST3_EDITOR  = "C:/Program Files/Common Files/VST3/RC-20 Retro Color.vst3|01EFCDAB8291EBFA786C6E4178615243"
+cargo test -p micchain-engine --test vst3_host
+# Reported plugin latency reaches audio.state (starts muted audio on the default devices):
+$env:YAP_VST3_LATENT  = "C:/Program Files/Common Files/VST3/oeksound/soothe2_x64.vst3|01EFCDAB8291EBFA4F656B5353746842"
+cargo test -p micchain-engine --test control_protocol latent
+cargo test -p micchain-engine --test plugin_quarantine   # builds the crash fixture itself
+./build.ps1 -Configuration Release
+./tools/verify-native-plugins.ps1 -AppPath <MicChain.exe>
+```
+
+- Host tests: the gain fixture processes at unity and follows a parameter edit
+  numerically. RC-20 Retro Color, soothe2 (both with separate controllers) and
+  Fresh Air (single component) each load, list parameters, process, open and
+  close their editor, and restore an automatable parameter from saved state.
+- Protocol tests: a plugin loads through `chain.set`, runs in the live path on
+  the Focusrite at 192 kHz, takes edits, keeps its instance across chain edits
+  and is released when removed while audio continues. The C# tests do the same
+  through the real engine binary, including the isolated check and rejection
+  of a file that is not a plugin.
+- Quarantine (`cargo test -p micchain-engine --test plugin_quarantine`), using
+  the deliberate-crash fixture `engine/vst3-crash-fixture`. This is yap's own
+  test-only VST3 on the same bindings as the gain example. It is a stereo gain
+  whose `Crash` parameter (normalized 1/3, 2/3, 1) causes an access violation in
+  `process`, `abort` in `process`, or `abort` in the controller. By default it
+  passes the isolated check. The tests build it on demand into
+  `bench/tmp/vst3-crash-fixture` (or use `YAP_VST3_CRASH_FIXTURE`):
+  - Two instances in a `ChainProcessor`, each at gain 0.5 (input 0.5, output
+    0.125). After the first one raises an access violation, the output is
+    0.25: only the survivor processes. The survivor still follows a new edit
+    (0.125), the crasher reports `access violation 0xC0000005`, refuses further
+    calls and is left out of state saves, and its quarantine is persisted
+    across a new host and cleared by a retry.
+  - A child engine (this test binary re-run with a real settings folder and the
+    real isolated check) loads both instances, and the crasher aborts the
+    process from its controller. The next engine reports only the crasher as
+    quarantined, with `pluginsSuspended` null. The survivor is loaded, and
+    `plugins.resume {id}` brings the crasher back.
+  - The same restart test also triggers an abort from a posted Windows message
+    in the native editor's child window, after the attach call has returned.
+  - Through the control protocol with live, muted audio (skipped without
+    devices; ran here on the Focusrite at 192 kHz): an access violation
+    in `process` produces an `audio.state` event with the instance quarantined
+    while `status` stays `running`. The survivor stays loaded and takes edits,
+    and a retry reloads the crasher without reopening audio.
+  - Unit tests: the SEH guard contains a real access violation and the thread
+    keeps working; the crash site survives in its file and is reset on open; a
+    crash site naming an instance quarantines only it, and one naming nothing
+    in the chain still pauses everything.
+- The native UI harness passed all 13 checks on 2026-11-16
+  It starts muted audio,
+  embeds RC-20 and Fresh Air, swaps between them, edits Fresh Air through the
+  parameter list, opens and closes its own window, adds soothe2 from the effect
+  browser, and checks Settings, a 900 px and a 2200 px window and state
+  persistence. All of this used an isolated instance.
+- On 2026-11-20, `./tools/verify-plugin-quarantine.ps1` crashed an isolated
+  engine with audio stopped and muted, reconnected, confirmed that the
+  survivor stayed loaded, then used the mixer’s **Retry** button.
+- On the same day, `./tools/verify-native-plugins.ps1 -SkipBuiltIns` ran
+  RC-20, Fresh Air and soothe2 on a muted 48 kHz route and confirmed that the
+  mixer showed the engine's combined 44 ms of reported plugin latency.
+
+## Known limits
+
+- The desktop could not be screen-captured during this run. Captures were
+  rendered per window, which shows GPU-drawn plugin editors (Fresh Air) as
+  blank even though the harness confirmed their windows were present and
+  visible. Please check those editors by eye.
+- Embedding relies on cross-process child windows, as plugin bridges commonly
+  do. A plugin that hangs its UI thread can make yap's window slow to respond
+  until the engine is restarted.
+- Plugin latency adds delay to the live signal. The effect pane shows each
+  plugin's reported latency and the mixer shows the chain sum in milliseconds
+  when it has an active sample rate and a nonzero sum. The engine reads
+  latency once each node is prepared and includes the uncompensated sum in
+  `audio.state.pluginLatencySamples`. Measured values and
+  processing time: `bench/plugin-chain-latency.ps1`.
+- Attribution covers host calls and queued messages dispatched by the host
+  to tracked editor windows. A plugin-owned message loop, a synchronous
+  message delivered outside a tracked call, or a crash on another thread can
+  still trigger the global pause. If audio and editor calls are both in flight,
+  recovery currently favors the audio record. The host leaves terminating
+  editor faults to process restart because a broken window procedure may
+  leave its UI thread and window tree in an unsafe state.
+- A quarantined instance whose editor was embedded loses that editor when it is
+  retried or removed; closing it is the one call made into a crashed plugin.
+- The old appearance/chain/interactions/layout/lifecycle/scales harnesses have
+  been folded into `verify-native-plugins.ps1`. It addresses only its own app
+  PID, profile and pipe and uses UI Automation without input injection. Captures
+  render the off-screen window and its embedded editors with PrintWindow.

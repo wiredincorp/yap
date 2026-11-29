@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>$(MicChainTargetNet)</TargetFramework>
+    <RootNamespace>MicChain.EngineClient</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <!-- Source-generated P/Invokes (LibraryImport). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MicChain.EngineClient.Tests" />
+  </ItemGroup>
+
+</Project>

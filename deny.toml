@@ -1,0 +1,39 @@
+# Dependency policy for the Rust engine, enforced with cargo-deny:
+#
+#     cargo install cargo-deny --locked
+#     cargo deny check
+#
+# The engine and app only take permissively licensed dependencies. That keeps
+# the engine free of copyleft obligations. See "Licensing" in docs/ARCHITECTURE.md.
+
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unlicense",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+# Workspace crates are not published and carry MIT OR Apache-2.0.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[advisories]
+yanked = "deny"

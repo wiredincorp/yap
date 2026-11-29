@@ -1,0 +1,192 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+@import "lenis/dist/lenis.css";
+
+/* Taken straight from the yap brand board (assets/yap.svg).
+   `paper` and `ink` follow the theme; `day` and `night` never change, for the black statement
+   sections and for text that sits on the green. */
+:root {
+  --paper: #f7f7f2;
+  --ink: #0a0a0a;
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --paper: #121211;
+  --ink: #f2f2ec;
+  color-scheme: dark;
+}
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-ink: var(--ink);
+}
+
+@theme {
+  --color-day: #f7f7f2;
+  --color-night: #0a0a0a;
+  --color-volt: #a6ff00;
+  --color-volt-deep: #7fc400;
+  --color-mute: #6b6b66;
+  --color-line: #d9d9d0;
+
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "Cascadia Code", monospace;
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@layer base {
+  html {
+    background: var(--color-paper);
+    color: var(--color-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    font-feature-settings: "ss01", "cv11";
+    overflow-x: clip;
+  }
+
+  ::selection {
+    background: var(--color-volt);
+    color: var(--color-ink);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 3px;
+    border-radius: 6px;
+  }
+}
+
+@layer components {
+  /* Teenage-engineering style label: tiny, mono, uppercase. */
+  .label {
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    line-height: 1;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  /* Off-White style quoted label. */
+  .quoted::before { content: "\201C"; }
+  .quoted::after { content: "\201D"; }
+
+  .display {
+    font-weight: 700;
+    letter-spacing: -0.055em;
+    line-height: 0.88;
+  }
+
+  .hairline { border-color: var(--color-line); }
+
+  .grain {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0.06;
+    mix-blend-mode: multiply;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Signal on each chain module: a conic gradient spun around the card and clipped to its 1px
+   border, so a soft light travels the whole rounded edge with no hard ends. */
+@property --sweep {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+.sweep {
+  --sweep-color: var(--color-volt-deep);
+  position: absolute;
+  inset: -1px;
+  padding: 1px;
+  border-radius: 23px;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--sweep),
+    transparent 0deg,
+    transparent 230deg,
+    color-mix(in oklab, var(--sweep-color) 25%, transparent) 290deg,
+    var(--sweep-color) 340deg,
+    transparent 360deg
+  );
+  mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  animation: sweep 5.5s linear infinite;
+}
+
+[data-theme="dark"] .sweep {
+  --sweep-color: var(--color-volt);
+}
+
+@keyframes sweep {
+  to { --sweep: 360deg; }
+}
+
+@keyframes marquee {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-50%, 0, 0); }
+}
+
+.marquee {
+  animation: marquee 28s linear infinite;
+}
+
+/* Theme switch: the new theme grows out of the toggle as a circle (see lib/theme.ts). */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(root) {
+  z-index: 2;
+}
+
+[data-theme="dark"] .grain {
+  mix-blend-mode: screen;
+  opacity: 0.04;
+}
+
+/* Copy never sits on the dots. The hero field is an eased ellipse around the glyph that
+   dissolves on every side, so there's no hard edge above the headline and tagline. */
+.hero-field {
+  --fade: #000 0%, rgb(0 0 0 / 0.9) 40%, rgb(0 0 0 / 0.55) 62%, rgb(0 0 0 / 0.2) 80%, rgb(0 0 0 / 0.05) 92%, transparent 100%;
+  mask-image: radial-gradient(ellipse 90% 30% at 50% 35%, var(--fade));
+}
+
+@media (min-width: 768px) {
+  .hero-field {
+    mask-image: radial-gradient(ellipse 62% 36% at 50% 38%, var(--fade));
+  }
+}
+
+/* In the download section the dots stay around the icon and headline, away from the links. */
+.cta-field {
+  mask-image: radial-gradient(ellipse 75% 42% at 50% 24%, #000 35%, transparent 100%);
+}

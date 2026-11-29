@@ -1,0 +1,585 @@
+//! Named-pipe control server.
+//!
+//! This is the control plane only: it never runs on, blocks, or allocates for
+//! the real-time audio threads. Audio stays inside the engine process.
+
+use std::future::Future;
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use micchain_core::devices::{AudioDevice, DeviceError, DeviceService};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::windows::named_pipe::NamedPipeServer;
+use tokio::sync::{Notify, broadcast, mpsc};
+
+use crate::audio::{self, AudioControllerConfig, AudioHandle};
+use crate::info;
+use crate::pipe::PipeSecurity;
+use crate::protocol::{
+    MAX_LINE_BYTES, Outgoing, PROTOCOL_VERSION, Request, error_code, event, method,
+};
+use crate::settings::AudioSettingsPatch;
+
+/// Windows reports one logical device change as a burst of callbacks; wait for
+/// the burst to settle before re-listing.
+const DEVICE_CHANGE_SETTLE: Duration = Duration::from_millis(150);
+
+/// With `exit_when_idle`, how long to wait for the first client before giving up.
+const FIRST_CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    pub pipe_name: String,
+    /// Exit when there is nothing left to do: no client is connected and the
+    /// microphone path is not enabled. Without this the engine runs until it
+    /// is told to stop.
+    pub exit_when_idle: bool,
+    /// Where settings are kept, or `None` to keep them in memory only.
+    pub settings_path: Option<PathBuf>,
+    /// Engine executable that checks plugins in a disposable process before
+    /// they load, or `None` to skip the check.
+    pub plugin_probe: Option<PathBuf>,
+}
+
+struct Shared {
+    devices: Arc<DeviceService>,
+    audio: AudioHandle,
+    /// Pre-serialized event lines, fanned out to every connected client.
+    events: broadcast::Sender<Arc<str>>,
+    clients: AtomicUsize,
+    idle: Notify,
+    /// Signalled by the `engine.shutdown` request.
+    shutdown: Notify,
+    exit_when_idle: bool,
+}
+
+pub struct Server {
+    config: ServerConfig,
+    security: PipeSecurity,
+    listener: NamedPipeServer,
+    shared: Arc<Shared>,
+    device_changes: Arc<Notify>,
+}
+
+impl Server {
+    /// Claims the pipe name, starts device monitoring, and brings the
+    /// microphone path up if the settings say it was enabled. Must be called
+    /// from inside a Tokio runtime.
+    ///
+    /// Fails with `PermissionDenied` when another process already owns the pipe
+    /// name, which in practice means an engine is already running.
+    pub fn bind(config: ServerConfig) -> io::Result<Self> {
+        let security = PipeSecurity::current_user_only()?;
+        let listener = security.create_instance(&config.pipe_name, true)?;
+
+        // Two listeners care about device changes, and a `Notify` wakes one.
+        let device_changes = Arc::new(Notify::new());
+        let audio_device_changes = Arc::new(Notify::new());
+        let devices = {
+            let device_changes = Arc::clone(&device_changes);
+            let audio_device_changes = Arc::clone(&audio_device_changes);
+            DeviceService::start(move || {
+                device_changes.notify_one();
+                audio_device_changes.notify_one();
+            })
+            .map_err(io::Error::other)?
+        };
+        let devices = Arc::new(devices);
+
+        let (events, _) = broadcast::channel(64);
+        let meters = crate::meters::MeterMemory::create(&security)?;
+        let audio = audio::spawn(AudioControllerConfig {
+            meters,
+            devices: Arc::clone(&devices),
+            device_changes: audio_device_changes,
+            events: events.clone(),
+            settings_path: config.settings_path.clone(),
+            plugin_probe: config.plugin_probe.clone(),
+        })?;
+
+        let shared = Arc::new(Shared {
+            devices,
+            audio,
+            events,
+            clients: AtomicUsize::new(0),
+            idle: Notify::new(),
+            shutdown: Notify::new(),
+            exit_when_idle: config.exit_when_idle,
+        });
+
+        Ok(Self {
+            config,
+            security,
+            listener,
+            shared,
+            device_changes,
+        })
+    }
+
+    /// The audio controller, for in-process controls such as the tray menu.
+    pub fn audio(&self) -> AudioHandle {
+        self.shared.audio.clone()
+    }
+
+    pub fn devices(&self) -> Arc<DeviceService> {
+        Arc::clone(&self.shared.devices)
+    }
+
+    /// Every event line sent to clients (state and device changes), so
+    /// in-process views can follow along.
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<str>> {
+        self.shared.events.subscribe()
+    }
+
+    /// Serves clients until `shutdown` completes, a client sends
+    /// `engine.shutdown`, or, with `exit_when_idle`, nothing is left to do.
+    /// Audio is stopped cleanly before this returns.
+    pub async fn run(self, shutdown: impl Future<Output = ()>) -> io::Result<()> {
+        let Self {
+            config,
+            security,
+            mut listener,
+            shared,
+            device_changes,
+        } = self;
+
+        let watcher = tokio::spawn(watch_devices(Arc::clone(&shared), device_changes));
+        let result = accept_loop(&config, &security, &mut listener, &shared, shutdown).await;
+        watcher.abort();
+        shared.audio.shutdown().await;
+        result
+    }
+}
+
+async fn accept_loop(
+    config: &ServerConfig,
+    security: &PipeSecurity,
+    listener: &mut NamedPipeServer,
+    shared: &Arc<Shared>,
+    shutdown: impl Future<Output = ()>,
+) -> io::Result<()> {
+    tokio::pin!(shutdown);
+    let first_client_deadline = tokio::time::sleep(FIRST_CLIENT_TIMEOUT);
+    tokio::pin!(first_client_deadline);
+    let mut waiting_for_first_client = config.exit_when_idle;
+    let mut audio_enabled = shared.audio.enabled();
+
+    loop {
+        let nothing_to_do = |audio_enabled: &tokio::sync::watch::Receiver<bool>| {
+            shared.clients.load(Ordering::SeqCst) == 0 && !*audio_enabled.borrow()
+        };
+
+        tokio::select! {
+            connected = listener.connect() => {
+                connected?;
+                // Stand up the next instance before handing this one off so a
+                // second client never sees the pipe as missing.
+                let next = security.create_instance(&config.pipe_name, false)?;
+                let pipe = std::mem::replace(listener, next);
+                waiting_for_first_client = false;
+                shared.clients.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(serve_client(pipe, Arc::clone(shared)));
+            }
+            () = shared.idle.notified(), if config.exit_when_idle => {
+                if nothing_to_do(&audio_enabled) {
+                    info!("no clients and audio is off; exiting");
+                    return Ok(());
+                }
+            }
+            changed = audio_enabled.changed(), if config.exit_when_idle => {
+                if changed.is_err() || (!waiting_for_first_client && nothing_to_do(&audio_enabled)) {
+                    return Ok(());
+                }
+            }
+            () = &mut first_client_deadline, if waiting_for_first_client => {
+                waiting_for_first_client = false;
+                if nothing_to_do(&audio_enabled) {
+                    info!("no client connected; exiting");
+                    return Ok(());
+                }
+            }
+            () = shared.shutdown.notified() => {
+                info!("shutdown requested by a client");
+                return Ok(());
+            }
+            () = &mut shutdown => return Ok(()),
+        }
+    }
+}
+
+/// Pushes a fresh device list to every client whenever Windows reports a change.
+async fn watch_devices(shared: Arc<Shared>, changes: Arc<Notify>) {
+    loop {
+        changes.notified().await;
+        loop {
+            tokio::select! {
+                () = changes.notified() => {}
+                () = tokio::time::sleep(DEVICE_CHANGE_SETTLE) => break,
+            }
+        }
+
+        if shared.events.receiver_count() == 0 {
+            continue;
+        }
+        match list_devices(&shared).await {
+            Ok(devices) => {
+                let line = Outgoing::event(event::DEVICES_CHANGED, json!({ "devices": devices }))
+                    .to_line();
+                let _ = shared.events.send(line.into());
+            }
+            Err(error) => crate::warn!("device change: failed to list devices: {error}"),
+        }
+    }
+}
+
+async fn list_devices(shared: &Shared) -> Result<Vec<AudioDevice>, DeviceError> {
+    let devices = Arc::clone(&shared.devices);
+    // The listing blocks on COM calls; keep it off the async thread.
+    tokio::task::spawn_blocking(move || devices.list())
+        .await
+        .expect("device listing does not panic")
+}
+
+async fn serve_client(pipe: NamedPipeServer, shared: Arc<Shared>) {
+    let (reader, mut writer) = tokio::io::split(pipe);
+    let (outbox, mut outgoing) = mpsc::channel::<Arc<str>>(64);
+
+    // Single writer, so responses and events never interleave mid-line.
+    let writer_task = tokio::spawn(async move {
+        while let Some(line) = outgoing.recv().await {
+            if writer.write_all(line.as_bytes()).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let event_task = {
+        let mut events = shared.events.subscribe();
+        let outbox = outbox.clone();
+        tokio::spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok(line) => {
+                        if outbox.send(line).await.is_err() {
+                            break;
+                        }
+                    }
+                    // A slow client missed some events. Every event carries full
+                    // state, so the next one brings it back up to date.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        })
+    };
+
+    let mut reader = BufReader::new(reader);
+    let mut line = Vec::new();
+    let mut shutdown_requested = false;
+    // A read error is how a named pipe reports that the client went away.
+    while let Ok(true) = read_line(&mut reader, &mut line).await {
+        let text = line.trim_ascii();
+        if text.is_empty() {
+            continue;
+        }
+        let (reply, then) = dispatch(&shared, text).await;
+        if outbox.send(reply.to_line().into()).await.is_err() {
+            break;
+        }
+        if then == AfterReply::ShutDown {
+            shutdown_requested = true;
+            break;
+        }
+    }
+
+    // Dropping the last sender lets the writer flush what is queued and end.
+    event_task.abort();
+    let _ = event_task.await;
+    drop(outbox);
+    let _ = writer_task.await;
+
+    if shutdown_requested {
+        // Only now, so the client has its reply before the engine goes away.
+        shared.shutdown.notify_one();
+    }
+    if shared.clients.fetch_sub(1, Ordering::SeqCst) == 1 && shared.exit_when_idle {
+        shared.idle.notify_one();
+    }
+}
+
+/// Reads one `\n`-terminated line into `line` (without the terminator).
+/// Returns `Ok(false)` at end of stream and an error for oversized lines.
+async fn read_line<R>(reader: &mut R, line: &mut Vec<u8>) -> io::Result<bool>
+where
+    R: AsyncBufRead + Unpin,
+{
+    line.clear();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(false);
+        }
+        if let Some(newline) = available.iter().position(|&byte| byte == b'\n') {
+            line.extend_from_slice(&available[..newline]);
+            reader.consume(newline + 1);
+        } else {
+            let taken = available.len();
+            line.extend_from_slice(available);
+            reader.consume(taken);
+            if line.len() <= MAX_LINE_BYTES {
+                continue;
+            }
+        }
+        return if line.len() > MAX_LINE_BYTES {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "request line exceeds the protocol limit",
+            ))
+        } else {
+            Ok(true)
+        };
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum AfterReply {
+    Continue,
+    ShutDown,
+}
+
+async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
+    let request: Request = match serde_json::from_slice(text) {
+        Ok(request) => request,
+        Err(error) => {
+            return (
+                Outgoing::error(None, error_code::INVALID_REQUEST, error.to_string()),
+                AfterReply::Continue,
+            );
+        }
+    };
+    let id = request.id;
+    let stopping = || {
+        Outgoing::error(
+            Some(id),
+            error_code::ENGINE_STOPPING,
+            "the engine is shutting down",
+        )
+    };
+    // Every audio request answers with the resulting state.
+    let audio_state = |state: Option<audio::AudioState>| match state {
+        Some(state) => Outgoing::result(id, json!(state)),
+        None => stopping(),
+    };
+
+    let reply = match request.method.as_str() {
+        method::ENGINE_HELLO => Outgoing::result(
+            id,
+            json!({
+                "engine": "yap-engine",
+                "version": env!("CARGO_PKG_VERSION"),
+                "protocol": PROTOCOL_VERSION,
+                "pid": std::process::id(),
+                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1"],
+            }),
+        ),
+        method::ENGINE_SHUTDOWN => {
+            return (Outgoing::result(id, json!({})), AfterReply::ShutDown);
+        }
+        method::DEVICES_LIST => match list_devices(shared).await {
+            Ok(devices) => Outgoing::result(id, json!({ "devices": devices })),
+            Err(error) => Outgoing::error(Some(id), error_code::DEVICE_ERROR, error.to_string()),
+        },
+        "meters.open" => Outgoing::result(id, json!(shared.audio.meters())),
+        "chain.set" => {
+            match serde_json::from_value::<micchain_core::chain::ChainConfig>(request.params) {
+                Err(error) => {
+                    Outgoing::error(Some(id), error_code::INVALID_PARAMS, error.to_string())
+                }
+                Ok(chain) => match shared.audio.set_chain(chain).await {
+                    Some(Ok(state)) => Outgoing::result(id, json!(state)),
+                    Some(Err(error)) => {
+                        Outgoing::error(Some(id), error_code::INVALID_PARAMS, error)
+                    }
+                    None => stopping(),
+                },
+            }
+        }
+        "presets.list" | "presets.save" | "presets.load" | "presets.export" | "presets.import" => {
+            use crate::audio::PresetCommand;
+            let name = request
+                .params
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let text = request
+                .params
+                .get("json")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let command = match request.method.as_str() {
+                "presets.list" => Some(PresetCommand::List),
+                "presets.save" => name.map(PresetCommand::Save),
+                "presets.load" => name.map(PresetCommand::Load),
+                "presets.export" => name.map(PresetCommand::Export),
+                _ => text.map(PresetCommand::Import),
+            };
+            match command {
+                None => Outgoing::error(
+                    Some(id),
+                    error_code::INVALID_PARAMS,
+                    "expected a name or JSON document",
+                ),
+                Some(command) => match shared.audio.preset(command).await {
+                    Some(Ok(result)) => Outgoing::result(id, result),
+                    Some(Err(error)) => {
+                        Outgoing::error(Some(id), error_code::INVALID_PARAMS, error)
+                    }
+                    None => stopping(),
+                },
+            }
+        }
+        "plugins.resume" => {
+            // Optional {"id"}: retry one quarantined instance only.
+            let instance = request
+                .params
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            audio_state(shared.audio.resume_plugins(instance).await)
+        }
+        "plugins.openEditor"
+        | "plugins.embedEditor"
+        | "plugins.resizeEditor"
+        | "plugins.placeEditor"
+        | "plugins.closeEditor"
+        | "plugins.parameters"
+        | "plugins.setParameter" => {
+            plugin_request(shared, id, request.method.as_str(), &request.params).await
+        }
+        method::AUDIO_GET_STATE => audio_state(shared.audio.state().await),
+        method::AUDIO_START => audio_state(shared.audio.set_enabled(true).await),
+        method::AUDIO_STOP => audio_state(shared.audio.set_enabled(false).await),
+        method::AUDIO_CONFIGURE => {
+            // Absent params mean "change nothing", which is a valid way to read the state.
+            let params = match request.params {
+                Value::Null => json!({}),
+                params => params,
+            };
+            match serde_json::from_value::<AudioSettingsPatch>(params) {
+                Err(error) => {
+                    Outgoing::error(Some(id), error_code::INVALID_PARAMS, error.to_string())
+                }
+                Ok(patch) => match shared.audio.configure(patch).await {
+                    Some(Ok(state)) => Outgoing::result(id, json!(state)),
+                    Some(Err(message)) => {
+                        Outgoing::error(Some(id), error_code::INVALID_PARAMS, message)
+                    }
+                    None => stopping(),
+                },
+            }
+        }
+        other => Outgoing::error(
+            Some(id),
+            error_code::UNKNOWN_METHOD,
+            format!("unknown method '{other}'"),
+        ),
+    };
+    (reply, AfterReply::Continue)
+}
+
+async fn plugin_request(shared: &Shared, id: u64, method: &str, params: &Value) -> Outgoing {
+    let invalid = |message: &str| Outgoing::error(Some(id), error_code::INVALID_PARAMS, message);
+    let Some(instance) = params.get("id").and_then(Value::as_str) else {
+        return invalid("expected the plugin instance \"id\"");
+    };
+    let host = shared.audio.plugins();
+    let result = match method {
+        "plugins.openEditor" => host.open_editor(instance).await.map(|()| json!({})),
+        "plugins.closeEditor" => {
+            // `embedded: true` closes only an editor shown inside the app,
+            // never a separate window the user opened.
+            let closed = if params.get("embedded").and_then(Value::as_bool) == Some(true) {
+                host.close_embedded_editor(instance).await
+            } else {
+                host.close_editor(instance).await
+            };
+            closed.map(|closed| json!({ "closed": closed }))
+        }
+        "plugins.embedEditor" => {
+            let (Some(parent), Some(x), Some(y)) = (
+                params.get("parent").and_then(Value::as_u64),
+                integer(params, "x"),
+                integer(params, "y"),
+            ) else {
+                return invalid("expected \"parent\", \"x\" and \"y\"");
+            };
+            host.embed_editor(instance, parent as isize, (x, y))
+                .await
+                .map(|size| json!(size))
+        }
+        "plugins.resizeEditor" => {
+            let (Some(width), Some(height)) = (integer(params, "width"), integer(params, "height"))
+            else {
+                return invalid("expected \"width\" and \"height\"");
+            };
+            host.resize_editor(instance, (width, height))
+                .await
+                .map(|size| json!(size))
+        }
+        "plugins.placeEditor" => {
+            let (Some(x), Some(y)) = (integer(params, "x"), integer(params, "y")) else {
+                return invalid("expected \"x\" and \"y\"");
+            };
+            let clip = match (
+                integer(params, "clipX"),
+                integer(params, "clipY"),
+                integer(params, "clipWidth"),
+                integer(params, "clipHeight"),
+            ) {
+                (Some(cx), Some(cy), Some(cw), Some(ch)) => Some((cx, cy, cw.max(0), ch.max(0))),
+                _ => None,
+            };
+            let visible = params
+                .get("visible")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            host.place_editor(instance, (x, y), clip, visible)
+                .await
+                .map(|()| json!({}))
+        }
+        "plugins.parameters" => host
+            .parameters(instance)
+            .await
+            .map(|parameters| json!({ "parameters": parameters })),
+        _ => {
+            let (Some(parameter), Some(value)) = (
+                params.get("paramId").and_then(Value::as_u64),
+                params.get("value").and_then(Value::as_f64),
+            ) else {
+                return invalid("expected \"paramId\" and \"value\"");
+            };
+            let Ok(parameter) = u32::try_from(parameter) else {
+                return invalid("\"paramId\" is out of range");
+            };
+            host.set_parameter(instance, parameter, value)
+                .await
+                .map(|text| json!({ "text": text }))
+        }
+    };
+    match result {
+        Ok(result) => Outgoing::result(id, result),
+        Err(message) => Outgoing::error(Some(id), error_code::PLUGIN_ERROR, message),
+    }
+}
+
+/// A pixel coordinate or size from a request.
+fn integer(params: &Value, key: &str) -> Option<i32> {
+    params
+        .get(key)
+        .and_then(Value::as_i64)
+        .and_then(|value| i32::try_from(value).ok())
+}

@@ -1,0 +1,2 @@
+# Preserve the supplied brand-board payload exactly, including line endings.
+assets/yap.svg -text

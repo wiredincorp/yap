@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["engine/micchain-core", "engine/micchain-engine", "engine/vst3-crash-fixture"]
+
+[workspace.package]
+version = "1.0.0-alpha.1"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

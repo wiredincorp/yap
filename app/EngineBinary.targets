@@ -1,0 +1,28 @@
+<Project>
+  <!--
+    Builds the Rust engine and copies yap-engine.exe next to the importing
+    project's output, so `dotnet build` / `dotnet run` / `dotnet test` work in one step.
+
+    Overrides:
+      -p:SkipEngineBuild=true   use an engine binary that is already built
+      -p:CargoExe=<path>        use a specific cargo
+  -->
+  <PropertyGroup>
+    <MicChainRepoRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..'))</MicChainRepoRoot>
+    <EngineCargoProfile Condition="'$(Configuration)' == 'Release'">release</EngineCargoProfile>
+    <EngineCargoProfile Condition="'$(EngineCargoProfile)' == ''">debug</EngineCargoProfile>
+    <EngineCargoArgs Condition="'$(EngineCargoProfile)' == 'release'">--release</EngineCargoArgs>
+    <EngineExePath>$(MicChainRepoRoot)target\$(EngineCargoProfile)\yap-engine.exe</EngineExePath>
+    <!-- rustup installs cargo here but a shell's PATH does not always include it. -->
+    <CargoExe Condition="'$(CargoExe)' == '' and Exists('$(USERPROFILE)\.cargo\bin\cargo.exe')">$(USERPROFILE)\.cargo\bin\cargo.exe</CargoExe>
+    <CargoExe Condition="'$(CargoExe)' == ''">cargo</CargoExe>
+  </PropertyGroup>
+
+  <Target Name="BuildMicChainEngine" BeforeTargets="BeforeBuild" Condition="'$(SkipEngineBuild)' != 'true'">
+    <Exec Command="&quot;$(CargoExe)&quot; build -p micchain-engine $(EngineCargoArgs)" WorkingDirectory="$(MicChainRepoRoot)" />
+  </Target>
+
+  <ItemGroup>
+    <None Include="$(EngineExePath)" Link="yap-engine.exe" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+</Project>

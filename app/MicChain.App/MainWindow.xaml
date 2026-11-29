@@ -1,0 +1,289 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Spacing follows a 4/8/12/16/24 grid: a 16 px window gutter (aligned with the
+  title bar icon), 16 px card padding, 12 px between related controls and
+  16 px between cards. Text uses the Windows 11 type ramp from App.xaml.
+-->
+<Window x:Class="MicChain.App.MainWindow"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:local="using:MicChain.App" Title="yap">
+ <Grid x:Name="Root">
+  <Grid.Resources>
+   <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#A6FF00"/>
+   <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#96E600"/>
+   <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#80C400"/>
+   <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#A6FF00"/>
+   <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="#000000"/>
+  </Grid.Resources>
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <!--
+    One unified toolbar in the title bar: identity on the left, routing and
+    presets in the middle, Settings beside the caption buttons. Narrower
+    windows move routing to RoutingRow, and the narrowest to the Routing tab
+    (AdaptLayout). Non-interactive parts of the bar still drag the window.
+  -->
+  <Grid x:Name="AppTitleBar" Height="48" ColumnSpacing="4">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition x:Name="CaptionSpace" Width="138"/></Grid.ColumnDefinitions>
+   <StackPanel x:Name="Identity" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="16,0,0,0">
+    <Image Source="ms-appx:///Assets/yap-icon.png" Width="20" Height="20" VerticalAlignment="Center"/>
+    <TextBlock x:Name="Wordmark" Text="yap" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,0,2"/>
+    <TextBlock x:Name="StatusIndicator" Text="●" FontSize="9" Foreground="Gray" VerticalAlignment="Center" AutomationProperties.AutomationId="AudioStatus" AutomationProperties.Name="Audio stopped" ToolTipService.ToolTip="Audio stopped"/>
+   </StackPanel>
+   <Grid x:Name="Header" Grid.Column="1" ColumnSpacing="8" Margin="16,0,0,0" VerticalAlignment="Center">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <Grid x:Name="HeaderRouting"/>
+     <Grid x:Name="HeaderPresets" Grid.Column="1">
+      <Grid x:Name="PresetHeader" ColumnSpacing="8" VerticalAlignment="Center">
+       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+       <FontIcon x:Name="PresetIcon" Glyph="&#xE8F1;" FontSize="16" Width="20" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" ToolTipService.ToolTip="Preset" Visibility="Collapsed"/>
+       <ComboBox x:Name="PresetChoice" Grid.Column="1" PlaceholderText="Preset" Width="176" Height="32" HorizontalAlignment="Stretch" VerticalAlignment="Center" AutomationProperties.Name="Preset" SelectionChanged="OnPresetChanged"/>
+       <Button x:Name="PresetMenu" Grid.Column="2" Style="{StaticResource QuietButtonStyle}" AutomationProperties.Name="Presets" ToolTipService.ToolTip="Save, load, import and export presets" Width="32" Height="32" VerticalAlignment="Center">
+        <FontIcon Glyph="&#xE74E;" FontSize="16"/>
+        <Button.Flyout><Flyout x:Name="PresetFlyout"><StackPanel Spacing="12" Width="280">
+         <TextBlock Text="Presets" Style="{StaticResource BodyStrongTextBlockStyle}"/>
+         <TextBox x:Name="PresetName" Header="Save as" PlaceholderText="voice" MaxLength="64"/>
+         <Button x:Name="SavePresetButton" Content="Save current chain" Click="OnSavePresetClicked" HorizontalAlignment="Stretch" Style="{StaticResource AccentButtonStyle}"/>
+         <Grid ColumnSpacing="8">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <Button x:Name="LoadPresetButton" Content="Load selected" Click="OnLoadPresetClicked" HorizontalAlignment="Stretch"/>
+          <Button Grid.Column="1" Content="Export JSON" Click="OnExportPresetClicked" HorizontalAlignment="Stretch" AutomationProperties.Name="Export selected JSON"/>
+         </Grid>
+         <TextBox x:Name="PresetJson" Header="Preset JSON" AcceptsReturn="True" Height="120" TextWrapping="Wrap"/>
+         <Button Content="Import JSON" Click="OnImportPresetClicked" HorizontalAlignment="Stretch"/>
+        </StackPanel></Flyout></Button.Flyout>
+       </Button>
+      </Grid>
+     </Grid>
+    </Grid>
+   <Button x:Name="SettingsButton" Grid.Column="2" Style="{StaticResource QuietButtonStyle}" Width="36" Height="32" AccessKey="S" Click="OnSettingsClicked" AutomationProperties.Name="Open settings" ToolTipService.ToolTip="Settings (Ctrl+,)" VerticalAlignment="Center" Margin="4,0,8,0">
+    <FontIcon x:Name="SettingsGlyph" Glyph="&#xE713;" FontSize="16"/>
+   </Button>
+  </Grid>
+
+  <!-- Routing below the title bar when it does not fit in it. -->
+  <Grid x:Name="RoutingRow" Grid.Row="1" Padding="16,0,16,12" Visibility="Collapsed">
+   <UserControl x:Name="AudioControls" IsEnabled="False" HorizontalContentAlignment="Stretch" VerticalAlignment="Center">
+    <Grid x:Name="RoutingGrid" ColumnSpacing="12" RowSpacing="8" HorizontalAlignment="Stretch">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <Grid ColumnSpacing="8" x:Name="InputPicker">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <FontIcon Glyph="&#xE720;" FontSize="16" Width="20" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" ToolTipService.ToolTip="Input"/>
+      <ComboBox x:Name="CaptureDevice" Grid.Column="1" Height="32" VerticalAlignment="Center" AccessKey="I" PlaceholderText="Input" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="OnRoutingChanged" AutomationProperties.Name="Input"/>
+     </Grid>
+     <Grid ColumnSpacing="8" x:Name="OutputPicker" Grid.Column="1">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <FontIcon Glyph="&#xE7F5;" FontSize="16" Width="20" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" ToolTipService.ToolTip="Output"/>
+      <ComboBox x:Name="RenderDevice" Grid.Column="1" Height="32" VerticalAlignment="Center" AccessKey="O" PlaceholderText="Output" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="OnRoutingChanged" AutomationProperties.Name="Output"/>
+      <Button x:Name="CableSwitch" Grid.Column="2" Style="{StaticResource QuietButtonStyle}" Width="32" Height="32" VerticalAlignment="Center" AccessKey="V" AutomationProperties.AutomationId="CableSwitch" AutomationProperties.Name="Virtual microphone" ToolTipService.ToolTip="Send yap to other apps through a virtual cable">
+       <FontIcon x:Name="CableSwitchIcon" Glyph="&#xE72D;" FontSize="16"/>
+       <Button.Flyout><MenuFlyout x:Name="CableSwitchMenu" Placement="BottomEdgeAlignedRight"/></Button.Flyout>
+      </Button>
+     </Grid>
+    </Grid>
+   </UserControl>
+  </Grid>
+
+  <Grid Grid.Row="2">
+   <!-- Mixer -->
+   <Grid x:Name="MixerSurface" Padding="16,0,16,16">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+    <!-- Narrow windows: one view at a time, chosen with a segmented control. -->
+    <Border x:Name="MixerTabs" Padding="2" CornerRadius="8" Margin="0,0,0,12" MaxWidth="480" Background="{ThemeResource SegmentTrackBrush}" Visibility="Collapsed" AutomationProperties.Name="Mixer views">
+     <Grid ColumnSpacing="2">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <RadioButton x:Name="EffectsTab" Content="Effects" GroupName="MixerView" IsChecked="True" Style="{StaticResource SegmentStyle}" Checked="OnMixerTabChanged"/>
+      <RadioButton x:Name="EditorTab" Grid.Column="1" Content="Editor" GroupName="MixerView" Style="{StaticResource SegmentStyle}" Checked="OnMixerTabChanged"/>
+      <RadioButton x:Name="RoutingTab" Grid.Column="2" Content="Routing" GroupName="MixerView" Style="{StaticResource SegmentStyle}" Checked="OnMixerTabChanged"/>
+     </Grid>
+    </Border>
+    <StackPanel x:Name="Notices" Grid.Row="1" Spacing="8" Margin="0,0,0,12" Visibility="Collapsed">
+     <InfoBar x:Name="EngineError" IsOpen="False" Severity="Error" IsClosable="True" Title="Audio engine">
+      <InfoBar.ActionButton><Button Content="Reconnect" Click="OnReconnectClicked"/></InfoBar.ActionButton>
+     </InfoBar>
+     <InfoBar x:Name="AudioProblemBar" IsOpen="False" Severity="Warning" IsClosable="False" Title="Audio"/>
+     <InfoBar x:Name="PluginsPaused" IsOpen="False" Severity="Warning" IsClosable="False" Title="Plugins paused">
+      <InfoBar.ActionButton><Button x:Name="ResumePluginsButton" Content="Resume plugins" Click="OnResumePluginsClicked"/></InfoBar.ActionButton>
+     </InfoBar>
+     <InfoBar x:Name="CableHint" IsOpen="False" Severity="Informational" IsClosable="True" Title="Other apps cannot hear yap yet" Message="Set up a virtual microphone for Discord, OBS and other apps.">
+      <InfoBar.ActionButton><Button Content="Set up" Click="OnCableHintClicked" AutomationProperties.Name="Set up a virtual microphone"/></InfoBar.ActionButton>
+     </InfoBar>
+     <TextBlock x:Name="ChainMessage" Style="{StaticResource SecondaryCaptionTextStyle}" Visibility="Collapsed"/>
+    </StackPanel>
+    <UserControl x:Name="ChainControls" Grid.Row="2" IsEnabled="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+     <local:ChainEditor x:Name="EffectsEditor"/>
+    </UserControl>
+    <Grid x:Name="RoutingPage" Grid.Row="2" Visibility="Collapsed">
+     <Border x:Name="RoutingViewCard" Style="{StaticResource CardStyle}" HorizontalAlignment="Center" VerticalAlignment="Top">
+      <StackPanel x:Name="RoutingPageBody" Spacing="12"/>
+     </Border>
+    </Grid>
+   </Grid>
+
+   <!-- Settings: section bar, then one scrolling page per section. Cards are laid out in columns by width (AdaptLayout). -->
+   <Grid x:Name="SettingsSurface" Visibility="Collapsed">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <SelectorBar x:Name="SettingsTabs" Margin="4,0,16,8" SelectionChanged="OnSettingsTabChanged" AutomationProperties.Name="Settings sections">
+     <SelectorBarItem x:Name="AppearanceTab" Text="Appearance" IsSelected="True"/>
+     <SelectorBarItem x:Name="AudioTab" Text="Audio"/>
+     <SelectorBarItem x:Name="PluginsTab" Text="Plugins"/>
+     <SelectorBarItem x:Name="AboutButton" Text="About" AutomationProperties.Name="About yap"/>
+    </SelectorBar>
+
+    <ScrollViewer x:Name="SettingsScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+     <Grid x:Name="SettingsBody" Padding="16,8,16,24" ColumnSpacing="16" HorizontalAlignment="Left">
+      <Border x:Name="ThemeCard" Style="{StaticResource CardStyle}">
+       <StackPanel Spacing="12">
+        <TextBlock Text="Theme" Style="{StaticResource CardTitleTextStyle}"/>
+        <ComboBox x:Name="ThemeChoice" Header="Color mode" SelectionChanged="OnAppearanceChanged" HorizontalAlignment="Stretch">
+         <x:String>Dark</x:String><x:String>Light</x:String><x:String>System</x:String>
+        </ComboBox>
+        <ComboBox x:Name="BackgroundChoice" Header="Window background" SelectionChanged="OnAppearanceChanged" HorizontalAlignment="Stretch">
+         <x:String>Solid</x:String><x:String>Mica</x:String><x:String>Mica Alt</x:String><x:String>Acrylic</x:String><x:String>Gradient</x:String>
+        </ComboBox>
+        <TextBlock x:Name="BackdropStatus" Style="{StaticResource SecondaryCaptionTextStyle}"/>
+       </StackPanel>
+      </Border>
+      <Border x:Name="TintCard" Style="{StaticResource CardStyle}">
+       <StackPanel x:Name="TintControls" Spacing="12">
+        <TextBlock Text="Window tint" Style="{StaticResource CardTitleTextStyle}"/>
+        <ComboBox x:Name="TintPresetChoice" Header="Tint" SelectionChanged="OnTintPresetChanged" HorizontalAlignment="Stretch" AutomationProperties.Name="Window tint">
+         <x:String>Chartreuse</x:String><x:String>Graphite</x:String><x:String>Ice</x:String><x:String>Violet</x:String><x:String>Rose</x:String><x:String>Custom</x:String>
+        </ComboBox>
+        <Grid ColumnSpacing="8">
+         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+         <TextBox x:Name="TintHex" Header="Custom color (#RRGGBB)" MaxLength="7" TextChanged="OnTintHexChanged"/>
+         <Button x:Name="ApplyTintButton" Grid.Column="1" Content="Apply" Click="OnApplyTintClicked" VerticalAlignment="Bottom"/>
+        </Grid>
+        <TextBlock x:Name="TintError" Text="Enter six hexadecimal digits, for example #A6FF00." Visibility="Collapsed" Style="{StaticResource SecondaryCaptionTextStyle}"/>
+        <Grid ColumnSpacing="12">
+         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="40"/></Grid.ColumnDefinitions>
+         <Slider x:Name="TintStrength" Header="Strength" Minimum="0" Maximum="100" StepFrequency="1" SmallChange="1" ValueChanged="OnTintStrengthChanged" AutomationProperties.Name="Window tint strength"/>
+         <TextBlock x:Name="TintStrengthText" Grid.Column="1" Style="{StaticResource SecondaryCaptionTextStyle}" TextAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,0,10"/>
+        </Grid>
+       </StackPanel>
+      </Border>
+      <Border x:Name="LayoutCard" Style="{StaticResource CardStyle}">
+       <StackPanel Spacing="12">
+        <TextBlock Text="Size and density" Style="{StaticResource CardTitleTextStyle}"/>
+        <ComboBox x:Name="ScaleChoice" Header="Interface scale" SelectionChanged="OnAppearanceChanged" HorizontalAlignment="Stretch">
+         <x:String>Auto · system default</x:String><x:String>125%</x:String><x:String>150%</x:String>
+        </ComboBox>
+        <ComboBox x:Name="DensityChoice" Header="Effect list density" SelectionChanged="OnAppearanceChanged" HorizontalAlignment="Stretch" AutomationProperties.Name="Density">
+         <x:String>Compact</x:String><x:String>Comfortable</x:String>
+        </ComboBox>
+        <TextBlock Text="Auto follows Windows display scaling; 125% and 150% enlarge yap on top of it." Style="{StaticResource SecondaryCaptionTextStyle}"/>
+       </StackPanel>
+      </Border>
+      <Border x:Name="EditingCard" Style="{StaticResource CardStyle}">
+       <StackPanel Spacing="12">
+        <TextBlock Text="Editing" Style="{StaticResource CardTitleTextStyle}"/>
+        <ComboBox x:Name="EditorChoice" Header="Double-click or Enter opens" SelectionChanged="OnAppearanceChanged" HorizontalAlignment="Stretch">
+         <x:String>Inline</x:String><x:String>Pop out</x:String>
+        </ComboBox>
+        <TextBlock Text="Select an effect to edit beside the list. Choose Pop out to open a separate window with a double-click or Enter. The Pop out action is always available." Style="{StaticResource SecondaryCaptionTextStyle}"/>
+       </StackPanel>
+      </Border>
+     </Grid>
+    </ScrollViewer>
+
+    <ScrollViewer x:Name="AudioScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+     <Grid x:Name="AudioSettingsBody" Padding="16,8,16,24" ColumnSpacing="16" HorizontalAlignment="Left">
+      <Border x:Name="RoutingCard" Style="{StaticResource CardStyle}">
+       <StackPanel Spacing="12">
+        <TextBlock Text="Processing and monitoring" Style="{StaticResource CardTitleTextStyle}"/>
+        <ComboBox x:Name="MonitorDevice" Header="Monitor device (use headphones)" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectedValuePath="Id" AutomationProperties.Name="Monitor device"/>
+        <TextBlock Text="Monitor plays the processed signal on a second device. Mute silences the processed output only." Style="{StaticResource SecondaryCaptionTextStyle}"/>
+        <Grid ColumnSpacing="12">
+         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+         <NumberBox x:Name="CaptureChannel" Header="Input channel (0 = all)" Minimum="0" Maximum="65536" Value="0" SpinButtonPlacementMode="Inline"/>
+         <NumberBox x:Name="GainDb" Grid.Column="1" Header="Output gain (dB)" Minimum="-60" Maximum="24" Value="0" SpinButtonPlacementMode="Inline"/>
+        </Grid>
+        <CheckBox x:Name="LowLatency" Content="Request the smallest available shared buffer" IsChecked="True"/>
+        <StackPanel Orientation="Horizontal" Spacing="8">
+         <Button x:Name="ApplyAudioSettings" Content="Apply audio settings" Click="OnApplyClicked" Style="{StaticResource AccentButtonStyle}"/>
+         <Button Content="Refresh devices" Click="OnRefreshClicked"/>
+        </StackPanel>
+       </StackPanel>
+      </Border>
+      <Border x:Name="VirtualMicCard" Style="{StaticResource CardStyle}">
+       <local:CableSetupCard x:Name="CableCard"/>
+      </Border>
+     </Grid>
+    </ScrollViewer>
+
+    <ScrollViewer x:Name="PluginsScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+     <StackPanel x:Name="PluginSettingsBody" Spacing="16" Padding="16,8,16,24">
+      <Grid ColumnSpacing="16">
+       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+       <StackPanel Spacing="4">
+        <TextBlock Text="Plugin library" Style="{StaticResource SubtitleTextBlockStyle}"/>
+        <TextBlock x:Name="PluginStatus" Text="Installed VST3 effects. Each plugin is checked in a separate process before it runs in your chain." Style="{StaticResource SecondaryBodyTextStyle}"/>
+       </StackPanel>
+       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Top">
+        <ProgressRing x:Name="ScanProgress" IsActive="False" Width="20" Height="20"/>
+        <Button x:Name="ScanPluginsButton" Click="OnInspectPluginsClicked" Style="{StaticResource AccentButtonStyle}">
+         <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE72C;" FontSize="16"/><TextBlock Text="Scan for plugins"/></StackPanel>
+        </Button>
+       </StackPanel>
+      </Grid>
+      <ContentControl x:Name="PluginLibraryHost" HorizontalContentAlignment="Stretch"/>
+      <Expander Header="Plugin folders" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+       <StackPanel Spacing="12">
+        <TextBlock Text="yap always scans the standard VST3 folders. Add other folders here, one per line." Style="{StaticResource SecondaryCaptionTextStyle}"/>
+        <TextBox x:Name="PluginPaths" AcceptsReturn="True" Height="96" TextWrapping="Wrap" AutomationProperties.Name="Additional VST3 folders"/>
+        <Button Content="Save folders" Click="OnSavePluginPathsClicked"/>
+       </StackPanel>
+      </Expander>
+     </StackPanel>
+    </ScrollViewer>
+
+    <ScrollViewer x:Name="AboutScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+     <Grid x:Name="AboutBody" Padding="16,24,16,24">
+      <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="8">
+       <Image Source="ms-appx:///Assets/yap-icon.png" Width="112" Height="112" Margin="0,0,0,16"/>
+       <TextBlock x:Name="CreatorName" Text="forthesound" Style="{StaticResource DisplayTextBlockStyle}" FontSize="44" TextAlignment="Center" TextWrapping="NoWrap"/>
+       <TextBlock Text="a (wired-in) project" Style="{StaticResource BodyLargeTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextAlignment="Center"/>
+       <TextBlock x:Name="AboutVersion" Style="{StaticResource SecondaryBodyTextStyle}" TextAlignment="Center" Margin="0,16,0,0"/>
+       <TextBlock Text="2026" Style="{StaticResource TertiaryCaptionTextStyle}" TextAlignment="Center"/>
+       <TextBlock Text="Open source · MIT OR Apache-2.0" Style="{StaticResource TertiaryCaptionTextStyle}" TextAlignment="Center" Margin="0,16,0,0"/>
+      </StackPanel>
+     </Grid>
+    </ScrollViewer>
+    <TextBlock Grid.Row="2" x:Name="SettingsResult" Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="Wrap" Margin="16,0,16,12" Visibility="Collapsed"/>
+   </Grid>
+  </Grid>
+
+  <!-- Footer: meters take the free width; stream details and transport sit at the end. -->
+  <Grid Grid.Row="3" x:Name="Footer" Padding="16,12" ColumnSpacing="24" RowSpacing="12" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource GlassStrokeBrush}">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <StackPanel x:Name="MeterPanel" Spacing="8" VerticalAlignment="Center">
+    <ContentControl x:Name="InputMeterHost" HorizontalContentAlignment="Stretch"/>
+    <ContentControl x:Name="OutputMeterHost" HorizontalContentAlignment="Stretch"/>
+   </StackPanel>
+   <!-- Fixed width: changing counters must not resize the meters. -->
+   <StackPanel x:Name="Details" Grid.Column="1" VerticalAlignment="Center" Spacing="2" Width="264">
+    <TextBlock x:Name="StreamDetails" Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+    <TextBlock x:Name="Counters" Style="{StaticResource TertiaryCaptionTextStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+   </StackPanel>
+   <Grid x:Name="Transport" Grid.Column="2" ColumnSpacing="8" RowSpacing="8" VerticalAlignment="Center">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <ToggleButton x:Name="MonitorButton" Click="OnMonitorClicked" Height="32" CornerRadius="8" AutomationProperties.Name="Enable monitor sound" ToolTipService.ToolTip="Hear yourself on the monitor device" HorizontalAlignment="Stretch">
+     <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE7F6;" FontSize="16"/><TextBlock x:Name="MonitorLabel" Text="Monitor"/></StackPanel>
+    </ToggleButton>
+    <ToggleButton x:Name="MuteButton" Grid.Column="1" AccessKey="U" IsChecked="True" Height="32" CornerRadius="8" Click="OnMuteClicked" AutomationProperties.Name="Mute audio output" ToolTipService.ToolTip="Silence the processed output" HorizontalAlignment="Stretch">
+     <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE74F;" FontSize="16"/><TextBlock x:Name="MuteLabel" Text="Mute"/></StackPanel>
+    </ToggleButton>
+    <Button x:Name="StartButton" Grid.Column="2" Click="OnStartClicked" Height="32" CornerRadius="8" Style="{StaticResource AccentButtonStyle}" AutomationProperties.Name="Start" ToolTipService.ToolTip="Start audio" HorizontalAlignment="Stretch">
+     <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE768;" FontSize="16"/><TextBlock x:Name="StartLabel" Text="Start"/></StackPanel>
+    </Button>
+    <Button x:Name="StopButton" Grid.Column="3" Click="OnStopClicked" Height="32" CornerRadius="8" AutomationProperties.Name="Stop" ToolTipService.ToolTip="Stop audio" HorizontalAlignment="Stretch">
+     <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE71A;" FontSize="16"/><TextBlock x:Name="StopLabel" Text="Stop"/></StackPanel>
+    </Button>
+   </Grid>
+  </Grid>
+ </Grid>
+</Window>
