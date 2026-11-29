@@ -273,7 +273,7 @@ internal sealed class EffectEditorView : UserControl
         var band=new EqBand {Shape=EqShape.Bell,FrequencyHz=(float)Math.Round(Math.Clamp(hz,20,20000)),
             GainDb=(float)Math.Round(Math.Clamp(gainDb,-EqLimits.MaxGainDb,EqLimits.MaxGainDb),1),Q=1};
         _band=bands.Count;
-        Change(_value with{Bands=[..bands,band]});
+        Change(_value with{Bands=(EqBand[])[..bands,band]});
     }
 
     private void RemoveBand(int index)
