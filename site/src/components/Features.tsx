@@ -73,9 +73,9 @@ export function Features() {
         </h2>
 
         <div className="mt-14 grid gap-3 md:mt-20 md:grid-cols-6">
-          <Card className="bg-volt text-night md:col-span-4">
+          <Card className="flex flex-col bg-volt text-night md:col-span-4">
             <p className="label">Plugin sandbox</p>
-            <p className="mt-10 max-w-xl text-[28px] leading-[1.05] font-bold tracking-[-0.04em] md:mt-20 md:text-[44px]">
+            <p className="mt-10 max-w-xl text-[28px] leading-[1.05] font-bold tracking-[-0.04em] md:mt-auto md:pt-20 md:text-[44px]">
               Every plugin is tried in a throwaway process first.
             </p>
             <p className="mt-5 max-w-lg text-[15px] leading-snug text-night/75 md:text-[17px]">
@@ -88,11 +88,11 @@ export function Features() {
             <p className="label text-day/65">Notification area</p>
             <img
               src="/shots/yap-tray-menu.png"
-              alt="The yap tray menu with status, mute, monitor, bypass, input, output and presets"
-              width={220}
-              height={262}
+              alt="The yap tray flyout: running from a USB microphone to VB-CABLE, with switches for mute, monitor and bypass, then input, output, presets and stop"
+              width={900}
+              height={1338}
               loading="lazy"
-              className="mx-auto mt-6 h-auto w-[62%] max-w-[220px] rounded-lg"
+              className="mx-auto mt-6 h-auto w-full max-w-[264px]"
             />
             <p className="mt-6 text-[15px] leading-snug text-day/75">
               Close the window and audio keeps running. Mute, monitor, presets and routing are one click away
