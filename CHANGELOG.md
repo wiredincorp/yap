@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0-alpha.3
+
+- The same as 1.0.0-alpha.2, under a higher version number. Copies built as
+  1.0.0-alpha.2 before its release can now update to it with **Check now**.
+
 ## 1.0.0-alpha.2
 
 ### Updates
