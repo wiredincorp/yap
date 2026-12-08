@@ -1463,14 +1463,23 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
     private async void OnRescanAllPluginsClicked(object sender, RoutedEventArgs e) => await ScanPluginsAsync(everything: true);
 
-    private IEnumerable<string> PluginRoots() => new[]
+    private IEnumerable<string> PluginRoots()
     {
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Common", "VST3"),
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Common Files", "VST3")
-    }.Concat(_preferences.PluginPaths.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        var programs = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        return new[]
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Common", "VST3"),
+            Path.Combine(programs, "Common Files", "VST3"),
+            // The usual VST2 folders: there is no single standard one.
+            Path.Combine(programs, "VSTPlugins"),
+            Path.Combine(programs, "Steinberg", "VSTPlugins"),
+            Path.Combine(programs, "Common Files", "VST2"),
+            Path.Combine(programs, "Common Files", "Steinberg", "VST2"),
+        }.Concat(_preferences.PluginPaths.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+    }
 
     /// <summary>
-    /// Finds the VST3 files and opens the new and changed ones in the engine's
+    /// Finds the VST3 and VST2 files and opens the new and changed ones in the engine's
     /// inspector, a few at a time, each in its own process. Unchanged files reuse
     /// what the last scan found, unless <paramref name="everything"/> is set.
     /// </summary>
@@ -1483,7 +1492,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         ScanProgress.Visibility = Visibility.Visible;
         try
         {
-            PluginStatus.Text = "Looking for VST3 files…";
+            PluginStatus.Text = "Looking for plugin files…";
             var token = _lifetime.Token;
             var problems = new List<string>();
             var roots = PluginRoots().ToList();
@@ -1588,7 +1597,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         EffectsEditor.AvailablePlugins = catalog;
         _library.SetEntries(catalog);
         // Until a scan runs this session, say when to scan rather than repeat the count the library shows.
-        if (!_scanning) { PluginStatus.Text = catalog.Count == 0 ? "Scan for installed VST3 effects." : "Scan again after installing or updating plugins."; }
+        if (!_scanning) { PluginStatus.Text = catalog.Count == 0 ? "Scan for installed VST3 and VST2 effects." : "Scan again after installing or updating plugins."; }
     }
 
     /// <summary>
@@ -1647,7 +1656,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
                     cancellationToken.ThrowIfCancellationRequested();
                     var attributes = File.GetAttributes(path);
                     if ((attributes & FileAttributes.ReparsePoint) != 0) { continue; }
-                    if (Path.GetExtension(path).Equals(".vst3", StringComparison.OrdinalIgnoreCase)) { bundles.Add(path); }
+                    if (PluginLibrary.IsPluginFile(path)) { bundles.Add(path); }
                     else if ((attributes & FileAttributes.Directory) != 0) { folders.Enqueue(path); }
                 }
             }

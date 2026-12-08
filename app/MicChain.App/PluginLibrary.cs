@@ -65,10 +65,13 @@ public static partial class PluginLibrary
             .Select(group =>
             {
                 var variants = group
-                    .Select(e => new PluginVariant(SplitLayout(e.Name).Layout ?? "Standard", e))
+                    .Select(e => new PluginVariant(SplitLayout(e.Name).Layout ?? FileLayout(e.Path) ?? "Standard", e))
                     .OrderBy(v => Rank(v.Label))
+                    // A plugin installed as both VST3 and VST2 is listed once, as VST3.
+                    .ThenBy(v => IsVst2(v.Entry.ClassId))
                     // The same layout in two files (an old and a new version) keeps a stable order.
                     .ThenBy(v => v.Entry.Path, StringComparer.OrdinalIgnoreCase)
+                    .DistinctBy(v => v.Label)
                     .ToList();
                 var first = variants[0].Entry;
                 return new PluginGroup(group.Key, SplitLayout(first.Name).Name, first.Vendor, first.SubCategories, variants, IsSurround(first));
@@ -76,10 +79,47 @@ public static partial class PluginLibrary
             .OrderBy(g => g.Name, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
 
+    /// <summary>The plain build first, then the layouts best for a voice, then side-chain builds.</summary>
     private static int Rank(string label)
     {
+        if (label == "Standard") { return -1; }
         var index = Array.FindIndex(Layouts, l => l.Label == label);
-        return index < 0 ? -1 : index;
+        return index < 0 ? Layouts.Length : index;
+    }
+
+    /// <summary>VST3 bundles and files, and VST2 modules (DLLs).</summary>
+    public static bool IsPluginFile(string path) =>
+        Path.GetExtension(path) is var extension
+        && (extension.Equals(".vst3", StringComparison.OrdinalIgnoreCase) || extension.Equals(".dll", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The engine gives VST2 plugins class IDs that start with "VST2" in ASCII. A DLL
+    /// is not enough to tell: some installers ship VST3 modules renamed to .dll.
+    /// </summary>
+    public static bool IsVst2(string classId) => classId.StartsWith("56535432", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>"VST3" or "VST2", for a line under a plugin's name.</summary>
+    public static string Format(string classId) => IsVst2(classId) ? "VST2" : "VST3";
+
+    [GeneratedRegex(@"(?:\((?<tag>mono sc|mono|stereo|sc)\)|[ _](?<tag>mono|stereo))$", RegexOptions.IgnoreCase)]
+    private static partial Regex FileLayoutSuffix();
+
+    /// <summary>
+    /// The layout a file's name gives when the plugin's own name does not: VST2 builds
+    /// share one name and differ only by file, as in "Pro-C 2 (Mono).dll" or "rnnoise_mono.dll".
+    /// </summary>
+    public static string? FileLayout(string path)
+    {
+        var match = FileLayoutSuffix().Match(Path.GetFileNameWithoutExtension(path).Replace("_x64", "", StringComparison.OrdinalIgnoreCase));
+        return match.Success
+            ? match.Groups["tag"].Value.ToUpperInvariant() switch
+            {
+                "MONO" => "Mono",
+                "STEREO" => "Stereo",
+                "SC" => "Side chain",
+                _ => "Mono, side chain",
+            }
+            : null;
     }
 
     /// <summary>"Dynamics · Mastering" from "Fx|Dynamics|Mastering".</summary>
@@ -93,11 +133,22 @@ public static partial class PluginLibrary
     /// <summary>Every word of the search appears in the plugin's name, vendor, category, file or a variant.</summary>
     public static bool Matches(PluginGroup group, IReadOnlyList<string> words) =>
         words.All(word =>
-            group.Name.Contains(word, StringComparison.CurrentCultureIgnoreCase)
-            || group.Vendor.Contains(word, StringComparison.CurrentCultureIgnoreCase)
+            Has(group.Name, word)
+            || Has(group.Vendor, word)
             || group.SubCategories.Contains(word, StringComparison.CurrentCultureIgnoreCase)
             || group.Variants.Any(v => v.Label.Contains(word, StringComparison.CurrentCultureIgnoreCase)
-                || Path.GetFileName(v.Entry.Path).Contains(word, StringComparison.CurrentCultureIgnoreCase)));
+                || Has(Path.GetFileName(v.Entry.Path), word)));
+
+    /// <summary>
+    /// <paramref name="text"/> contains <paramref name="word"/>, also once spaces, dashes and
+    /// dots are taken out of both: "tubetech" finds Tube-Tech and "proq" finds Pro-Q.
+    /// </summary>
+    public static bool Has(string text, string word) =>
+        text.Contains(word, StringComparison.CurrentCultureIgnoreCase)
+        || (Compact(word) is { Length: > 0 } compact && Compact(text).Contains(compact, StringComparison.CurrentCultureIgnoreCase));
+
+    private static string Compact(string text) =>
+        string.Concat(text.Where(c => c is not (' ' or '-' or '_' or '.')));
 
     public static string[] Words(string search) =>
         search.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -304,6 +355,9 @@ public static class PluginScanProblem
         if (Has(detail, "os error 193")) { return "is not a 64-bit Windows plugin, so yap cannot load it"; }
         if (Has(detail, "No Windows x64 VST3 module")) { return "has no 64-bit Windows build inside its bundle"; }
         if (Has(detail, "No plugin factory")) { return "is not a VST3 plugin, although its name ends in .vst3"; }
+        if (Has(detail, "No VST entry point")) { return "is not a VST plugin: it has neither a VST3 nor a VST2 entry point. Some plugins keep a helper DLL like this beside the real one"; }
+        if (Has(detail, "VST2 shell")) { return "is a VST2 shell (like WaveShell), which yap cannot open. Use its VST3 version instead"; }
+        if (Has(detail, "VST2 plugin did not start")) { return "did not start. It may need its licence activated, or a file it uses is missing"; }
         if (Has(detail, "os error 2") || Has(detail, "os error 3"))
         {
             return "is missing a file it needs. Reinstalling the plugin usually fixes this";

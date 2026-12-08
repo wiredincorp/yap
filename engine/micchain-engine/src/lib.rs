@@ -20,3 +20,4 @@ pub mod host;
 pub mod plugin_chain;
 pub mod plugin_probe;
 pub mod plugins;
+pub(crate) mod vst2;

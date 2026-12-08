@@ -195,7 +195,7 @@ public sealed class PluginLibraryView : UserControl
         var matches = shown.Where(g => PluginLibrary.Matches(g, words)).ToList();
         var filter = Filters[Math.Max(0, _filter.SelectedIndex)];
         _summary.Text = _groups.Count == 0
-            ? "No plugins scanned yet. Scan to find installed VST3 effects."
+            ? "No plugins scanned yet. Scan to find installed VST3 and VST2 effects."
             : (words.Length == 0 ? $"{shown.Count} {FilterNoun(filter, shown.Count)}" : $"{matches.Count} of {shown.Count} {FilterNoun(filter, shown.Count)}")
               + (filter == "All" ? Extras(shelf) : string.Empty)
               + (matches.Count > RowLimit ? $" · showing the first {RowLimit}, search to narrow" : string.Empty);

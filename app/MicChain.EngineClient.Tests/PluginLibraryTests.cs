@@ -37,6 +37,52 @@ public sealed class PluginLibraryTests
         Assert.Equal(PluginLibrary.GroupKey(Waves("CLA-76 Mono", "A")), PluginLibrary.GroupKey(Waves("CLA-76 Stereo", "B")));
     }
 
+    [Fact]
+    public void Builds_named_alike_are_told_apart_by_their_files_and_vst3_is_kept_over_vst2()
+    {
+        const string Folder = @"D:\Plugins";
+        PluginCatalogEntry Entry(string file, string classId, string name, string vendor = "FabFilter") =>
+            new($@"{Folder}\{file}", classId, name, vendor, "Fx");
+        var groups = PluginLibrary.Group([
+            Entry("FabFilter Pro-C 2 (Mono).dll", "E315", "FabFilter Pro-C 2"),
+            Entry("FabFilter Pro-C 2.dll", "E315", "FabFilter Pro-C 2"),
+            Entry("FabFilter Timeless 2 (SC).dll", "3365", "FabFilter Timeless 2"),
+            Entry("FabFilter Timeless 2.dll", "3365", "FabFilter Timeless 2"),
+            Entry("rnnoise_mono.dll", "56535432526E6E31", "RNNoise", "werman"),
+            Entry("rnnoise_stereo.dll", "56535432526E6E31", "RNNoise", "werman"),
+            new(@"C:\VST3\soothe2_x64.vst3", "ABCD", "soothe2", "oeksound", "Fx"),
+            Entry("soothe2_x64.dll", "5653543253746842", "soothe2", "oeksound"),
+        ]);
+        Assert.Equal(["FabFilter Pro-C 2", "FabFilter Timeless 2", "RNNoise", "soothe2"], groups.Select(g => g.Name));
+        Assert.Equal(["Standard", "Mono"], groups[0].Variants.Select(v => v.Label));
+        Assert.Equal(["Standard", "Side chain"], groups[1].Variants.Select(v => v.Label));
+        Assert.Equal(["Stereo", "Mono"], groups[2].Variants.Select(v => v.Label));
+        Assert.EndsWith(".vst3", Assert.Single(groups[3].Variants).Entry.Path);
+        Assert.Equal("VST2", PluginLibrary.Format("56535432526E6E31"));
+        Assert.Equal("VST3", PluginLibrary.Format("E315"));
+    }
+
+    [Theory]
+    [InlineData(@"C:\x\a.vst3", true)]
+    [InlineData(@"C:\x\a.DLL", true)]
+    [InlineData(@"C:\x\a.ffp", false)]
+    public void Scans_look_at_vst3_and_dll_files(string path, bool plugin) =>
+        Assert.Equal(plugin, PluginLibrary.IsPluginFile(path));
+
+    [Fact]
+    public void Search_ignores_spaces_and_dashes_inside_names()
+    {
+        var groups = PluginLibrary.Group([
+            new(@"D:\p\FabFilter Pro-Q 3.dll", "1", "FabFilter Pro-Q 3", "FabFilter", "Fx|EQ"),
+            new(@"D:\p\Tube-Tech CL 1B.dll", "2", "Tube-Tech CL 1B", "Softube", "Fx|Dynamics"),
+        ]);
+        Assert.True(PluginLibrary.Matches(groups[0], PluginLibrary.Words("fab filter")));
+        Assert.True(PluginLibrary.Matches(groups[0], PluginLibrary.Words("proq")));
+        Assert.True(PluginLibrary.Matches(groups[1], PluginLibrary.Words("tubetech")));
+        Assert.True(PluginLibrary.Matches(groups[1], PluginLibrary.Words("tube tech")));
+        Assert.False(PluginLibrary.Matches(groups[1], PluginLibrary.Words("fab")));
+    }
+
     [Theory]
     [InlineData("H-Reverb Stereo/5.1", true)]
     [InlineData("IR360 sound field 5.0", true)]

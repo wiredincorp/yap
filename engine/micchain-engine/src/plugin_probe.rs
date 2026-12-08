@@ -184,12 +184,23 @@ impl Module {
                 }
                 module.initialized = true;
             }
-            let get_factory = GetProcAddress(handle, s!("GetPluginFactory"))
-                .ok_or("No GetPluginFactory export")?;
-            let get_factory: unsafe extern "system" fn() -> *mut IPluginFactory =
-                std::mem::transmute(get_factory);
-            module.factory =
-                Some(ComPtr::from_raw(get_factory()).ok_or("GetPluginFactory returned null")?);
+            match GetProcAddress(handle, s!("GetPluginFactory")) {
+                Some(get_factory) => {
+                    let get_factory: unsafe extern "system" fn() -> *mut IPluginFactory =
+                        std::mem::transmute(get_factory);
+                    module.factory = Some(
+                        ComPtr::from_raw(get_factory()).ok_or("GetPluginFactory returned null")?,
+                    );
+                }
+                // A VST2 module: its one effect is presented as a VST3 factory.
+                None => {
+                    let entry = GetProcAddress(handle, s!("VSTPluginMain"))
+                        .or_else(|| GetProcAddress(handle, s!("main")))
+                        .ok_or("No VST entry point: this file is not a VST plugin")?;
+                    let entry: crate::vst2::MainProc = std::mem::transmute(entry);
+                    module.factory = Some(crate::vst2::factory(entry, &binary)?);
+                }
+            }
             Ok(module)
         }
     }

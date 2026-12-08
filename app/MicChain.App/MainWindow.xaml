@@ -397,7 +397,7 @@
        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
        <StackPanel Spacing="2" VerticalAlignment="Center" Margin="16,0,0,0">
         <TextBlock Text="Plugin library" Style="{StaticResource SettingsSectionStyle}" Margin="0"/>
-        <TextBlock x:Name="PluginStatus" Text="Scan for installed VST3 effects." Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="Wrap"/>
+        <TextBlock x:Name="PluginStatus" Text="Scan for installed VST3 and VST2 effects." Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="Wrap"/>
        </StackPanel>
        <StackPanel x:Name="PluginScanActions" Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
         <ProgressRing x:Name="ScanProgress" IsActive="False" Visibility="Collapsed" Width="20" Height="20"/>
@@ -413,8 +413,8 @@
       <ContentControl x:Name="PluginLibraryHost" HorizontalContentAlignment="Stretch"/>
       <Expander Header="Plugin folders" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
        <StackPanel Spacing="12">
-        <TextBlock Text="yap always scans the standard VST3 folders. Add other folders here, one per line." Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="Wrap"/>
-        <TextBox x:Name="PluginPaths" AcceptsReturn="True" Height="96" TextWrapping="Wrap" AutomationProperties.Name="Additional VST3 folders"/>
+        <TextBlock Text="yap always scans the standard VST3 and VST2 folders. Add other folders here, one per line." Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="Wrap"/>
+        <TextBox x:Name="PluginPaths" AcceptsReturn="True" Height="96" TextWrapping="Wrap" AutomationProperties.Name="Additional plugin folders"/>
         <Button Content="Save folders" Click="OnSavePluginPathsClicked"/>
        </StackPanel>
       </Expander>

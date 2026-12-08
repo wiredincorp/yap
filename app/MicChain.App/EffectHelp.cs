@@ -20,7 +20,7 @@ public static class EffectHelp
         EffectKind.Gate => "Mutes the room between your words. Sound below the threshold is turned down to the floor.",
         EffectKind.Compressor => "Evens out loud and quiet speech. Sound above the threshold is turned down by the ratio.",
         EffectKind.Limiter => "Raises your level and holds every peak under the max level, so you never clip.",
-        EffectKind.Plugin => "A VST3 plugin. Use its own view, or the parameter list for yap's controls.",
+        EffectKind.Plugin => "A VST3 or VST2 plugin. Use its own view, or the parameter list for yap's controls.",
         _ => "",
     };
 

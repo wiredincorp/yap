@@ -153,7 +153,7 @@ public sealed class EffectBrowser : UserControl
 
     private Choice PluginChoice(PluginGroup group)
     {
-        var detail = string.IsNullOrWhiteSpace(group.Vendor) ? "VST3" : group.Vendor;
+        var detail = string.IsNullOrWhiteSpace(group.Vendor) ? PluginLibrary.Format(group.Preferred.Entry.ClassId) : group.Vendor;
         if (group.Variants.Count > 1) { detail += $" · {group.Preferred.Label}, also {string.Join(", ", group.Variants.Skip(1).Select(v => v.Label))}"; }
         return new Choice(group.Name, detail, PluginLibrary.Category(group.SubCategories), PluginGlyph,
             () => new EffectConfig { Kind = EffectKind.Plugin, Plugin = group.Preferred.Entry.ToPluginRef() }, group);

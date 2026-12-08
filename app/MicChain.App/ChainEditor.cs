@@ -881,7 +881,7 @@ public sealed class ChainEditor : UserControl
         var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         titles.Children.Add(TextStyles.Text(EffectName(model.Value), TextStyles.Subtitle));
         var subtitle = model.IsPlugin
-            ? $"VST3 plugin · {model.Value.Plugin!.Vendor}" + (_pluginStatus.TryGetValue(model.Value.Plugin.Id, out var s) && s.LatencySamples > 0 && _activeSampleRate is { } rate ? $" · {s.LatencySamples * 1000.0 / rate:0.#} ms latency" : "")
+            ? $"{PluginLibrary.Format(model.Value.Plugin!.ClassId)} plugin · {model.Value.Plugin!.Vendor}" + (_pluginStatus.TryGetValue(model.Value.Plugin.Id, out var s) && s.LatencySamples > 0 && _activeSampleRate is { } rate ? $" · {s.LatencySamples * 1000.0 / rate:0.#} ms latency" : "")
             : $"Built-in effect · {Summary(model.Value)}";
         var subtitleBlock = TextStyles.Text(subtitle, TextStyles.SecondaryCaption);
         _paneSubtitle = subtitleBlock;
