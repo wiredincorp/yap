@@ -43,13 +43,15 @@ fn live_processing_and_swaps_do_not_allocate() {
         .to_vec(),
     };
     let prepared = config.prepare(48_000).unwrap();
-    let mut processor = ChainProcessor::new(prepared, 48_000);
+    let mut processor = ChainProcessor::new(prepared.clone(), 48_000);
+    // A prepared chain is boxed, so its copies are made here, before tracking.
+    let mut swaps: Vec<_> = (0..100).map(|_| prepared.clone()).collect();
     let mut block = [0.25; 960];
     let mut resampler = micchain_core::resample::DriftResampler::new();
     let input = [0.25; 1024];
     TRACK.with(|track| track.set(true));
     for _ in 0..100 {
-        processor.replace(prepared);
+        processor.replace(swaps.pop().unwrap());
         processor.process(&mut block);
         resampler.process(&input, &mut block);
     }

@@ -4,8 +4,17 @@
 //! * `YAP_VST3_FIXTURE` — the locally built vst3-rs gain example
 //!   (`tools/verify-vst3-fixture.ps1` builds it). Checks processing and that a
 //!   parameter edit reaches the audio node.
+//! * `YAP_VST3_REUSE` — `PATH|CLASSID` entries separated by `;`, effects that
+//!   keep their settings in their state. Checks that an instance reused after
+//!   a preset switch matches a newly created one.
 //! * `YAP_VST3_EDITOR` — `PATH|CLASSID` of an installed effect with an editor.
 //!   Checks load, parameters, state round trip and the native editor window.
+//! * `YAP_VST3_MONO` — `PATH|CLASSID|LAYOUT` entries separated by `;`, effects
+//!   with a mono main bus on one side or both. `LAYOUT` is `mono` or
+//!   `mono-stereo`. Checks that they load and process yap's stereo signal.
+//!   Waves shells carry such variants, for example "CLA-76 Mono"
+//!   (`375453564336634D6C612D3736206D6F`, mono) and "Reel ADT Mono/Stereo"
+//!   (`415453565444725865656C2061647420`, mono-stereo).
 //!
 //! Without them the tests pass trivially and say so.
 
@@ -13,9 +22,12 @@ use std::sync::Arc;
 
 use micchain_core::chain::{MAX_BLOCK_FRAMES, PluginNode, PluginRef};
 use micchain_engine::host::PluginHost;
-use tokio::sync::broadcast;
+use tokio::sync::{Mutex, broadcast};
 
 const FIXTURE_CLASS: &str = "5222336E2254004AAA69301AF318797D";
+// Some VST3 modules share process-wide state across host threads. Exercise each
+// host workflow separately, as yap does with its single plugin thread.
+static HOST_TEST: Mutex<()> = Mutex::const_new(());
 
 fn plugin(id: &str, path: &str, class: &str) -> PluginRef {
     PluginRef {
@@ -60,6 +72,7 @@ async fn the_gain_fixture_processes_live_and_follows_parameter_edits() {
         eprintln!("YAP_VST3_FIXTURE not set; skipping");
         return;
     };
+    let _serial = HOST_TEST.lock().await;
     let (host, _events) = start();
     let loaded = host
         .load(plugin("fixture", &path, FIXTURE_CLASS))
@@ -106,12 +119,106 @@ async fn the_gain_fixture_processes_live_and_follows_parameter_edits() {
     drop(node);
     host.shutdown().await;
 }
+/// Values of every parameter that can be changed.
+async fn writable(host: &PluginHost, id: &str) -> Vec<(u32, f64)> {
+    let parameters = host.parameters(id).await.expect("parameters");
+    let writable = parameters.iter().filter(|p| !p.read_only);
+    writable.map(|p| (p.id, p.value)).collect()
+}
+
+fn assert_same(what: &str, actual: &[(u32, f64)], expected: &[(u32, f64)]) {
+    assert_eq!(actual.len(), expected.len(), "{what}");
+    for (actual, expected) in actual.iter().zip(expected) {
+        assert_eq!(actual.0, expected.0, "{what}");
+        let difference = (actual.1 - expected.1).abs();
+        assert!(
+            difference < 1e-4,
+            "{what}: parameter {} is {} instead of {}",
+            actual.0,
+            actual.1,
+            expected.1
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_reused_instance_carries_nothing_over_from_its_last_use() {
+    let Ok(spec) = std::env::var("YAP_VST3_REUSE") else {
+        eprintln!("YAP_VST3_REUSE not set; skipping");
+        return;
+    };
+    let _serial = HOST_TEST.lock().await;
+    for entry in spec.split(';').filter(|entry| !entry.is_empty()) {
+        let (path, class) = entry.split_once('|').expect("PATH|CLASSID");
+        let (host, _events) = start();
+        host.load(plugin("first", path, class))
+            .await
+            .expect("loads");
+        let defaults = writable(&host, "first").await;
+        let parameters = host.parameters("first").await.expect("parameters");
+        let automatable: Vec<u32> = parameters
+            .iter()
+            .filter(|p| p.can_automate && !p.read_only && !p.bypass && p.step_count == 0)
+            .map(|p| p.id)
+            .collect();
+        assert!(!automatable.is_empty(), "{path}: nothing to change");
+
+        // A preset: some parameters changed, and processed so they take effect.
+        for id in automatable.iter().step_by(2).take(12) {
+            host.set_parameter("first", *id, 0.8).await.expect("set");
+        }
+        let node = host.node("first", 48_000).await.expect("node");
+        let (node, _) = process(node, 8);
+        drop(node);
+        let (state, controller_state) = host.states().await.remove("first").unwrap();
+
+        // Make it different from both the defaults and the preset.
+        for id in automatable.iter().skip(1).step_by(3).take(12) {
+            host.set_parameter("first", *id, 0.3).await.expect("set");
+        }
+        let node = host.node("first", 48_000).await.expect("node");
+        let (node, _) = process(node, 8);
+        drop(node);
+
+        host.unload("first");
+        host.load(plugin("second", path, class))
+            .await
+            .expect("loads");
+        assert_same(
+            &format!("{path}, no saved state"),
+            &writable(&host, "second").await,
+            &defaults,
+        );
+
+        host.unload("second");
+        let saved = PluginRef {
+            state,
+            controller_state,
+            ..plugin("third", path, class)
+        };
+        host.load(saved.clone()).await.expect("loads");
+        let reused = writable(&host, "third").await;
+        // Plugins may round what they save, so a new instance is the reference.
+        let (fresh, _fresh_events) = start();
+        fresh.load(saved).await.expect("loads");
+        let expected = writable(&fresh, "third").await;
+        fresh.shutdown().await;
+        assert_same(&format!("{path}, saved state"), &reused, &expected);
+        let node = host.node("third", 48_000).await.expect("node");
+        let (node, level) = process(node, 8);
+        assert!(level.is_finite());
+        drop(node);
+        host.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn an_installed_plugin_loads_lists_parameters_and_opens_its_editor() {
     let Ok(spec) = std::env::var("YAP_VST3_EDITOR") else {
         eprintln!("YAP_VST3_EDITOR not set; skipping");
         return;
     };
+    let _serial = HOST_TEST.lock().await;
     let (path, class) = spec.split_once('|').expect("PATH|CLASSID");
     let (host, mut events) = start();
     let loaded = host
@@ -174,5 +281,81 @@ async fn an_installed_plugin_loads_lists_parameters_and_opens_its_editor() {
         "'{}' restored to {value}, wanted {wanted}",
         target.title
     );
+    host.shutdown().await;
+}
+
+/// Feeds a stereo block whose sides differ, so a mono input must mix them.
+fn process_stereo(mut node: Box<dyn PluginNode>, blocks: usize) -> (Box<dyn PluginNode>, Vec<f32>) {
+    std::thread::spawn(move || {
+        let mut block = Vec::new();
+        for index in 0..blocks {
+            block = (0..MAX_BLOCK_FRAMES)
+                .flat_map(|frame| {
+                    let t = (index * MAX_BLOCK_FRAMES + frame) as f32 / 48_000.0;
+                    let tone = 0.2 * (std::f32::consts::TAU * 440.0 * t).sin();
+                    [tone, 0.5 * tone]
+                })
+                .collect();
+            node.process(&mut block);
+        }
+        (node, block)
+    })
+    .join()
+    .expect("processing does not panic")
+}
+
+#[tokio::test]
+async fn mono_plugins_are_wired_to_both_sides() {
+    let Ok(spec) = std::env::var("YAP_VST3_MONO") else {
+        eprintln!("YAP_VST3_MONO not set; skipping");
+        return;
+    };
+    let _serial = HOST_TEST.lock().await;
+    let (host, _events) = start();
+    for (index, entry) in spec.split(';').filter(|e| !e.trim().is_empty()).enumerate() {
+        let mut parts = entry.trim().split('|');
+        let (path, class, layout) = (
+            parts.next().expect("PATH"),
+            parts.next().expect("CLASSID"),
+            parts.next().expect("LAYOUT"),
+        );
+        let id = format!("mono{index}");
+        let loaded = host
+            .load(plugin(&id, path, class))
+            .await
+            .unwrap_or_else(|error| panic!("{entry} loads: {error}"));
+        let expected_outputs = match layout {
+            "mono" => 1,
+            "mono-stereo" => 2,
+            other => panic!("unknown layout {other}"),
+        };
+        assert_eq!(
+            (loaded.layout.inputs, loaded.layout.outputs),
+            (1, expected_outputs),
+            "{entry}"
+        );
+        let node = host.node(&id, 48_000).await.expect("node at 48 kHz");
+        // Long enough to get past start-up latency (Reel ADT reports ~2000).
+        let (node, block) = process_stereo(node, 64);
+        assert!(
+            block.iter().all(|v| v.is_finite()),
+            "{entry}: finite output"
+        );
+        let (left, right): (Vec<f32>, Vec<f32>) = block
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|f| (f[0], f[1]))
+            .unzip();
+        assert!(
+            rms(&left) > 1e-4 || rms(&right) > 1e-4,
+            "{entry}: sound comes out"
+        );
+        if expected_outputs == 1 {
+            assert_eq!(left, right, "{entry}: a mono output plays on both sides");
+        }
+        drop(node);
+        host.unload(&id);
+    }
     host.shutdown().await;
 }

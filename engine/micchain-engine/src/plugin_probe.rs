@@ -1,5 +1,6 @@
 //! M4 processing proof in a disposable process, separate from the live engine.
-//! This is a stereo float32 synthetic-audio probe, not live chain hosting.
+//! This is a float32 synthetic-audio probe (stereo signal, mono or stereo
+//! buses), not live chain hosting.
 use serde::Serialize;
 use std::{ffi::c_void, path::Path, ptr};
 use vst3::{
@@ -123,6 +124,8 @@ pub struct ProbeReport {
     pub input_buses: i32,
     pub output_buses: i32,
     pub exact_arrangement_accepted: bool,
+    /// How the main buses are wired to yap's stereo signal.
+    pub layout: MainLayout,
     pub processing_transition_implemented: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parameter: Option<ProbeParameter>,
@@ -331,7 +334,7 @@ pub(crate) struct BusBuffers {
 }
 impl BusBuffers {
     pub(crate) fn new(channel_counts: &[i32], main: [*mut f32; 2]) -> Result<Self, String> {
-        if channel_counts.first() != Some(&2)
+        if !matches!(channel_counts.first(), Some(1 | 2))
             || channel_counts.iter().any(|count| !(1..=64).contains(count))
         {
             return Err("Invalid negotiated audio bus channel count".into());
@@ -341,7 +344,7 @@ impl BusBuffers {
             .enumerate()
             .map(|(index, count)| {
                 if index == 0 {
-                    main.to_vec().into_boxed_slice()
+                    main[..*count as usize].to_vec().into_boxed_slice()
                 } else {
                     vec![ptr::null_mut(); *count as usize].into_boxed_slice()
                 }
@@ -361,6 +364,212 @@ impl BusBuffers {
             _channel_pointers: channel_pointers,
             descriptors,
         })
+    }
+}
+
+/// How a plugin's main buses carry yap's stereo signal. A mono input gets
+/// the average of both sides (the same signal twice when a single capture
+/// channel is used, so its level is kept); a mono output goes to both sides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MainLayout {
+    pub inputs: u8,
+    pub outputs: u8,
+}
+
+impl MainLayout {
+    pub const STEREO: Self = Self {
+        inputs: 2,
+        outputs: 2,
+    };
+
+    /// Arrangements asked for, best first. A plugin that accepts none of them
+    /// may still adapt to one, which is checked afterwards.
+    const CANDIDATES: [(SpeakerArrangement, SpeakerArrangement); 4] = [
+        (SpeakerArr::kStereo, SpeakerArr::kStereo),
+        (SpeakerArr::kMono, SpeakerArr::kStereo),
+        (SpeakerArr::kMono, SpeakerArr::kMono),
+        (SpeakerArr::kStereo, SpeakerArr::kMono),
+    ];
+
+    fn from_arrangements(input: SpeakerArrangement, output: SpeakerArrangement) -> Option<Self> {
+        let channels = |arrangement| match arrangement {
+            SpeakerArr::kMono => Some(1),
+            SpeakerArr::kStereo => Some(2),
+            _ => None,
+        };
+        Some(Self {
+            inputs: channels(input)?,
+            outputs: channels(output)?,
+        })
+    }
+
+    /// Fills the plugin's planar input from `frames` of interleaved stereo.
+    pub fn split(self, stereo: &[f32], left: &mut [f32], right: &mut [f32]) {
+        let frames = stereo.as_chunks::<2>().0.iter().zip(left.iter_mut());
+        if self.inputs == 1 {
+            for (frame, mono) in frames {
+                *mono = 0.5 * (frame[0] + frame[1]);
+            }
+        } else {
+            for ((frame, left), right) in frames.zip(right.iter_mut()) {
+                *left = frame[0];
+                *right = frame[1];
+            }
+        }
+    }
+
+    /// Writes the plugin's planar output back as interleaved stereo.
+    /// `silence` is the main bus's silence flags.
+    pub fn merge(self, left: &[f32], right: &[f32], silence: u64, stereo: &mut [f32]) {
+        let right = if self.outputs == 1 { left } else { right };
+        let left_silent = silence & 1 != 0;
+        let right_silent = silence & if self.outputs == 1 { 1 } else { 2 } != 0;
+        let pairs = stereo.as_chunks_mut::<2>().0;
+        match (left_silent, right_silent) {
+            (true, true) => {
+                let frames = pairs.len().min(left.len()).min(right.len());
+                stereo[..frames * 2].fill(0.0);
+            }
+            (false, false) => {
+                for ((frame, &l), &r) in pairs.iter_mut().zip(left).zip(right) {
+                    frame[0] = l;
+                    frame[1] = r;
+                }
+            }
+            (true, false) => {
+                for (frame, &r) in pairs.iter_mut().zip(right) {
+                    frame[0] = 0.0;
+                    frame[1] = r;
+                }
+            }
+            (false, true) => {
+                for (frame, &l) in pairs.iter_mut().zip(left) {
+                    frame[0] = l;
+                    frame[1] = 0.0;
+                }
+            }
+        }
+    }
+
+    /// How the plugin is wired, for reports.
+    pub fn describe(self) -> &'static str {
+        match (self.inputs, self.outputs) {
+            (1, 1) => "mono",
+            (1, _) => "mono in, stereo out",
+            (_, 1) => "stereo in, mono out",
+            _ => "stereo",
+        }
+    }
+}
+
+/// Agrees the main buses with a plugin and activates them: stereo if it
+/// takes stereo, else mono on either side. Extra buses (side chains) stay
+/// inactive. Returns the layout, each direction's channel counts and whether
+/// the plugin took the first arrangement asked for as it was.
+///
+/// # Safety
+/// `component` and `processor` must be live interfaces of one initialized,
+/// inactive plugin, used on the thread that owns them.
+pub(crate) unsafe fn negotiate_buses(
+    component: &ComPtr<IComponent>,
+    processor: &ComPtr<IAudioProcessor>,
+) -> Result<(MainLayout, [Vec<i32>; 2], bool), String> {
+    // SAFETY: (whole body) SDK calls on live interfaces, per the contract.
+    unsafe {
+        let current = |direction| -> Result<Vec<SpeakerArrangement>, String> {
+            let count = component.getBusCount(MediaTypes_::kAudio, direction);
+            if !(1..=128).contains(&count) {
+                return Err(
+                    "yap hosts audio effects with a main input and output; this plugin has none"
+                        .into(),
+                );
+            }
+            (0..count)
+                .map(|index| {
+                    let mut arrangement = 0;
+                    check(
+                        processor.getBusArrangement(direction, index, &mut arrangement),
+                        "getBusArrangement",
+                    )
+                    .map(|()| arrangement)
+                })
+                .collect()
+        };
+        let main = |direction| {
+            let mut actual = 0;
+            check(
+                processor.getBusArrangement(direction, 0, &mut actual),
+                "main bus arrangement",
+            )
+            .map(|()| actual)
+        };
+        let original = [
+            current(BusDirections_::kInput)?,
+            current(BusDirections_::kOutput)?,
+        ];
+        let mut agreed = None;
+        for (index, (input, output)) in MainLayout::CANDIDATES.into_iter().enumerate() {
+            let [mut inputs, mut outputs] = original.clone();
+            inputs[0] = input;
+            outputs[0] = output;
+            let result = processor.setBusArrangements(
+                inputs.as_mut_ptr(),
+                inputs.len() as i32,
+                outputs.as_mut_ptr(),
+                outputs.len() as i32,
+            );
+            // kResultFalse may mean an adapted arrangement, so the actual main
+            // buses decide rather than the result.
+            if result != kResultOk && result != kResultFalse {
+                continue;
+            }
+            let actual = (
+                main(BusDirections_::kInput)?,
+                main(BusDirections_::kOutput)?,
+            );
+            if let Some(layout) = MainLayout::from_arrangements(actual.0, actual.1) {
+                agreed = Some((layout, index == 0 && result == kResultOk));
+                break;
+            }
+        }
+        let Some((layout, exact)) = agreed else {
+            return Err(
+                "yap hosts effects whose main input and output are mono or stereo; this plugin offers neither"
+                    .into(),
+            );
+        };
+        let mut channel_counts = [Vec::new(), Vec::new()];
+        for (direction, main_channels) in [
+            (BusDirections_::kInput, layout.inputs),
+            (BusDirections_::kOutput, layout.outputs),
+        ] {
+            let count = component.getBusCount(MediaTypes_::kAudio, direction);
+            for index in 0..count {
+                let mut bus: BusInfo = std::mem::zeroed();
+                check(
+                    component.getBusInfo(MediaTypes_::kAudio, direction, index, &mut bus),
+                    "getBusInfo",
+                )?;
+                if index == 0
+                    && (bus.channelCount != i32::from(main_channels)
+                        || bus.busType != BusTypes_::kMain)
+                {
+                    return Err("The plugin's first bus is not its main bus".into());
+                }
+                channel_counts[direction as usize].push(bus.channelCount);
+                check(
+                    component.activateBus(
+                        MediaTypes_::kAudio,
+                        direction,
+                        index,
+                        u8::from(index == 0),
+                    ),
+                    "activateBus",
+                )?;
+            }
+        }
+        Ok((layout, channel_counts, exact))
     }
 }
 
@@ -428,77 +637,8 @@ pub fn probe(
             processor.canProcessSampleSize(SymbolicSampleSizes_::kSample32),
             "float32 support",
         )?;
-        let layouts = |direction| -> Result<Vec<SpeakerArrangement>, String> {
-            let count = instance
-                .component
-                .getBusCount(MediaTypes_::kAudio, direction);
-            if !(1..=128).contains(&count) {
-                return Err("Probe requires main audio input/output buses".into());
-            }
-            let mut arrangements = Vec::with_capacity(count as usize);
-            for index in 0..count {
-                let mut arrangement = 0;
-                check(
-                    processor.getBusArrangement(direction, index, &mut arrangement),
-                    "getBusArrangement",
-                )?;
-                arrangements.push(arrangement);
-            }
-            arrangements[0] = SpeakerArr::kStereo;
-            Ok(arrangements)
-        };
-        let mut inputs = layouts(BusDirections_::kInput)?;
-        let mut outputs = layouts(BusDirections_::kOutput)?;
-        let arrangement_result = processor.setBusArrangements(
-            inputs.as_mut_ptr(),
-            inputs.len() as i32,
-            outputs.as_mut_ptr(),
-            outputs.len() as i32,
-        );
-        // kResultFalse may mean an adapted arrangement. Verify the actual main
-        // buses below instead of assuming either success or total rejection.
-        if arrangement_result != kResultFalse {
-            check(arrangement_result, "stereo bus arrangement")?;
-        }
-        let mut channel_counts = [Vec::new(), Vec::new()];
-        for direction in [BusDirections_::kInput, BusDirections_::kOutput] {
-            let count = instance
-                .component
-                .getBusCount(MediaTypes_::kAudio, direction);
-            if !(1..=128).contains(&count) {
-                return Err("Probe requires a main audio input and output".into());
-            }
-            let mut actual = 0;
-            check(
-                processor.getBusArrangement(direction, 0, &mut actual),
-                "main bus arrangement",
-            )?;
-            if actual != SpeakerArr::kStereo {
-                return Err("Plugin did not provide stereo main buses".into());
-            }
-            for index in 0..count {
-                let mut bus: BusInfo = std::mem::zeroed();
-                check(
-                    instance
-                        .component
-                        .getBusInfo(MediaTypes_::kAudio, direction, index, &mut bus),
-                    "getBusInfo",
-                )?;
-                if index == 0 && (bus.channelCount != 2 || bus.busType != BusTypes_::kMain) {
-                    return Err("Probe requires a stereo main bus at index zero".into());
-                }
-                channel_counts[direction as usize].push(bus.channelCount);
-                check(
-                    instance.component.activateBus(
-                        MediaTypes_::kAudio,
-                        direction,
-                        index,
-                        u8::from(index == 0),
-                    ),
-                    "activateBus",
-                )?;
-            }
-        }
+        let (layout, channel_counts, exact_arrangement_accepted) =
+            negotiate_buses(&instance.component, processor)?;
         let mut setup = ProcessSetup {
             processMode: ProcessModes_::kRealtime,
             symbolicSampleSize: SymbolicSampleSizes_::kSample32,
@@ -579,18 +719,20 @@ pub fn probe(
                 processContext: &mut context,
             };
             check(processor.process(&mut data), "process")?;
-            for channel in 0..2 {
-                let silent = output_buses.descriptors[0].silenceFlags & (1 << channel) != 0;
+            for (channel, original) in original.iter().enumerate() {
+                // A mono output plays on both sides.
+                let source_channel = channel.min(usize::from(layout.outputs) - 1);
+                let silent = output_buses.descriptors[0].silenceFlags & (1 << source_channel) != 0;
                 for frame in 0..BLOCK {
                     let sample = if silent {
                         0.0
                     } else {
-                        f64::from(output[channel][frame])
+                        f64::from(output[source_channel][frame])
                     };
                     if !sample.is_finite() {
                         return Err("Plugin left non-finite/unwritten output samples".into());
                     }
-                    let source = f64::from(original[channel][frame]);
+                    let source = f64::from(original[frame]);
                     input_energy += source * source;
                     output_energy += sample * sample;
                     peak = peak.max(sample.abs());
@@ -611,7 +753,8 @@ pub fn probe(
             latency_samples: latency,
             input_buses: input_buses.descriptors.len() as i32,
             output_buses: output_buses.descriptors.len() as i32,
-            exact_arrangement_accepted: arrangement_result == kResultOk,
+            exact_arrangement_accepted,
+            layout,
             processing_transition_implemented,
             parameter,
             output_peak: peak,
@@ -619,7 +762,7 @@ pub fn probe(
             output_rms: (output_energy / samples).sqrt(),
             max_difference_from_input: difference,
             non_silent: output_energy > 1e-15,
-            status: "synthetic stereo processing probe completed; live chain hosting and editors pending",
+            status: "synthetic processing probe completed",
         })
     }
 }
@@ -649,7 +792,9 @@ mod tests {
                 }
             }
         }
-        assert!(BusBuffers::new(&[1], main).is_err());
+        // A mono main bus is taken; it uses the first sample array only.
+        assert!(BusBuffers::new(&[1], main).is_ok());
+        assert!(BusBuffers::new(&[3], main).is_err());
         assert!(BusBuffers::new(&[2, 65], main).is_err());
     }
 
@@ -695,5 +840,79 @@ mod tests {
             assert_eq!((offset, value), (0, 0.25));
             assert_eq!(point.getPoint(1, &mut offset, &mut value), kInvalidArgument);
         }
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn a_mono_input_gets_the_average_of_both_sides() {
+        let stereo = [0.5, 0.5, 1.0, 0.0, -0.25, 0.25];
+        let (mut left, mut right) = ([9.0f32; 3], [9.0f32; 3]);
+        MainLayout {
+            inputs: 1,
+            outputs: 2,
+        }
+        .split(&stereo, &mut left, &mut right);
+        assert_eq!(left, [0.5, 0.5, 0.0]);
+        assert_eq!(right, [9.0; 3], "the unused side is left alone");
+        MainLayout::STEREO.split(&stereo, &mut left, &mut right);
+        assert_eq!((left, right), ([0.5, 1.0, -0.25], [0.5, 0.0, 0.25]));
+    }
+
+    #[test]
+    fn a_mono_output_plays_on_both_sides() {
+        let mut stereo = [0.0f32; 4];
+        let mono = MainLayout {
+            inputs: 1,
+            outputs: 1,
+        };
+        mono.merge(&[0.3, -0.6], &[7.0, 7.0], 0, &mut stereo);
+        assert_eq!(stereo, [0.3, 0.3, -0.6, -0.6]);
+        mono.merge(&[0.3, -0.6], &[7.0, 7.0], 1, &mut stereo);
+        assert_eq!(stereo, [0.0; 4], "a silent mono bus silences both sides");
+        MainLayout::STEREO.merge(&[0.1, 0.2], &[0.3, 0.4], 2, &mut stereo);
+        assert_eq!(stereo, [0.1, 0.0, 0.2, 0.0]);
+    }
+
+    #[test]
+    fn only_mono_and_stereo_main_buses_are_taken() {
+        use SpeakerArr::*;
+        assert_eq!(
+            MainLayout::from_arrangements(kMono, kStereo),
+            Some(MainLayout {
+                inputs: 1,
+                outputs: 2
+            })
+        );
+        assert_eq!(MainLayout::from_arrangements(kStereo, k51), None);
+        assert_eq!(
+            MainLayout {
+                inputs: 1,
+                outputs: 2
+            }
+            .describe(),
+            "mono in, stereo out"
+        );
+        assert_eq!(
+            MainLayout {
+                inputs: 2,
+                outputs: 1
+            }
+            .describe(),
+            "stereo in, mono out"
+        );
+    }
+
+    #[test]
+    fn bus_buffers_take_a_mono_main_bus() {
+        let mut one = [0.0f32; 4];
+        let mut two = [0.0f32; 4];
+        let mono = BusBuffers::new(&[1, 2], [one.as_mut_ptr(), two.as_mut_ptr()]).unwrap();
+        assert_eq!(mono.descriptors[0].numChannels, 1);
+        assert_eq!(mono.descriptors[1].numChannels, 2);
+        assert!(BusBuffers::new(&[3], [one.as_mut_ptr(), two.as_mut_ptr()]).is_err());
     }
 }

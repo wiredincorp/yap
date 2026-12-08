@@ -28,15 +28,35 @@ pub fn to_stereo(input: &[f32], in_channels: usize, select: Option<usize>, out: 
     };
 
     let mut peak = 0.0f32;
-    for (frame, stereo) in input
-        .chunks_exact(in_channels)
-        .zip(out.as_chunks_mut::<ENGINE_CHANNELS>().0.iter_mut())
-    {
-        let left = frame[left_index];
-        let right = frame[right_index];
-        stereo[0] = left;
-        stereo[1] = right;
-        peak = peak.max(left.abs()).max(right.abs());
+    let out_pairs = out.as_chunks_mut::<ENGINE_CHANNELS>().0;
+    if in_channels == 2 && left_index == 0 && right_index == 1 {
+        let in_pairs = input.as_chunks::<2>().0;
+        let frames = in_pairs.len().min(out_pairs.len());
+        out_pairs[..frames].copy_from_slice(&in_pairs[..frames]);
+        for &[l, r] in &in_pairs[..frames] {
+            peak = peak.max(l.abs()).max(r.abs());
+        }
+    } else if in_channels == 1 {
+        for (&sample, stereo) in input.iter().zip(out_pairs.iter_mut()) {
+            stereo[0] = sample;
+            stereo[1] = sample;
+            peak = peak.max(sample.abs());
+        }
+    } else if left_index == right_index {
+        for (frame, stereo) in input.chunks_exact(in_channels).zip(out_pairs.iter_mut()) {
+            let sample = frame[left_index];
+            stereo[0] = sample;
+            stereo[1] = sample;
+            peak = peak.max(sample.abs());
+        }
+    } else {
+        for (frame, stereo) in input.chunks_exact(in_channels).zip(out_pairs.iter_mut()) {
+            let left = frame[left_index];
+            let right = frame[right_index];
+            stereo[0] = left;
+            stereo[1] = right;
+            peak = peak.max(left.abs()).max(right.abs());
+        }
     }
     peak
 }
@@ -66,25 +86,51 @@ pub fn from_stereo(
     };
 
     let mut peak = 0.0f32;
-    let mut gain = gain_start;
-    for (stereo, frame) in input
-        .as_chunks::<ENGINE_CHANNELS>()
-        .0
-        .iter()
-        .zip(out.chunks_exact_mut(out_channels))
-    {
-        gain += gain_step;
-        let left = stereo[0] * gain;
-        let right = stereo[1] * gain;
-        if out_channels == 1 {
-            let mono = (left + right) * 0.5;
-            frame[0] = mono;
-            peak = peak.max(mono.abs());
-        } else {
-            frame[0] = left;
-            frame[1] = right;
-            frame[2..].fill(0.0);
-            peak = peak.max(left.abs()).max(right.abs());
+    let in_pairs = &input.as_chunks::<ENGINE_CHANNELS>().0[..frames];
+    match out_channels {
+        2 => {
+            let out_pairs = &mut out.as_chunks_mut::<2>().0[..frames];
+            if gain_step == 0.0 {
+                let gain = gain_start;
+                for (&stereo, frame) in in_pairs.iter().zip(out_pairs.iter_mut()) {
+                    let left = stereo[0] * gain;
+                    let right = stereo[1] * gain;
+                    frame[0] = left;
+                    frame[1] = right;
+                    peak = peak.max(left.abs()).max(right.abs());
+                }
+            } else {
+                let mut gain = gain_start;
+                for (&stereo, frame) in in_pairs.iter().zip(out_pairs.iter_mut()) {
+                    gain += gain_step;
+                    let left = stereo[0] * gain;
+                    let right = stereo[1] * gain;
+                    frame[0] = left;
+                    frame[1] = right;
+                    peak = peak.max(left.abs()).max(right.abs());
+                }
+            }
+        }
+        1 => {
+            let mut gain = gain_start;
+            for (&stereo, dst) in in_pairs.iter().zip(&mut out[..frames]) {
+                gain += gain_step;
+                let mono = (stereo[0] + stereo[1]) * (0.5 * gain);
+                *dst = mono;
+                peak = peak.max(mono.abs());
+            }
+        }
+        _ => {
+            let mut gain = gain_start;
+            for (&stereo, frame) in in_pairs.iter().zip(out.chunks_exact_mut(out_channels)) {
+                gain += gain_step;
+                let left = stereo[0] * gain;
+                let right = stereo[1] * gain;
+                frame[0] = left;
+                frame[1] = right;
+                frame[2..].fill(0.0);
+                peak = peak.max(left.abs()).max(right.abs());
+            }
         }
     }
     peak
@@ -93,6 +139,65 @@ pub fn from_stereo(
 /// Converts decibels to a linear gain factor.
 pub fn db_to_gain(db: f32) -> f32 {
     10.0f32.powf(db / 20.0)
+}
+
+/// Bounds peaks after output gain and channel mapping. Hold gain across
+/// adjacent peaks to keep a sustained overload from flattening each crest.
+/// Each render endpoint owns its own envelope.
+pub(crate) struct OutputLimiter {
+    gain: f32,
+    held_frames: u32,
+    hold_frames: u32,
+    release: f32,
+}
+
+impl OutputLimiter {
+    pub(crate) fn new(sample_rate: u32) -> Self {
+        Self {
+            gain: 1.0,
+            held_frames: 0,
+            hold_frames: (sample_rate / 100).max(1),
+            release: 1.0 - (-1.0 / (0.06 * sample_rate.max(1) as f64)).exp() as f32,
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.gain = 1.0;
+        self.held_frames = 0;
+    }
+
+    /// Returns the peak of the samples actually sent to the device.
+    pub(crate) fn process(&mut self, output: &mut [f32], channels: usize, peak: f32) -> f32 {
+        if peak <= 1.0 && self.gain == 1.0 {
+            return peak;
+        }
+
+        let audible_channels = channels.min(ENGINE_CHANNELS);
+        let mut limited_peak = 0.0f32;
+        for frame in output.chunks_exact_mut(channels) {
+            let samples = &mut frame[..audible_channels];
+            let peak = samples
+                .iter()
+                .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+            let target = if peak > 1.0 { 1.0 / peak } else { 1.0 };
+            if target < 1.0 && target <= self.gain {
+                self.gain = target;
+                self.held_frames = self.hold_frames;
+            } else if self.held_frames > 0 {
+                self.held_frames -= 1;
+            } else {
+                self.gain = (self.gain + (1.0 - self.gain) * self.release).min(target);
+                if target == 1.0 && self.gain > 0.9999 {
+                    self.gain = 1.0;
+                }
+            }
+            for sample in samples {
+                *sample = (*sample * self.gain).clamp(-1.0, 1.0);
+                limited_peak = limited_peak.max(sample.abs());
+            }
+        }
+        limited_peak
+    }
 }
 
 #[cfg(test)]
@@ -169,5 +274,28 @@ mod tests {
         assert!((db_to_gain(0.0) - 1.0).abs() < 1e-6);
         assert!((db_to_gain(-6.0206) - 0.5).abs() < 1e-4);
         assert!((db_to_gain(20.0) - 10.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn output_limiting_links_channels_and_recovers_across_buffers() {
+        let mut limiter = OutputLimiter::new(1_000);
+        let clean = [0.5, -0.25];
+        let mut output = clean;
+        assert_eq!(limiter.process(&mut output, 2, 0.5), 0.5);
+        assert_eq!(output, clean);
+
+        let mut overload = [2.0, -1.0];
+        assert_eq!(limiter.process(&mut overload, 2, 2.0), 1.0);
+        assert_eq!(overload, [1.0, -0.5]);
+        assert_eq!(limiter.process(&mut output, 2, 0.5), 0.25);
+        assert_eq!(output, [0.25, -0.125]);
+
+        let mut quiet = [0.25; 2_000];
+        limiter.process(&mut quiet, 2, 0.25);
+        assert!(quiet[20] > 0.125 && quiet[20] < 0.25);
+        assert_eq!(quiet[1_999], 0.25);
+        output = clean;
+        assert_eq!(limiter.process(&mut output, 2, 0.5), 0.5);
+        assert_eq!(output, clean);
     }
 }

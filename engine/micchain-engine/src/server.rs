@@ -92,8 +92,10 @@ impl Server {
 
         let (events, _) = broadcast::channel(64);
         let meters = crate::meters::MeterMemory::create(&security)?;
+        let analysis = crate::meters::AnalysisMemory::create(&security)?;
         let audio = audio::spawn(AudioControllerConfig {
             meters,
+            analysis,
             devices: Arc::clone(&devices),
             device_changes: audio_device_changes,
             events: events.clone(),
@@ -383,7 +385,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol": PROTOCOL_VERSION,
                 "pid": std::process::id(),
-                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1"],
+                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "asio.choice.v1", "analysis.v1"],
             }),
         ),
         method::ENGINE_SHUTDOWN => {
@@ -394,6 +396,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
             Err(error) => Outgoing::error(Some(id), error_code::DEVICE_ERROR, error.to_string()),
         },
         "meters.open" => Outgoing::result(id, json!(shared.audio.meters())),
+        "analysis.open" => Outgoing::result(id, json!(shared.audio.analysis())),
         "chain.set" => {
             match serde_json::from_value::<micchain_core::chain::ChainConfig>(request.params) {
                 Err(error) => {
@@ -441,6 +444,43 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                     None => stopping(),
                 },
             }
+        }
+        "cable.check" => match shared.audio.check_cable().await {
+            Some(Ok(hearing)) => Outgoing::result(id, json!(hearing)),
+            Some(Err(error)) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, error),
+            None => stopping(),
+        },
+        "asio.drivers" => {
+            let drivers: Vec<String> = micchain_core::asio::drivers()
+                .into_iter()
+                .map(|driver| driver.name)
+                .collect();
+            Outgoing::result(id, json!({ "drivers": drivers }))
+        }
+        "asio.controlPanel" => match shared.audio.asio_panel().await {
+            Some(Ok(opened)) => Outgoing::result(id, opened),
+            Some(Err(error)) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, error),
+            None => stopping(),
+        },
+        "asio.retry" => match shared.audio.retry_asio().await {
+            Some(state) => Outgoing::result(id, json!(state)),
+            None => stopping(),
+        },
+        "diagnostics.report" => match shared.audio.diagnostics().await {
+            Some(text) => Outgoing::result(id, json!({ "text": text })),
+            None => stopping(),
+        },
+        "plugins.compatibility" => {
+            let records = shared.audio.compat().list();
+            let entries: Vec<Value> = records
+                .iter()
+                .map(|record| {
+                    let mut entry = json!(record);
+                    entry["summary"] = json!(record.summary());
+                    entry
+                })
+                .collect();
+            Outgoing::result(id, json!({ "plugins": entries }))
         }
         "plugins.resume" => {
             // Optional {"id"}: retry one quarantined instance only.
@@ -526,9 +566,13 @@ async fn plugin_request(shared: &Shared, id: u64, method: &str, params: &Value) 
             else {
                 return invalid("expected \"width\" and \"height\"");
             };
-            host.resize_editor(instance, (width, height))
-                .await
-                .map(|size| json!(size))
+            // The first fit to the space the app offers is what the
+            // compatibility record keeps.
+            let fitted = host.resize_editor(instance, (width, height)).await;
+            if let Ok(size) = &fitted {
+                shared.audio.compat().editor(instance, size);
+            }
+            fitted.map(|size| json!(size))
         }
         "plugins.placeEditor" => {
             let (Some(x), Some(y)) = (integer(params, "x"), integer(params, "y")) else {

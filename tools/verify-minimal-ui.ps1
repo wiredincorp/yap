@@ -9,7 +9,6 @@ $catalog = @(1..40 | ForEach-Object { @{path="C:/test/plugin$_.vst3";classId="te
 $null = New-YapSession -AppPath $AppPath -Name minimal -Settings @{version=1;audio=@{enabled=$false;chain=@{bypassed=$false;effects=$effects}}} -Ui @{Width=1000;Height=760;ChainWidth=300;Editor='Pop out'} -Catalog $catalog
 $checks = [Collections.Generic.List[string]]::new()
 function Search-Browser([string]$Query, [string]$Expected) {
-    # Off-screen flyouts can dismiss when another desktop window activates.
     # Retry only opening/filtering, never a mutating Add action.
     for ($attempt=0; $attempt -lt 4; $attempt++) {
         $search = Find-Name 'Search effects'
@@ -70,7 +69,7 @@ try {
         $null = Save-YapCapture (Join-Path $OutDir "$size-mixer.png")
         # Narrow windows move routing and presets to the Routing view.
         Show-YapView 'Routing'
-        Assert-WithinWindow @('CaptureDevice','RenderDevice','PresetChoice','SettingsButton','StartButton','StopButton') $size
+        Assert-WithinWindow @('CaptureDevice','RenderDevice','PresetChoice','LogoMenuButton','StartButton','StopButton') $size
         if (Find-Id 'RoutingTab') { $null = Save-YapCapture (Join-Path $OutDir "$size-routing.png") }
         Show-YapView 'Editor'
         if (Find-Id 'EditorTab') {
@@ -82,7 +81,15 @@ try {
         Show-YapView 'Effects'
     }
     Set-YapWindowSize 1000 760
-    Select-Element (Get-Name 'Edit Compressor 2')
+    try { Select-Element (Get-Name 'Edit Compressor 2') }
+    catch {
+        $null = Save-YapCapture (Join-Path $OutDir 'failed-return-to-wide.png')
+        $window = $Uia::FromHandle((Get-YapSession).Handle)
+        $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
+            ForEach-Object { "$($_.Current.ClassName) $($_.Current.AutomationId) $($_.Current.Name)" } |
+            Set-Content (Join-Path $OutDir 'failed-return-to-wide.txt')
+        throw
+    }
     Invoke-Element (Get-Name 'Pop out')
     $popup = Wait-Until {
         $all = $Desktop.FindAll([System.Windows.Automation.TreeScope]::Children, (Get-YapSession).Filter)
@@ -92,19 +99,19 @@ try {
     $null = Save-YapCapture (Join-Path $OutDir 'pop-out.png') -WindowHandle ([IntPtr]$popup.Current.NativeWindowHandle)
     Invoke-Element (Get-Name 'Dock' $popup)
     $checks.Add('Explicit pop out and dock work with a custom title bar')
-    Invoke-Element (Get-Id 'SettingsButton')
+    Switch-YapSettings
     Select-Element (Get-Id 'AboutButton')
     $null = Save-YapCapture (Join-Path $OutDir 'about.png')
     foreach ($scale in '125%','150%') {
         Select-Element (Get-Id 'AppearanceTab')
         Select-Choice 'ScaleChoice' $scale
-        Invoke-Element (Get-Id 'SettingsButton')
+        Switch-YapSettings
         Set-YapWindowSize 900 760
         Check-BrowserFrame $scale
         $null = Save-YapCapture (Join-Path $OutDir "$scale-browser.png")
         Invoke-Element (Search-Browser 'limiter' 'Add Limiter')
         $checks.Add("$scale menu remains usable")
-        Invoke-Element (Get-Id 'SettingsButton')
+        Switch-YapSettings
     }
     $status = Get-Id 'AudioStatus'
     if (Find-Id 'AudioStatusText') { throw 'Status label still occupies the header' }

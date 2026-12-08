@@ -40,7 +40,9 @@ public static class PluginCatalog
     public static void Save(IReadOnlyList<PluginCatalogEntry> entries)
     {
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(FilePath)!);
-        File.WriteAllText(FilePath, JsonSerializer.Serialize(entries.ToArray(), CatalogJson.Default.PluginCatalogEntryArray));
+        var temporary = FilePath + ".tmp";
+        File.WriteAllText(temporary, JsonSerializer.Serialize(entries.ToArray(), CatalogJson.Default.PluginCatalogEntryArray));
+        File.Move(temporary, FilePath, overwrite: true);
     }
 
     /// <summary>
@@ -61,6 +63,17 @@ public static class PluginCatalog
                 string.IsNullOrWhiteSpace(classVendor) ? factoryVendor : classVendor, sub);
         }
     }
+
+    /// <summary>First-load records by plugin file and class, for the library's "tested" line.</summary>
+    public static IReadOnlyDictionary<string, PluginCompatibility> CompatibilityIndex(IEnumerable<PluginCompatibility> records) =>
+        records.GroupBy(r => CompatibilityKey(r.Path, r.ClassId)).ToDictionary(g => g.Key, g => g.Last());
+
+    /// <summary>What the library shows under an effect yap has loaded before, or <c>null</c>.</summary>
+    public static string? CompatibilityLine(PluginCatalogEntry entry, IReadOnlyDictionary<string, PluginCompatibility> index) =>
+        index.TryGetValue(CompatibilityKey(entry.Path, entry.ClassId), out var record) ? $"First load: {record.Summary}" : null;
+
+    private static string CompatibilityKey(string path, string classId) =>
+        $"{path.Replace('/', '\\').ToUpperInvariant()}|{classId.ToUpperInvariant()}";
 
     /// <summary>`Instrument` anywhere in the sub-categories, unless it is also an effect.</summary>
     public static bool IsInstrument(string subCategories)

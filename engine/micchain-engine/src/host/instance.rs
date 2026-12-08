@@ -21,7 +21,9 @@ use vst3::{Class, ComPtr, ComWrapper, Interface};
 use super::base64;
 use super::com::{capture_state, read_string128, state_stream};
 use super::crash::{CrashSite, crash_key, guarded_process};
-use crate::plugin_probe::{BusBuffers, Module, check, check_processing, class_hex, text};
+use crate::plugin_probe::{
+    BusBuffers, MainLayout, Module, check, check_processing, class_hex, negotiate_buses, text,
+};
 
 /// Distinct parameters one process call can carry. Further edits wait for the
 /// next block, so nothing is lost.
@@ -138,6 +140,12 @@ pub(crate) struct Instance {
     separate_controller: bool,
     points: Option<(ComPtr<IConnectionPoint>, ComPtr<IConnectionPoint>)>,
     channel_counts: [Vec<i32>; 2],
+    /// How the main buses carry the stereo signal.
+    pub(crate) layout: MainLayout,
+    /// Component and controller state right after creation, and the writable
+    /// parameters it has with them. A reused instance must get back to these.
+    defaults: (Option<Vec<u8>>, Option<Vec<u8>>),
+    default_values: Vec<(u32, f64)>,
     component_initialized: bool,
     controller_initialized: bool,
     active: bool,
@@ -185,6 +193,9 @@ impl Instance {
             separate_controller: false,
             points: None,
             channel_counts: [Vec::new(), Vec::new()],
+            layout: MainLayout::STEREO,
+            defaults: (None, None),
+            default_values: Vec::new(),
             component_initialized: false,
             controller_initialized: false,
             active: false,
@@ -291,10 +302,18 @@ impl Instance {
                 self._handler_object = Some(handler);
             }
 
-            self.restore_state(
-                decode(plugin.state.as_deref())?,
-                decode(plugin.controller_state.as_deref())?,
-            );
+            let component_state = decode(plugin.state.as_deref())?;
+            let controller_state = decode(plugin.controller_state.as_deref())?;
+            self.defaults = self.raw_states();
+            if component_state.is_some() || controller_state.is_some() {
+                // Read once the controller has the component's defaults too.
+                self.restore_state(None, None);
+                self.default_values = self.writable_values();
+                self.restore_state(component_state, controller_state);
+            } else {
+                self.restore_state(None, None);
+                self.default_values = self.writable_values();
+            }
         }
         Ok(())
     }
@@ -304,90 +323,31 @@ impl Instance {
         component: &ComPtr<IComponent>,
         processor: &ComPtr<IAudioProcessor>,
     ) -> Result<(), String> {
-        // SAFETY: (whole body) SDK calls on live interfaces; see `create`.
-        unsafe {
-            let layouts = |direction| -> Result<Vec<SpeakerArrangement>, String> {
-                let count = component.getBusCount(MediaTypes_::kAudio, direction);
-                if !(1..=128).contains(&count) {
-                    return Err(
-                        "yap hosts audio effects with a main input and output; this plugin has none"
-                            .into(),
-                    );
-                }
-                let mut arrangements = Vec::with_capacity(count as usize);
-                for index in 0..count {
-                    let mut arrangement = 0;
-                    check(
-                        processor.getBusArrangement(direction, index, &mut arrangement),
-                        "getBusArrangement",
-                    )?;
-                    arrangements.push(arrangement);
-                }
-                arrangements[0] = SpeakerArr::kStereo;
-                Ok(arrangements)
-            };
-            let mut inputs = layouts(BusDirections_::kInput)?;
-            let mut outputs = layouts(BusDirections_::kOutput)?;
-            let result = processor.setBusArrangements(
-                inputs.as_mut_ptr(),
-                inputs.len() as i32,
-                outputs.as_mut_ptr(),
-                outputs.len() as i32,
-            );
-            if result != kResultFalse {
-                check(result, "stereo bus arrangement")?;
-            }
-            for direction in [BusDirections_::kInput, BusDirections_::kOutput] {
-                let count = component.getBusCount(MediaTypes_::kAudio, direction);
-                let mut actual = 0;
-                check(
-                    processor.getBusArrangement(direction, 0, &mut actual),
-                    "main bus arrangement",
-                )?;
-                if actual != SpeakerArr::kStereo {
-                    return Err("The plugin does not offer a stereo main bus".into());
-                }
-                for index in 0..count {
-                    let mut bus: BusInfo = std::mem::zeroed();
-                    check(
-                        component.getBusInfo(MediaTypes_::kAudio, direction, index, &mut bus),
-                        "getBusInfo",
-                    )?;
-                    if index == 0 && (bus.channelCount != 2 || bus.busType != BusTypes_::kMain) {
-                        return Err("The plugin's first bus is not a stereo main bus".into());
-                    }
-                    self.channel_counts[direction as usize].push(bus.channelCount);
-                    check(
-                        component.activateBus(
-                            MediaTypes_::kAudio,
-                            direction,
-                            index,
-                            u8::from(index == 0),
-                        ),
-                        "activateBus",
-                    )?;
-                }
-            }
-        }
+        // SAFETY: live interfaces of this inactive plugin, on its thread.
+        let (layout, channel_counts, _) = unsafe { negotiate_buses(component, processor)? };
+        self.layout = layout;
+        self.channel_counts = channel_counts;
         Ok(())
     }
 
     /// Applies saved state, or brings the controller in line with the
-    /// component's defaults when there is none.
+    /// component's defaults when there is none. `false` when the component
+    /// refused its state.
     unsafe fn restore_state(
         &self,
         component_state: Option<Vec<u8>>,
         controller_state: Option<Vec<u8>>,
-    ) {
+    ) -> bool {
         let Some(component) = &self.component else {
-            return;
+            return false;
         };
+        let mut accepted = true;
         // SAFETY: SDK calls on live interfaces; streams outlive each call.
         unsafe {
             let bytes = match component_state {
                 Some(bytes) => {
                     let (_stream, pointer) = state_stream(bytes.clone());
-                    component.setState(pointer.as_ptr());
+                    accepted = component.setState(pointer.as_ptr()) == kResultOk;
                     Some(bytes)
                 }
                 None => capture_state(|stream| component.getState(stream)),
@@ -403,10 +363,104 @@ impl Instance {
                 }
             }
         }
+        accepted
+    }
+
+    /// Stops processing so the instance can wait to be reused. No node may
+    /// be using it.
+    pub(crate) fn park(&mut self) {
+        // SAFETY: SDK calls on live interfaces on the plugin thread.
+        unsafe { self.deactivate() };
+        self.rate = None;
+        self.latency = 0;
+    }
+
+    /// Whether this instance is the same plugin as `plugin`.
+    pub(crate) fn is_same_plugin(&self, plugin: &PluginRef) -> bool {
+        self.plugin.path == plugin.path
+            && self.plugin.class_id.eq_ignore_ascii_case(&plugin.class_id)
+    }
+
+    /// Turns a parked instance into `plugin`. It first goes back to the
+    /// defaults it was created with, and every writable parameter is checked,
+    /// because a plugin's state may not cover everything. `false` when it
+    /// still differs: it must not be used, or settings from its last use would
+    /// leak into the next.
+    pub(crate) fn reuse(&mut self, plugin: &PluginRef) -> bool {
+        if self.faulted().is_some() || self.in_use() {
+            return false;
+        }
+        let (Ok(state), Ok(controller)) = (
+            decode(plugin.state.as_deref()),
+            decode(plugin.controller_state.as_deref()),
+        ) else {
+            return false;
+        };
+        let (default_state, default_controller) = self.defaults.clone();
+        if default_state.as_ref().is_none_or(Vec::is_empty) {
+            return false; // It keeps no state, so nothing can be reset.
+        }
+        let saved = state.is_some() || controller.is_some();
+        // SAFETY: SDK calls on live interfaces on the plugin thread.
+        let restored = unsafe {
+            self.restore_state(default_state.clone(), default_controller)
+                && self.has_default_values()
+                && (!saved || self.restore_state(state.or(default_state), controller))
+        };
+        // Edits from its last use, or reported while its state was replaced,
+        // must not reach the new one.
+        *self.handler.link.borrow_mut() = ParameterLink::default();
+        self.handler.edited.borrow_mut().clear();
+        self.handler.restart_flags.set(0);
+        self.plugin = PluginRef {
+            state: None,
+            controller_state: None,
+            ..plugin.clone()
+        };
+        restored
+    }
+
+    /// Values of every parameter that can be changed, except the ones a plugin
+    /// keeps to itself.
+    fn writable_values(&self) -> Vec<(u32, f64)> {
+        let Some(controller) = &self.controller else {
+            return Vec::new();
+        };
+        let skip = ParameterInfo_::ParameterFlags_::kIsReadOnly;
+        let mut values = Vec::new();
+        // SAFETY: SDK calls on a live controller; out structs are zeroed PODs.
+        unsafe {
+            for index in 0..self.parameter_count() {
+                let mut info: Vst::ParameterInfo = std::mem::zeroed();
+                if controller.getParameterInfo(index, &mut info) == kResultOk
+                    && info.flags & skip == 0
+                {
+                    values.push((info.id, controller.getParamNormalized(info.id)));
+                }
+            }
+        }
+        values
+    }
+
+    fn has_default_values(&self) -> bool {
+        let values = self.writable_values();
+        values.len() == self.default_values.len()
+            && values
+                .iter()
+                .zip(&self.default_values)
+                .all(|(now, then)| now.0 == then.0 && (now.1 - then.1).abs() < 1e-4)
     }
 
     /// Current component and controller state, base64-encoded.
     pub(crate) fn states(&self) -> (Option<String>, Option<String>) {
+        let (component, controller) = self.raw_states();
+        (
+            component.map(|bytes| base64::encode(&bytes)),
+            controller.map(|bytes| base64::encode(&bytes)),
+        )
+    }
+
+    fn raw_states(&self) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
         // SAFETY: SDK calls on live interfaces on the plugin thread.
         unsafe {
             let component = self
@@ -418,10 +472,7 @@ impl Instance {
                 .as_ref()
                 .filter(|_| self.separate_controller)
                 .and_then(|controller| capture_state(|stream| controller.getState(stream)));
-            (
-                component.map(|bytes| base64::encode(&bytes)),
-                controller.map(|bytes| base64::encode(&bytes)),
-            )
+            (component, controller)
         }
     }
 
@@ -476,6 +527,7 @@ impl Instance {
         Ok(Box::new(ProcessorNode::new(
             processor,
             &self.channel_counts,
+            self.layout,
             consumer,
             Arc::clone(&self.lease),
             rate,
@@ -745,6 +797,7 @@ pub(crate) struct ProcessorNode {
     processor: ManuallyDrop<ComPtr<IAudioProcessor>>,
     guard: NodeGuard,
     faulted: bool,
+    layout: MainLayout,
     // Planar buffers; the bus descriptors point into these heap allocations.
     input: [Box<[f32]>; 2],
     output: [Box<[f32]>; 2],
@@ -768,6 +821,7 @@ impl ProcessorNode {
     fn new(
         processor: ComPtr<IAudioProcessor>,
         channel_counts: &[Vec<i32>; 2],
+        layout: MainLayout,
         parameters: Consumer<(u32, f64)>,
         lease: Arc<()>,
         rate: u32,
@@ -806,6 +860,7 @@ impl ProcessorNode {
             processor: ManuallyDrop::new(processor),
             guard,
             faulted: false,
+            layout,
             input,
             output,
             input_buses,
@@ -828,10 +883,11 @@ impl PluginNode for ProcessorNode {
             return;
         }
         let [in_left, in_right] = &mut self.input;
-        for (index, frame) in stereo.as_chunks::<2>().0[..frames].iter().enumerate() {
-            in_left[index] = frame[0];
-            in_right[index] = frame[1];
-        }
+        self.layout.split(
+            &stereo[..frames * 2],
+            &mut in_left[..frames],
+            &mut in_right[..frames],
+        );
         self.changes.fill(&mut self.parameters);
         self.input_buses.descriptors[0].silenceFlags = 0;
         self.output_buses.descriptors[0].silenceFlags = 0;
@@ -886,21 +942,12 @@ impl PluginNode for ProcessorNode {
         }
         let silence = self.output_buses.descriptors[0].silenceFlags;
         let [out_left, out_right] = &self.output;
-        for (index, frame) in stereo.as_chunks_mut::<2>().0[..frames]
-            .iter_mut()
-            .enumerate()
-        {
-            frame[0] = if silence & 1 != 0 {
-                0.0
-            } else {
-                out_left[index]
-            };
-            frame[1] = if silence & 2 != 0 {
-                0.0
-            } else {
-                out_right[index]
-            };
-        }
+        self.layout.merge(
+            &out_left[..frames],
+            &out_right[..frames],
+            silence,
+            &mut stereo[..frames * 2],
+        );
     }
 }
 

@@ -31,6 +31,12 @@ public sealed class LevelMeter : UserControl
     private TimeSpan? _lastFrame;
     private double _textAge;
     private bool _animating;
+    private double _lastClipWidth = -1, _lastHoldX = -1, _lastHoldOpacity = -1;
+    private string _lastText = "";
+    private readonly Grid _root = new() { ColumnSpacing = 12 };
+    private readonly TextBlock _name;
+    private readonly string _label;
+    private bool _compact;
 
     /// <param name="label">Shown beside the bar, e.g. "Input".</param>
     /// <param name="automationId">Stable ID for UI Automation.</param>
@@ -40,11 +46,12 @@ public sealed class LevelMeter : UserControl
         AutomationProperties.SetAutomationId(this, automationId);
         // Fixed label and value columns keep both bars aligned and stop the
         // bar from shifting as the readout changes.
-        var root = new Grid { ColumnSpacing = 12 };
+        _label = label;
+        var root = _root;
         root.ColumnDefinitions.Add(new() { Width = new(44) });
         root.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         root.ColumnDefinitions.Add(new() { Width = new(36) });
-        var name = TextStyles.Text(label, TextStyles.SecondaryCaption);
+        var name = _name = TextStyles.Text(label, TextStyles.SecondaryCaption);
         name.VerticalAlignment = VerticalAlignment.Center;
         root.Children.Add(name);
         _value.TextAlignment = TextAlignment.Right;
@@ -56,12 +63,39 @@ public sealed class LevelMeter : UserControl
         root.Children.Add(_track); Grid.SetColumn(_track, 1);
         root.Children.Add(_value); Grid.SetColumn(_value, 2);
         Content = root;
-        _track.SizeChanged += (_, _) => Draw();
-        Loaded += (_, _) => { ApplyColors(); Draw(); };
+        _track.SizeChanged += (_, _) => { UpdateTrackSize(); Draw(); };
+        Loaded += (_, _) => { ApplyColors(); UpdateTrackSize(); Draw(); };
         ActualThemeChanged += (_, _) => ApplyColors();
         Unloaded += (_, _) => Stop();
         ShowText();
     }
+
+    /// <summary>
+    /// A slimmer meter for narrow windows: a short label ("In", "Out"), a
+    /// thinner bar and tighter columns.
+    /// </summary>
+    public bool Compact
+    {
+        get => _compact;
+        set
+        {
+            if (_compact == value) { return; }
+            _compact = value;
+            _name.Text = value ? ShortLabel(_label) : _label;
+            _root.ColumnSpacing = value ? 8 : 12;
+            _root.ColumnDefinitions[0].Width = new(value ? 26 : 44);
+            _root.ColumnDefinitions[2].Width = new(value ? 32 : 36);
+            _track.Height = value ? 4 : 6;
+            _track.CornerRadius = new(value ? 2 : 3);
+        }
+    }
+
+    private static string ShortLabel(string label) => label switch
+    {
+        "Input" => "In",
+        "Output" => "Out",
+        _ => label,
+    };
 
     /// <summary>The newest peak, in dBFS.</summary>
     public void Push(double db)
@@ -109,18 +143,52 @@ public sealed class LevelMeter : UserControl
 
     private static double Position(double db) => Math.Clamp((db - FloorDb) / -FloorDb, 0, 1);
 
-    private void Draw()
+    private void UpdateTrackSize()
     {
-        var width = _track.ActualWidth; var height = _track.ActualHeight;
+        var width = _track.ActualWidth;
+        var height = _track.ActualHeight;
         if (width <= 0) { return; }
-        _fill.Width = width; _fill.Height = height;
-        _clip.Rect = new Rect(0, 0, width * Position(_shown), height);
+        _fill.Width = width;
+        _fill.Height = height;
         _hold.Height = height;
-        _holdPosition.X = Math.Max(0, width * Position(_held) - 2);
-        _hold.Opacity = _held > FloorDb ? 0.9 : 0;
+        _lastClipWidth = -1;
+        _lastHoldX = -1;
     }
 
-    private void ShowText() => _value.Text = _held <= FloorDb ? "−∞" : $"{_held:0.0}";
+    private void Draw()
+    {
+        var width = _track.ActualWidth;
+        var height = _track.ActualHeight;
+        if (width <= 0) { return; }
+        var clipWidth = width * Position(_shown);
+        if (Math.Abs(clipWidth - _lastClipWidth) > 0.2 || _lastClipWidth < 0)
+        {
+            _lastClipWidth = clipWidth;
+            _clip.Rect = new Rect(0, 0, clipWidth, height);
+        }
+        var holdX = Math.Max(0, width * Position(_held) - 2);
+        if (Math.Abs(holdX - _lastHoldX) > 0.2 || _lastHoldX < 0)
+        {
+            _lastHoldX = holdX;
+            _holdPosition.X = holdX;
+        }
+        var holdOpacity = _held > FloorDb ? 0.9 : 0.0;
+        if (holdOpacity != _lastHoldOpacity)
+        {
+            _lastHoldOpacity = holdOpacity;
+            _hold.Opacity = holdOpacity;
+        }
+    }
+
+    private void ShowText()
+    {
+        var text = _held <= FloorDb ? "−∞" : $"{_held:0.0}";
+        if (text != _lastText)
+        {
+            _lastText = text;
+            _value.Text = text;
+        }
+    }
 
     private void ApplyColors()
     {

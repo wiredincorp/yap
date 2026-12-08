@@ -46,7 +46,7 @@ runs under MMCSS (`Pro Audio`), as Microsoft recommends for low-latency WASAPI
 clients.
 
 Capture and render endpoints on different hardware run on different clocks, so
-any sink on another device needs drift compensation (adaptive resampling). The current prototype implements bounded cubic drift correction; independent-device acceptance is still open. A
+any sink on another device needs drift compensation (adaptive resampling). It uses a windowed-sinc resampler (flat to 18 kHz) steered by measured delay; see section 9. A
 driver we own can follow the engine's clock instead, which removes that
 resampler from the virtual-mic path. That is a concrete latency and quality
 argument for M6.
@@ -290,7 +290,11 @@ docs/                      This document
   `engine.shutdown` replies before shutting the engine down.
 - Configuration fields: `captureDeviceId`, `renderDeviceId` (null follows the
   Windows default), `captureChannel` (null = layout, otherwise 0-based),
-  `gainDb` (-60 to +24), `muted`, `lowLatency`.
+  `gainDb` (-60 to +24), `muted`, `lowLatency`, `exclusiveCapture`, `exclusiveRender`,
+  `asio`, `marginMs` (0 to 50), `cableDelay` (`estimate` or `measure`) and
+  `enginePreset` (`auto` or `custom`; engines with `audio.engine.v1`). Under
+  `auto` the engine runs its own options and keeps the stored ones for
+  `custom`. Changing an option without naming a preset selects `custom`.
   Absent fields are unchanged; explicit null clears a nullable field.
   Enabled intent is changed only by start/stop.
 - The engine publishes `audio.state` on changes and `audio.meters` at 20 Hz
@@ -302,18 +306,46 @@ docs/                      This document
   shared IAudioClient with Windows PCM/sample-rate conversion.
   [InitializeSharedAudioStream](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient3-initializesharedaudiostream)
 - Audio errors enter a visible recovering state and retry every two seconds;
-  device-change notifications re-resolve defaults. Selected missing endpoints
-  remain selected rather than silently routing to another device.
+  device-change notifications re-resolve defaults.
+- Saved devices are found by ID, then by name (`captureDeviceName`,
+  `renderDeviceName`, `monitorDeviceName`, kept beside each ID and filled in
+  for older settings files while the device is present). A name match is also
+  accepted when Windows renumbers it ("2- Focusrite" for "Focusrite"); the new
+  ID is then saved. A missing or ambiguous **input** falls back to the Windows
+  default for the time being and is listed in `deviceFallbacks` (`role`,
+  `savedName`, `ambiguous`, `message`); the saved choice stays, so the device is
+  used again when it returns. Missing **outputs** and monitors do not fall
+  back: they stay selected and recovering, so the microphone never plays
+  through speakers the user did not pick.
+- Exclusive streams run only at the device's own mix rate. When the other side
+  of the path needs a different rate, exclusive mode is not used, Windows
+  converts in shared mode, and `streams.*.exclusiveFallback` says why. Before,
+  an exclusive virtual cable could be opened at the input's rate while its
+  recording side stayed at 48 kHz, so other apps heard it at the wrong speed.
 - Two MMCSS stream threads exchange preallocated stereo float buffers through
   an SPSC ring. Gain changes ramp across a block. Steady-state processing does
   not allocate or lock. Failure reporting can allocate after audio has failed.
-- The current M3 prototype adds bounded cubic drift correction and retains
-  dropped-frame/underrun counters and re-priming. Independent-clock cable
-  acceptance remains open.
-- `latencyMs` is a software buffer estimate. Windows GetStreamLatency reports
-  a maximum stream latency; adding it to queue occupancy can double-count
-  buffering. The estimate is not a measured RTT or a lower-bound guarantee.
-  [GetStreamLatency](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-getstreamlatency)
+- Drift and delay (`pacing.rs`, `resample.rs`): the delay from a sample being
+  captured to it being played is measured with both devices' timestamps
+  (`IAudioCaptureClient` packet times and `IAudioClock`). Delay minus the audio
+  left when the output takes a period is the least that would have worked then.
+  The path runs at the worst value of the last few minutes plus a 1 ms margin.
+  It also assumes the worst alignment between capture packets and output
+  periods, because clocks that differ by 50 to 90 ppm drift through all of them
+  every few minutes. New audio wakes the render thread, so it does not wait for
+  the endpoint's next period. A backlog at the start is discarded; one that
+  lasts 200 ms later is skipped with a 5 ms crossfade, and counted.
+- `latencyMs` is that measured delay once timestamps are available, and a
+  buffer estimate until then. It leaves out plugin latency (reported apart), the
+  converters, and the receiving app's own buffer.
+- `exclusiveCapture` and `exclusiveRender` (off by default) take an endpoint for
+  yap alone. Drivers advertise periods they do not keep: Steam's cable offers
+  3 ms but takes a buffer every 10 ms, and a Focusrite interface flagged gaps at
+  3 ms in some runs. yap therefore tries 5 ms, then 10 ms, runs each for half a
+  second, and uses shared mode when neither holds. `streams.*.exclusive` says
+  what is in use. The monitor is always shared.
+- Measure a build with `bench/latency.ps1` (from outside, with device
+  timestamps) and `bench/session.ps1` (memory, load times and config switches).
 - Settings use a versioned JSON file replaced through a temporary file. Invalid
   files fall back to defaults with a logged reason. New profiles start stopped
   and muted; saved enabled/muted intent is restored when the engine restarts.

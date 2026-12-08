@@ -82,6 +82,39 @@ What it does **not** do:
   SmartScreen will warn. `yap.iss` marks where signing goes with
   `SIGNING PLACEHOLDER` (`SignTool=`, `SignedUninstaller=`, per-file `sign` flags).
 
+### Updates
+
+An installed yap updates itself ([`AppUpdate.cs`](../app/MicChain.App/AppUpdate.cs)):
+
+1. Ten seconds after it starts, and then every 6 hours, it reads
+   `https://api.github.com/repos/wiredincorp/yap/releases`, without signing in.
+   Its User-Agent is `yap-updater/<version>` and it sends nothing else.
+2. It picks the highest version that is newer than the running one. It skips
+   drafts, and skips pre-releases unless the running build is itself a
+   pre-release. The release needs an asset named
+   `yap-setup-<version>-x64[-unsigned].exe`, served from this repository's
+   `releases/download/` URL, with a `sha256:` digest. GitHub adds that digest to
+   every asset it hosts.
+3. It downloads to `%LOCALAPPDATA%\MicChain\updates\<asset>.partial`, keeps the
+   file only if its SHA-256 matches, and deletes older installers.
+4. **Restart to update** (in the title bar) closes yap. Once the app has exited
+   it runs `<installer> /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL
+   /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /RELAUNCH=1`. `yap.iss` starts yap
+   again only when `/RELAUNCH=1` is present. If the user quits without clicking
+   it, the same installer runs without `/RELAUNCH`.
+
+Only a copy with `unins000.exe` beside `yap.exe` updates itself. A build run
+from its output folder shows "Updates apply to installed copies" in About.
+
+To ship an update, publish a GitHub release with the installer from
+`build-installer.ps1` attached. The tag is the version, such as
+`v1.0.0-alpha.2`. Mark it as a pre-release when the version carries a suffix.
+
+The digest check protects against a damaged or swapped download, but not
+against someone who can publish releases to the repository. Signing the
+installer (see the open decisions) closes that gap. The updater could then
+also check the Authenticode signature before it runs the file.
+
 ### Why Inno Setup
 
 | Option | Outcome |

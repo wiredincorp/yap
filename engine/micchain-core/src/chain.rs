@@ -5,14 +5,84 @@
 //! by a [`ChainUpdate`]; replaced nodes are handed back through a bounded return
 //! queue so the audio thread never frees them. The live path performs no
 //! allocation, locking or destruction.
+use crate::analysis::{AnalysisTap, Telemetry};
 use crate::dsp::db_to_gain;
 use rtrb::Producer;
 use serde::{Deserialize, Serialize};
+use std::f64::consts::{FRAC_1_SQRT_2, LN_2, LOG2_10, LOG10_2, PI};
+
+/// Fast division-free IEEE-754 `log2(x)` for positive normal `f64` (`x >= 1e-12`).
+/// Reduces mantissa into `[sqrt(0.5), sqrt(2))` and evaluates `ln(1+u)` via an
+/// Estrin-tree polynomial (no divisions, no branches, no libm calls, < 0.0002 dB error).
+#[inline(always)]
+fn fast_log2_f64(x: f64) -> f64 {
+    const SQRT_HALF_BITS: u64 = 0x3FE6_A09E_667F_3BCD;
+    const MANT_MASK: u64 = 0x000F_FFFF_FFFF_FFFF;
+    let bits = x.to_bits();
+    let diff = bits.wrapping_sub(SQRT_HALF_BITS);
+    let exp = ((diff as i64) >> 52) as f64;
+    let m = f64::from_bits((diff & MANT_MASK).wrapping_add(SQRT_HALF_BITS));
+    let u = m - 1.0;
+    let u2 = u * u;
+    let u4 = u2 * u2;
+    let p01 = 1.0 - 0.5 * u;
+    let p23 = (1.0 / 3.0) - 0.25 * u;
+    let p45 = 0.2 - (1.0 / 6.0) * u;
+    let p67 = (1.0 / 7.0) - 0.125 * u;
+    let q0 = p01 + u2 * p23;
+    let q1 = p45 + u2 * p67;
+    let ln_m = u * (q0 + u4 * (q1 + u4 * (1.0 / 9.0)));
+    exp + ln_m * (1.0 / LN_2)
+}
+
+/// Fast `20 * log10(x)` for positive normal `f64`.
+#[inline(always)]
+fn fast_db_f64(x: f64) -> f64 {
+    (20.0 * LOG10_2) * fast_log2_f64(x)
+}
+
+/// Fast IEEE-754 `2^x` for `x` in `[-100.0, 100.0]`.
+/// Uses magic-constant rounding + Estrin degree-6 polynomial on `|u| <= ln(2)/2`,
+/// giving < 1.2e-7 relative error with zero branches, divisions, or libm calls.
+#[inline(always)]
+fn fast_exp2_f64(x: f64) -> f64 {
+    let x = x.clamp(-100.0, 100.0);
+    const MAGIC: f64 = 6_755_399_441_055_744.0; // 2^52 + 2^51
+    let k_f = (x + MAGIC) - MAGIC;
+    let k = k_f as i64;
+    let u = (x - k_f) * LN_2;
+    let u2 = u * u;
+    let u4 = u2 * u2;
+    let p01 = 1.0 + u;
+    let p23 = 0.5 + (1.0 / 6.0) * u;
+    let p45 = (1.0 / 24.0) + (1.0 / 120.0) * u;
+    let poly = (p01 + u2 * p23) + u4 * (p45 + u2 * (1.0 / 720.0));
+    let scale = f64::from_bits(((k + 1023) as u64) << 52);
+    scale * poly
+}
+
+/// Fast `10^x` via `2^(x * log2(10))`.
+#[inline(always)]
+fn fast_pow10_f64(x: f64) -> f64 {
+    fast_exp2_f64(x * LOG2_10)
+}
 
 pub const MAX_EFFECTS: usize = 16;
 
 /// Bands one parametric EQ can hold.
 pub const MAX_EQ_BANDS: usize = 8;
+
+/// Steepness a cut band or the high-pass can have, in dB/octave.
+pub const CUT_SLOPES: [f32; 6] = [6.0, 12.0, 18.0, 24.0, 36.0, 48.0];
+
+/// Most filter sections one band runs: a 48 dB/octave cut is four biquads.
+const MAX_SECTIONS: usize = 4;
+
+/// Frames between filter updates of a dynamic EQ band.
+const DYNAMIC_STEP: u16 = 16;
+
+/// Soft knee of a dynamic EQ band, in dB.
+const DYNAMIC_KNEE_DB: f64 = 6.0;
 
 /// Largest block handed to one stage at a time. Plugin nodes size their
 /// buffers and `maxSamplesPerBlock` from this.
@@ -42,11 +112,16 @@ pub enum EqShape {
     Bell,
     LowShelf,
     HighShelf,
-    /// 12 dB/octave high-pass.
+    /// High-pass with the band's slope.
     LowCut,
-    /// 12 dB/octave low-pass.
+    /// Low-pass with the band's slope.
     HighCut,
     Notch,
+    /// Passes only the band around its frequency, at unity gain on top.
+    BandPass,
+    /// Tilts the spectrum around its frequency: half the gain above, the
+    /// opposite half below.
+    TiltShelf,
 }
 
 /// One band of a multi-band parametric EQ.
@@ -58,6 +133,14 @@ pub struct EqBand {
     pub frequency_hz: f32,
     pub gain_db: f32,
     pub q: f32,
+    /// Steepness of a cut band in dB/octave, one of [`CUT_SLOPES`]. Other
+    /// shapes ignore it.
+    pub slope_db: f32,
+    /// Dynamic EQ: how far the gain may move once the band's own level passes
+    /// `threshold_db`. Negative turns loud parts down, positive turns them up,
+    /// 0 keeps the band static. Bell and shelf bands only.
+    pub range_db: f32,
+    pub threshold_db: f32,
 }
 
 impl Default for EqBand {
@@ -68,7 +151,20 @@ impl Default for EqBand {
             frequency_hz: 1000.0,
             gain_db: 0.0,
             q: 1.0,
+            slope_db: 12.0,
+            range_db: 0.0,
+            threshold_db: -30.0,
         }
+    }
+}
+
+impl EqBand {
+    fn is_dynamic(&self) -> bool {
+        self.range_db != 0.0
+            && matches!(
+                self.shape,
+                EqShape::Bell | EqShape::LowShelf | EqShape::HighShelf
+            )
     }
 }
 
@@ -97,6 +193,7 @@ pub struct PluginRef {
 pub struct EffectConfig {
     pub kind: EffectKind,
     pub enabled: bool,
+    /// Gain, compressor makeup, or limiter drive (input gain).
     pub gain_db: f32,
     pub frequency_hz: f32,
     pub q: f32,
@@ -105,6 +202,16 @@ pub struct EffectConfig {
     pub attack_ms: f32,
     pub release_ms: f32,
     pub ceiling_db: f32,
+    /// High-pass steepness in dB/octave, one of [`CUT_SLOPES`].
+    pub slope_db: f32,
+    /// Compressor soft knee in dB; 0 is a hard knee.
+    pub knee_db: f32,
+    /// Compressor wet share in percent; below 100 blends in the dry signal.
+    pub mix: f32,
+    /// Gate attenuation while closed, in dB; -100 closes it fully.
+    pub range_db: f32,
+    /// How long the gate stays open after the level falls, in ms.
+    pub hold_ms: f32,
     /// Bands of an [`EffectKind::Equalizer`]; empty is flat. `None` means the
     /// single bell described by `frequency_hz`, `gain_db` and `q`, which is
     /// how presets saved before multi-band EQ describe it.
@@ -127,6 +234,11 @@ impl Default for EffectConfig {
             attack_ms: 10.0,
             release_ms: 100.0,
             ceiling_db: -1.0,
+            slope_db: 12.0,
+            knee_db: 0.0,
+            mix: 100.0,
+            range_db: -100.0,
+            hold_ms: 0.0,
             bands: None,
             plugin: None,
         }
@@ -174,11 +286,19 @@ impl ChainConfig {
             if bands.len() > MAX_EQ_BANDS {
                 return Err(format!("an EQ holds at most {MAX_EQ_BANDS} bands"));
             }
+            if !CUT_SLOPES.contains(&effect.slope_db) {
+                return Err("slopeDb must be 6, 12, 18, 24, 36 or 48".into());
+            }
             for band in bands {
+                if !CUT_SLOPES.contains(&band.slope_db) {
+                    return Err("band slopeDb must be 6, 12, 18, 24, 36 or 48".into());
+                }
                 for (name, value, min, max) in [
                     ("band frequencyHz", band.frequency_hz, 20.0, 20_000.0),
                     ("band gainDb", band.gain_db, -30.0, 30.0),
                     ("band q", band.q, 0.1, 40.0),
+                    ("band rangeDb", band.range_db, -30.0, 30.0),
+                    ("band thresholdDb", band.threshold_db, -80.0, 0.0),
                 ] {
                     if !value.is_finite() || !(min..=max).contains(&value) {
                         return Err(format!("{name} must be finite and between {min} and {max}"));
@@ -194,6 +314,10 @@ impl ChainConfig {
                 ("attackMs", effect.attack_ms, 0.1, 200.0),
                 ("releaseMs", effect.release_ms, 5.0, 2000.0),
                 ("ceilingDb", effect.ceiling_db, -24.0, 0.0),
+                ("kneeDb", effect.knee_db, 0.0, 24.0),
+                ("mix", effect.mix, 0.0, 100.0),
+                ("rangeDb", effect.range_db, -100.0, 0.0),
+                ("holdMs", effect.hold_ms, 0.0, 2000.0),
             ] {
                 if !value.is_finite() || !(min..=max).contains(&value) {
                     return Err(format!("{name} must be finite and between {min} and {max}"));
@@ -219,91 +343,122 @@ impl ChainConfig {
         if !(8_000..=768_000).contains(&sample_rate) {
             return Err("unsupported DSP sample rate".into());
         }
-        let mut chain = PreparedChain {
-            stages: [Stage::Bypass; MAX_EFFECTS],
-            count: self.effects.len(),
-        };
-        if self.bypassed {
-            return Ok(chain);
-        }
-        let rate = sample_rate as f64;
-        for (slot, config) in chain.stages.iter_mut().zip(&self.effects) {
-            if !config.enabled {
-                continue;
-            }
-            let smoothing = |ms: f32| (-1.0 / (f64::from(ms) * rate / 1000.0)).exp();
-            *slot = match config.kind {
-                EffectKind::Plugin => match config
-                    .plugin
-                    .as_ref()
-                    .and_then(&slot_of)
-                    .filter(|slot| *slot < MAX_EFFECTS)
-                {
-                    Some(slot) => Stage::Plugin(slot as u8),
-                    None => Stage::Bypass,
-                },
-                EffectKind::Gain => Stage::Gain(f64::from(db_to_gain(config.gain_db))),
-                EffectKind::HighPass => Stage::Filter(Biquad::design(
-                    EqShape::LowCut,
-                    config.frequency_hz,
-                    0.0,
-                    config.q,
-                    rate,
-                )),
-                EffectKind::Equalizer => {
-                    let legacy = [EqBand {
-                        shape: EqShape::Bell,
-                        enabled: true,
-                        frequency_hz: config.frequency_hz,
-                        gain_db: config.gain_db,
-                        q: config.q,
-                    }];
-                    let bands = config.bands.as_deref().unwrap_or(&legacy);
-                    let mut eq = Equalizer {
-                        bands: [Biquad::IDENTITY; MAX_EQ_BANDS],
-                        shapes: [None; MAX_EQ_BANDS],
-                        count: bands.len() as u8,
-                    };
-                    for (index, band) in bands.iter().enumerate() {
-                        // Disabled bands stay in place as identity filters so
-                        // the others keep their positions and histories.
-                        if band.enabled {
-                            eq.bands[index] = Biquad::design(
-                                band.shape,
-                                band.frequency_hz,
-                                band.gain_db,
-                                band.q,
-                                rate,
-                            );
-                            eq.shapes[index] = Some(band.shape);
+        let mut stages = [Stage::Bypass; MAX_EFFECTS];
+        let mut filters = Vec::new();
+        let mut eqs = Vec::new();
+        if !self.bypassed {
+            let rate = sample_rate as f64;
+            for (slot, config) in stages.iter_mut().zip(&self.effects) {
+                if !config.enabled {
+                    continue;
+                }
+                let smoothing = |ms: f32| (-1.0 / (f64::from(ms) * rate / 1000.0)).exp();
+                *slot = match config.kind {
+                    EffectKind::Plugin => match config
+                        .plugin
+                        .as_ref()
+                        .and_then(&slot_of)
+                        .filter(|slot| *slot < MAX_EFFECTS)
+                    {
+                        Some(slot) => Stage::Plugin(slot as u8),
+                        None => Stage::Bypass,
+                    },
+                    EffectKind::Gain => Stage::Gain(f64::from(db_to_gain(config.gain_db))),
+                    EffectKind::HighPass => {
+                        let idx = filters.len() as u8;
+                        filters.push(Cascade::design(
+                            EqShape::LowCut,
+                            config.frequency_hz,
+                            0.0,
+                            config.q,
+                            config.slope_db,
+                            rate,
+                        ));
+                        Stage::Filter(idx)
+                    }
+                    EffectKind::Equalizer => {
+                        let legacy = [EqBand {
+                            shape: EqShape::Bell,
+                            enabled: true,
+                            frequency_hz: config.frequency_hz,
+                            gain_db: config.gain_db,
+                            q: config.q,
+                            ..EqBand::default()
+                        }];
+                        let bands = config.bands.as_deref().unwrap_or(&legacy);
+                        let mut eq = Equalizer {
+                            bands: [Band::OFF; MAX_EQ_BANDS],
+                            count: bands.len() as u8,
+                        };
+                        for (index, band) in bands.iter().enumerate() {
+                            // Disabled bands stay in place as identity filters so
+                            // the others keep their positions and histories.
+                            if band.enabled {
+                                eq.bands[index] = Band::new(band, rate);
+                            }
+                        }
+                        let idx = eqs.len() as u8;
+                        eqs.push(eq);
+                        Stage::Eq(idx)
+                    }
+                    EffectKind::Gate => Stage::Gate {
+                        threshold: f64::from(db_to_gain(config.threshold_db)),
+                        attack: smoothing(config.attack_ms),
+                        release: smoothing(config.release_ms),
+                        gain: 0.0,
+                        open: false,
+                        envelope: 0.0,
+                        floor: if config.range_db <= -100.0 {
+                            0.0
+                        } else {
+                            f64::from(db_to_gain(config.range_db))
+                        },
+                        hold: (f64::from(config.hold_ms) * rate / 1000.0) as u32,
+                        held: 0,
+                    },
+                    EffectKind::Compressor => {
+                        let threshold_db = f64::from(config.threshold_db);
+                        let knee_db = f64::from(config.knee_db);
+                        let knee_half = knee_db * 0.5;
+                        let slope = 1.0 / f64::from(config.ratio) - 1.0;
+                        let makeup = f64::from(db_to_gain(config.gain_db));
+                        let mix = f64::from(config.mix) / 100.0;
+                        let dry = 1.0 - mix;
+                        Stage::Compressor {
+                            threshold_db,
+                            slope,
+                            attack: smoothing(config.attack_ms),
+                            release: smoothing(config.release_ms),
+                            envelope: 0.0,
+                            makeup,
+                            knee_half,
+                            inv_2knee: if knee_db > 0.0 {
+                                1.0 / (2.0 * knee_db)
+                            } else {
+                                0.0
+                            },
+                            knee_low_lin: 10.0f64.powf((threshold_db - knee_half) / 20.0),
+                            mix,
+                            dry,
+                            unity_gain: dry + mix * makeup,
                         }
                     }
-                    Stage::Eq(eq)
-                }
-                EffectKind::Gate => Stage::Gate {
-                    threshold: f64::from(db_to_gain(config.threshold_db)),
-                    attack: smoothing(config.attack_ms),
-                    release: smoothing(config.release_ms),
-                    gain: 0.0,
-                    open: false,
-                    envelope: 0.0,
-                },
-                EffectKind::Compressor => Stage::Compressor {
-                    threshold_db: f64::from(config.threshold_db),
-                    ratio: f64::from(config.ratio),
-                    attack: smoothing(config.attack_ms),
-                    release: smoothing(config.release_ms),
-                    envelope: 0.0,
-                    makeup: f64::from(db_to_gain(config.gain_db)),
-                },
-                EffectKind::Limiter => Stage::Limiter {
-                    ceiling: f64::from(db_to_gain(config.ceiling_db)),
-                    release: smoothing(config.release_ms),
-                    gain: 1.0,
-                },
-            };
+                    EffectKind::Limiter => Stage::Limiter {
+                        ceiling: f64::from(db_to_gain(config.ceiling_db)),
+                        release: smoothing(config.release_ms),
+                        gain: 1.0,
+                        drive: f64::from(db_to_gain(config.gain_db)),
+                    },
+                };
+            }
         }
-        Ok(chain)
+        Ok(PreparedChain(Box::new(PreparedChainData {
+            stages,
+            filters: filters.into_boxed_slice(),
+            eqs: eqs.into_boxed_slice(),
+            count: self.effects.len(),
+            meters: [StageMeter::default(); MAX_EFFECTS],
+        })))
     }
 }
 
@@ -323,7 +478,7 @@ impl Biquad {
 
     /// Independently implemented RBJ "Audio EQ Cookbook" equations; see docs/M2.md.
     fn design(shape: EqShape, frequency_hz: f32, gain_db: f32, q: f32, rate: f64) -> Self {
-        let omega = 2.0 * std::f64::consts::PI * f64::from(frequency_hz).min(rate * 0.45) / rate;
+        let omega = 2.0 * PI * f64::from(frequency_hz).min(rate * 0.45) / rate;
         let (sin, cos) = omega.sin_cos();
         let alpha = sin / (2.0 * f64::from(q));
         let a = 10.0f64.powf(f64::from(gain_db) / 40.0);
@@ -370,6 +525,9 @@ impl Biquad {
                 1.0 - alpha,
             ),
             EqShape::Notch => (1.0, -2.0 * cos, 1.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha),
+            EqShape::BandPass => (alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cos, 1.0 - alpha),
+            // Two shelves; see Cascade::design. Alone it passes audio unchanged.
+            EqShape::TiltShelf => (1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
         };
         Self {
             b: [b0 / a0, b1 / a0, b2 / a0],
@@ -378,43 +536,531 @@ impl Biquad {
         }
     }
 
-    fn process(&mut self, frame: &mut [f64; 2]) {
-        for (sample, z) in frame.iter_mut().zip(&mut self.z) {
-            let out = self.b[0] * *sample + z[0];
-            z[0] = self.b[1] * *sample - self.a[0] * out + z[1];
-            z[1] = self.b[2] * *sample - self.a[1] * out;
-            // Avoid subnormal filter tails without changing audible samples.
-            for state in z {
+    /// First-order (6 dB/octave) high- or low-pass, by the bilinear transform.
+    fn first_order(high_pass: bool, frequency_hz: f32, rate: f64) -> Self {
+        let omega = 2.0 * PI * f64::from(frequency_hz).min(rate * 0.45) / rate;
+        let k = (omega / 2.0).tan();
+        let (b0, b1) = if high_pass {
+            (1.0 / (1.0 + k), -1.0 / (1.0 + k))
+        } else {
+            (k / (1.0 + k), k / (1.0 + k))
+        };
+        Self {
+            b: [b0, b1, 0.0],
+            a: [(k - 1.0) / (k + 1.0), 0.0],
+            z: [[0.0; 2]; 2],
+        }
+    }
+
+    /// Recomputes coefficients for a dynamic Bell/LowShelf/HighShelf using
+    /// precomputed frequency/Q trig constants (`cos`, `alpha`), keeping `self.z`.
+    #[inline]
+    fn retune_from_trig(&mut self, shape: EqShape, cos: f64, alpha: f64, gain_db: f64) {
+        let a = fast_pow10_f64(gain_db * 0.025);
+        let (b0, b1, b2, a0, a1, a2) = match shape {
+            EqShape::Bell => {
+                let alpha_mul = alpha * a;
+                let alpha_div = alpha / a;
+                let neg_2cos = -2.0 * cos;
+                (
+                    1.0 + alpha_mul,
+                    neg_2cos,
+                    1.0 - alpha_mul,
+                    1.0 + alpha_div,
+                    neg_2cos,
+                    1.0 - alpha_div,
+                )
+            }
+            EqShape::LowShelf => {
+                let shelf = 2.0 * a.sqrt() * alpha;
+                let ap1 = a + 1.0;
+                let am1 = a - 1.0;
+                let ap1_c = ap1 * cos;
+                let am1_c = am1 * cos;
+                (
+                    a * (ap1 - am1_c + shelf),
+                    2.0 * a * (am1 - ap1_c),
+                    a * (ap1 - am1_c - shelf),
+                    ap1 + am1_c + shelf,
+                    -2.0 * (am1 + ap1_c),
+                    ap1 + am1_c - shelf,
+                )
+            }
+            EqShape::HighShelf => {
+                let shelf = 2.0 * a.sqrt() * alpha;
+                let ap1 = a + 1.0;
+                let am1 = a - 1.0;
+                let ap1_c = ap1 * cos;
+                let am1_c = am1 * cos;
+                (
+                    a * (ap1 + am1_c + shelf),
+                    -2.0 * a * (am1 + ap1_c),
+                    a * (ap1 + am1_c - shelf),
+                    ap1 - am1_c + shelf,
+                    2.0 * (am1 - ap1_c),
+                    ap1 - am1_c - shelf,
+                )
+            }
+            _ => return,
+        };
+        let inv_a0 = 1.0 / a0;
+        self.b = [b0 * inv_a0, b1 * inv_a0, b2 * inv_a0];
+        self.a = [a1 * inv_a0, a2 * inv_a0];
+    }
+
+    #[inline]
+    fn flush_subnormals(&mut self) {
+        for ch in &mut self.z {
+            for state in ch {
                 if state.abs() < 1e-25 {
                     *state = 0.0;
                 }
             }
-            *sample = out;
         }
+    }
+
+    #[inline]
+    fn process_block(&mut self, left: &mut [f64], right: &mut [f64]) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if std::arch::is_x86_feature_detected!("fma") {
+                // SAFETY: FMA + SSE2 available on this CPU.
+                unsafe {
+                    self.process_block_fma(left, right);
+                }
+                self.flush_subnormals();
+                return;
+            }
+            // SAFETY: SSE2 is guaranteed on x86_64.
+            unsafe {
+                self.process_block_sse2(left, right);
+            }
+            self.flush_subnormals();
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let [b0, b1, b2] = self.b;
+            let [a0, a1] = self.a;
+            let [mut z0_l, mut z1_l] = self.z[0];
+            let [mut z0_r, mut z1_r] = self.z[1];
+            for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                let xl = *l;
+                let yl = b0 * xl + z0_l;
+                z0_l = b1 * xl - a0 * yl + z1_l;
+                z1_l = b2 * xl - a1 * yl;
+                *l = yl;
+
+                let xr = *r;
+                let yr = b0 * xr + z0_r;
+                z0_r = b1 * xr - a0 * yr + z1_r;
+                z1_r = b2 * xr - a1 * yr;
+                *r = yr;
+            }
+            self.z = [[z0_l, z1_l], [z0_r, z1_r]];
+            self.flush_subnormals();
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "fma")]
+    unsafe fn process_block_fma(&mut self, left: &mut [f64], right: &mut [f64]) {
+        use std::arch::x86_64::*;
+        let vb0 = _mm_set1_pd(self.b[0]);
+        let vb1 = _mm_set1_pd(self.b[1]);
+        let vb2 = _mm_set1_pd(self.b[2]);
+        let va0 = _mm_set1_pd(self.a[0]);
+        let va1 = _mm_set1_pd(self.a[1]);
+        let mut vz0 = _mm_set_pd(self.z[1][0], self.z[0][0]);
+        let mut vz1 = _mm_set_pd(self.z[1][1], self.z[0][1]);
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let x = _mm_set_pd(*r, *l);
+            let y = _mm_fmadd_pd(vb0, x, vz0);
+            vz0 = _mm_fnmadd_pd(va0, y, _mm_fmadd_pd(vb1, x, vz1));
+            vz1 = _mm_fnmadd_pd(va1, y, _mm_mul_pd(vb2, x));
+            *l = _mm_cvtsd_f64(y);
+            *r = _mm_cvtsd_f64(_mm_unpackhi_pd(y, y));
+        }
+        let mut out0 = [0.0f64; 2];
+        let mut out1 = [0.0f64; 2];
+        // SAFETY: stack arrays of 2 f64s.
+        unsafe {
+            _mm_storeu_pd(out0.as_mut_ptr(), vz0);
+            _mm_storeu_pd(out1.as_mut_ptr(), vz1);
+        }
+        self.z = [[out0[0], out1[0]], [out0[1], out1[1]]];
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "sse2")]
+    unsafe fn process_block_sse2(&mut self, left: &mut [f64], right: &mut [f64]) {
+        use std::arch::x86_64::*;
+        let vb0 = _mm_set1_pd(self.b[0]);
+        let vb1 = _mm_set1_pd(self.b[1]);
+        let vb2 = _mm_set1_pd(self.b[2]);
+        let va0 = _mm_set1_pd(self.a[0]);
+        let va1 = _mm_set1_pd(self.a[1]);
+        let mut vz0 = _mm_set_pd(self.z[1][0], self.z[0][0]);
+        let mut vz1 = _mm_set_pd(self.z[1][1], self.z[0][1]);
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let x = _mm_set_pd(*r, *l);
+            let y = _mm_add_pd(_mm_mul_pd(vb0, x), vz0);
+            vz0 = _mm_add_pd(_mm_sub_pd(_mm_mul_pd(vb1, x), _mm_mul_pd(va0, y)), vz1);
+            vz1 = _mm_sub_pd(_mm_mul_pd(vb2, x), _mm_mul_pd(va1, y));
+            *l = _mm_cvtsd_f64(y);
+            *r = _mm_cvtsd_f64(_mm_unpackhi_pd(y, y));
+        }
+        let mut out0 = [0.0f64; 2];
+        let mut out1 = [0.0f64; 2];
+        // SAFETY: stack arrays of 2 f64s.
+        unsafe {
+            _mm_storeu_pd(out0.as_mut_ptr(), vz0);
+            _mm_storeu_pd(out1.as_mut_ptr(), vz1);
+        }
+        self.z = [[out0[0], out1[0]], [out0[1], out1[1]]];
+    }
+}
+
+/// Filter sections run one after another; sections past `count` never run.
+#[derive(Clone, Copy)]
+struct Cascade {
+    sections: [Biquad; MAX_SECTIONS],
+    count: u8,
+}
+
+impl Cascade {
+    const IDENTITY: Self = Self {
+        sections: [Biquad::IDENTITY; MAX_SECTIONS],
+        count: 0,
+    };
+
+    fn design(
+        shape: EqShape,
+        frequency_hz: f32,
+        gain_db: f32,
+        q: f32,
+        slope_db: f32,
+        rate: f64,
+    ) -> Self {
+        let mut cascade = Self::IDENTITY;
+        match shape {
+            EqShape::LowCut | EqShape::HighCut => {
+                let high_pass = shape == EqShape::LowCut;
+                let order = ((slope_db / 6.0).round() as usize).clamp(1, 2 * MAX_SECTIONS);
+                if order % 2 == 1 {
+                    cascade.push(Biquad::first_order(high_pass, frequency_hz, rate));
+                }
+                // Butterworth pole pairs. The band's Q sets the resonance of
+                // the sharpest pair, so 0.707 is a plain Butterworth response
+                // and a 12 dB/octave cut is exactly the single biquad at Q.
+                let pairs = order / 2;
+                for k in 0..pairs {
+                    let theta = if order.is_multiple_of(2) {
+                        (2 * k + 1) as f64 * PI / (2 * order) as f64
+                    } else {
+                        (k + 1) as f64 * PI / order as f64
+                    };
+                    let mut section_q = 1.0 / (2.0 * theta.cos());
+                    if k + 1 == pairs {
+                        section_q *= f64::from(q) / FRAC_1_SQRT_2;
+                    }
+                    cascade.push(Biquad::design(
+                        shape,
+                        frequency_hz,
+                        0.0,
+                        section_q as f32,
+                        rate,
+                    ));
+                }
+            }
+            EqShape::TiltShelf => {
+                cascade.push(Biquad::design(
+                    EqShape::LowShelf,
+                    frequency_hz,
+                    -gain_db / 2.0,
+                    q,
+                    rate,
+                ));
+                cascade.push(Biquad::design(
+                    EqShape::HighShelf,
+                    frequency_hz,
+                    gain_db / 2.0,
+                    q,
+                    rate,
+                ));
+            }
+            _ => cascade.push(Biquad::design(shape, frequency_hz, gain_db, q, rate)),
+        }
+        cascade
+    }
+
+    fn push(&mut self, section: Biquad) {
+        self.sections[usize::from(self.count)] = section;
+        self.count += 1;
+    }
+
+    fn keep_history(&mut self, old: &Self) {
+        if self.count == old.count {
+            for (section, old) in self.sections.iter_mut().zip(&old.sections) {
+                section.z = old.z;
+            }
+        }
+    }
+
+    #[inline]
+    fn process_block(&mut self, left: &mut [f64], right: &mut [f64]) {
+        for section in &mut self.sections[..usize::from(self.count)] {
+            section.process_block(left, right);
+        }
+    }
+}
+
+/// One EQ band: its filter and, for a dynamic band, what moves its gain.
+#[derive(Clone, Copy)]
+struct Band {
+    filter: Cascade,
+    /// Shape and section count. A rebuilt band continues the live band's
+    /// history only when both match.
+    key: Option<(EqShape, u8)>,
+    dynamic: Option<Dynamic>,
+}
+
+impl Band {
+    const OFF: Self = Self {
+        filter: Cascade::IDENTITY,
+        key: None,
+        dynamic: None,
+    };
+
+    fn new(band: &EqBand, rate: f64) -> Self {
+        let filter = Cascade::design(
+            band.shape,
+            band.frequency_hz,
+            band.gain_db,
+            band.q,
+            band.slope_db,
+            rate,
+        );
+        Self {
+            key: Some((band.shape, filter.count)),
+            filter,
+            dynamic: band.is_dynamic().then(|| Dynamic::new(band, rate)),
+        }
+    }
+
+    #[inline]
+    fn process_block(&mut self, left: &mut [f64], right: &mut [f64]) {
+        if self.key.is_none() {
+            return;
+        }
+        if let Some(dynamic) = &mut self.dynamic {
+            dynamic.process_block(left, right, &mut self.filter.sections[0]);
+        } else {
+            self.filter.process_block(left, right);
+        }
+    }
+}
+
+/// Moves a band's gain with the level of what the band acts on, as a dynamic
+/// EQ does. Attack and release follow the band's frequency.
+#[derive(Clone, Copy)]
+struct Dynamic {
+    detector: Biquad,
+    envelope: f64,
+    attack: f64,
+    release: f64,
+    threshold_db: f64,
+    threshold_low_lin: f64,
+    range_abs: f64,
+    range_sign: f64,
+    shape: EqShape,
+    cos: f64,
+    alpha: f64,
+    gain_db: f64,
+    /// Gain change in effect now, in dB.
+    delta_db: f64,
+    countdown: u16,
+}
+
+impl Dynamic {
+    fn new(band: &EqBand, rate: f64) -> Self {
+        let detector = match band.shape {
+            EqShape::LowShelf => Biquad::design(
+                EqShape::HighCut,
+                band.frequency_hz,
+                0.0,
+                FRAC_1_SQRT_2 as f32,
+                rate,
+            ),
+            EqShape::HighShelf => Biquad::design(
+                EqShape::LowCut,
+                band.frequency_hz,
+                0.0,
+                FRAC_1_SQRT_2 as f32,
+                rate,
+            ),
+            _ => Biquad::design(EqShape::BandPass, band.frequency_hz, 0.0, band.q, rate),
+        };
+        let omega = 2.0 * PI * f64::from(band.frequency_hz).min(rate * 0.45) / rate;
+        let (sin, cos) = omega.sin_cos();
+        let alpha = sin / (2.0 * f64::from(band.q));
+        // Low bands need slower envelopes, or they follow single cycles.
+        let attack_ms = (2000.0 / f64::from(band.frequency_hz)).clamp(1.0, 20.0);
+        let release_ms = (attack_ms * 30.0).clamp(60.0, 400.0);
+        let coefficient = |ms: f64| (-1.0 / (ms * rate / 1000.0)).exp();
+        let threshold_db = f64::from(band.threshold_db);
+        let range_db = f64::from(band.range_db);
+        Self {
+            detector,
+            envelope: 0.0,
+            attack: coefficient(attack_ms),
+            release: coefficient(release_ms),
+            threshold_db,
+            threshold_low_lin: 10.0f64.powf((threshold_db - DYNAMIC_KNEE_DB * 0.5) / 20.0),
+            range_abs: range_db.abs(),
+            range_sign: range_db.signum(),
+            shape: band.shape,
+            cos,
+            alpha,
+            gain_db: f64::from(band.gain_db),
+            delta_db: 0.0,
+            countdown: 0,
+        }
+    }
+
+    /// The overshoot above the threshold through a soft knee, capped at the range.
+    #[inline]
+    fn target(&self, envelope: f64) -> f64 {
+        if envelope <= self.threshold_low_lin {
+            return 0.0;
+        }
+        let over = fast_db_f64(envelope.max(1e-12)) - self.threshold_db;
+        let amount = if over <= -DYNAMIC_KNEE_DB * 0.5 {
+            0.0
+        } else if over >= DYNAMIC_KNEE_DB * 0.5 {
+            over
+        } else {
+            let x = over + DYNAMIC_KNEE_DB * 0.5;
+            (x * x) * (1.0 / (2.0 * DYNAMIC_KNEE_DB))
+        };
+        amount.min(self.range_abs) * self.range_sign
+    }
+
+    /// Processes a block for a dynamic band in chunks up to `DYNAMIC_STEP`,
+    /// pinning both detector and filter biquads in registers with zero
+    /// per-frame countdown branching or redundant trig recomputation.
+    fn process_block(&mut self, left: &mut [f64], right: &mut [f64], filter: &mut Biquad) {
+        let frames = left.len();
+        let [db0, db1, db2] = self.detector.b;
+        let [da0, da1] = self.detector.a;
+        let [mut dz0_l, mut dz1_l] = self.detector.z[0];
+        let [mut dz0_r, mut dz1_r] = self.detector.z[1];
+        let mut envelope = self.envelope;
+        let attack = self.attack;
+        let release = self.release;
+
+        let [mut fb0, mut fb1, mut fb2] = filter.b;
+        let [mut fa0, mut fa1] = filter.a;
+        let [mut fz0_l, mut fz1_l] = filter.z[0];
+        let [mut fz0_r, mut fz1_r] = filter.z[1];
+
+        let mut pos = 0;
+        while pos < frames {
+            if self.countdown == 0 {
+                let xl = left[pos];
+                let xr = right[pos];
+                let pl = db0 * xl + dz0_l;
+                dz0_l = db1 * xl - da0 * pl + dz1_l;
+                dz1_l = db2 * xl - da1 * pl;
+                let pr = db0 * xr + dz0_r;
+                dz0_r = db1 * xr - da0 * pr + dz1_r;
+                dz1_r = db2 * xr - da1 * pr;
+                let level = pl.abs().max(pr.abs());
+                let coeff = if level > envelope { attack } else { release };
+                envelope = level + coeff * (envelope - level);
+
+                self.countdown = DYNAMIC_STEP;
+                let target = self.target(envelope);
+                if (target - self.delta_db).abs() >= 0.01 {
+                    self.delta_db = target;
+                    let gain = (self.gain_db + target).clamp(-36.0, 36.0);
+                    filter.retune_from_trig(self.shape, self.cos, self.alpha, gain);
+                    [fb0, fb1, fb2] = filter.b;
+                    [fa0, fa1] = filter.a;
+                }
+
+                let yl = fb0 * xl + fz0_l;
+                fz0_l = fb1 * xl - fa0 * yl + fz1_l;
+                fz1_l = fb2 * xl - fa1 * yl;
+                left[pos] = yl;
+
+                let yr = fb0 * xr + fz0_r;
+                fz0_r = fb1 * xr - fa0 * yr + fz1_r;
+                fz1_r = fb2 * xr - fa1 * yr;
+                right[pos] = yr;
+
+                pos += 1;
+            } else {
+                let run = (frames - pos).min(usize::from(self.countdown));
+                let end = pos + run;
+                for (l, r) in left[pos..end].iter_mut().zip(&mut right[pos..end]) {
+                    let xl = *l;
+                    let xr = *r;
+
+                    let pl = db0 * xl + dz0_l;
+                    dz0_l = db1 * xl - da0 * pl + dz1_l;
+                    dz1_l = db2 * xl - da1 * pl;
+
+                    let pr = db0 * xr + dz0_r;
+                    dz0_r = db1 * xr - da0 * pr + dz1_r;
+                    dz1_r = db2 * xr - da1 * pr;
+
+                    let level = pl.abs().max(pr.abs());
+                    let coeff = if level > envelope { attack } else { release };
+                    envelope = level + coeff * (envelope - level);
+
+                    let yl = fb0 * xl + fz0_l;
+                    fz0_l = fb1 * xl - fa0 * yl + fz1_l;
+                    fz1_l = fb2 * xl - fa1 * yl;
+                    *l = yl;
+
+                    let yr = fb0 * xr + fz0_r;
+                    fz0_r = fb1 * xr - fa0 * yr + fz1_r;
+                    fz1_r = fb2 * xr - fa1 * yr;
+                    *r = yr;
+                }
+                self.countdown -= run as u16;
+                pos = end;
+            }
+        }
+
+        self.envelope = envelope;
+        self.detector.z = [[dz0_l, dz1_l], [dz0_r, dz1_r]];
+        self.detector.flush_subnormals();
+        filter.z = [[fz0_l, fz1_l], [fz0_r, fz1_r]];
+        filter.flush_subnormals();
     }
 }
 
 /// Cascaded EQ bands; bands past `count` are never run.
 #[derive(Clone, Copy)]
 struct Equalizer {
-    bands: [Biquad; MAX_EQ_BANDS],
-    /// Shape of each enabled band, used to decide whether a rebuilt band may
-    /// continue from the live band's history.
-    shapes: [Option<EqShape>; MAX_EQ_BANDS],
+    bands: [Band; MAX_EQ_BANDS],
     count: u8,
 }
 
-// Stages are inline Copy state so the audio thread never allocates or frees;
-// boxing the EQ to shrink the enum would break that.
-#[allow(clippy::large_enum_variant)]
+/// Compact per-stage state (~104 bytes instead of ~4 KB). Large filter/EQ
+/// states live in `PreparedChainData`'s side arrays, allocated off-thread and
+/// retired via `Retired::Other` so the audio thread never allocates or frees.
 #[derive(Clone, Copy)]
 enum Stage {
     Bypass,
     /// Runs the plugin node installed in this slot.
     Plugin(u8),
     Gain(f64),
-    Filter(Biquad),
-    Eq(Equalizer),
+    /// Index into `PreparedChainData::filters`.
+    Filter(u8),
+    /// Index into `PreparedChainData::eqs`.
+    Eq(u8),
     Gate {
         threshold: f64,
         attack: f64,
@@ -422,175 +1068,392 @@ enum Stage {
         gain: f64,
         open: bool,
         envelope: f64,
+        /// Gain while closed.
+        floor: f64,
+        /// Frames the gate stays open after the level falls.
+        hold: u32,
+        held: u32,
     },
     Compressor {
         threshold_db: f64,
-        ratio: f64,
+        slope: f64,
         attack: f64,
         release: f64,
         envelope: f64,
         makeup: f64,
+        knee_half: f64,
+        inv_2knee: f64,
+        knee_low_lin: f64,
+        /// Wet share, 0 to 1.
+        mix: f64,
+        dry: f64,
+        /// `dry + mix * makeup`: exact gain when below the knee.
+        unity_gain: f64,
     },
     Limiter {
         ceiling: f64,
         release: f64,
         gain: f64,
+        drive: f64,
     },
 }
 
-impl Stage {
-    /// A control-side rebuild starts with empty histories. Continue from the
-    /// live stage's history instead, including when its settings changed: a
-    /// filter restarted from silence needs many milliseconds to ring up, which
-    /// is heard as a dip or thump on every slider or curve drag, and a reset
-    /// envelope briefly lets the full level through (or mutes) the dynamics.
-    fn preserve_history(&mut self, previous: &Self) {
-        match (self, previous) {
-            (Self::Filter(new), Self::Filter(old)) => new.z = old.z,
-            (Self::Eq(new), Self::Eq(old)) => {
-                for index in 0..usize::from(new.count.min(old.count)) {
-                    if new.shapes[index].is_some() && new.shapes[index] == old.shapes[index] {
-                        new.bands[index].z = old.bands[index].z;
-                    }
-                }
-            }
-            (
-                Self::Gate {
-                    gain,
-                    open,
-                    envelope,
-                    ..
-                },
-                Self::Gate {
-                    gain: old_gain,
-                    open: old_open,
-                    envelope: old_envelope,
-                    ..
-                },
-            ) => {
-                *gain = *old_gain;
-                *open = *old_open;
-                *envelope = *old_envelope;
-            }
-            (Self::Compressor { envelope, .. }, Self::Compressor { envelope: old, .. }) => {
-                *envelope = *old;
-            }
-            (Self::Limiter { gain, .. }, Self::Limiter { gain: old, .. }) => *gain = *old,
-            _ => {}
-        }
+#[inline]
+fn block_peak(left: &[f64], right: &[f64]) -> f64 {
+    let mut peak = 0.0f64;
+    for (&l, &r) in left.iter().zip(right) {
+        peak = peak.max(l.abs()).max(r.abs());
     }
-
-    fn process(&mut self, frame: &mut [f64; 2]) {
-        let peak = frame[0].abs().max(frame[1].abs());
-        let gain = match self {
-            Self::Bypass | Self::Plugin(_) => return,
-            Self::Gain(gain) => *gain,
-            Self::Filter(filter) => {
-                filter.process(frame);
-                return;
-            }
-            Self::Eq(eq) => {
-                for band in &mut eq.bands[..usize::from(eq.count)] {
-                    band.process(frame);
-                }
-                return;
-            }
-            Self::Gate {
-                threshold,
-                attack,
-                release,
-                gain,
-                open,
-                envelope,
-            } => {
-                let detector = if peak > *envelope { *attack } else { *release };
-                *envelope = peak + detector * (*envelope - peak);
-                // 6 dB hysteresis prevents chatter near the threshold.
-                if *envelope >= *threshold {
-                    *open = true;
-                } else if *envelope < *threshold * 0.5 {
-                    *open = false;
-                }
-                let target = if *open { 1.0 } else { 0.0 };
-                let coeff = if target > *gain { *attack } else { *release };
-                *gain = target + coeff * (*gain - target);
-                *gain
-            }
-            Self::Compressor {
-                threshold_db,
-                ratio,
-                attack,
-                release,
-                envelope,
-                makeup,
-            } => {
-                let coeff = if peak > *envelope { *attack } else { *release };
-                *envelope = peak + coeff * (*envelope - peak);
-                let db = 20.0 * envelope.max(1e-12).log10();
-                let reduction = (db - *threshold_db).max(0.0) * (1.0 / *ratio - 1.0);
-                10.0f64.powf(reduction / 20.0) * *makeup
-            }
-            Self::Limiter {
-                ceiling,
-                release,
-                gain,
-            } => {
-                let target = (*ceiling / peak.max(1e-12)).min(1.0);
-                *gain = if target < *gain {
-                    target
-                } else {
-                    target + *release * (*gain - target)
-                };
-                *gain
-            }
-        };
-        for sample in frame {
-            *sample *= gain;
-        }
-    }
+    peak
 }
 
-/// Fully prepared, inline DSP state. Copy values have no heap destructor.
-#[derive(Clone, Copy)]
-pub struct PreparedChain {
+/// What one stage did since the editors last asked.
+#[derive(Clone, Copy, Default)]
+struct StageMeter {
+    /// Highest input sample.
+    input: f32,
+    /// Deepest gain reduction, in dB as a positive number.
+    reduction_db: f32,
+}
+
+/// Fully prepared DSP state, heap-allocated so `ChainUpdate` stays small in
+/// async control frames and swaps in O(1) on the audio thread; replaced states
+/// are returned through [`Retired::Other`] so the audio thread never frees.
+#[derive(Clone)]
+pub struct PreparedChain(Box<PreparedChainData>);
+
+#[derive(Clone)]
+struct PreparedChainData {
     stages: [Stage; MAX_EFFECTS],
+    filters: Box<[Cascade]>,
+    eqs: Box<[Equalizer]>,
     count: usize,
+    meters: [StageMeter; MAX_EFFECTS],
 }
 
 impl PreparedChain {
     /// Plugin slot used at each position, so two chains can be compared.
     fn plugin_layout(&self) -> impl Iterator<Item = Option<u8>> + '_ {
-        self.stages[..self.count].iter().map(|stage| match stage {
-            Stage::Plugin(slot) => Some(*slot),
-            _ => None,
-        })
+        self.0.stages[..self.0.count]
+            .iter()
+            .map(|stage| match stage {
+                Stage::Plugin(slot) => Some(*slot),
+                _ => None,
+            })
     }
 
     fn same_plugin_layout(&self, other: &Self) -> bool {
-        self.count == other.count && self.plugin_layout().eq(other.plugin_layout())
+        self.0.count == other.0.count && self.plugin_layout().eq(other.plugin_layout())
     }
 
-    /// Runs built-in stages `range` over one frame in f64.
-    fn segment_frame(&mut self, range: std::ops::Range<usize>, input: [f32; 2]) -> [f32; 2] {
-        let mut frame = input.map(|v| if v.is_finite() { f64::from(v) } else { 0.0 });
-        for stage in &mut self.stages[range] {
-            stage.process(&mut frame);
-        }
-        frame.map(|v| {
-            if v.is_finite() {
-                v.clamp(-1e12, 1e12) as f32
-            } else {
-                0.0
+    /// A control-side rebuild starts with empty histories. Continue from the
+    /// live chain's history instead, including when its settings changed: a
+    /// filter restarted from silence needs many milliseconds to ring up, which
+    /// is heard as a dip or thump on every slider or curve drag, and a reset
+    /// envelope briefly lets the full level through (or mutes) the dynamics.
+    fn preserve_history(&mut self, previous: &Self) {
+        let count = self.0.count.min(previous.0.count);
+        for index in 0..count {
+            match (&mut self.0.stages[index], &previous.0.stages[index]) {
+                (Stage::Filter(new_idx), Stage::Filter(old_idx)) => {
+                    self.0.filters[usize::from(*new_idx)]
+                        .keep_history(&previous.0.filters[usize::from(*old_idx)]);
+                }
+                (Stage::Eq(new_idx), Stage::Eq(old_idx)) => {
+                    let new = &mut self.0.eqs[usize::from(*new_idx)];
+                    let old = &previous.0.eqs[usize::from(*old_idx)];
+                    for b in 0..usize::from(new.count.min(old.count)) {
+                        let (band, old_band) = (&mut new.bands[b], &old.bands[b]);
+                        if band.key.is_none() || band.key != old_band.key {
+                            continue;
+                        }
+                        band.filter.keep_history(&old_band.filter);
+                        // The new band starts at its static gain and retunes to
+                        // the carried-over envelope on its first frame.
+                        if let (Some(dynamic), Some(old_dyn)) =
+                            (&mut band.dynamic, &old_band.dynamic)
+                        {
+                            dynamic.detector.z = old_dyn.detector.z;
+                            dynamic.envelope = old_dyn.envelope;
+                        }
+                    }
+                }
+                (
+                    Stage::Gate {
+                        gain,
+                        open,
+                        envelope,
+                        held,
+                        ..
+                    },
+                    Stage::Gate {
+                        gain: old_gain,
+                        open: old_open,
+                        envelope: old_envelope,
+                        held: old_held,
+                        ..
+                    },
+                ) => {
+                    *gain = *old_gain;
+                    *open = *old_open;
+                    *envelope = *old_envelope;
+                    *held = *old_held;
+                }
+                (Stage::Compressor { envelope, .. }, Stage::Compressor { envelope: old, .. }) => {
+                    *envelope = *old;
+                }
+                (Stage::Limiter { gain, .. }, Stage::Limiter { gain: old, .. }) => *gain = *old,
+                _ => {}
             }
-        })
+        }
+    }
+
+    /// Runs built-in stages `range` over planar `left`/`right` f64 buffers.
+    fn process_segment_planar(
+        &mut self,
+        range: std::ops::Range<usize>,
+        left: &mut [f64],
+        right: &mut [f64],
+    ) {
+        let data = &mut *self.0;
+        for index in range {
+            let meter = &mut data.meters[index];
+            match &mut data.stages[index] {
+                Stage::Bypass | Stage::Plugin(_) => {
+                    meter.input = meter.input.max(block_peak(left, right) as f32);
+                }
+                Stage::Gain(gain) => {
+                    let g = *gain;
+                    let mut peak = 0.0f64;
+                    for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                        peak = peak.max(l.abs()).max(r.abs());
+                        *l *= g;
+                        *r *= g;
+                    }
+                    meter.input = meter.input.max(peak as f32);
+                }
+                Stage::Filter(fi) => {
+                    meter.input = meter.input.max(block_peak(left, right) as f32);
+                    data.filters[usize::from(*fi)].process_block(left, right);
+                }
+                Stage::Eq(ei) => {
+                    meter.input = meter.input.max(block_peak(left, right) as f32);
+                    let eq = &mut data.eqs[usize::from(*ei)];
+                    for band in &mut eq.bands[..usize::from(eq.count)] {
+                        band.process_block(left, right);
+                    }
+                }
+                Stage::Gate {
+                    threshold,
+                    attack,
+                    release,
+                    gain,
+                    open,
+                    envelope,
+                    floor,
+                    hold,
+                    held,
+                } => {
+                    let thresh = *threshold;
+                    let close_thresh = thresh * 0.5;
+                    let att = *attack;
+                    let rel = *release;
+                    let flr = *floor;
+                    let hold_len = *hold;
+                    let mut g = *gain;
+                    let mut is_open = *open;
+                    let mut env = *envelope;
+                    let mut h = *held;
+                    let mut in_peak = 0.0f64;
+                    let mut min_gain = f64::INFINITY;
+                    for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                        let p = l.abs().max(r.abs());
+                        in_peak = in_peak.max(p);
+                        let detector = if p > env { att } else { rel };
+                        env = p + detector * (env - p);
+                        // 6 dB hysteresis prevents chatter near the threshold.
+                        if env >= thresh {
+                            is_open = true;
+                            h = hold_len;
+                        } else if env < close_thresh {
+                            if h > 0 {
+                                h -= 1;
+                            } else {
+                                is_open = false;
+                            }
+                        }
+                        let target = if is_open { 1.0 } else { flr };
+                        let coeff = if target > g { att } else { rel };
+                        g = target + coeff * (g - target);
+                        min_gain = min_gain.min(g);
+                        *l *= g;
+                        *r *= g;
+                    }
+                    *gain = g;
+                    *open = is_open;
+                    *envelope = env;
+                    *held = h;
+                    meter.input = meter.input.max(in_peak as f32);
+                    if min_gain < f64::INFINITY {
+                        let reduction = (-20.0 * min_gain.max(1e-5).log10()) as f32;
+                        meter.reduction_db = meter.reduction_db.max(reduction);
+                    }
+                }
+                Stage::Compressor {
+                    threshold_db,
+                    slope,
+                    attack,
+                    release,
+                    envelope,
+                    makeup,
+                    knee_half,
+                    inv_2knee,
+                    knee_low_lin,
+                    mix,
+                    dry,
+                    unity_gain,
+                } => {
+                    let t_db = *threshold_db;
+                    let slp = *slope;
+                    let att = *attack;
+                    let rel = *release;
+                    let mk = *makeup;
+                    let kh = *knee_half;
+                    let i2k = *inv_2knee;
+                    let low_lin = *knee_low_lin;
+                    let mx = *mix;
+                    let dr = *dry;
+                    let unity = *unity_gain;
+                    let mut env = *envelope;
+                    let mut in_peak = 0.0f64;
+                    let mut max_red = 0.0f64;
+                    for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                        let p = l.abs().max(r.abs());
+                        in_peak = in_peak.max(p);
+                        let coeff = if p > env { att } else { rel };
+                        env = p + coeff * (env - p);
+                        let g = if env <= low_lin {
+                            unity
+                        } else {
+                            let over = fast_db_f64(env.max(1e-12)) - t_db;
+                            let reduction = if kh > 0.0 && over.abs() <= kh {
+                                let x = over + kh;
+                                slp * (x * x) * i2k
+                            } else if over > 0.0 {
+                                slp * over
+                            } else {
+                                0.0
+                            };
+                            max_red = max_red.max(-reduction);
+                            let wet = fast_pow10_f64(reduction * 0.05) * mk;
+                            dr + mx * wet
+                        };
+                        *l *= g;
+                        *r *= g;
+                    }
+                    *envelope = env;
+                    meter.input = meter.input.max(in_peak as f32);
+                    meter.reduction_db = meter.reduction_db.max(max_red as f32);
+                }
+                Stage::Limiter {
+                    ceiling,
+                    release,
+                    gain,
+                    drive,
+                } => {
+                    let ceil = *ceiling;
+                    let rel = *release;
+                    let drv = *drive;
+                    let mut g = *gain;
+                    let mut in_peak = 0.0f64;
+                    let mut min_gain = f64::INFINITY;
+                    for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                        let p = l.abs().max(r.abs());
+                        in_peak = in_peak.max(p);
+                        let driven = p * drv;
+                        let target = if driven > ceil { ceil / driven } else { 1.0 };
+                        g = if target < g {
+                            target
+                        } else {
+                            target + rel * (g - target)
+                        };
+                        min_gain = min_gain.min(g);
+                        let total = g * drv;
+                        *l *= total;
+                        *r *= total;
+                    }
+                    *gain = g;
+                    meter.input = meter.input.max(in_peak as f32);
+                    if min_gain < f64::INFINITY {
+                        let reduction = (-20.0 * min_gain.max(1e-12).log10()) as f32;
+                        meter.reduction_db = meter.reduction_db.max(reduction);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Hands what each stage did to the editors and starts counting afresh.
+    fn report(&mut self, telemetry: &Telemetry) {
+        for index in 0..self.0.count {
+            let meter = std::mem::take(&mut self.0.meters[index]);
+            telemetry.note(index, meter.input, meter.reduction_db);
+            if let Stage::Eq(ei) = self.0.stages[index] {
+                let eq = &self.0.eqs[usize::from(ei)];
+                for (band, slot) in eq.bands[..usize::from(eq.count)].iter().enumerate() {
+                    let delta = slot.dynamic.map_or(0.0, |dynamic| dynamic.delta_db as f32);
+                    telemetry.set_band(index, band, delta);
+                }
+            }
+        }
     }
 
     /// End of the run of built-in stages starting at `start`.
     fn segment_end(&self, start: usize) -> usize {
-        self.stages[start..self.count]
+        self.0.stages[start..self.0.count]
             .iter()
             .position(|stage| matches!(stage, Stage::Plugin(_)))
-            .map_or(self.count, |offset| start + offset)
+            .map_or(self.0.count, |offset| start + offset)
+    }
+}
+
+/// De-interleaves stereo `f32` into planar `f64`, sanitizing non-finite values.
+#[inline]
+fn deinterleave_to_f64(block: &[f32], left: &mut [f64], right: &mut [f64]) {
+    for ((frame, l), r) in block
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(left.iter_mut())
+        .zip(right.iter_mut())
+    {
+        *l = if frame[0].is_finite() {
+            f64::from(frame[0])
+        } else {
+            0.0
+        };
+        *r = if frame[1].is_finite() {
+            f64::from(frame[1])
+        } else {
+            0.0
+        };
+    }
+}
+
+/// Re-interleaves planar `f64` into stereo `f32`, clamping non-finite/huge values.
+#[inline]
+fn interleave_from_f64(left: &[f64], right: &[f64], block: &mut [f32]) {
+    for ((frame, &l), &r) in block.as_chunks_mut::<2>().0.iter_mut().zip(left).zip(right) {
+        frame[0] = if l.is_finite() {
+            l.clamp(-1e12, 1e12) as f32
+        } else {
+            0.0
+        };
+        frame[1] = if r.is_finite() {
+            r.clamp(-1e12, 1e12) as f32
+        } else {
+            0.0
+        };
     }
 }
 
@@ -631,6 +1494,27 @@ impl From<PreparedChain> for ChainUpdate {
     }
 }
 
+/// Pre-allocated planar f64 scratch buffers for block-oriented DSP.
+struct Scratch {
+    stereo: Vec<f32>,
+    left: Box<[f64; MAX_BLOCK_FRAMES]>,
+    right: Box<[f64; MAX_BLOCK_FRAMES]>,
+    fade_left: Box<[f64; MAX_BLOCK_FRAMES]>,
+    fade_right: Box<[f64; MAX_BLOCK_FRAMES]>,
+}
+
+impl Scratch {
+    fn new() -> Self {
+        Self {
+            stereo: vec![0.0; MAX_BLOCK_FRAMES * 2],
+            left: Box::new([0.0; MAX_BLOCK_FRAMES]),
+            right: Box::new([0.0; MAX_BLOCK_FRAMES]),
+            fade_left: Box::new([0.0; MAX_BLOCK_FRAMES]),
+            fade_right: Box::new([0.0; MAX_BLOCK_FRAMES]),
+        }
+    }
+}
+
 /// Crossfades old and new states over 5 ms. Queued updates wait until the fade
 /// finishes, bounding audio work to two chains even during a burst of edits.
 ///
@@ -644,25 +1528,33 @@ pub struct ChainProcessor {
     remaining: u32,
     fade_frames: u32,
     nodes: [Option<Box<dyn PluginNode>>; MAX_EFFECTS],
-    scratch: Vec<f32>,
+    scratch: Scratch,
     retired: Option<Producer<Retired>>,
     /// Retired items that did not fit the return queue and were leaked rather
     /// than freed on the audio thread.
     leaked: u64,
+    analysis: Option<AnalysisTap>,
 }
 
 impl ChainProcessor {
     pub fn new(chain: PreparedChain, sample_rate: u32) -> Self {
         Self {
+            previous: chain.clone(),
             active: chain,
-            previous: chain,
             remaining: 0,
             fade_frames: (sample_rate * FADE_MS / 1000).max(1),
             nodes: Default::default(),
-            scratch: vec![0.0; MAX_BLOCK_FRAMES * 2],
+            scratch: Scratch::new(),
             retired: None,
             leaked: 0,
+            analysis: None,
         }
+    }
+
+    /// Feeds the editors' spectrum analyzer and meters.
+    pub fn with_analysis(mut self, tap: AnalysisTap) -> Self {
+        self.analysis = Some(tap);
+        self
     }
 
     /// Where replaced plugin nodes go. Without one, they are dropped in place,
@@ -689,12 +1581,7 @@ impl ChainProcessor {
         // filter or dynamics envelope elsewhere in the chain. Copy here, on
         // the audio thread, so the histories include the latest input block.
         if update.chain.same_plugin_layout(&self.active) {
-            for (new, old) in update.chain.stages[..update.chain.count]
-                .iter_mut()
-                .zip(&self.active.stages[..self.active.count])
-            {
-                new.preserve_history(old);
-            }
+            update.chain.preserve_history(&self.active);
         }
         for (index, change) in update.slots.into_iter().enumerate() {
             let old = match change {
@@ -706,8 +1593,11 @@ impl ChainProcessor {
                 self.retire(Retired::Node(node));
             }
         }
-        self.previous = self.active;
-        self.active = update.chain;
+        let old = std::mem::replace(
+            &mut self.previous,
+            std::mem::replace(&mut self.active, update.chain),
+        );
+        self.retire(Retired::Other(old.0));
         self.remaining = self.fade_frames;
     }
 
@@ -725,27 +1615,55 @@ impl ChainProcessor {
     }
 
     pub fn process(&mut self, stereo: &mut [f32]) {
+        if let Some(tap) = &mut self.analysis {
+            tap.input(stereo);
+        }
         for block in stereo.chunks_mut(MAX_BLOCK_FRAMES * 2) {
             self.process_block(block);
+        }
+        if let Some(tap) = &mut self.analysis {
+            tap.output(stereo);
+            self.active.report(tap.telemetry());
         }
     }
 
     fn process_block(&mut self, block: &mut [f32]) {
         let frames = (block.len() / 2) as u32;
         if self.remaining == 0 {
-            run(&mut self.active, &mut self.nodes, block, true);
+            run(
+                &mut self.active,
+                &mut self.nodes,
+                &mut self.scratch.left,
+                &mut self.scratch.right,
+                block,
+                true,
+            );
         } else if self.active.same_plugin_layout(&self.previous) {
             self.fade_segments(block);
         } else {
-            let old = &mut self.scratch[..block.len()];
+            let old = &mut self.scratch.stereo[..block.len()];
             old.copy_from_slice(block);
-            run(&mut self.previous, &mut self.nodes, old, false);
-            run(&mut self.active, &mut self.nodes, block, true);
+            run(
+                &mut self.previous,
+                &mut self.nodes,
+                &mut self.scratch.left,
+                &mut self.scratch.right,
+                old,
+                false,
+            );
+            run(
+                &mut self.active,
+                &mut self.nodes,
+                &mut self.scratch.left,
+                &mut self.scratch.right,
+                block,
+                true,
+            );
             for (index, (new, old)) in block
                 .as_chunks_mut::<2>()
                 .0
                 .iter_mut()
-                .zip(self.scratch.as_chunks::<2>().0)
+                .zip(self.scratch.stereo.as_chunks::<2>().0)
                 .enumerate()
             {
                 let mix = fade_mix(self.remaining, index as u32, self.fade_frames);
@@ -760,28 +1678,36 @@ impl ChainProcessor {
 
     /// Fades each built-in segment separately; plugin stages run once.
     fn fade_segments(&mut self, block: &mut [f32]) {
+        let frames = block.len() / 2;
+        let fade_count = frames.min(self.remaining as usize);
         let mut start = 0;
-        while start < self.active.count {
-            if let Stage::Plugin(slot) = self.active.stages[start] {
+        while start < self.active.0.count {
+            if let Stage::Plugin(slot) = self.active.0.stages[start] {
                 run_plugin(&mut self.nodes, slot, block);
                 start += 1;
                 continue;
             }
             let end = self.active.segment_end(start);
-            for (index, frame) in block.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                let input = *frame;
-                let new = self.active.segment_frame(start..end, input);
-                let mix = fade_mix(self.remaining, index as u32, self.fade_frames);
-                *frame = if mix < 1.0 {
-                    let old = self.previous.segment_frame(start..end, input);
-                    [
-                        old[0] + (new[0] - old[0]) * mix,
-                        old[1] + (new[1] - old[1]) * mix,
-                    ]
-                } else {
-                    new
-                };
+            let left = &mut self.scratch.left[..frames];
+            let right = &mut self.scratch.right[..frames];
+            deinterleave_to_f64(block, left, right);
+            if fade_count > 0 {
+                let fade_l = &mut self.scratch.fade_left[..fade_count];
+                let fade_r = &mut self.scratch.fade_right[..fade_count];
+                fade_l.copy_from_slice(&left[..fade_count]);
+                fade_r.copy_from_slice(&right[..fade_count]);
+                self.previous
+                    .process_segment_planar(start..end, fade_l, fade_r);
+                self.active.process_segment_planar(start..end, left, right);
+                for index in 0..fade_count {
+                    let mix = f64::from(fade_mix(self.remaining, index as u32, self.fade_frames));
+                    left[index] = fade_l[index] + (left[index] - fade_l[index]) * mix;
+                    right[index] = fade_r[index] + (right[index] - fade_r[index]) * mix;
+                }
+            } else {
+                self.active.process_segment_planar(start..end, left, right);
             }
+            interleave_from_f64(left, right, block);
             start = end;
         }
     }
@@ -799,12 +1725,15 @@ fn fade_mix(remaining: u32, index: u32, fade_frames: u32) -> f32 {
 fn run(
     chain: &mut PreparedChain,
     nodes: &mut [Option<Box<dyn PluginNode>>; MAX_EFFECTS],
+    scratch_left: &mut [f64; MAX_BLOCK_FRAMES],
+    scratch_right: &mut [f64; MAX_BLOCK_FRAMES],
     block: &mut [f32],
     plugins: bool,
 ) {
+    let frames = block.len() / 2;
     let mut start = 0;
-    while start < chain.count {
-        if let Stage::Plugin(slot) = chain.stages[start] {
+    while start < chain.0.count {
+        if let Stage::Plugin(slot) = chain.0.stages[start] {
             if plugins {
                 run_plugin(nodes, slot, block);
             }
@@ -812,9 +1741,11 @@ fn run(
             continue;
         }
         let end = chain.segment_end(start);
-        for frame in block.as_chunks_mut::<2>().0 {
-            *frame = chain.segment_frame(start..end, *frame);
-        }
+        let left = &mut scratch_left[..frames];
+        let right = &mut scratch_right[..frames];
+        deinterleave_to_f64(block, left, right);
+        chain.process_segment_planar(start..end, left, right);
+        interleave_from_f64(left, right, block);
         start = end;
     }
 }
@@ -908,6 +1839,7 @@ mod tests {
             frequency_hz,
             gain_db,
             q,
+            ..EqBand::default()
         }
     }
     #[test]
@@ -1108,14 +2040,15 @@ mod tests {
         node: Box<dyn PluginNode>,
     ) -> (ChainProcessor, rtrb::Consumer<Retired>) {
         let prepared = chain.prepare_with(48_000, |_| Some(3)).unwrap();
-        let (retired, returned) = rtrb::RingBuffer::new(8);
-        let mut processor = ChainProcessor::new(prepared, 48_000).with_retired(retired);
+        let (retired, mut returned) = rtrb::RingBuffer::new(8);
+        let mut processor = ChainProcessor::new(prepared.clone(), 48_000).with_retired(retired);
         let mut slots: [SlotChange; MAX_EFFECTS] = Default::default();
         slots[3] = SlotChange::Set(node);
         processor.apply(ChainUpdate {
             chain: prepared,
             slots,
         });
+        while returned.pop().is_ok() {}
         (processor, returned)
     }
 
@@ -1185,7 +2118,7 @@ mod tests {
             c.effects[0].ceiling_db = -12.0;
             c.effects.push(EffectConfig::default());
             let prepared = c.prepare(48_000).unwrap();
-            let mut edited = ChainProcessor::new(prepared, 48_000);
+            let mut edited = ChainProcessor::new(prepared.clone(), 48_000);
             let mut reference = ChainProcessor::new(prepared, 48_000);
             let mut warm = vec![0.5; 96_000 * 2];
             edited.process(&mut warm);
@@ -1224,6 +2157,7 @@ mod tests {
             slots,
         });
         assert!(matches!(returned.pop(), Ok(Retired::Node(_))));
+        assert!(matches!(returned.pop(), Ok(Retired::Other(_))));
         let mut data = vec![0.25; 960 * 2];
         processor.process(&mut data);
         assert_eq!(other_frames.load(std::sync::atomic::Ordering::Relaxed), 960);
@@ -1237,6 +2171,7 @@ mod tests {
             slots,
         });
         assert!(matches!(returned.pop(), Ok(Retired::Node(_))));
+        assert!(matches!(returned.pop(), Ok(Retired::Other(_))));
         let mut data = vec![0.25; 960 * 2];
         processor.process(&mut data);
         assert!((data[data.len() - 1] - 0.25).abs() < 1e-6);
@@ -1289,5 +2224,136 @@ mod tests {
         assert!(c.validate().is_err());
         c.effects = vec![EffectConfig::default(); MAX_EFFECTS + 1];
         assert!(c.validate().is_err());
+    }
+
+    /// Response at `hz` in dB. The tone's phase is kept in f64: an f32 phase
+    /// adds noise around -85 dB, which would hide steep slopes.
+    fn eq_db(bands: Vec<EqBand>, hz: f32) -> f32 {
+        let mut c = chain(EffectKind::Equalizer);
+        c.effects[0].bands = Some(bands);
+        let mut data: Vec<f32> = (0..48_000)
+            .flat_map(|i| {
+                let v = (i as f64 * std::f64::consts::TAU * f64::from(hz) / 48_000.0).sin() * 0.2;
+                [v as f32; 2]
+            })
+            .collect();
+        run(&c, &mut data);
+        let rms = (data[48_000..].iter().map(|v| v * v).sum::<f32>() / 48_000.0).sqrt();
+        20.0 * (rms / (0.2 / 2f32.sqrt())).log10()
+    }
+    #[test]
+    fn cut_slopes_fall_by_their_steepness_per_octave() {
+        for slope in CUT_SLOPES {
+            let cut = EqBand {
+                slope_db: slope,
+                ..band(EqShape::LowCut, 4000.0, 0.0, 0.707)
+            };
+            // One octave further below a Butterworth corner the response
+            // falls by about the nominal slope.
+            let fall = eq_db(vec![cut], 2000.0) - eq_db(vec![cut], 1000.0);
+            assert!((fall - slope).abs() < 0.08 * slope + 0.5, "{slope}: {fall}");
+            // Every slope is 3 dB down at the corner and flat well above it.
+            assert!((eq_db(vec![cut], 4000.0) + 3.0).abs() < 0.3, "{slope}");
+            assert!(eq_db(vec![cut], 16_000.0).abs() < 0.35, "{slope}");
+        }
+        let high = EqBand {
+            slope_db: 48.0,
+            ..band(EqShape::HighCut, 1000.0, 0.0, 0.707)
+        };
+        assert!(eq_db(vec![high], 4000.0) < -90.0);
+        let mut c = chain(EffectKind::HighPass);
+        c.effects[0].slope_db = 24.0;
+        let mut twelve = c.clone();
+        twelve.effects[0].slope_db = 12.0;
+        assert!(rms_at(&c, 40.0) < rms_at(&twelve, 40.0) * 0.5);
+        c.effects[0].slope_db = 10.0;
+        assert!(c.validate().is_err());
+    }
+    #[test]
+    fn band_pass_and_tilt_shapes() {
+        let pass = band(EqShape::BandPass, 1000.0, 0.0, 2.0);
+        assert!(eq_db(vec![pass], 1000.0).abs() < 0.2);
+        assert!(eq_db(vec![pass], 100.0) < -20.0);
+        assert!(eq_db(vec![pass], 10_000.0) < -20.0);
+        let tilt = band(EqShape::TiltShelf, 1000.0, 6.0, 0.707);
+        assert!((eq_db(vec![tilt], 15_000.0) - 3.0).abs() < 0.4);
+        assert!((eq_db(vec![tilt], 40.0) + 3.0).abs() < 0.4);
+        assert!(eq_db(vec![tilt], 1000.0).abs() < 0.3);
+    }
+    #[test]
+    fn a_dynamic_band_cuts_only_while_its_band_is_loud() {
+        let mut c = chain(EffectKind::Equalizer);
+        c.effects[0].bands = Some(vec![EqBand {
+            range_db: -12.0,
+            threshold_db: -30.0,
+            ..band(EqShape::Bell, 6000.0, 0.0, 2.0)
+        }]);
+        assert!(c.validate().is_ok());
+        let level = |c: &ChainConfig, hz: f32, amplitude: f32| {
+            let mut data: Vec<f32> = (0..48_000)
+                .flat_map(|i| {
+                    [(i as f32 * std::f32::consts::TAU * hz / 48_000.0).sin() * amplitude; 2]
+                })
+                .collect();
+            run(c, &mut data);
+            let tail = &data[72_000..];
+            20.0 * ((tail.iter().map(|v| v * v).sum::<f32>() / tail.len() as f32).sqrt()
+                / (amplitude / 2f32.sqrt()))
+            .log10()
+        };
+        // A loud sibilant tone 24 dB over the threshold is cut by the full range.
+        let loud = level(&c, 6000.0, 0.5);
+        assert!((loud + 12.0).abs() < 1.0, "{loud}");
+        // A quiet one and a loud tone outside the band pass unchanged.
+        assert!(level(&c, 6000.0, 0.005).abs() < 0.3);
+        assert!(level(&c, 300.0, 0.5).abs() < 0.5);
+        // Positive range turns loud parts up instead.
+        c.effects[0].bands.as_mut().unwrap()[0].range_db = 6.0;
+        let lifted = level(&c, 6000.0, 0.1);
+        assert!((lifted - 6.0).abs() < 1.0, "{lifted}");
+        c.effects[0].bands.as_mut().unwrap()[0].range_db = 40.0;
+        assert!(c.validate().is_err());
+    }
+    #[test]
+    fn compressor_knee_and_mix_gate_range_and_hold_limiter_drive() {
+        let settle = |c: &ChainConfig, value: f32| {
+            let mut data = vec![value; 96_000];
+            run(c, &mut data);
+            20.0 * data[95_999].abs().log10()
+        };
+        let mut compressor = chain(EffectKind::Compressor);
+        compressor.effects[0].threshold_db = -20.0;
+        compressor.effects[0].ratio = 4.0;
+        // At the threshold a hard knee does nothing; a 12 dB knee already
+        // reduces by (1/4 - 1) * 6^2 / 24 = 1.125 dB.
+        let at_threshold = db_to_gain(-20.0);
+        assert!((settle(&compressor, at_threshold) + 20.0).abs() < 0.05);
+        compressor.effects[0].knee_db = 12.0;
+        assert!((settle(&compressor, at_threshold) + 21.125).abs() < 0.05);
+        // Half wet: 0.5 + 0.5 * 10^(-15/20) of the input.
+        compressor.effects[0].knee_db = 0.0;
+        compressor.effects[0].mix = 50.0;
+        let expected = 20.0 * (0.5 + 0.5 * db_to_gain(-15.0)).log10();
+        assert!((settle(&compressor, 1.0) - expected).abs() < 0.1);
+
+        let mut gate = chain(EffectKind::Gate);
+        gate.effects[0].range_db = -20.0;
+        assert!((settle(&gate, 1e-4) - (-80.0 - 20.0)).abs() < 0.1);
+        gate.effects[0].range_db = -100.0;
+        gate.effects[0].hold_ms = 200.0;
+        gate.effects[0].release_ms = 5.0;
+        // 100 ms of stereo frames, then 500 ms of near silence.
+        let mut burst = vec![0.5; 9_600];
+        burst.extend(std::iter::repeat_n(1e-4, 48_000));
+        run(&gate, &mut burst);
+        // 100 ms after the burst the gate still holds; 500 ms after, it closed.
+        assert!((burst[9_600 + 9_600] - 1e-4).abs() < 1e-6);
+        assert!(burst[burst.len() - 1].abs() < 1e-6);
+
+        let mut limiter = chain(EffectKind::Limiter);
+        limiter.effects[0].gain_db = 12.0;
+        limiter.effects[0].ceiling_db = -1.0;
+        assert!((settle(&limiter, 0.1) - (-20.0 + 12.0)).abs() < 0.05);
+        assert!((settle(&limiter, 0.5) + 1.0).abs() < 0.05);
     }
 }

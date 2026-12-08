@@ -24,7 +24,7 @@ try {
     Start-YapApp
     Set-YapWindowSize 1100 820
     Select-Element (Get-Name 'Edit Parametric EQ 2')
-    $null = Get-Name 'Parametric EQ band'
+    $null = Get-Name 'Parametric EQ band shape'
     $null = Save-YapCapture (Join-Path $OutDir 'seeded.png')
     Write-Host 'PASS seeded four-band EQ renders'
 
@@ -36,7 +36,7 @@ try {
     $null = Wait-Until { if (@(Get-Bands)[4].shape -eq 'notch') { $true } } 'band 5 to become a notch'
     Write-Host 'PASS shape picker changes the selected band'
 
-    Switch-Toggle (Get-Name 'Parametric EQ band enabled')
+    Invoke-Element (Get-Name 'Parametric EQ band enabled')
     $null = Wait-Until { if (-not @(Get-Bands)[4].enabled) { $true } } 'band 5 bypassed'
     Write-Host 'PASS band bypass reaches the engine'
     $null = Save-YapCapture (Join-Path $OutDir 'five-bands.png')
@@ -48,7 +48,7 @@ try {
     # An EQ saved before multi-band support (no bands field, gain beyond the band range)
     # opens as one band and is only converted when edited.
     Select-Element (Get-Name 'Edit Parametric EQ 3')
-    $null = Get-Name 'Parametric EQ band'
+    $null = Get-Name 'Parametric EQ band shape'
     if ($null -ne (Get-Bands 2)) { throw 'Opening a legacy EQ rewrote it' }
     Invoke-Element (Get-Name 'Add Parametric EQ band')
     $null = Wait-Until { $b = @(Get-Bands 2); if ($b.Count -eq 2 -and $b[0].gainDb -eq -24) { $true } } 'legacy EQ converted to two bands'
@@ -64,7 +64,7 @@ try {
         $null = Save-YapCapture (Join-Path $OutDir "$size.png")
         # The stacked layout scrolls the editor pane; buttons below the fold have no bounds to check.
         $buttons = if ($w -ge 640) { @('Add Parametric EQ band','Delete Parametric EQ band') } else { @() }
-        Assert-WithinWindow @('EqBandPicker','EqBandShape','EffectResponsePlot') $size -Names $buttons -HorizontalOnly
+        Assert-WithinWindow @('EqBandShape','EffectResponsePlot') $size -Names (@('Parametric EQ band enabled') + $buttons) -HorizontalOnly
         Write-Host "PASS $size band bar fits the window width"
     }
 }

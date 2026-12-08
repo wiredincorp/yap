@@ -112,6 +112,9 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; yap's own updater runs this installer silently with /RELAUNCH=1 when the user
+; chooses "Restart to update"; without it (an update on quit) yap stays closed.
+Filename: "{app}\{#AppExeName}"; Flags: nowait; Check: RelaunchRequested
 
 ; Settings (%APPDATA%\MicChain) and logs (%LOCALAPPDATA%\MicChain) are user
 ; data and are left in place on uninstall.
@@ -157,4 +160,10 @@ begin
       '{#AppName} needs these runtimes, which this setup does not install:' + Missing + #13#10#13#10 +
       'Install them from Microsoft before starting {#AppName}. Continue with setup anyway?',
       mbConfirmation, MB_YESNO, IDYES) = IDYES;
+end;
+
+// Set by yap's updater (AppUpdate.cs) for "Restart to update".
+function RelaunchRequested(): Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
 end;

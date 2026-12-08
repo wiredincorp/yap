@@ -29,7 +29,7 @@ foreach($plugin in $PluginPaths){
   $report=$null
   if($finished -and $process.ExitCode-eq0){$report=$output|ConvertFrom-Json}
   $results+=@{path=$plugin;exitCode=$process.ExitCode;timedOut=(-not $finished);report=$report;error=$errorText;stdout=$output}
-  "$(Split-Path $plugin -Leaf): $(if(-not $finished){'timed out'}elseif($report){"$($report.processedFrames) frames, peak $($report.outputPeak), non-silent=$($report.nonSilent)"}else{"failed ($($process.ExitCode)): $errorText"})"
+  "$(Split-Path $plugin -Leaf): $(if(-not $finished){'timed out'}elseif($report){"$($report.processedFrames) frames, peak $($report.outputPeak), non-silent=$($report.nonSilent), buses $($report.layout.inputs) in/$($report.layout.outputs) out"}else{"failed ($($process.ExitCode)): $errorText"})"
  } finally {$process.Dispose()}
 }
 $destination=[IO.Path]::GetFullPath($ResultsPath)

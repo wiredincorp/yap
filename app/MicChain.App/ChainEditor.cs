@@ -64,6 +64,7 @@ public sealed class ChainEditor : UserControl
     private readonly Splitter _splitter = new();
     private readonly Border _pane = TextStyles.Card();
     private readonly ContentControl _paneHeader = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+    private TextBlock? _paneSubtitle;
     private readonly ContentControl _paneBody = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly ToggleButton _bypass = new()
     {
@@ -74,9 +75,15 @@ public sealed class ChainEditor : UserControl
     private readonly TextBlock _pluginLatency = TextStyles.Text("", TextStyles.SecondaryCaption);
     private readonly StackPanel _empty = new() { Spacing = 4, Margin = new(0, 16, 0, 0), Visibility = Visibility.Collapsed };
     private readonly Button _add = new() { Width = 32, Height = 32 };
-    private readonly Flyout _addFlyout = new() { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
     private readonly EffectBrowser _browser = new();
+    private readonly UserControl _editors = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
+    private readonly Border _browserPanel = TextStyles.Card();
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(180) };
+    private readonly DispatcherTimer _analysisTimer = new() { Interval = TimeSpan.FromMilliseconds(33) };
+    private readonly AnalysisSnapshot _analysis = new();
+    private Func<AnalysisSnapshot, bool>? _readAnalysis;
+    private ulong _lastAnalysisSequence;
+    private bool _lastAnalysisLive;
     private PluginEditorHost? _host;
     private PluginControlsView? _parameters;
     private Dictionary<string, PluginStatus> _pluginStatus = [];
@@ -105,6 +112,10 @@ public sealed class ChainEditor : UserControl
     public event EventHandler<double>? ListWidthChanged;
     /// <summary>In the List view, the user opened an effect (click, tap or Enter) to edit it.</summary>
     public event EventHandler? EditRequested;
+    /// <summary>A docked plugin needs this many more physical pixels to show at its own size.</summary>
+    public event EventHandler<(int Width, int Height)>? RoomNeeded;
+    public event EventHandler? BrowserVisibilityChanged;
+    public bool IsBrowserOpen => _browserPanel.Visibility == Visibility.Visible;
 
     /// <summary>Split shows list and editor side by side; List and Editor show one of them (narrow windows).</summary>
     public ChainView View
@@ -121,6 +132,23 @@ public sealed class ChainEditor : UserControl
 
     /// <summary>Engine access for plugin effects; null while disconnected.</summary>
     public IPluginBridge? Plugins { get; set; }
+    /// <summary>Whether the entire effect chain is currently bypassed.</summary>
+    public bool ChainBypassed
+    {
+        get => _bypass.IsChecked == true;
+        set { if (_bypass.IsChecked != value) { _bypass.IsChecked = value; } }
+    }
+    /// <summary>Reads the latest live spectrum and stage meters; null while disconnected.</summary>
+    public Func<AnalysisSnapshot, bool>? ReadAnalysis
+    {
+        get => _readAnalysis;
+        set
+        {
+            _readAnalysis = value;
+            if (value is null) { ClearAnalysis(); }
+            UpdateAnalysisPolling();
+        }
+    }
     public bool PreferPopOut { get; set; }
     public double InterfaceScale { get; private set; } = 1;
 
@@ -129,6 +157,9 @@ public sealed class ChainEditor : UserControl
         get => _catalog;
         set { _catalog = value; _browser.SetPlugins(value); }
     }
+
+    /// <summary>Plugin files that changed since the last scan, offered for a scan in Add effect.</summary>
+    public void SetPendingPluginFiles(int count) => _browser.SetPendingScan(count);
 
     public double? ActiveSampleRate
     {
@@ -140,13 +171,45 @@ public sealed class ChainEditor : UserControl
     public bool IsSurfaceActive
     {
         get => _surfaceActive;
-        set { if (_surfaceActive != value) { _surfaceActive = value; UpdateSuspension(); } }
+        set
+        {
+            if (_surfaceActive == value) { return; }
+            _surfaceActive = value;
+            if (!value) { CloseBrowser(restoreFocus: false); }
+            UpdateSuspension();
+        }
     }
 
     public bool Comfortable { get => _comfortable; set { if (_comfortable != value) { _comfortable = value; RenderRows(); } } }
 
     /// <summary>Available width in logical pixels; bounds the list width and labels the pane's buttons.</summary>
-    public double LogicalWidth { get => _width; set { if (Math.Abs(_width - value) > 1) { _width = value; ApplyLayout(); RenderPaneHeader(); } } }
+    public double LogicalWidth
+    {
+        get => _width;
+        set
+        {
+            if (Math.Abs(_width - value) <= 1) { return; }
+            // The header's buttons gain their labels at 980 px; rebuild it only
+            // when that changes, not on every step of a window resize.
+            var labelled = LabelledActions;
+            _width = value;
+            ApplyLayout();
+            if (LabelledActions != labelled) { RenderPaneHeader(); }
+        }
+    }
+    private bool LabelledActions => _width >= 980;
+
+    /// <summary>
+    /// The preset slot at the top of the sidebar, right under the Effects heading.
+    /// Shows only while the list is a sidebar (Split view).
+    /// </summary>
+    public Grid SidebarPresets { get; } = new();
+    /// <summary>
+    /// The bottom of the sidebar, under a hairline: the window puts input and
+    /// output here. It shows only while the list is a sidebar (Split view).
+    /// </summary>
+    public Grid SidebarFooter { get; } = new();
+    private readonly Border _sidebarFooter = new();
 
     public double ListWidth
     {
@@ -163,13 +226,20 @@ public sealed class ChainEditor : UserControl
         _splitter.Finished += (_, _) => ListWidthChanged?.Invoke(this, _listWidth);
         _listCard.Child = _listPanel;
         _root.Children.Add(_listCard); _root.Children.Add(_splitter); _root.Children.Add(_pane);
-        Content = _root;
+        _editors.Content = _root;
+        _browserPanel.Child = _browser;
+        _browserPanel.Visibility = Visibility.Collapsed;
+        Content = new Grid { Children = { _editors, _browserPanel } };
         _timer.Tick += (_, _) => { _timer.Stop(); EditDebounced?.Invoke(this, EventArgs.Empty); };
+        _analysisTimer.Tick += (_, _) => PollAnalysis();
+        Unloaded += (_, _) => _analysisTimer.Stop();
+        Loaded += (_, _) => UpdateAnalysisPolling();
         ApplyLayout(); RenderRows(); RenderPane();
     }
 
     private void BuildListPanel()
     {
+        _listPanel.RowDefinitions.Add(new() { Height = GridLength.Auto });
         _listPanel.RowDefinitions.Add(new() { Height = GridLength.Auto });
         _listPanel.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
         // Same 40 px header height as the editor pane, so both titles line up.
@@ -196,39 +266,31 @@ public sealed class ChainEditor : UserControl
         ToolTipService.SetToolTip(_add, "Add an effect or plugin");
         AutomationProperties.SetAutomationId(_add, "AddEffect");
         AutomationProperties.SetName(_add, "Add effect");
-        var presenter = new Style(typeof(FlyoutPresenter)) { BasedOn = TextStyles.Get("DefaultFlyoutPresenterStyle") };
-        presenter.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(12)));
-        presenter.Setters.Add(new Setter(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Disabled));
-        presenter.Setters.Add(new Setter(ScrollViewer.VerticalScrollBarVisibilityProperty, ScrollBarVisibility.Disabled));
-        presenter.Setters.Add(new Setter(ScrollViewer.HorizontalScrollModeProperty, ScrollMode.Disabled));
-        presenter.Setters.Add(new Setter(ScrollViewer.VerticalScrollModeProperty, ScrollMode.Disabled));
-        _addFlyout.FlyoutPresenterStyle = presenter;
-        _addFlyout.Content = _browser;
-        _addFlyout.Opening += (_, _) =>
+        _add.Click += (_, _) =>
         {
-            Overlay(true);
-            if (XamlRoot is { } xr)
-            {
-                var height = xr.Size.Height / InterfaceScale;
-                var top = _add.TransformToVisual(null).TransformPoint(new(0, 0)).Y / InterfaceScale;
-                var below = height - top - _add.ActualHeight;
-                var above = below < 300 && top > below;
-                _addFlyout.Placement = above ? FlyoutPlacementMode.TopEdgeAlignedLeft : FlyoutPlacementMode.BottomEdgeAlignedLeft;
-                _browser.FitViewport(xr.Size.Width / InterfaceScale, above ? top : below);
-            }
             _browser.Reset();
+            _browserPanel.Visibility = Visibility.Visible;
+            // Preserve the inline editor's layout while its native child is hidden.
+            _editors.IsEnabled = false;
+            _editors.Opacity = 0;
+            UpdateSuspension();
+            BrowserVisibilityChanged?.Invoke(this, EventArgs.Empty);
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (IsBrowserOpen) { _browser.FocusSearch(); }
+            });
         };
-        _addFlyout.Opened += (_, _) => _browser.FocusSearch();
-        _addFlyout.Closed += (_, _) => Overlay(false);
-        _add.Flyout = _addFlyout;
         header.Children.Add(_add); Grid.SetColumn(_add, 3);
         AutomationProperties.SetAutomationId(_pluginLatency, "PluginChainLatency");
         ToolTipService.SetToolTip(_pluginLatency, "Delay reported by the active plugins");
         _pluginLatency.Visibility = Visibility.Collapsed;
         var heading = new StackPanel { Children = { header, _pluginLatency } };
         _listPanel.Children.Add(heading);
-        _browser.Chosen += (_, value) => { _addFlyout.Hide(); AddEffect(value); };
-        _browser.ScanRequested += (_, _) => { _addFlyout.Hide(); ScanRequested?.Invoke(this, EventArgs.Empty); };
+        SidebarPresets.Margin = new(0, 0, 0, 4);
+        _listPanel.Children.Add(SidebarPresets); Grid.SetRow(SidebarPresets, 1);
+        _browser.Chosen += (_, value) => { CloseBrowser(); AddEffect(value); };
+        _browser.ScanRequested += (_, _) => { CloseBrowser(restoreFocus: false); ScanRequested?.Invoke(this, EventArgs.Empty); };
+        _browser.Dismissed += (_, _) => CloseBrowser();
 
         _list.Resources["ListViewItemCornerRadius"] = new CornerRadius(8);
         // A soft highlight marks the selected row; no accent bar beside it.
@@ -263,7 +325,12 @@ public sealed class ChainEditor : UserControl
         _empty.Children.Add(TextStyles.Text("Your microphone, without the noise.", TextStyles.BodyStrong, wrap: true));
         _empty.Children.Add(TextStyles.Text("Add an effect to start your chain. Drag effects to reorder them.", TextStyles.SecondaryBody, wrap: true));
         listArea.Children.Add(_empty);
-        _listPanel.Children.Add(listArea); Grid.SetRow(listArea, 1);
+        _listPanel.Children.Add(listArea); Grid.SetRow(listArea, 2);
+        _listPanel.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        _sidebarFooter.Style = TextStyles.Get("SidebarFooterStyle");
+        _sidebarFooter.Margin = new(0, 4, 0, 0);
+        _sidebarFooter.Child = SidebarFooter;
+        _listPanel.Children.Add(_sidebarFooter); Grid.SetRow(_sidebarFooter, 3);
     }
 
     private void BuildPane()
@@ -278,26 +345,54 @@ public sealed class ChainEditor : UserControl
 
     private void ApplyLayout()
     {
-        _root.ColumnDefinitions.Clear(); _root.RowDefinitions.Clear();
+        using var timing = ResizeProbe.Time("ChainEditor.ApplyLayout");
+        if (_view is ChainView.Editor or ChainView.Hidden) { CloseBrowser(restoreFocus: false); }
+        // Column widths change in place: replacing the definitions on every
+        // resize step made the whole area measure from scratch each time.
         if (_view == ChainView.Split)
         {
             var max = Math.Max(MinListWidth, _width * 0.55);
             _listWidth = Math.Clamp(_listWidth, MinListWidth, max);
-            _root.ColumnDefinitions.Add(new() { Width = new(_listWidth) });
-            _root.ColumnDefinitions.Add(new() { Width = new(16) });
-            _root.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-            Grid.SetColumn(_listCard, 0); Grid.SetColumn(_splitter, 1); Grid.SetColumn(_pane, 2);
+            SetColumns(new GridLength(_listWidth), new GridLength(16), new GridLength(1, GridUnitType.Star));
+            SetColumn(_listCard, 0); SetColumn(_splitter, 1); SetColumn(_pane, 2);
         }
         else
         {
             // One view fills the area; the window's segmented control switches.
-            Grid.SetColumn(_listCard, 0); Grid.SetColumn(_splitter, 0); Grid.SetColumn(_pane, 0);
+            SetColumns(new GridLength(1, GridUnitType.Star));
+            SetColumn(_listCard, 0); SetColumn(_splitter, 0); SetColumn(_pane, 0);
         }
-        _listCard.Padding = new(0, _view == ChainView.Split ? 12 : 0, 0, 0);
-        _listCard.Visibility = _view is ChainView.Split or ChainView.List ? Visibility.Visible : Visibility.Collapsed;
-        _pane.Visibility = _view is ChainView.Split or ChainView.Editor ? Visibility.Visible : Visibility.Collapsed;
-        _splitter.Visibility = _view == ChainView.Split ? Visibility.Visible : Visibility.Collapsed;
+        var split = _view == ChainView.Split;
+        var padding = new Thickness(0, split ? 12 : 0, 0, 0);
+        if (!_listCard.Padding.Equals(padding)) { _listCard.Padding = padding; }
+        SetVisible(_listCard, _view is ChainView.Split or ChainView.List);
+        SetVisible(_pane, _view is ChainView.Split or ChainView.Editor);
+        SetVisible(_splitter, split);
+        SetVisible(SidebarPresets, split);
+        // Input and output moved to the window's footer; the sidebar's footer
+        // shows only if something is placed in it.
+        SetVisible(_sidebarFooter, split && SidebarFooter.Children.Count > 0);
         UpdateSuspension();
+    }
+
+    private void SetColumns(params GridLength[] widths)
+    {
+        var columns = _root.ColumnDefinitions;
+        if (_root.RowDefinitions.Count > 0) { _root.RowDefinitions.Clear(); }
+        while (columns.Count > widths.Length) { columns.RemoveAt(columns.Count - 1); }
+        for (var i = 0; i < widths.Length; i++)
+        {
+            if (i == columns.Count) { columns.Add(new() { Width = widths[i] }); }
+            else if (!columns[i].Width.Equals(widths[i])) { columns[i].Width = widths[i]; }
+        }
+    }
+
+    private static void SetColumn(FrameworkElement element, int column) { if (Grid.GetColumn(element) != column) { Grid.SetColumn(element, column); } }
+
+    private static void SetVisible(UIElement element, bool visible)
+    {
+        var visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (element.Visibility != visibility) { element.Visibility = visibility; }
     }
 
     /// <summary>True when the event started on a button or switch inside a row.</summary>
@@ -359,6 +454,7 @@ public sealed class ChainEditor : UserControl
 
     public void CloseEditors()
     {
+        _analysisTimer.Stop();
         foreach (var model in _effects.ToArray())
         {
             model.Closing = true; model.Window?.Close();
@@ -414,11 +510,27 @@ public sealed class ChainEditor : UserControl
         // A popped-out editor of a replaced chain can still report a value while it closes.
         if (model.Value == value || !_effects.Contains(model)) { return; }
         model.Value = value;
-        if (model.Enabled is { } enabled) { enabled.IsOn = value.Enabled; }
-        if (model.Summary is { } summary) { summary.Text = Summary(model); if (summary.Parent is UIElement text) { text.Opacity = value.Enabled ? 1 : 0.55; } }
+        if (model.Enabled is { } enabled && enabled.IsOn != value.Enabled) { enabled.IsOn = value.Enabled; }
+        if (model.Summary is { } summary)
+        {
+            var summaryText = Summary(model);
+            if (summary.Text != summaryText) { summary.Text = summaryText; }
+            if (summary.Parent is UIElement text) { text.Opacity = value.Enabled ? 1 : 0.55; }
+        }
         if (model.Icon is { } icon) { icon.Opacity = value.Enabled ? 1 : 0.45; }
         model.Editor?.Show(value);
-        if (ReferenceEquals(model, _selected)) { RenderPaneHeader(); }
+        if (ReferenceEquals(model, _selected))
+        {
+            if (_paneSubtitle is { } subtitle && !model.IsPlugin)
+            {
+                var next = $"Built-in effect · {Summary(model.Value)}";
+                if (subtitle.Text != next) { subtitle.Text = next; }
+            }
+            else
+            {
+                RenderPaneHeader();
+            }
+        }
         EditChanged();
     }
 
@@ -470,6 +582,18 @@ public sealed class ChainEditor : UserControl
     /// <summary>A popup from elsewhere in the window (a dropdown, Presets) opened or closed.</summary>
     public void SetOverlayOpen(bool open) => Overlay(open);
 
+    public bool CloseBrowser(bool restoreFocus = true)
+    {
+        if (!IsBrowserOpen) { return false; }
+        _browserPanel.Visibility = Visibility.Collapsed;
+        _editors.Opacity = 1;
+        _editors.IsEnabled = true;
+        UpdateSuspension();
+        BrowserVisibilityChanged?.Invoke(this, EventArgs.Empty);
+        if (restoreFocus) { _add.Focus(FocusState.Programmatic); }
+        return true;
+    }
+
     private void Overlay(bool open)
     {
         _overlays = Math.Max(0, _overlays + (open ? 1 : -1));
@@ -478,7 +602,52 @@ public sealed class ChainEditor : UserControl
 
     private void UpdateSuspension()
     {
-        if (_host is { } host) { host.Suspended = !_surfaceActive || _overlays > 0 || _view is ChainView.List or ChainView.Hidden; }
+        if (_host is { } host)
+        {
+            host.Suspended = !_surfaceActive || _overlays > 0 || IsBrowserOpen
+                || _view is ChainView.List or ChainView.Hidden;
+        }
+        UpdateAnalysisPolling();
+    }
+
+    private void UpdateAnalysisPolling()
+    {
+        var dockedVisible = _surfaceActive && !IsBrowserOpen && _view is ChainView.Split or ChainView.Editor && _selected?.Editor is not null;
+        var poppedVisible = _effects.Any(m => m.Window is not null && m.Editor is not null);
+        var active = _readAnalysis is not null && IsLoaded && (dockedVisible || poppedVisible);
+        if (active)
+        {
+            if (!_analysisTimer.IsEnabled) { _analysisTimer.Start(); }
+        }
+        else if (_analysisTimer.IsEnabled)
+        {
+            _analysisTimer.Stop();
+        }
+    }
+
+    private void ClearAnalysis()
+    {
+        _lastAnalysisSequence = 0;
+        _lastAnalysisLive = false;
+        foreach (var model in _effects) { model.Editor?.SetAnalysis(null, -1); }
+    }
+
+    private void PollAnalysis()
+    {
+        if (_readAnalysis is not { } read || !read(_analysis)) { return; }
+        if (_analysis.Sequence == _lastAnalysisSequence && _analysis.Live == _lastAnalysisLive) { return; }
+        _lastAnalysisSequence = _analysis.Sequence;
+        _lastAnalysisLive = _analysis.Live;
+        var dockedVisible = _surfaceActive && !IsBrowserOpen && _view is ChainView.Split or ChainView.Editor;
+        for (var i = 0; i < _effects.Count; i++)
+        {
+            var model = _effects[i];
+            if (model.Editor is not { } editor) { continue; }
+            if (model.Window is not null || (dockedVisible && ReferenceEquals(model, _selected)))
+            {
+                editor.SetAnalysis(_analysis.Live ? _analysis : null, i);
+            }
+        }
     }
 
     /// <summary>Null when the plugin is loaded; otherwise why not ("Loading…" until the engine reports).</summary>
@@ -494,24 +663,37 @@ public sealed class ChainEditor : UserControl
         if (!model.IsPlugin) { return Summary(model.Value); }
         if (_pluginStatus.GetValueOrDefault(model.Value.Plugin!.Id)?.Quarantined == true) { return "Stopped after a crash"; }
         if (PluginError(model.Value.Plugin!.Id) is { } error) { return error.StartsWith("Loading", StringComparison.Ordinal) ? "Loading…" : "Unavailable"; }
-        return model.SeparateWindow ? $"{model.Value.Plugin!.Vendor} · own window" : model.Value.Plugin!.Vendor;
+        return model.SeparateWindow ? $"{model.Value.Plugin!.Vendor} · popped out" : model.Value.Plugin!.Vendor;
     }
 
     private static string Summary(EffectConfig value) => value.Kind switch
     {
         EffectKind.Gain => $"{value.GainDb:+0.#;-0.#;0} dB",
-        EffectKind.HighPass => $"{value.FrequencyHz:0} Hz",
+        EffectKind.HighPass => value.SlopeDb != 12 ? $"{value.FrequencyHz:0} Hz · {value.SlopeDb:0} dB/oct" : $"{value.FrequencyHz:0} Hz",
         EffectKind.Equalizer => value.Bands switch
         {
             null => $"{value.FrequencyHz:0} Hz · {value.GainDb:+0.#;-0.#;0} dB",
             { Count: 0 } => "Flat",
-            var bands => bands.Count(b => b.Enabled) is var on && on == bands.Count
-                ? $"{on} band{(on == 1 ? "" : "s")}" : $"{on} of {bands.Count} bands on"
+            var bands => FormatEqSummary(bands)
         },
-        EffectKind.Gate => $"Threshold {value.ThresholdDb:0} dB",
-        EffectKind.Compressor => $"{value.Ratio:0.#}:1 · {value.ThresholdDb:0} dB",
-        _ => $"Ceiling {value.CeilingDb:0.#} dB"
+        EffectKind.Gate => value.RangeDb > -100
+            ? $"Threshold {value.ThresholdDb:0} dB · {value.RangeDb:0} dB range"
+            : $"Threshold {value.ThresholdDb:0} dB",
+        EffectKind.Compressor => value.Mix < 99.5f
+            ? $"{value.Ratio:0.#}:1 · {value.ThresholdDb:0} dB · {value.Mix:0}% mix"
+            : $"{value.Ratio:0.#}:1 · {value.ThresholdDb:0} dB",
+        _ => Math.Abs(value.GainDb) >= 0.1f
+            ? $"Ceiling {value.CeilingDb:0.#} dB · {value.GainDb:+0.#;-0.#;0} dB drive"
+            : $"Ceiling {value.CeilingDb:0.#} dB"
     };
+
+    private static string FormatEqSummary(IReadOnlyList<EqBand> bands)
+    {
+        var on = bands.Count(b => b.Enabled);
+        var dyn = bands.Any(b => b.Enabled && b.IsDynamic);
+        var countText = on == bands.Count ? $"{on} band{(on == 1 ? "" : "s")}" : $"{on} of {bands.Count} bands on";
+        return dyn ? $"{countText} · dynamic" : countText;
+    }
 
     private void UpdateRowStatus(Model model)
     {
@@ -607,23 +789,37 @@ public sealed class ChainEditor : UserControl
             EditRequested?.Invoke(this, EventArgs.Empty); e.Handled = true;
         };        AutomationProperties.SetName(more, $"Actions for {name} {index + 1}");
         var menu = new MenuFlyout();
+        Action? afterClose = null;
         menu.Opening += (_, _) => Overlay(true);
-        menu.Closed += (_, _) => Overlay(false);
+        menu.Closed += (_, _) =>
+        {
+            Overlay(false);
+            var action = afterClose;
+            afterClose = null;
+            if (_effects.Contains(model)) { action?.Invoke(); }
+        };
+        void AfterMenuCloses(Action action)
+        {
+            afterClose = action;
+            menu.Hide();
+        }
         void Action(string label, string glyph, Action action, bool available = true)
         {
             var item = new MenuFlyoutItem { Text = label, Icon = new FontIcon { Glyph = glyph }, IsEnabled = available };
-            item.Click += (_, _) => action();
+            // Removing a row also removes the flyout's anchor. Let WinUI
+            // close the flyout and return focus before changing the rows.
+            item.Click += (_, _) => AfterMenuCloses(action);
             menu.Items.Add(item);
         }
         if (model.IsPlugin)
         {
             var pluginId = model.Value.Plugin!.Id;
             var retry = new MenuFlyoutItem { Text = "Retry", Icon = new FontIcon { Glyph = "" } };
-            retry.Click += (_, _) => PluginRetryRequested?.Invoke(this, pluginId);
+            retry.Click += (_, _) => AfterMenuCloses(() => PluginRetryRequested?.Invoke(this, pluginId));
             model.Retry = retry;
             menu.Items.Add(retry);
-            Action("Open in its own window", "", () => OpenSeparately(model), !model.SeparateWindow);
-            Action("Show in yap", "", () => ShowInYap(model), model.SeparateWindow);
+            Action("Pop out", "\uE8A7", () => OpenSeparately(model), !model.SeparateWindow);
+            Action("Dock", "\uE737", () => ShowInYap(model), model.SeparateWindow);
         }
         else
         {
@@ -656,23 +852,27 @@ public sealed class ChainEditor : UserControl
         if (_selected is not { } selected)
         {
             _paneBody.Content = Placeholder(_effects.Count == 0 ? "Add an effect to start your chain." : "Select an effect to edit it.");
+            UpdateAnalysisPolling();
             return;
         }
-        if (selected.IsPlugin) { _paneBody.Content = PluginBody(selected); return; }
+        if (selected.IsPlugin) { _paneBody.Content = PluginBody(selected); UpdateAnalysisPolling(); return; }
         if (selected.Window is not null)
         {
-            _paneBody.Content = Placeholder($"{EffectName(selected.Value)} is open in its own window.", ("Dock", () => Dock(selected)));
+            _paneBody.Content = Placeholder($"{EffectName(selected.Value)} is popped out.", ("Bring to front", () => PopOut(selected)), ("Dock", () => Dock(selected)));
+            UpdateAnalysisPolling();
             return;
         }
         var editor = new EffectEditorView(selected.Value, EffectName(selected.Value), value => UpdateEffect(selected, value), _activeSampleRate);
         editor.SetHighContrast(_highContrast);
         selected.Editor = editor;
         _paneBody.Content = PaneScroller(editor, editor.FitHeight);
+        UpdateAnalysisPolling();
     }
 
     private void RenderPaneHeader()
     {
-        if (_selected is not { } model) { _paneHeader.Content = null; return; }
+        using var timing = ResizeProbe.Time("ChainEditor.RenderPaneHeader");
+        if (_selected is not { } model) { _paneHeader.Content = null; _paneSubtitle = null; return; }
         var header = new Grid { ColumnSpacing = 12, MinHeight = 40 };
         header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
@@ -683,15 +883,20 @@ public sealed class ChainEditor : UserControl
         var subtitle = model.IsPlugin
             ? $"VST3 plugin · {model.Value.Plugin!.Vendor}" + (_pluginStatus.TryGetValue(model.Value.Plugin.Id, out var s) && s.LatencySamples > 0 && _activeSampleRate is { } rate ? $" · {s.LatencySamples * 1000.0 / rate:0.#} ms latency" : "")
             : $"Built-in effect · {Summary(model.Value)}";
-        titles.Children.Add(TextStyles.Text(subtitle, TextStyles.SecondaryCaption));
+        var subtitleBlock = TextStyles.Text(subtitle, TextStyles.SecondaryCaption);
+        _paneSubtitle = subtitleBlock;
+        titles.Children.Add(subtitleBlock);
         header.Children.Add(titles); Grid.SetColumn(titles, 1);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        void Act(string text, string glyph, string automation, Action action)
+        // Pop out is an icon (its tooltip and name say what it does); Dock keeps
+        // its label, since a popped-out editor is the less familiar state.
+        void Act(string text, string glyph, string automation, Action action, bool alwaysLabelled = false, bool iconOnly = false)
         {
             var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             content.Children.Add(new FontIcon { Glyph = glyph, FontSize = 16 });
-            if (_width >= 980) { content.Children.Add(new TextBlock { Text = text }); }
+            if (!iconOnly && (LabelledActions || alwaysLabelled)) { content.Children.Add(new TextBlock { Text = text }); }
             var button = new Button { Content = content, Height = 32 };
+            if (iconOnly) { button.Width = 36; button.Padding = new Thickness(0); }
             AutomationProperties.SetName(button, automation);
             ToolTipService.SetToolTip(button, text);
             button.Click += (_, _) => action();
@@ -703,17 +908,66 @@ public sealed class ChainEditor : UserControl
             {
                 Act(model.ShowParameters ? "Plugin view" : "Parameters", model.ShowParameters ? "" : "", model.ShowParameters ? "Show plugin view" : "Show parameter list",
                     () => { model.ShowParameters = !model.ShowParameters; RenderPane(); });
-                Act("Own window", "", "Open plugin in its own window", () => OpenSeparately(model));
+                actions.Children.Add(HelpButton(model.Value));
+                Act("Pop out", "\uE8A7", "Pop out plugin", () => OpenSeparately(model), iconOnly: true);
             }
-            else { Act("Show in yap", "", "Show plugin in yap", () => ShowInYap(model)); }
+            else { actions.Children.Add(HelpButton(model.Value)); Act("Dock", "\uE737", "Dock plugin", () => ShowInYap(model), true); }
         }
         else if (!model.IsPlugin)
         {
-            if (model.Window is null) { Act("Pop out", "", "Pop out", () => PopOut(model)); }
-            else { Act("Dock", "", "Dock", () => Dock(model)); }
+            actions.Children.Add(HelpButton(model.Value));
+            if (model.Window is null) { Act("Pop out", "\uE8A7", "Pop out", () => PopOut(model), iconOnly: true); }
+            else { Act("Dock", "\uE737", "Dock", () => Dock(model), true); }
         }
         header.Children.Add(actions); Grid.SetColumn(actions, 2);
         _paneHeader.Content = header;
+    }
+
+    /// <summary>
+    /// The info button beside Pop out: how to work this effect's graph and
+    /// knobs, and the shortcuts that work anywhere. Built when it opens.
+    /// </summary>
+    private static Button HelpButton(EffectConfig value)
+    {
+        var name = EffectName(value);
+        var flyout = new Flyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
+        flyout.Opening += (_, _) => flyout.Content = HelpContent(value.Kind, name);
+        var button = new Button
+        {
+            Content = new FontIcon { Glyph = "", FontSize = 16 },
+            Width = 36, Height = 32, Padding = new Thickness(0), Flyout = flyout,
+        };
+        AutomationProperties.SetName(button, $"How to use {name}");
+        ToolTipService.SetToolTip(button, "How to use it, and shortcuts");
+        return button;
+    }
+
+    private static UIElement HelpContent(EffectKind kind, string name)
+    {
+        var body = new StackPanel { Spacing = 14, Width = 340 };
+        var intro = new StackPanel { Spacing = 4 };
+        intro.Children.Add(TextStyles.Text($"How to use {name}", TextStyles.BodyStrong));
+        intro.Children.Add(TextStyles.Text(EffectHelp.Purpose(kind), TextStyles.SecondaryBody, wrap: true));
+        body.Children.Add(intro);
+        foreach (var section in EffectHelp.For(kind))
+        {
+            var block = new StackPanel { Spacing = 6 };
+            block.Children.Add(TextStyles.Text(section.Title, TextStyles.BodyStrong));
+            var grid = new Grid { ColumnSpacing = 12, RowSpacing = 6 };
+            grid.ColumnDefinitions.Add(new() { Width = new GridLength(140) });
+            grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            for (var i = 0; i < section.Tips.Count; i++)
+            {
+                grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+                var gesture = TextStyles.Text(section.Tips[i].Gesture, TextStyles.Body, wrap: true);
+                var does = TextStyles.Text(section.Tips[i].Does, TextStyles.SecondaryBody, wrap: true);
+                grid.Children.Add(gesture); Grid.SetRow(gesture, i);
+                grid.Children.Add(does); Grid.SetRow(does, i); Grid.SetColumn(does, 1);
+            }
+            block.Children.Add(grid);
+            body.Children.Add(block);
+        }
+        return new ScrollViewer { Content = body, MaxHeight = 520, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 12, 0) };
     }
 
     private UIElement PluginBody(Model model)
@@ -736,7 +990,8 @@ public sealed class ChainEditor : UserControl
         if (Plugins is not { } bridge) { return Placeholder("Connect to the audio engine to edit this plugin."); }
         if (model.SeparateWindow)
         {
-            return Placeholder($"{plugin.Name} is open in its own window.", ("Show in yap", () => ShowInYap(model)));
+            return Placeholder($"{plugin.Name} is popped out. Closing its window docks it again.",
+                ("Bring to front", () => OpenSeparately(model)), ("Dock", () => ShowInYap(model)));
         }
         if (model.ShowParameters)
         {
@@ -752,6 +1007,8 @@ public sealed class ChainEditor : UserControl
             if (PluginError(plugin.Id) is null) { model.ShowParameters = true; }
             RenderPane();
         };
+        host.NeedsRoom += (_, room) => { if (ReferenceEquals(_host, host)) { RoomNeeded?.Invoke(this, room); } };
+        host.PopOutRequested += (_, _) => OpenSeparately(model);
         _host = host;
         UpdateSuspension();
         return host;
@@ -792,6 +1049,10 @@ public sealed class ChainEditor : UserControl
 
     // ---- Separate windows ---------------------------------------------------
 
+    // The engine moves the plugin's live window between the pane and the
+    // desktop. The pane changes only after the window has moved: taking the
+    // docked host away first would close the editor, and reopening it would
+    // reset and flicker.
     private async void OpenSeparately(Model model)
     {
         if (!model.IsPlugin) { PopOut(model); return; }
@@ -799,8 +1060,8 @@ public sealed class ChainEditor : UserControl
         if (Plugins is not { } bridge) { Message?.Invoke(this, "Connect to the audio engine to open the plugin window."); return; }
         try
         {
-            if (ReferenceEquals(model, _selected)) { _paneBody.Content = Placeholder($"Opening {plugin.Name}…"); _host = null; }
             await bridge.OpenEditorAsync(plugin.Id);
+            if (model.SeparateWindow) { return; } // Only brought to the front, or its event came first.
             model.SeparateWindow = true;
             UpdateRowStatus(model);
             RenderRows();
@@ -809,15 +1070,17 @@ public sealed class ChainEditor : UserControl
         catch (Exception error) when (error is EngineException or IOException) { Message?.Invoke(this, $"{plugin.Name}: {error.Message}"); RenderPane(); }
     }
 
-    private async void ShowInYap(Model model)
+    private void ShowInYap(Model model)
     {
-        if (model.Value.Plugin is not { } plugin || Plugins is not { } bridge) { return; }
-        try { await bridge.CloseEditorAsync(plugin.Id); }
-        catch (Exception error) when (error is EngineException or IOException) { }
+        if (model.Value.Plugin is null || Plugins is null) { return; }
         model.SeparateWindow = false;
+        // As a plugin view, not its parameters, or nothing would take the
+        // window in and it would be left behind on the desktop.
+        model.ShowParameters = false;
         _selected = model;
         UpdateRowStatus(model);
         RenderRows(); RenderPane();
+        if (_view == ChainView.List) { EditRequested?.Invoke(this, EventArgs.Empty); }
     }
 
     private void PopOut(Model model)
@@ -875,9 +1138,10 @@ public sealed class ChainEditor : UserControl
         window.Closed += (_, _) =>
         {
             model.Appearance?.Close(); model.Appearance = null; model.Window = null; model.Reflow = null; model.Editor = null;
-            DispatcherQueue.TryEnqueue(() => { if (IsLoaded) { RenderRows(); if (ReferenceEquals(model, _selected)) { RenderPane(); } } });
+            DispatcherQueue.TryEnqueue(() => { if (IsLoaded) { RenderRows(); if (ReferenceEquals(model, _selected)) { RenderPane(); } else { UpdateAnalysisPolling(); } } });
         };
         RenderRows(); if (ReferenceEquals(model, _selected)) { RenderPane(); }
+        UpdateAnalysisPolling();
         window.Activate();
     }
 

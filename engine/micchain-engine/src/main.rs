@@ -4,6 +4,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use micchain_core::cable::CableDelay;
 use micchain_core::devices::{DataFlow, DeviceService};
 use micchain_engine::audio::{AudioHandle, AudioStatus, PresetCommand};
 use micchain_engine::server::{Server, ServerConfig};
@@ -36,6 +37,14 @@ SOAK OPTIONS:
     --default-period     Use the default buffer instead of the smallest one
     --capture-device <ID>  Use this recording endpoint (default: Windows default)
     --render-device <ID>   Use this playback endpoint (default: Windows default)
+    --exclusive-capture  Take the recording endpoint for this run alone
+    --exclusive-render   Take the playback endpoint for this run alone
+    --no-asio            Use WASAPI even when the input device has an ASIO driver
+    --asio-driver <NAME> Record through this registered ASIO driver (ASIO4ALL, FlexASIO...)
+    --asio-long-buffer   Use ASIO even when its buffer adds delay over Windows' period
+    --measure-cable      Measure the delay to a virtual cable from its recording side
+                         (needs --audible: the cable must carry sound)
+    --margin-ms <MS>     Reserve kept beyond the worst case seen (default: 1)
     --channel <N>        Use capture channel N alone (1-based)
     --trace-render       Include bounded render timing samples (diagnostics only)
     --monitor            Also attach the monitor tap on the default playback device
@@ -115,6 +124,13 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
                     duration: Duration::from_secs(seconds),
                     audible: false,
                     low_latency: true,
+                    exclusive_capture: false,
+                    exclusive_render: false,
+                    asio: true,
+                    asio_driver: None,
+                    asio_long_buffer: false,
+                    margin_ms: None,
+                    cable_delay: CableDelay::Estimate,
                     capture_device: None,
                     render_device: None,
                     capture_channel: None,
@@ -122,14 +138,42 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
                     monitor: None,
                 });
             }
-            "--audible" | "--default-period" | "--capture-device" | "--render-device"
-            | "--channel" | "--trace-render" | "--monitor" | "--monitor-device" => {
+            "--audible"
+            | "--default-period"
+            | "--capture-device"
+            | "--render-device"
+            | "--channel"
+            | "--trace-render"
+            | "--monitor"
+            | "--monitor-device"
+            | "--exclusive-capture"
+            | "--exclusive-render"
+            | "--no-asio"
+            | "--asio-driver"
+            | "--asio-long-buffer"
+            | "--measure-cable"
+            | "--margin-ms" => {
                 let options = soak
                     .as_mut()
                     .ok_or(format!("{arg} only applies after --soak"))?;
                 match arg.as_str() {
                     "--audible" => options.audible = true,
                     "--default-period" => options.low_latency = false,
+                    "--exclusive-capture" => options.exclusive_capture = true,
+                    "--exclusive-render" => options.exclusive_render = true,
+                    "--no-asio" => options.asio = false,
+                    "--asio-driver" => {
+                        options.asio_driver = Some(value("an ASIO driver name")?);
+                    }
+                    "--asio-long-buffer" => options.asio_long_buffer = true,
+                    "--measure-cable" => options.cable_delay = CableDelay::Measure,
+                    "--margin-ms" => {
+                        options.margin_ms = Some(
+                            value("a number of milliseconds")?
+                                .parse()
+                                .map_err(|_| "--margin-ms requires a number")?,
+                        );
+                    }
                     "--capture-device" => {
                         options.capture_device = Some(value("a recording device ID")?)
                     }

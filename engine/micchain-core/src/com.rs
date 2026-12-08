@@ -5,7 +5,8 @@ use std::fmt;
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::Media::Audio::IMMDevice;
 use windows::Win32::System::Com::{
-    COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize, STGM_READ,
+    COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    STGM_READ,
 };
 use windows::core::PWSTR;
 
@@ -25,6 +26,18 @@ impl ComApartment {
         } else if hr == RPC_E_CHANGED_MODE {
             // The thread already belongs to another apartment; use it as is.
             Ok(Self { owned: false })
+        } else {
+            Err(format!("CoInitializeEx failed: {}", hr.message()))
+        }
+    }
+
+    /// A single-threaded apartment, as ASIO drivers expect. Fails when the
+    /// thread already belongs to the multithreaded one.
+    pub(crate) fn enter_single_threaded() -> Result<Self, String> {
+        // SAFETY: plain COM initialization for the current thread.
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if hr.is_ok() {
+            Ok(Self { owned: true })
         } else {
             Err(format!("CoInitializeEx failed: {}", hr.message()))
         }

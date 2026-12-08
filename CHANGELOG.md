@@ -1,5 +1,231 @@
 # Changelog
 
+## 1.0.0-alpha.2
+
+### Updates
+
+- An installed yap updates itself. It checks GitHub Releases shortly after it
+  starts and every 6 hours, downloads a newer installer in the background and
+  checks it against the SHA-256 that GitHub publishes for it. Then a
+  **Restart to update** button appears in the title bar. Click it to update
+  and reopen yap, or carry on and the update installs silently when you quit.
+  People on a pre-release get pre-releases; people on a stable version get
+  only stable ones. Turn it off with **Settings › About › Update
+  automatically**, or check by hand with **Check now**. A copy run from a build
+  folder doesn't update itself.
+- Settings saved by an earlier version load with each newer setting at its
+  default, so automatic updates start on for people coming from
+  1.0.0-alpha.1. Before, a setting missing from the file loaded as off or 0.
+
+### Mixer
+
+- The title bar has only the yap menu. Settings is in that menu (or press
+  Ctrl+,), and a back arrow in Settings returns to the mixer.
+- The footer is one slim row: the In and Out meters, the input and output
+  pickers, the stream status when there is room, and the transport as icons
+  (Monitor, Mute, Start, Stop, named in their tooltips). The narrowest windows
+  keep input and output in the Routing tab.
+- Settings is one centred column of grouped rows, each with what it does on the
+  left and its control on the right. Choices with a few options are
+  side-by-side buttons instead of dropdowns, the window tint is a row of colour
+  dots, and on/off options are switches. Audio settings take effect as you
+  change them, so there is no Apply button.
+- Cards no longer have an outline and sit more softly on the window.
+- Every Settings tab is the same width and centred; the Plugins tab no longer
+  sits off to the right. Section names are in sentence case (Look, Audio
+  engine, Plugin library) instead of spaced-out capitals. The virtual
+  microphone card no longer repeats its section's name, and the plugin count
+  is shown once, above the list; the line under **Plugin library** says what
+  the last scan did.
+- The plugin library's Vendor and Type headings line up with their columns.
+- The yap menu has **Check for updates**. It shows **Up to date** after a check,
+  and becomes **Restart to update** once an update is downloaded.
+- The editor header has an info button beside Pop out. It explains what the
+  effect does, every gesture for its graph and knobs (for example Alt+drag
+  for a dynamic band's range), and the shortcuts that work anywhere in yap.
+  The long gesture line under the EQ graph is now one short sentence.
+- The EQ's band controls head the knob panel, so a band and its knobs read as
+  one unit. Shape is a row of small response-curve icons (the chosen one drawn
+  in the band's colour), cuts get a 6–48 dB/oct slope row, other shapes a
+  **Static | Dynamic** choice, and power (in the band's colour while on) and
+  delete sit at the end. The band drop-down and shape list are gone, and a
+  dynamic band's pill shows its frequency followed by **D**.
+- The other built-in effects get the same header above their knobs: the
+  compressor's **Mix** (Dry, 25, 50, 75, Wet), the limiter's **Style**, the
+  gain's quick levels and the high-pass slope, as small segmented rows instead
+  of separate bars. The compressor's mix is also a knob beside the others, so
+  any amount can be set.
+- Under the compressor and gate graphs, a sentence says what the settings do,
+  for example "Above -24 dB your voice is turned down 4:1, then raised 4 dB."
+  The graphs are titled **Level in → level out**.
+- The yap menu and the footer's quick menu no longer leave a gap on the left:
+  Monitor, Mute output and Bypass all effects have icons and show **On** at the
+  right while on.
+- Pop out in the editor header is an icon.
+- Add Effect opens a searchable panel inside the mixer, with a scrollable list
+  that fits compact windows. Close it with Escape or the close button.
+- The limiter shows **Your level · last 5 seconds**: your voice after
+  **Loudness**, the line at **Max level**, and in orange how much was held down
+  to stay under it. Drag the line to set the max level. A sentence says what the
+  settings do (for example "Raises your voice by 8 dB, then holds every peak
+  under -1 dB, so it never clips"), and a pill says **Holding down 4.2 dB** or
+  **Under the line**. **Style** sets all three knobs in one click: Safety (no
+  boost, only catches peaks), Even, Loud and Maximum. The knobs are named
+  **Loudness**, **Max level** and **Recovery** instead of drive, ceiling and
+  release.
+- Add Effect starts with **Favorites**, then the built-in effects, **Recently
+  used** and **All plugins**. A search lists matching built-in effects and
+  plugins, favorites first. Right-click a plugin, or use its ⋯, to favorite or
+  hide it, or to add one of its other builds. Plugins found by the last scan
+  are marked **New** until you use them. When plugin files changed since the
+  last scan, the footer says how many and scans them in one click. All plugins
+  are listed, up to 400 per section, instead of stopping at the first few.
+- While Add Effect is open in a narrow window, the footer's preset row steps
+  aside, so the effect list keeps its room.
+- Preset management opens in the window, with room to scroll through the
+  saved presets and JSON controls.
+- Audio and Plugin settings stack controls at narrow widths. Engine errors
+  and Reconnect are available in both the mixer and Settings.
+- Resizing the window is smoother. The effect editor's graph keeps its lines,
+  labels and band nodes and moves them instead of rebuilding them on every
+  frame; the editor header and layout change only when the window crosses a
+  breakpoint; and the interface scale is applied as the window lays out, so
+  the content no longer trails a growing edge. With a docked eight-band EQ, a
+  width drag runs at about 60 frames per second instead of 31
+  (`bench/resize.ps1`).
+- The Routing view of narrow windows is a full audio settings page, like a
+  DAW's. **Input and output** has the devices, the input channel (all or one)
+  and an output level slider (double-click for 0 dB). **Monitoring** turns
+  monitoring on and picks its device. **Audio engine** switches between Auto
+  and Custom; Custom shows the smallest-buffer, ASIO and safety-margin options,
+  and there are buttons to refresh devices, open the ASIO panel and go to the
+  rest of the audio settings. **Stream** shows what is running: sample rate,
+  each device's channels, period and mode (shared, exclusive or ASIO), the
+  delay including plugins, and any dropouts. The controls change the same
+  settings as **Settings › Audio**.
+- The footer of narrow windows is smaller: slimmer **In** and **Out** meters,
+  side by side when they fit, and one row of presets and transport icons.
+  Stream details and counters are in the Routing view's **Stream** card.
+
+### Audio
+
+- Output peak protection catches overload from effect boosts or output gain
+  before audio reaches the device, with no extra buffering.
+- Exclusive audio rounds correctly when a device stores 24-bit PCM in
+  32-bit samples.
+- Lower delay. New audio reaches the output as soon as it arrives. A backlog at
+  the start is no longer played, and the delay then settles at the least your
+  devices can sustain without gaps.
+- A busy computer no longer leaves the delay high for minutes. If the output
+  stalls in the first second, the audio that piles up is skipped, as it is
+  later on.
+- The treble no longer fades in and out. The resampler that follows the clocks
+  of two devices cut 18 kHz by between 0 and 5 dB as it drifted, 2 dB on
+  average, and is now flat to 19 kHz.
+- **Settings › Audio › Audio engine › Custom › Lowest delay (exclusive mode)**
+  can take the input, and a virtual cable's output, for yap alone. Periods a
+  device doesn't really keep are detected and not used. Both are off by default.
+- The delay shown is now measured and includes plugin latency. It can be higher
+  than the old figure, which only added up buffers.
+- The delay shown for a virtual cable no longer reads about 17 ms too high. A
+  cable's own clock is off by tens of milliseconds, so yap counts the cable as
+  one 10 ms block instead, which is within 3 ms of what apps recording the
+  cable get.
+- **Settings › Audio › Audio engine** is Auto by default: yap chooses the
+  options, as before. Choose Custom to set them yourself: the smallest shared
+  buffers, ASIO, exclusive mode, a safety margin (0 to 50 ms), and whether the
+  delay to a virtual cable is estimated or measured. Measure records the
+  cable's other side, as a chat app would, and shows the exact delay while you
+  talk. Switching back to Auto keeps your Custom choices for later. Settings
+  from earlier versions stay Custom if they differed from Auto.
+- yap finds your input again when Windows gives it a new ID or renumbers it
+  ("2- Focusrite"). It now remembers each device's name beside its ID, and
+  settings from earlier versions gain the names the next time the devices are
+  present. If the input is unplugged, or two connected devices share its name,
+  yap uses the Windows default input meanwhile and says so in the mixer. It
+  switches back when your input returns. Missing outputs are not swapped for
+  another device, so your voice never plays through speakers you didn't pick.
+- Exclusive mode is used only at the device's own sample rate. A virtual cable
+  in exclusive mode could run at the input's rate, 96 kHz for example, while
+  apps recording it expected 48 kHz, so they heard garbled audio. yap now uses
+  shared mode for that device, lets Windows convert the rate, and says why
+  under **Settings › Audio**.
+- You choose the ASIO driver. **Settings › Audio › ASIO driver for the input**
+  lists every installed driver, such as ASIO4ALL, FlexASIO or an interface's
+  own, and the note under it says how much input delay the driver reports.
+  Generic drivers can add a lot: FL Studio ASIO reported 59 ms here, against
+  37 ms in all through Windows.
+- When yap declines an ASIO driver because its buffer would add delay, it
+  names the driver and its buffer. **Open ASIO control panel** opens the driver's
+  own settings, and **Try ASIO again** picks up a smaller buffer. To trade delay
+  for the driver's own timing, turn on **Audio engine › Custom › Use ASIO even
+  when its buffer is longer than Windows'**. It is off by default.
+
+### Plugins
+
+- yap's parameter list for a plugin gives each parameter a control that suits
+  it: a switch for on/off parameters, ‹ › arrows for short lists such as Key
+  and Scale (the mouse wheel steps through them too), and a slider for the
+  rest. A dot marks values that differ from the plugin's default. Double-click
+  a row, or right-click it, to reset it. **Changed** lists only those
+  parameters, and the **⋯** menu resets them all, shows editor-only and MIDI
+  parameters and opens the plugin's own window. Wide panes show two columns.
+- Plugin editors fit the window. They are never stretched, they shrink when the
+  plugin supports it, and otherwise yap's window grows to show them in full.
+- **Pop out** and **Dock** move the plugin's own window, so it doesn't reload or
+  flicker. It reopens where you left it.
+- Switching presets is much faster, and no longer leaks memory and handles with
+  plugins that don't clean up after themselves.
+- Scanning works with older preferences that have no saved plugin folders. A
+  failed plugin inspection can be skipped while the scan continues.
+- Mono plugins and mono-in, stereo-out plugins load instead of being refused.
+  A mono input gets both sides mixed, and a mono output plays on both sides.
+- The plugin library shows what happened the first time yap used each
+  plugin: how long it took to load, the latency it reported, its bus layout
+  and whether its editor fit. A plugin is recorded again after it is updated.
+- Plugins are recognised as one plugin with their builds. Waves' **Mono**,
+  **Stereo** and **Mono/Stereo** versions are one row, and yap adds the build
+  that suits a voice first (mono in, stereo out, then stereo, then mono); the
+  others are in the row's menu. Surround builds (5.0, 5.1, 7.1, Quad, AmbiX)
+  are left out of Add effect and listed under **Surround** in the library. With
+  the Waves bundle installed, 638 effects become 272 plugins.
+- Scanning only opens plugin files that are new or changed since the last scan,
+  and opens several at once. On a machine with 18 plugin files a first scan takes
+  about 5–7 s, and a scan with nothing changed takes 3 s and opens no plugins.
+  **Rescan all** opens every file again. A file that failed is always tried
+  again.
+- Folders an uninstaller left behind (a `.vst3` folder with no plugin inside)
+  are listed apart as leftover folders instead of as failed plugins.
+- When a plugin cannot be opened, the library says why in plain words, for
+  example that it needs a Visual C++ runtime that is not installed, that it
+  is not a 64-bit Windows plugin, or that it crashed while opening, and what
+  usually fixes it.
+- At startup yap compares the plugin folders with the last scan, without
+  opening any plugin. Uninstalled plugins disappear, and new or updated files
+  are offered for a scan. yap doesn't scan on its own, so plugins aren't loaded
+  while you're on a call.
+- The plugin library in Settings has **All**, **Favorites**, **Hidden** and
+  **Surround** filters, a star on each plugin, and a menu to hide or show it,
+  show its file in File Explorer or copy the file's path. Favorites, hidden
+  plugins and recent use are kept in `plugin-library.json`.
+
+### Other apps (virtual microphone)
+
+- Once the cable is set up, **Check that Discord can hear you** listens to the
+  cable the way a chat app does while you talk, and says whether your voice
+  arrives and how late. It asks you to unmute or speak if there is nothing to
+  hear yet.
+
+### Support
+
+- **Settings › About › Copy diagnostics** copies a plain-text report: Windows
+  version, devices and their formats, the buffer plan, underrun and glitch
+  counters, the effects chain and the plugins yap has loaded. It holds no
+  audio, replaces your user folder with `%USERPROFILE%`, and is only put on the
+  clipboard. Nothing is sent anywhere.
+- [docs/CLEAN-VM-CHECK.md](docs/CLEAN-VM-CHECK.md) is a checklist for trying a
+  release on a clean Windows 11 virtual machine before publishing it.
+
 ## 1.0.0-alpha.1
 
 First public alpha. Expect rough edges, and please report what breaks.

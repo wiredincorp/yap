@@ -5,19 +5,23 @@
 //! and reports what they are doing; it never touches samples. One task owns
 //! all the state, so every change is serialized through its command queue.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::host::{CrashSite, PluginHost};
-use crate::meters::{MeterDescriptor, MeterMemory};
+use crate::meters::{AnalysisMemory, MeterDescriptor, MeterMemory};
 use crate::plugin_chain::{PluginManager, PluginStatus};
 use crate::presets::PresetStore;
+use micchain_core::cable::CableDelay;
 use micchain_core::chain::ChainConfig;
 use micchain_core::chain::ChainUpdate;
 use micchain_core::devices::{AudioDevice, DataFlow, DeviceService};
 use micchain_core::dsp::db_to_gain;
-use micchain_core::passthrough::{AudioError, Passthrough, PassthroughConfig, PassthroughInfo};
+use micchain_core::passthrough::{
+    AudioError, CableHearing, Passthrough, PassthroughConfig, PassthroughInfo,
+};
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
@@ -28,16 +32,23 @@ use crate::settings::{self, AudioSettings, AudioSettingsPatch, PatchEffect};
 use crate::{info, warn};
 
 mod lifecycle;
+pub mod reconnect;
 use lifecycle::{
     DefaultEndpoints, Lifecycle, MainAction, MainStreams, MonitorAction, MonitorStream,
     RETRY_INTERVAL, main_action,
 };
+use reconnect::{DeviceFallback, Resolution};
 
 /// How often levels and counters are pushed to clients while audio runs.
 const METER_INTERVAL: Duration = Duration::from_millis(50);
+/// Spectrum and stage meter updates for the effect editors: about 30 a second.
+const ANALYSIS_INTERVAL: Duration = Duration::from_millis(33);
 
 /// Windows reports one device change as a burst of notifications.
 const DEVICE_CHANGE_SETTLE: Duration = Duration::from_millis(300);
+
+/// How long a cable check keeps listening after the last request for it.
+const CABLE_CHECK_SPAN: Duration = Duration::from_secs(5);
 
 /// Plugin state edited in an editor is saved at most this often.
 const PLUGIN_SAVE_INTERVAL: Duration = Duration::from_secs(2);
@@ -70,6 +81,9 @@ pub struct AudioState {
     /// Sum of the latencies the loaded plugins report, in samples at the
     /// running rate. Not compensated; reported once processing is set up.
     pub plugin_latency_samples: u32,
+    /// Saved devices that are not the ones in use, with why. Empty when every
+    /// saved device was found.
+    pub device_fallbacks: Vec<DeviceFallback>,
 }
 
 enum Command {
@@ -86,6 +100,16 @@ enum Command {
     SetEnabled(bool, oneshot::Sender<AudioState>),
     /// Resume paused plugins and retry quarantined ones, or retry one instance.
     ResumePlugins(Option<String>, oneshot::Sender<AudioState>),
+    /// The plain-text report behind "Copy diagnostics".
+    Diagnostics(oneshot::Sender<String>),
+    /// Listen to the output cable's recording side for a few seconds more.
+    CheckCable(oneshot::Sender<Result<CableHearing, String>>),
+    /// Open the control panel of the input's ASIO driver.
+    AsioPanel(oneshot::Sender<Result<serde_json::Value, String>>),
+    /// A panel shown in this process closed: try its driver again.
+    AsioPanelClosed,
+    /// Reopen the streams, so the input tries its ASIO driver again.
+    RetryAsio(oneshot::Sender<AudioState>),
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -104,16 +128,25 @@ pub struct AudioHandle {
     commands: mpsc::Sender<Command>,
     enabled: watch::Receiver<bool>,
     meters: MeterDescriptor,
+    analysis: MeterDescriptor,
     plugins: PluginHost,
+    compat: crate::compat::CompatStore,
 }
 
 impl AudioHandle {
     pub fn meters(&self) -> MeterDescriptor {
         self.meters.clone()
     }
+    pub fn analysis(&self) -> MeterDescriptor {
+        self.analysis.clone()
+    }
     /// The plugin host, for editor and parameter requests.
     pub fn plugins(&self) -> PluginHost {
         self.plugins.clone()
+    }
+    /// What each plugin did the first time it was used.
+    pub fn compat(&self) -> crate::compat::CompatStore {
+        self.compat.clone()
     }
     /// Resumes paused plugins and retries every quarantined instance, or
     /// retries only instance `id`.
@@ -131,6 +164,28 @@ impl AudioHandle {
     }
     pub async fn state(&self) -> Option<AudioState> {
         self.ask(Command::GetState).await
+    }
+
+    /// Devices, formats, the buffer plan, counters and plugins, as text.
+    pub async fn diagnostics(&self) -> Option<String> {
+        self.ask(Command::Diagnostics).await
+    }
+
+    /// Whether yap's sound reaches the recording side of the cable it plays
+    /// into. Each call keeps the check going for a few seconds more.
+    pub async fn check_cable(&self) -> Option<Result<CableHearing, String>> {
+        self.ask(Command::CheckCable).await
+    }
+
+    /// Opens the control panel of the ASIO driver the input uses, or tried.
+    pub async fn asio_panel(&self) -> Option<Result<serde_json::Value, String>> {
+        self.ask(Command::AsioPanel).await
+    }
+
+    /// Reopens the streams so the input tries its ASIO driver again, after
+    /// its buffer was changed in a panel yap did not open.
+    pub async fn retry_asio(&self) -> Option<AudioState> {
+        self.ask(Command::RetryAsio).await
     }
 
     pub async fn configure(&self, patch: AudioSettingsPatch) -> Option<Result<AudioState, String>> {
@@ -162,6 +217,7 @@ impl AudioHandle {
 
 pub struct AudioControllerConfig {
     pub meters: MeterMemory,
+    pub analysis: AnalysisMemory,
     pub devices: Arc<DeviceService>,
     /// Signalled whenever Windows reports an audio device change.
     pub device_changes: Arc<Notify>,
@@ -192,9 +248,11 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
     };
 
     let (commands, inbox) = mpsc::channel(16);
+    let own_commands = commands.downgrade();
     let (failures, failure_inbox) = mpsc::unbounded_channel();
     let (enabled_tx, enabled) = watch::channel(settings.enabled);
     let descriptor = config.meters.descriptor();
+    let analysis = config.analysis.descriptor();
     let presets = PresetStore::open(
         config
             .settings_path
@@ -212,10 +270,12 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
     let host = PluginHost::start_with(config.events.clone(), crash_site)?;
     let mut plugins = PluginManager::new(host.clone(), folder, config.plugin_probe);
     plugins.recover(last_crash, &settings.chain);
+    let compat = plugins.compat();
     let controller = Controller {
         plugins,
         last_plugin_save: Instant::now(),
         meters: config.meters,
+        analysis: config.analysis,
         presets,
         settings,
         settings_path: config.settings_path,
@@ -224,17 +284,23 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
         running: None,
         lifecycle: Lifecycle::default(),
         defaults: None,
+        devices_seen: None,
+        fallbacks: Vec::new(),
+        replaced_ids: HashMap::new(),
         defaults_retry_at: None,
         failures,
         enabled_tx,
         plugin_state_dirty: false,
+        own_commands,
     };
     tokio::spawn(controller.run(inbox, failure_inbox, config.device_changes));
     Ok(AudioHandle {
         commands,
         enabled,
         meters: descriptor,
+        analysis,
         plugins: host,
+        compat,
     })
 }
 
@@ -242,6 +308,7 @@ struct Controller {
     plugins: PluginManager,
     last_plugin_save: Instant,
     meters: MeterMemory,
+    analysis: AnalysisMemory,
     presets: PresetStore,
     settings: AudioSettings,
     settings_path: Option<PathBuf>,
@@ -250,10 +317,20 @@ struct Controller {
     running: Option<Passthrough>,
     lifecycle: Lifecycle,
     defaults: Option<DefaultEndpoints>,
+    /// The active endpoints at the same listing as `defaults`.
+    devices_seen: Option<Vec<AudioDevice>>,
+    /// Saved devices the running path does not use, from the last listing.
+    fallbacks: Vec<DeviceFallback>,
+    /// Endpoint IDs a device was found again without, to the ID it has now,
+    /// so a client that still shows the old one does not undo the switch.
+    replaced_ids: HashMap<String, String>,
     defaults_retry_at: Option<Instant>,
     failures: mpsc::UnboundedSender<(u64, AudioError)>,
     enabled_tx: watch::Sender<bool>,
     plugin_state_dirty: bool,
+    /// For work that finishes on another thread, such as an ASIO panel.
+    /// Weak, so the controller still ends when every handle is gone.
+    own_commands: mpsc::WeakSender<Command>,
 }
 
 impl Controller {
@@ -265,6 +342,8 @@ impl Controller {
     ) {
         let mut meters = tokio::time::interval(METER_INTERVAL);
         meters.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut analysis = tokio::time::interval(ANALYSIS_INTERVAL);
+        analysis.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
         // Bring the path up if it was enabled when the engine last ran.
         if self.settings.enabled {
@@ -291,6 +370,34 @@ impl Controller {
                         let _ = reply.send(self.state());
                     }
                     Some(Command::GetState(reply)) => {
+                        let _ = reply.send(self.state());
+                    }
+                    Some(Command::Diagnostics(reply)) => {
+                        let _ = reply.send(self.diagnostics().await);
+                    }
+                    Some(Command::CheckCable(reply)) => {
+                        let result = match &mut self.running {
+                            Some(running) => running.check_cable(CABLE_CHECK_SPAN),
+                            None => Err("audio is not running".to_owned()),
+                        };
+                        let _ = reply.send(result);
+                    }
+                    Some(Command::AsioPanel(reply)) => {
+                        let _ = reply.send(self.asio_panel());
+                    }
+                    Some(Command::AsioPanelClosed) => {
+                        let declined = self
+                            .running
+                            .as_ref()
+                            .is_some_and(|running| running.info().capture.asio_driver.is_none());
+                        if self.settings.enabled && declined {
+                            self.restart_streams().await;
+                        }
+                    }
+                    Some(Command::RetryAsio(reply)) => {
+                        if self.settings.enabled {
+                            self.restart_streams().await;
+                        }
                         let _ = reply.send(self.state());
                     }
                     Some(Command::Configure(patch, reply)) => {
@@ -340,7 +447,11 @@ impl Controller {
                         self.reconcile().await;
                     }
                 }
-                _ = meters.tick() => {
+                _ = analysis.tick(), if self.running.is_some() => {
+                    let frame = self.running.as_mut().map(|running| running.analyze());
+                    self.analysis.publish(frame);
+                }
+                _ = meters.tick(), if self.running.is_some() || self.plugin_state_dirty || self.plugins.has_loaded() => {
                     let faulted = self.plugins.take_faults();
                     if !faulted.is_empty() {
                         self.contain(faulted).await;
@@ -359,9 +470,16 @@ impl Controller {
                     let Some(running) = &mut self.running else { continue };
                     running.drop_retired();
                     self.meters.publish(Some(&running.stats()));
-                    let before = self.lifecycle.monitor_error.clone();
-                    self.reconcile_monitor().await;
-                    if before != self.lifecycle.monitor_error { self.publish_state(); }
+                    if self.settings.monitor_enabled
+                        || running.monitor_info().is_some()
+                        || self.lifecycle.monitor_error.is_some()
+                    {
+                        let before = self.lifecycle.monitor_error.clone();
+                        self.reconcile_monitor().await;
+                        if before != self.lifecycle.monitor_error {
+                            self.publish_state();
+                        }
+                    }
                 }
             }
         }
@@ -383,16 +501,22 @@ impl Controller {
                 self.settings.chain = chain;
                 self.reconcile_quietly().await;
                 self.save_settings();
-                self.publish_state();
-                return Ok(self.state());
+                return Ok(self.publish_and_return_state());
             }
         }
+        let had_removed = !removed.is_empty();
         self.plugins.release(removed);
-        self.plugins.refresh_states(&mut chain).await;
+        if self.plugins.host().take_dirty() {
+            self.plugin_state_dirty = true;
+        }
+        if self.plugin_state_dirty || had_removed {
+            self.plugin_state_dirty = false;
+            self.last_plugin_save = Instant::now();
+            self.plugins.refresh_states(&mut chain).await;
+        }
         self.settings.chain = chain;
         self.save_settings();
-        self.publish_state();
-        Ok(self.state())
+        Ok(self.publish_and_return_state())
     }
 
     /// Hands `update` to the running path, waiting for a running crossfade to
@@ -512,19 +636,50 @@ impl Controller {
             },
             error: self.lifecycle.error.clone(),
             monitor_error: self.lifecycle.monitor_error.clone(),
+            device_fallbacks: self.fallbacks.clone(),
             settings,
             streams: self.running.as_ref().map(|running| running.info().clone()),
         }
     }
 
+    async fn diagnostics(&mut self) -> String {
+        let devices = Arc::clone(&self.devices);
+        let (listed, windows) = tokio::task::spawn_blocking(move || {
+            (
+                devices.list().map_err(|error| error.to_string()),
+                crate::diagnostics::windows_version(),
+            )
+        })
+        .await
+        .unwrap_or_else(|error| (Err(error.to_string()), None));
+        let state = self.state();
+        let stats = self.running.as_ref().map(Passthrough::stats);
+        let plugins = self.plugins.compat().list();
+        crate::diagnostics::report(&crate::diagnostics::Snapshot {
+            engine_version: env!("CARGO_PKG_VERSION"),
+            windows,
+            devices: listed.as_deref().map_err(Clone::clone),
+            state: &state,
+            stats: stats.as_ref(),
+            plugins: &plugins,
+            profile: std::env::var("USERPROFILE").ok(),
+        })
+    }
+
     fn publish_state(&self) {
+        let _ = self.publish_and_return_state();
+    }
+
+    fn publish_and_return_state(&self) -> AudioState {
         let _ = self.enabled_tx.send_if_modified(|enabled| {
             let changed = *enabled != self.settings.enabled;
             *enabled = self.settings.enabled;
             changed
         });
-        let line = Outgoing::event(event::AUDIO_STATE, json!(self.state())).to_line();
+        let state = self.state();
+        let line = Outgoing::event(event::AUDIO_STATE, json!(&state)).to_line();
         let _ = self.events.send(line.into());
+        state
     }
 
     fn save_settings(&self) {
@@ -535,8 +690,25 @@ impl Controller {
         }
     }
 
-    async fn configure(&mut self, patch: AudioSettingsPatch) -> Result<AudioState, String> {
-        match self.settings.apply(patch)? {
+    async fn configure(&mut self, mut patch: AudioSettingsPatch) -> Result<AudioState, String> {
+        for id in [
+            &mut patch.capture_device_id,
+            &mut patch.render_device_id,
+            &mut patch.monitor_device_id,
+        ] {
+            if let Some(Some(old)) = id
+                && let Some(new) = self.replaced_ids.get(old.as_str())
+            {
+                *old = new.clone();
+            }
+        }
+        let effect = self.settings.apply(patch)?;
+        if matches!(effect, PatchEffect::Streams | PatchEffect::Monitoring) {
+            // Note the chosen devices' names now, so they can be found again
+            // even if audio is off.
+            self.resolve_saved_devices().await;
+        }
+        match effect {
             PatchEffect::Nothing => return Ok(self.state()),
             PatchEffect::Levels | PatchEffect::Monitoring => {
                 if let Some(running) = &self.running {
@@ -555,8 +727,45 @@ impl Controller {
             }
         }
         self.save_settings();
+        Ok(self.publish_and_return_state())
+    }
+
+    async fn restart_streams(&mut self) {
+        self.stop().await;
+        self.reconcile_quietly().await;
         self.publish_state();
-        Ok(self.state())
+    }
+
+    /// Opens the panel of the ASIO driver the input runs on, or else the one
+    /// it tried, the one chosen, or the one its device has.
+    fn asio_panel(&mut self) -> Result<serde_json::Value, String> {
+        let capture = self.running.as_ref().map(|running| &running.info().capture);
+        if let (Some(running), Some(name)) = (
+            &self.running,
+            capture.and_then(|capture| capture.asio_driver.clone()),
+        ) && running.open_asio_panel()
+        {
+            return Ok(json!({ "driver": name, "running": true }));
+        }
+        let name = capture
+            .and_then(|capture| capture.asio_tried.clone())
+            .or_else(|| self.settings.asio_driver.clone())
+            .or_else(|| {
+                let drivers = micchain_core::asio::drivers();
+                capture
+                    .and_then(|capture| {
+                        micchain_core::asio::driver_for_endpoint(&capture.device_name, &drivers)
+                    })
+                    .map(|driver| driver.name.clone())
+            })
+            .ok_or_else(|| "no ASIO driver is chosen or in use for the input".to_owned())?;
+        let commands = self.own_commands.clone();
+        micchain_core::passthrough::show_asio_panel(&name, move |shown| {
+            if shown && let Some(commands) = commands.upgrade() {
+                let _ = commands.try_send(Command::AsioPanelClosed);
+            }
+        })?;
+        Ok(json!({ "driver": name, "running": false }))
     }
 
     async fn set_enabled(&mut self, enabled: bool) {
@@ -596,12 +805,16 @@ impl Controller {
         {
             self.refresh_defaults().await;
         }
+        if self.settings.enabled {
+            self.resolve_saved_devices().await;
+        }
         let streams = self.running.as_ref().map(|running| MainStreams {
             capture: &running.info().capture.device_id,
             render: &running.info().render.device_id,
             failed: running.has_failed(),
         });
-        match main_action(&self.settings, self.defaults.as_ref(), streams) {
+        let effective = self.effective_settings();
+        match main_action(&effective, self.defaults.as_ref(), streams) {
             MainAction::Stop => {
                 self.stop().await;
                 return;
@@ -619,14 +832,121 @@ impl Controller {
         self.start().await;
     }
 
+    /// Finds each saved device in the current device list: by its ID, else by
+    /// its name (Windows sometimes re-creates an endpoint under a new ID),
+    /// else not at all. A saved input that is not found falls back to the
+    /// Windows default with a notice. A saved output or monitor does not:
+    /// the default output is often speakers, and the microphone must not
+    /// start playing there unasked, so those keep retrying instead.
+    async fn resolve_saved_devices(&mut self) {
+        let settings = &self.settings;
+        if settings.capture_device_id.is_none()
+            && settings.render_device_id.is_none()
+            && settings.monitor_device_id.is_none()
+        {
+            self.fallbacks.clear();
+            return;
+        }
+        self.refresh_defaults().await;
+        // Without a listing, keep what the last one decided.
+        let Some(devices) = self.devices_seen.as_ref() else {
+            return;
+        };
+        let mut fallbacks = Vec::new();
+        let mut changed = false;
+        let roles = [
+            (
+                "capture",
+                DataFlow::Capture,
+                &mut self.settings.capture_device_id,
+                &mut self.settings.capture_device_name,
+            ),
+            (
+                "render",
+                DataFlow::Render,
+                &mut self.settings.render_device_id,
+                &mut self.settings.render_device_name,
+            ),
+            (
+                "monitor",
+                DataFlow::Render,
+                &mut self.settings.monitor_device_id,
+                &mut self.settings.monitor_device_name,
+            ),
+        ];
+        for (role, flow, id, name) in roles {
+            let Some(saved) = id.as_deref() else { continue };
+            match reconnect::resolve(devices, flow, saved, name.as_deref()) {
+                Resolution::Exact { name: seen } => {
+                    if name.as_deref() != Some(seen.as_str()) {
+                        *name = Some(seen);
+                        changed = true;
+                    }
+                }
+                Resolution::Renamed {
+                    id: new,
+                    name: seen,
+                } => {
+                    info!("'{seen}' is back under a new endpoint ID; using it again ({role})");
+                    self.replaced_ids.insert(saved.to_owned(), new.clone());
+                    *id = Some(new);
+                    *name = Some(seen);
+                    changed = true;
+                }
+                Resolution::Ambiguous { count } if role == "capture" => {
+                    fallbacks.push(DeviceFallback::new(role, name.as_deref(), Some(count)));
+                }
+                Resolution::Missing if role == "capture" => {
+                    fallbacks.push(DeviceFallback::new(role, name.as_deref(), None));
+                }
+                Resolution::Ambiguous { .. } | Resolution::Missing => {}
+            }
+        }
+        if fallbacks != self.fallbacks {
+            for fallback in &fallbacks {
+                warn!("{}", fallback.message);
+            }
+            self.fallbacks = fallbacks;
+        }
+        if changed {
+            self.save_settings();
+        }
+    }
+
+    /// The settings with each saved device that fell back replaced by the
+    /// default.
+    fn effective_settings(&self) -> AudioSettings {
+        let mut effective = self.settings.clone();
+        for fallback in &self.fallbacks {
+            match fallback.role {
+                "capture" => effective.capture_device_id = None,
+                "render" => effective.render_device_id = None,
+                _ => effective.monitor_device_id = None,
+            }
+        }
+        effective
+    }
+
     async fn start(&mut self) {
+        let effective = self.effective_settings();
         self.invalidate_defaults();
+        let options = self.settings.engine();
         let config = PassthroughConfig {
             chain: self.settings.chain.clone(),
-            capture_device: self.settings.capture_device_id.clone(),
-            render_device: self.settings.render_device_id.clone(),
+            capture_device: effective.capture_device_id,
+            render_device: effective.render_device_id,
             capture_channel: self.settings.capture_channel,
-            low_latency: self.settings.low_latency,
+            low_latency: options.low_latency,
+            exclusive_capture: options.exclusive_capture,
+            exclusive_render: options.exclusive_render,
+            asio: options.asio,
+            asio_driver: self.settings.asio_driver.clone(),
+            asio_long_buffer: options.asio_long_buffer,
+            margin_ms: Some(options.margin_ms),
+            cable_delay: match options.cable_delay {
+                settings::CableDelay::Estimate => CableDelay::Estimate,
+                settings::CableDelay::Measure => CableDelay::Measure,
+            },
             gain: db_to_gain(self.settings.gain_db),
             muted: self.settings.muted,
         };
@@ -651,7 +971,9 @@ impl Controller {
 
         match started {
             Ok(running) => {
-                self.plugins.started(&self.settings.chain).await;
+                self.plugins
+                    .started(&self.settings.chain, running.info().sample_rate)
+                    .await;
                 let streams = running.info();
                 info!(
                     "audio running: '{}' -> '{}' at {} Hz, periods {}/{} frames",
@@ -678,6 +1000,7 @@ impl Controller {
 
     fn invalidate_defaults(&mut self) {
         self.defaults = None;
+        self.devices_seen = None;
         self.defaults_retry_at = None;
     }
 
@@ -696,6 +1019,7 @@ impl Controller {
                     capture: default_id(&devices, DataFlow::Capture),
                     render: default_id(&devices, DataFlow::Render),
                 });
+                self.devices_seen = Some(devices);
                 self.defaults_retry_at = None;
             }
             _ => self.defaults_retry_at = Some(Instant::now() + RETRY_INTERVAL),
@@ -789,6 +1113,7 @@ impl Controller {
         self.stop_monitor();
         self.lifecycle.stopped();
         self.meters.publish(None);
+        self.analysis.publish(None);
         if let Some(running) = self.running.take() {
             // Dropping joins the stream threads, which can take a moment.
             let _ = tokio::task::spawn_blocking(move || drop(running)).await;

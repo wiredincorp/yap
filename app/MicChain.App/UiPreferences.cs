@@ -3,27 +3,34 @@ using System.Text.Json.Serialization;
 
 namespace MicChain.App;
 
+/// <remarks>
+/// Settable, not init-only: the source-generated reader fills a missing init-only
+/// property with its type's default, not the initializer below. A ui.json from
+/// before a setting existed must load with that setting's default (AutoUpdate on).
+/// </remarks>
 public sealed record UiPreferences
 {
-    public string Theme { get; init; } = "Dark";
-    public string Background { get; init; } = "Solid";
-    public string Tint { get; init; } = "#A6FF00";
-    public int TintStrength { get; init; } = 20;
-    public int Scale { get; init; } // 0 = system default; Windows DPI is always respected.
-    public string Density { get; init; } = "Compact";
-    public string Editor { get; init; } = "Inline";
-    public string PluginPaths { get; init; } = string.Empty;
-    public double Width { get; init; } = 1180;
-    public double Height { get; init; } = 760;
+    public string Theme { get; set; } = "Dark";
+    public string Background { get; set; } = "Solid";
+    public string Tint { get; set; } = "#A6FF00";
+    public int TintStrength { get; set; } = 20;
+    public int Scale { get; set; } // 0 = system default; Windows DPI is always respected.
+    public string Density { get; set; } = "Compact";
+    public string Editor { get; set; } = "Inline";
+    public string PluginPaths { get; set; } = string.Empty;
+    public double Width { get; set; } = 1180;
+    public double Height { get; set; } = 760;
     /// <summary>Width of the effect list beside the editor pane, in logical pixels.</summary>
-    public double ChainWidth { get; init; } = 340;
+    public double ChainWidth { get; set; } = 340;
     /// <summary>The user closed the mixer's "other apps cannot hear yap yet" notice.</summary>
-    public bool CableHintDismissed { get; init; }
+    public bool CableHintDismissed { get; set; }
     /// <summary>
     /// The output yap used before it was sent to a virtual cable, so it can go
     /// back there: an endpoint id, "" for Windows default, null when unknown.
     /// </summary>
-    public string? OutputBeforeCable { get; init; }
+    public string? OutputBeforeCable { get; set; }
+    /// <summary>Download new versions in the background and install them on restart or quit.</summary>
+    public bool AutoUpdate { get; set; } = true;
 
     public static string FilePath => Path.Combine(
         Environment.GetEnvironmentVariable("APPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MicChain", "ui.json");
@@ -42,6 +49,7 @@ public sealed record UiPreferences
                 TintStrength = Math.Clamp(value.TintStrength, 0, 100),
                 Density = value.Density is "Compact" or "Comfortable" ? value.Density : "Compact",
                 Editor = value.Editor is "Inline" or "Pop out" ? value.Editor : "Inline",
+                PluginPaths = value.PluginPaths ?? string.Empty,
                 Width = Math.Clamp(value.Width, 360, 2400),
                 Height = Math.Clamp(value.Height, 320, 1600),
                 ChainWidth = Math.Clamp(value.ChainWidth is 0 ? 340 : value.ChainWidth, 240, 1600)

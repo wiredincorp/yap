@@ -12,27 +12,26 @@ public sealed class LayoutPolicyTests
     [InlineData(1920,1080,150,false,true)]
     [InlineData(640,480,125,true,false)]
     [InlineData(480,640,150,true,false)]
-    public void Effective_viewports_select_the_intended_layout(double width,double height,int scale,bool stacked,bool expanded)
+    public void Effective_viewports_select_the_intended_layout(double width,double height,int scale,bool tabs,bool expanded)
     {
         var policy=LayoutPolicy.FromViewport(width,height,scale);
-        Assert.Equal(stacked,policy.StackRouting);
+        Assert.Equal(tabs,policy.Tabs);
         Assert.Equal(expanded,policy.ExpandedEditor);
         Assert.Equal(width/policy.Scale,policy.Width);
     }
     // Client widths of the 900, 1180, 1600 and 2200 px windows the UI is checked at.
     [Theory]
-    [InlineData(884,744,false,false,false,false)]
-    [InlineData(1004,744,true,false,false,false)]
-    [InlineData(1164,744,true,true,false,false)]
-    [InlineData(1584,924,true,true,false,false)]
-    [InlineData(2184,1084,true,true,false,false)]
-    [InlineData(800,700,false,false,false,false)]
-    [InlineData(640,700,false,false,true,true)]
-    [InlineData(404,584,false,false,true,true)]
-    public void Title_bar_holds_routing_from_a_1000_px_window_and_narrow_windows_use_tabs(double width,double height,bool inlineRouting,bool metadata,bool tabs,bool wrapFooter)
+    [InlineData(884,744,false,false,false)]
+    [InlineData(1004,744,false,false,false)]
+    [InlineData(1164,744,true,false,false)]
+    [InlineData(1584,924,true,false,false)]
+    [InlineData(2184,1084,true,false,false)]
+    [InlineData(800,700,false,false,false)]
+    [InlineData(640,700,false,true,true)]
+    [InlineData(404,584,false,true,true)]
+    public void Narrow_windows_use_tabs_and_wrap_the_footer(double width,double height,bool metadata,bool tabs,bool wrapFooter)
     {
         var policy=LayoutPolicy.FromViewport(width,height,0);
-        Assert.Equal(inlineRouting,policy.InlineRouting);
         Assert.Equal(metadata,policy.ShowMetadata);
         Assert.Equal(tabs,policy.Tabs);
         Assert.Equal(wrapFooter,policy.WrapFooter);
@@ -50,6 +49,36 @@ public sealed class LayoutPolicyTests
         var value=new UiPreferences {Scale=150,Density="Comfortable",Theme="System",Editor="Pop out",Background="Acrylic",Tint="#4A78D0",TintStrength=37};
         var json=System.Text.Json.JsonSerializer.Serialize(value,UiJsonContext.Default.UiPreferences);
         Assert.Equal(value,System.Text.Json.JsonSerializer.Deserialize(json,UiJsonContext.Default.UiPreferences));
+    }
+    [Fact]
+    public void Ui_preferences_from_an_older_version_keep_the_defaults_of_missing_settings()
+    {
+        // What 1.0.0-alpha.1 saved: no AutoUpdate, and a file may lack any key.
+        var value=System.Text.Json.JsonSerializer.Deserialize("""{"Theme":"Light","Width":1000,"Height":700}""",UiJsonContext.Default.UiPreferences)!;
+        Assert.True(value.AutoUpdate);
+        Assert.Equal(20,value.TintStrength);
+        Assert.Equal("Light",value.Theme);
+        Assert.Equal(340,value.ChainWidth);
+    }
+    [Theory]
+    // Room to the right and below: it only grows.
+    [InlineData(100,100,1180,760, 469,0, 100,100,1649,760)]
+    // Near the corner: it moves just far enough to stay on screen.
+    [InlineData(700,300,1180,760, 469,0, 271,280,1649,760)]
+    // More than the screen has: it fills the screen's width.
+    [InlineData(100,100,1180,760, 2000,0, 0,100,1920,760)]
+    // Against the left edge, with its invisible border outside: same.
+    [InlineData(-8,0,1180,760, 469,0, -8,0,1649,760)]
+    // Mostly on another screen (or a hidden test window): it stays put.
+    [InlineData(-5000,-5000,1180,760, 200,100, -5000,-5000,1380,860)]
+    [InlineData(1500,100,1180,760, 200,100, 1500,100,1380,860)]
+    // Never smaller, even when it is already larger than the screen.
+    [InlineData(0,0,2200,1200, 50,50, 0,0,2200,1200)]
+    [InlineData(100,100,1180,760, -300,-300, 100,100,1180,760)]
+    public void Making_room_grows_the_window_without_leaving_its_screen(int x,int y,int width,int height,int more,int moreHeight,int newX,int newY,int newWidth,int newHeight)
+    {
+        var grown=LayoutPolicy.Grow(new(x,y,width,height),more,moreHeight,new(0,0,1920,1040));
+        Assert.Equal(new LayoutPolicy.Bounds(newX,newY,newWidth,newHeight),grown);
     }
     [Theory]
     [InlineData("#a6ff00","#A6FF00")]

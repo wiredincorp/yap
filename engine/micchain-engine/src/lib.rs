@@ -3,6 +3,8 @@
 //! the controller that keeps the microphone path running.
 
 pub mod audio;
+pub mod compat;
+pub mod diagnostics;
 pub mod log;
 pub mod pipe;
 pub mod protocol;

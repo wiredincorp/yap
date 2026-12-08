@@ -169,18 +169,26 @@ function Restore-YapTestWindow {
     }
 }
 
-function Find-Name([string]$Name, $Scope = $Desktop) {
+function Find-YapControl($Property, [string]$Value, $Scope) {
     Restore-YapTestWindow
-    $Scope.FindFirst([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.AndCondition]::new($script:S.Filter,
-        [System.Windows.Automation.PropertyCondition]::new($Uia::NameProperty, $Name)))
+    $subtree = [System.Windows.Automation.TreeScope]::Descendants
+    $condition = [System.Windows.Automation.AndCondition]::new($script:S.Filter,
+        [System.Windows.Automation.PropertyCondition]::new($Property, $Value))
+    if ($Scope) { return $Scope.FindFirst($subtree, $condition) }
+    # The desktop can omit the contents of a recently resized off-screen window.
+    # Query its provider directly first, then look for popups and other windows.
+    if ($script:S.Handle -ne [IntPtr]::Zero) {
+        try {
+            $window = $Uia::FromHandle($script:S.Handle)
+            if ($element = $window.FindFirst($subtree, $condition)) { return $element }
+        } catch [System.Windows.Automation.ElementNotAvailableException] { }
+    }
+    $Desktop.FindFirst($subtree, $condition)
 }
-function Find-Id([string]$Id, $Scope = $Desktop) {
-    Restore-YapTestWindow
-    $Scope.FindFirst([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.AndCondition]::new($script:S.Filter,
-        [System.Windows.Automation.PropertyCondition]::new($Uia::AutomationIdProperty, $Id)))
-}
-function Get-Name([string]$Name, $Scope = $Desktop) { Wait-Until { Find-Name $Name $Scope } "'$Name'" 10 }
-function Get-Id([string]$Id, $Scope = $Desktop) { Wait-Until { Find-Id $Id $Scope } "#$Id" 10 }
+function Find-Name([string]$Name, $Scope) { Find-YapControl $Uia::NameProperty $Name $Scope }
+function Find-Id([string]$Id, $Scope) { Find-YapControl $Uia::AutomationIdProperty $Id $Scope }
+function Get-Name([string]$Name, $Scope) { Wait-Until { Find-Name $Name $Scope } "'$Name'" 10 }
+function Get-Id([string]$Id, $Scope) { Wait-Until { Find-Id $Id $Scope } "#$Id" 10 }
 
 function Invoke-Element($Element) {
     [object]$scroll = $null
@@ -200,10 +208,22 @@ function Set-Text($Element, [string]$Value) {
 function Switch-Toggle($Element) { $Element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle(); Invoke-Pump 450 }
 
 function Select-Choice([string]$ComboId, [string]$Value) {
-    <# Opens a ComboBox by automation ID and selects the item named $Value. #>
+    <#
+    Selects the choice named $Value in a ComboBox (opening it) or a segmented
+    control (a group of radio buttons), found by automation ID.
+    #>
     $combo = Get-Id $ComboId
     [object]$scroll = $null
     if ($combo.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) { $scroll.ScrollIntoView() }
+    [object]$expand = $null
+    if (-not $combo.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
+        $segment = Wait-Until {
+            $combo.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
+                [System.Windows.Automation.PropertyCondition]::new($Uia::NameProperty, $Value))
+        } "the '$Value' segment in $ComboId" 10
+        $segment.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select(); Invoke-Pump 350
+        return
+    }
     $pattern = $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern); $pattern.Expand(); Invoke-Pump 200
     $condition = [System.Windows.Automation.AndCondition]::new($script:S.Filter,
         [System.Windows.Automation.PropertyCondition]::new($Uia::NameProperty, $Value),
@@ -214,6 +234,19 @@ function Select-Choice([string]$ComboId, [string]$Value) {
     } "the '$Value' choice in $ComboId" 10
     $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     $pattern.Collapse(); Invoke-Pump 350
+}
+
+function Switch-YapSettings {
+    <#
+    Opens Settings from the yap menu (the logo), or returns to the mixer with
+    Settings' back arrow (SettingsButton, named "Return to mixer"). Settings
+    reopens at the section it last showed.
+    #>
+    $back = Find-Id 'SettingsButton'
+    if ($back -and -not $back.Current.BoundingRectangle.IsEmpty) { Invoke-Element $back; return }
+    Invoke-Element (Get-Id 'LogoMenuButton')
+    Invoke-MenuItem 'Settings'
+    $null = Wait-Until { $b = Find-Id 'SettingsButton'; $b -and -not $b.Current.BoundingRectangle.IsEmpty } 'Settings to open' 10
 }
 
 function Show-YapView([ValidateSet('Effects', 'Editor', 'Routing')][string]$Name) {
@@ -258,25 +291,17 @@ function Invoke-YapRowAction([string]$ButtonName, [string]$ItemName) {
 }
 
 function Open-YapEffectBrowser {
-    <#
-    Opens the Add effect browser and returns its search box. A light-dismiss
-    flyout on a window that is not in the foreground can close again as it
-    opens, so this retries until the browser's items are present.
-    #>
-    for ($attempt = 1; $attempt -le 4; $attempt++) {
-        if (-not (Find-Name 'Add Gain')) {
-            # Fails while another flyout is still closing; opening is harmless to retry.
-            try { Invoke-Element (Get-Id 'AddEffect') }
-            catch [System.Management.Automation.MethodInvocationException] { Invoke-Pump 600; continue }
+    # A result may be filtered out or below the fold. Find the browser by
+    # its search box, which stays visible while the in-window pane is open.
+    return Wait-Until {
+        $search = Find-Name 'Search effects'
+        if ($search -and -not $search.Current.BoundingRectangle.IsEmpty) { return $search }
+        $button = Find-Id 'AddEffect'
+        if ($button -and $button.Current.IsEnabled) {
+            try { Invoke-Element $button }
+            catch [System.Management.Automation.MethodInvocationException] { }
         }
-        $deadline = [DateTime]::UtcNow.AddSeconds(4)
-        while ([DateTime]::UtcNow -lt $deadline) {
-            $search = Find-Name 'Search effects'
-            if ($search -and (Find-Name 'Add Gain')) { Invoke-Pump 400; if (Find-Name 'Add Gain') { return $search } }
-            Invoke-Pump 200
-        }
-    }
-    throw 'The effect browser did not stay open'
+    } 'the effect browser search box' 15
 }
 
 function Get-PluginEditors([IntPtr]$Parent) {

@@ -35,12 +35,12 @@ try {
   if (-not (Find-Name 'Add Gain')) { $null=Open-YapEffectBrowser }
   Invoke-Element (Get-Name 'Add Gain'); Invoke-Pump 600
   Invoke-YapRowAction 'Actions for Gain 5' 'Remove'; Invoke-Pump 600
-  Invoke-Element (Get-Id 'SettingsButton')
+  Switch-YapSettings
   foreach($tab in 'AppearanceTab','AudioTab','PluginsTab','AboutButton'){
    Select-Element (Get-Id $tab); Invoke-Pump 500
    $null=Save-YapCapture (Join-Path $OutDir "$size-settings-$tab.png")
   }
-  Invoke-Element (Get-Id 'SettingsButton')
+  Switch-YapSettings
  }
  $manifest | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $OutDir 'manifest.json')
  'CAPTURED'

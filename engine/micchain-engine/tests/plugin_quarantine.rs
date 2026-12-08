@@ -159,7 +159,7 @@ async fn a_crashing_plugin_is_bypassed_while_the_rest_of_the_chain_keeps_process
     host.set_parameter("crasher", GAIN, 0.5).await.unwrap();
     host.set_parameter("survivor", GAIN, 0.5).await.unwrap();
     let update = manager.update(&chain, RATE, &[]).await.expect("nodes");
-    let mut processor = ChainProcessor::new(update.chain, RATE);
+    let mut processor = ChainProcessor::new(update.chain.clone(), RATE);
     processor.apply(update);
     let (processor, level) = run(processor, 4);
     assert_level(level, 0.125, "both plugins process");

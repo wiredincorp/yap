@@ -13,27 +13,34 @@ namespace MicChain.App;
 /// </summary>
 public sealed class EffectBrowser : UserControl
 {
-    private sealed record Choice(string Name, string Detail, string Tag, string Glyph, Func<EffectConfig> Create, string Search);
+    /// <summary>One row: a built-in effect, or a plugin with its builds.</summary>
+    private sealed record Choice(string Name, string Detail, string Tag, string Glyph, Func<EffectConfig> Create, PluginGroup? Plugin)
+    {
+        public bool IsBuiltIn => Plugin is null;
+    }
 
     private static readonly (EffectKind Kind, string Glyph, string Description)[] BuiltIns =
     [
-        (EffectKind.Gain, "", "Level boost or cut"),
-        (EffectKind.HighPass, "", "Remove rumble and low hum"),
-        (EffectKind.Equalizer, "", "Shape tone with up to 8 bands: bells, shelves, cuts and notch"),
-        (EffectKind.Gate, "", "Silence background noise between words"),
-        (EffectKind.Compressor, "", "Even out loud and quiet speech"),
-        (EffectKind.Limiter, "", "Stop peaks from clipping"),
+        (EffectKind.Gain, "\uE995", "Level boost or cut with live spectrum"),
+        (EffectKind.HighPass, "\uE9D9", "Variable-slope rumble and low-hum filter"),
+        (EffectKind.Equalizer, "\uE9E9", "8-band parametric & dynamic EQ with live spectrum analyzer"),
+        (EffectKind.Gate, "\uE71C", "Silence or attenuate background noise with hold and range"),
+        (EffectKind.Compressor, "\uE9D2", "Soft-knee dynamics with parallel mix and live gain reduction"),
+        (EffectKind.Limiter, "\uEC4A", "Drive loudness into a clean peak ceiling"),
     ];
 
     /// <summary>Glyph for plugins: a puzzle piece.</summary>
     private const string PluginGlyph = "";
+    private const int RowLimit = 400;
 
     private readonly TextBox _search = new() { PlaceholderText = "Search effects and plugins" };
     private readonly StackPanel _list = new() { Spacing = 0, XYFocusKeyboardNavigation = XYFocusKeyboardNavigationMode.Enabled };
     private readonly ScrollViewer _scroller = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Disabled };
     private readonly TextBlock _empty = TextStyles.Text("", TextStyles.SecondaryBody, wrap: true);
     private readonly HyperlinkButton _scan = new() { Content = "Scan for plugins in Settings", Padding = new(8, 4, 8, 4) };
-    private IReadOnlyList<Choice> _choices = [];
+    private IReadOnlyList<Choice> _builtIns = [];
+    private IReadOnlyList<PluginGroup> _plugins = [];
+    private int _pendingFiles;
 
     /// <summary>An effect was chosen.</summary>
     public event EventHandler<EffectConfig>? Chosen;
@@ -42,61 +49,80 @@ public sealed class EffectBrowser : UserControl
 
     public EffectBrowser()
     {
-        Width = 400;
-        // Grow with the list up to the room available, so plugins are not hidden below a fixed height.
-        MaxHeight = 480;
+        HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        VerticalContentAlignment = VerticalAlignment.Stretch;
         _empty.Margin = new(8, 8, 8, 8);
         _empty.Visibility = Visibility.Collapsed;
         AutomationProperties.SetName(_search, "Search effects");
         AutomationProperties.SetAutomationId(_scroller, "EffectBrowserList");
         _scroller.Content = _list;
-        var root = new Grid { RowSpacing = 8 };
+        var root = new Grid { RowSpacing = 8, ColumnSpacing = 8 };
+        root.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        root.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         root.RowDefinitions.Add(new() { Height = GridLength.Auto });
         root.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new() { Height = GridLength.Auto });
         root.RowDefinitions.Add(new() { Height = GridLength.Auto });
         root.Children.Add(_search);
-        root.Children.Add(_scroller); Grid.SetRow(_scroller, 1);
-        root.Children.Add(_empty); Grid.SetRow(_empty, 2);
-        root.Children.Add(_scan); Grid.SetRow(_scan, 3);
+        var close = new Button { Content = new FontIcon { Glyph = "", FontSize = 12 }, Width = 32, Height = 32, Style = TextStyles.Get("QuietButtonStyle") };
+        AutomationProperties.SetName(close, "Close effect browser");
+        close.Click += (_, _) => Dismissed?.Invoke(this, EventArgs.Empty);
+        root.Children.Add(close); Grid.SetColumn(close, 1);
+        root.Children.Add(_scroller); Grid.SetRow(_scroller, 1); Grid.SetColumnSpan(_scroller, 2);
+        root.Children.Add(_empty); Grid.SetRow(_empty, 2); Grid.SetColumnSpan(_empty, 2);
+        root.Children.Add(_scan); Grid.SetRow(_scan, 3); Grid.SetColumnSpan(_scan, 2);
         Content = root;
         _search.TextChanged += (_, _) => Render();
         _search.KeyDown += OnSearchKey;
         _scan.Click += (_, _) => ScanRequested?.Invoke(this, EventArgs.Empty);
+        _builtIns = BuiltIns.Select(b => new Choice(Label(b.Kind), b.Description, "Built-in", b.Glyph, () => Default(b.Kind), null)).ToList();
+        // Favorites, hiding and recent use change from the library too.
+        PluginShelf.Changed += (_, _) => QueueRender();
         SetPlugins([]);
     }
 
-    /// <summary>Largest height the browser takes, kept inside the flyout presenter's own 758 px cap.</summary>
-    public const double MaxBrowserHeight = 720;
-
-    /// <summary>Constrain the whole browser so only its result list scrolls.</summary>
-    public void FitViewport(double width, double height)
-    {
-        Width = Math.Clamp(width - 48, 160, 400);
-        MaxHeight = Math.Clamp(height - 32, 80, MaxBrowserHeight);
-    }
+    public event EventHandler? Dismissed;
 
     public void SetPlugins(IReadOnlyList<PluginCatalogEntry> plugins)
     {
-        var choices = BuiltIns.Select(b => new Choice(Label(b.Kind), b.Description, "Built-in", b.Glyph, () => Default(b.Kind), $"{Label(b.Kind)} {b.Description} built-in")).ToList();
-        choices.AddRange(plugins
-            .DistinctBy(p => (p.Path, p.ClassId))
-            .OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase)
-            .Select(p => new Choice(p.Name, string.IsNullOrWhiteSpace(p.Vendor) ? "VST3" : p.Vendor, Category(p.SubCategories), PluginGlyph,
-                () => new EffectConfig { Kind = EffectKind.Plugin, Plugin = p.ToPluginRef() }, $"{p.Name} {p.Vendor} {p.SubCategories} vst3 plugin")));
-        _choices = choices;
-        _scan.Content = plugins.Count == 0 ? "No plugins yet · scan in Settings" : "Rescan plugins in Settings";
-        Render();
+        _plugins = PluginLibrary.Group(plugins).Where(g => !g.Surround).ToList();
+        UpdateScanLink();
+        QueueRender();
     }
+
+    private bool _renderQueued;
+
+    /// <summary>One redraw for changes made together, such as a scan's new list and its "new" marks.</summary>
+    private void QueueRender()
+    {
+        if (_renderQueued) { return; }
+        _renderQueued = true;
+        DispatcherQueue.TryEnqueue(() => { _renderQueued = false; Render(); });
+    }
+
+    /// <summary>Plugin files that changed since the last scan; the footer offers to scan them.</summary>
+    public void SetPendingScan(int files)
+    {
+        _pendingFiles = files;
+        UpdateScanLink();
+    }
+
+    private void UpdateScanLink() => _scan.Content =
+        _pendingFiles > 0 ? (_pendingFiles == 1 ? "1 new or updated plugin file · Scan now" : $"{_pendingFiles} new or updated plugin files · Scan now")
+        : _plugins.Count == 0 ? "No plugins yet · scan in Settings"
+        : "Rescan plugins in Settings";
 
     /// <summary>Clears the search and focuses it, ready for typing.</summary>
     public void Reset()
     {
         _search.Text = string.Empty;
-        Render();
     }
 
-    public void FocusSearch() => _search.Focus(FocusState.Programmatic);
+    public void FocusSearch()
+    {
+        _scroller.ChangeView(null, 0, null, disableAnimation: true);
+        _search.Focus(FocusState.Programmatic);
+    }
 
     private void OnSearchKey(object sender, KeyRoutedEventArgs e)
     {
@@ -112,24 +138,61 @@ public sealed class EffectBrowser : UserControl
         }
     }
 
-    private void Choose(Choice? choice)
+    private void Choose(Choice? choice, PluginVariant? variant = null)
     {
         if (choice is null) { return; }
+        if (choice.Plugin is { } plugin)
+        {
+            var entry = (variant ?? plugin.Preferred).Entry;
+            PluginShelf.Update(state => state.WithUsed(plugin.Key));
+            Chosen?.Invoke(this, new EffectConfig { Kind = EffectKind.Plugin, Plugin = entry.ToPluginRef() });
+            return;
+        }
         Chosen?.Invoke(this, choice.Create());
+    }
+
+    private Choice PluginChoice(PluginGroup group)
+    {
+        var detail = string.IsNullOrWhiteSpace(group.Vendor) ? "VST3" : group.Vendor;
+        if (group.Variants.Count > 1) { detail += $" · {group.Preferred.Label}, also {string.Join(", ", group.Variants.Skip(1).Select(v => v.Label))}"; }
+        return new Choice(group.Name, detail, PluginLibrary.Category(group.SubCategories), PluginGlyph,
+            () => new EffectConfig { Kind = EffectKind.Plugin, Plugin = group.Preferred.Entry.ToPluginRef() }, group);
     }
 
     private void Render()
     {
-        var words = _search.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var matches = _choices.Where(c => words.All(w => c.Search.Contains(w, StringComparison.CurrentCultureIgnoreCase))).ToList();
-        _list.Children.Clear();
-        foreach (var group in matches.GroupBy(c => c.Tag == "Built-in" ? "Built-in effects" : "Plugins"))
+        var shelf = PluginShelf.State;
+        var words = PluginLibrary.Words(_search.Text);
+        var plugins = _plugins.Where(g => !shelf.IsHidden(g.Key)).ToList();
+        var sections = new List<(string Title, IReadOnlyList<Choice> Choices)>();
+        var builtIns = _builtIns.Where(c => words.All(w => $"{c.Name} {c.Detail} built-in".Contains(w, StringComparison.CurrentCultureIgnoreCase))).ToList();
+        if (words.Length == 0)
         {
-            _list.Children.Add(Header($"{group.Key} · {group.Count()}"));
-            foreach (var choice in group.Take(300)) { _list.Children.Add(Row(choice)); }
+            var byKey = plugins.ToDictionary(g => g.Key);
+            var favorites = plugins.Where(g => shelf.IsFavorite(g.Key)).Select(PluginChoice).ToList();
+            var recent = shelf.Recent.Where(k => byKey.ContainsKey(k) && !shelf.IsFavorite(k)).Select(k => PluginChoice(byKey[k])).ToList();
+            if (favorites.Count > 0) { sections.Add(("Favorites", favorites)); }
+            sections.Add(("Built-in effects", builtIns));
+            if (recent.Count > 0) { sections.Add(("Recently used", recent)); }
+            if (plugins.Count > 0) { sections.Add(("All plugins", plugins.Select(PluginChoice).ToList())); }
         }
-        _empty.Text = $"Nothing matches “{_search.Text}”.";
-        _empty.Visibility = matches.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        else
+        {
+            if (builtIns.Count > 0) { sections.Add(("Built-in effects", builtIns)); }
+            // Favorites first among the matches.
+            var matches = plugins.Where(g => PluginLibrary.Matches(g, words))
+                .OrderByDescending(g => shelf.IsFavorite(g.Key)).Select(PluginChoice).ToList();
+            if (matches.Count > 0) { sections.Add(("Plugins", matches)); }
+        }
+        _list.Children.Clear();
+        foreach (var (title, choices) in sections)
+        {
+            _list.Children.Add(Header(choices.Count > RowLimit ? $"{title} · first {RowLimit} of {choices.Count}, search to narrow" : $"{title} · {choices.Count}"));
+            foreach (var choice in choices.Take(RowLimit)) { _list.Children.Add(Row(choice, shelf)); }
+        }
+        var any = sections.Any(s => s.Choices.Count > 0);
+        _empty.Text = $"Nothing matches “{_search.Text}”." + (shelf.Hidden.Count > 0 ? " Hidden plugins are listed under Settings › Plugins." : string.Empty);
+        _empty.Visibility = any ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private static TextBlock Header(string text)
@@ -137,6 +200,73 @@ public sealed class EffectBrowser : UserControl
         var header = TextStyles.Text(text, TextStyles.BodyStrong);
         header.Margin = new(8, 12, 8, 4);
         return header;
+    }
+
+    private Button Row(Choice choice, PluginShelfState shelf)
+    {
+        var grid = new Grid { ColumnSpacing = 12, Padding = new(0, 8, 0, 8) };
+        grid.ColumnDefinitions.Add(new() { Width = new(32) });
+        grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        grid.Children.Add(Badge(choice.Glyph, 32));
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        title.Children.Add(TextStyles.Text(choice.Name, TextStyles.BodyStrong));
+        var favorite = choice.Plugin is { } p && shelf.IsFavorite(p.Key);
+        if (favorite)
+        {
+            title.Children.Add(new FontIcon { Glyph = "", FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Foreground = (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"] });
+        }
+        text.Children.Add(title);
+        text.Children.Add(TextStyles.Text(choice.Detail, TextStyles.SecondaryCaption));
+        grid.Children.Add(text); Grid.SetColumn(text, 1);
+        // The section header already says "Built-in"; plugins show their category, and "New" after a scan.
+        if (!choice.IsBuiltIn)
+        {
+            var isNew = shelf.IsNew(choice.Plugin!.Key);
+            var tag = TextStyles.Text(isNew ? $"New · {choice.Tag}" : choice.Tag, TextStyles.SecondaryCaption);
+            tag.VerticalAlignment = VerticalAlignment.Center;
+            grid.Children.Add(tag); Grid.SetColumn(tag, 2);
+        }
+        var item = new Button
+        {
+            Content = grid, Tag = choice, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new(0), Padding = new(8, 0, 8, 0), CornerRadius = new(8),
+        };
+        AutomationProperties.SetName(item, choice.IsBuiltIn ? $"Add {choice.Name}" : $"Add plugin {choice.Name}");
+        item.Click += (_, _) => Choose(choice);
+        if (choice.Plugin is { } plugin)
+        {
+            // Filled as it opens, so a long list costs nothing until a menu is used.
+            var menu = new MenuFlyout();
+            menu.Opening += (_, _) => { menu.Items.Clear(); FillPluginMenu(menu, choice, plugin); };
+            item.ContextFlyout = menu;
+            ToolTipService.SetToolTip(item, "Right-click for other builds, favorites and hiding");
+        }
+        return item;
+    }
+
+    /// <summary>Right-click on a plugin: add another build, favorite it, or hide it.</summary>
+    private void FillPluginMenu(MenuFlyout menu, Choice choice, PluginGroup plugin)
+    {
+        var favorite = PluginShelf.State.IsFavorite(plugin.Key);
+        if (plugin.Variants.Count > 1)
+        {
+            foreach (var variant in plugin.Variants)
+            {
+                var add = new MenuFlyoutItem { Text = $"Add {variant.Label}" + (variant == plugin.Preferred ? " (default)" : string.Empty) };
+                var chosen = variant;
+                add.Click += (_, _) => Choose(choice, chosen);
+                menu.Items.Add(add);
+            }
+            menu.Items.Add(new MenuFlyoutSeparator());
+        }
+        var star = new MenuFlyoutItem { Text = favorite ? "Remove from favorites" : "Add to favorites", Icon = new FontIcon { Glyph = favorite ? "" : "" } };
+        star.Click += (_, _) => PluginShelf.Update(state => state.WithFavorite(plugin.Key, !favorite));
+        menu.Items.Add(star);
+        var hide = new MenuFlyoutItem { Text = "Hide from this list", Icon = new FontIcon { Glyph = "" } };
+        hide.Click += (_, _) => PluginShelf.Update(state => state.WithHidden(plugin.Key, true));
+        menu.Items.Add(hide);
     }
 
     /// <summary>
@@ -157,41 +287,6 @@ public sealed class EffectBrowser : UserControl
         Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center,
         Child = new FontIcon { Glyph = glyph, FontSize = size >= 40 ? 22 : 18, Style = TextStyles.Get("EffectIconStyle") },
     };
-
-    private Button Row(Choice choice)
-    {
-        var grid = new Grid { ColumnSpacing = 12, Padding = new(0, 8, 0, 8) };
-        grid.ColumnDefinitions.Add(new() { Width = new(32) });
-        grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        grid.Children.Add(Badge(choice.Glyph, 32));
-        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(TextStyles.Text(choice.Name, TextStyles.BodyStrong));
-        text.Children.Add(TextStyles.Text(choice.Detail, TextStyles.SecondaryCaption));
-        grid.Children.Add(text); Grid.SetColumn(text, 1);
-        // The group header already says "Built-in"; plugins show their category.
-        if (choice.Tag != "Built-in")
-        {
-            var tag = TextStyles.Text(choice.Tag, TextStyles.SecondaryCaption);
-            tag.VerticalAlignment = VerticalAlignment.Center;
-            grid.Children.Add(tag); Grid.SetColumn(tag, 2);
-        }
-        var item = new Button
-        {
-            Content = grid, Tag = choice, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new(0), Padding = new(8, 0, 8, 0), CornerRadius = new(8),
-        };
-        AutomationProperties.SetName(item, choice.Tag == "Built-in" ? $"Add {choice.Name}" : $"Add plugin {choice.Name}");
-        item.Click += (_, _) => Choose(choice);
-        return item;
-    }
-
-    private static string Category(string subCategories)
-    {
-        var parts = subCategories.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(p => !p.Equals("Fx", StringComparison.OrdinalIgnoreCase)).ToList();
-        return parts.Count == 0 ? "Effect" : string.Join(" · ", parts.Take(2));
-    }
 
     public static string Label(EffectKind kind) => kind switch
     {

@@ -194,7 +194,42 @@ public sealed class CableRoutingTests
         Assert.Equal(1, configuration.CaptureChannel);
         Assert.Equal(6, configuration.GainDb);
         Assert.True(configuration.LowLatency);
+        // Routing to a cable must not turn the user's exclusive-mode choice off.
+        Assert.Null(configuration.ExclusiveCapture);
+        Assert.Null(configuration.ExclusiveRender);
+        Assert.Null(configuration.Asio);
+        var sent = System.Text.Json.JsonSerializer.Serialize(configuration, EngineJsonContext.Default.AudioConfiguration);
+        Assert.DoesNotContain("exclusive", sent);
+        // Nor the engine preset and its options.
+        Assert.DoesNotContain("enginePreset", sent);
+        Assert.DoesNotContain("marginMs", sent);
+        Assert.DoesNotContain("cableDelay", sent);
         Assert.True(configuration.MonitorEnabled);
+    }
+
+    [Fact]
+    public void EngineOptionsTravelInTheEnginesSpelling()
+    {
+        var configuration = new AudioConfiguration(null, null, null, 0, true, true,
+            EnginePreset: EnginePreset.Custom, MarginMs: 2.5f, CableDelay: CableDelay.Measure);
+        var sent = System.Text.Json.JsonSerializer.Serialize(configuration, EngineJsonContext.Default.AudioConfiguration);
+        Assert.Contains("\"enginePreset\":\"custom\"", sent);
+        Assert.Contains("\"marginMs\":2.5", sent);
+        Assert.Contains("\"cableDelay\":\"measure\"", sent);
+
+        var state = System.Text.Json.JsonSerializer.Deserialize("""
+            {"status":"running","error":null,"settings":{"enabled":true,"captureDeviceId":null,"renderDeviceId":null,
+             "captureChannel":null,"gainDb":0,"muted":false,"lowLatency":true,"enginePreset":"auto","marginMs":1,"cableDelay":"estimate"},
+             "streams":null}
+            """, EngineJsonContext.Default.AudioState)!;
+        Assert.Equal(EnginePreset.Auto, state.Settings.EnginePreset);
+        Assert.Equal(CableDelay.Estimate, state.Settings.CableDelay);
+        // An engine from before presets sends none.
+        var older = System.Text.Json.JsonSerializer.Deserialize("""
+            {"status":"stopped","error":null,"settings":{"enabled":false,"captureDeviceId":null,"renderDeviceId":null,
+             "captureChannel":null,"gainDb":0,"muted":true,"lowLatency":true},"streams":null}
+            """, EngineJsonContext.Default.AudioState)!;
+        Assert.Null(older.Settings.EnginePreset);
     }
 
     // --- Routing from a stopped or muted engine ------------------------------

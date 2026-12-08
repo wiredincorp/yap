@@ -15,12 +15,15 @@ public sealed partial class MainWindow : Window, IPluginBridge
     private bool _preferencesReady;
     private bool _fillingDevices;
     private readonly CableRouting _cableRouting;
+    private Func<Task>? _afterCableMenuCloses;
     private EngineConnection? _engine;
     private AudioState? _state;
     private bool _busy;
     /// <summary>The chain being edited: draft, acknowledgments, external state and replacement.</summary>
     private readonly ChainDraft _chain = new();
     private bool _showingState;
+    /// <summary>Installed ASIO drivers, from engines with "asio.choice.v1".</summary>
+    private IReadOnlyList<string> _asioDrivers = [];
     private bool _closed;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly WindowAppearance _appearance;
@@ -31,6 +34,9 @@ public sealed partial class MainWindow : Window, IPluginBridge
     private string _engineVersion = "";
     private readonly PluginLibraryView _library = new();
     private static string ScanProblemsFile => Path.Combine(Path.GetDirectoryName(UiPreferences.FilePath)!, "plugin-scan-problems.txt");
+    /// <summary>Plugin folders an uninstaller left without a plugin inside.</summary>
+    private static string ScanLeftoversFile => Path.Combine(Path.GetDirectoryName(UiPreferences.FilePath)!, "plugin-scan-leftovers.txt");
+    private bool _scanning;
 
     public MainWindow()
     {
@@ -44,7 +50,9 @@ public sealed partial class MainWindow : Window, IPluginBridge
         var escape = new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = Windows.System.VirtualKey.Escape };
         escape.Invoked += (_, e) =>
         {
-            if (SettingsSurface.Visibility == Visibility.Visible) { OnSettingsClicked(this, new RoutedEventArgs()); SettingsButton.Focus(FocusState.Keyboard); e.Handled = true; }
+            if (PresetOverlay.Visibility == Visibility.Visible) { ClosePresets(restoreFocus: true); e.Handled = true; }
+            else if (EffectsEditor.CloseBrowser()) { e.Handled = true; }
+            else if (SettingsSurface.Visibility == Visibility.Visible) { OnSettingsClicked(this, new RoutedEventArgs()); LogoMenuButton.Focus(FocusState.Keyboard); e.Handled = true; }
             else if (MixerTabs.Visibility == Visibility.Visible && EffectsTab.IsChecked != true) { EffectsTab.IsChecked = true; e.Handled = true; }
         };
         Root.KeyboardAccelerators.Add(escape);
@@ -68,18 +76,27 @@ public sealed partial class MainWindow : Window, IPluginBridge
         EditorChoice.SelectedItem = _preferences.Editor;
         PluginPaths.Text = _preferences.PluginPaths;
         ShowVersion();
+        StartUpdates();
         InputMeterHost.Content = _input;
         OutputMeterHost.Content = _output;
         PluginLibraryHost.Content = _library;
         var catalog = PluginCatalog.Load();
         EffectsEditor.AvailablePlugins = catalog;
         _library.SetEntries(catalog);
-        try { if (File.Exists(ScanProblemsFile)) { _library.SetProblems(File.ReadAllLines(ScanProblemsFile).Where(l => l.Length > 0).ToList()); } }
-        catch (IOException) { }
+        _library.SetProblems(ReadLines(ScanProblemsFile), ReadLines(ScanLeftoversFile));
+        _library.ScanRequested += async (_, _) => await ScanPluginsAsync(everything: false);
+        _ = CheckPluginFilesAsync();
         _library.AddRequested += (_, entry) =>
         {
+            if (_busy || _engine is null)
+            {
+                ShowSettingsResult(_engine is null ? "Reconnect to add an effect." : "Wait for the current change to finish before adding an effect.");
+                return;
+            }
             EffectsEditor.Add(new EffectConfig { Kind = EffectKind.Plugin, Plugin = entry.ToPluginRef() });
+            PluginShelf.Update(state => state.WithUsed(PluginLibrary.GroupKey(entry)));
             if (SettingsSurface.Visibility == Visibility.Visible) { OnSettingsClicked(this, new RoutedEventArgs()); }
+            ShowMixerTab(EffectsTab);
         };
         ICableEndpoints endpoints = UiTestSession.CableEndpointsFile is { } snapshot
             ? new SimulatedCableEndpoints(snapshot)
@@ -88,15 +105,23 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _cableRouting = new(endpoints, cableEngine, cableEngine, _lifetime.Token);
         CableCard.BindRouting(_cableRouting);
         CableCard.ChooseInput = OpenInputPicker;
+        CableCard.CheckHearing = CheckCableHearingAsync;
         CableCard.StatusChanged += (_, _) => { UpdateCableHint(); UpdateCableSwitch(); };
         CableSwitchMenu.Opening += (_, _) => { EffectsEditor.SetOverlayOpen(true); BuildCableMenu(); };
-        CableSwitchMenu.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false);
+        CableSwitchMenu.Closed += async (_, _) =>
+        {
+            EffectsEditor.SetOverlayOpen(false);
+            var action = _afterCableMenuCloses;
+            _afterCableMenuCloses = null;
+            if (action is not null && !_closed) { await action(); }
+        };
         CableHint.Closed += (_, e) =>
         {
             if (e.Reason == InfoBarCloseReason.CloseButton) { _preferences = _preferences with { CableHintDismissed = true }; SavePreferences(); }
             UpdateNotices();
         };
         EffectsEditor.ListWidth = _preferences.ChainWidth;
+        EffectsEditor.RoomNeeded += (_, room) => MakeRoom(room.Width, room.Height);
         EffectsEditor.ListWidthChanged += (_, width) => { _preferences = _preferences with { ChainWidth = width }; SavePreferences(); };
         // Narrow layout: opening an effect from the list shows the Editor view.
         EffectsEditor.EditRequested += (_, _) => ShowMixerTab(EditorTab);
@@ -111,8 +136,16 @@ public sealed partial class MainWindow : Window, IPluginBridge
             combo.DropDownOpened += (_, _) => EffectsEditor.SetOverlayOpen(true);
             combo.DropDownClosed += (_, _) => EffectsEditor.SetOverlayOpen(false);
         }
-        PresetFlyout.Opening += (_, _) => EffectsEditor.SetOverlayOpen(true);
-        PresetFlyout.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false);
+        AppMenuFlyout.Opening += (_, _) => { EffectsEditor.SetOverlayOpen(true); BuildAppMenu(); };
+        AppMenuFlyout.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false);
+        StreamQuickMenu.Opening += (_, _) => { EffectsEditor.SetOverlayOpen(true); BuildQuickBarMenu(StreamQuickMenu); };
+        StreamQuickMenu.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false);
+        FooterContextMenu.Opening += (_, _) => { EffectsEditor.SetOverlayOpen(true); BuildQuickBarMenu(FooterContextMenu); };
+        FooterContextMenu.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false);
+        MonitorQuickMenu.Opening += (_, _) => { EffectsEditor.SetOverlayOpen(true); BuildMonitorMenu(MonitorQuickMenu); };
+        MonitorQuickMenu.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false);
+        MonitorContextMenu.Opening += (_, _) => { EffectsEditor.SetOverlayOpen(true); BuildMonitorMenu(MonitorContextMenu); };
+        MonitorContextMenu.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false);
         try
         {
             _systemUi.ColorValuesChanged += (_, _) => DispatcherQueue.TryEnqueue(() => { if (!_closed) { ApplyAppearance(); } });
@@ -127,15 +160,22 @@ public sealed partial class MainWindow : Window, IPluginBridge
         EffectsEditor.DraftEdited += (_, chain) => _chain.Edit(chain);
         EffectsEditor.EditDebounced += (_, _) => { _chain.DebounceElapsed(); ApplyPendingChain(); };
         EffectsEditor.Message += (_, text) => ShowChainMessage(text);
+        EffectsEditor.BrowserVisibilityChanged += (_, _) => { UpdateNotices(); UpdateFooterPresets(); };
+        // Every Settings page is one column of the same width, centred. An explicit
+        // width keeps a page whose content is narrower (Plugins) from drifting off centre.
+        foreach (var (scroll, body) in new (ScrollViewer, FrameworkElement)[] { (SettingsScroll, SettingsBody), (AudioScroll, AudioSettingsBody), (PluginsScroll, PluginSettingsBody) })
+        {
+            scroll.SizeChanged += (_, e) => body.Width = Math.Max(0, Math.Min(SettingsColumnWidth, e.NewSize.Width - 32));
+        }
         EffectsEditor.PluginRetryRequested += OnPluginRetryRequested;
         Root.Loaded += (_, _) =>
         {
             Root.XamlRoot.Changed += (_, _) => AdaptLayout();
             AdaptLayout();
+            ResizeProbe.Arm(this, Root);
         };
-        AboutScroll.SizeChanged += (_,_) => AdaptLayout();
-        EngineError.Closed += (_, _) => UpdateNotices();
-        AudioControls.SizeChanged += (_, _) => FitRouting();
+        AboutScroll.SizeChanged += (_, _) => { if (Root.XamlRoot is { } xr) { AdaptAbout(xr.Size.Width / Host.ContentScale); } };
+        EngineError.Closed += (_, _) => { if (!EngineError.IsOpen) { EngineError.Visibility = Visibility.Collapsed; } };
         Closed += OnClosed;
         _ = ConnectAsync();
     }
@@ -145,7 +185,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
     private void SetTransportEnabled(bool enabled)
     {
-        MonitorButton.IsEnabled = MuteButton.IsEnabled = enabled;
+        MonitorButton.IsEnabled = MonitorMenuButton.IsEnabled = MuteButton.IsEnabled = enabled;
         StartButton.IsEnabled = enabled && !(_state?.Settings.Enabled ?? false);
         StopButton.IsEnabled = enabled && (_state?.Settings.Enabled ?? false);
     }
@@ -173,7 +213,9 @@ public sealed partial class MainWindow : Window, IPluginBridge
             engine.PluginEditorResized += OnPluginEditorResized;
             engine.Disconnected += OnEngineDisconnected;
             EffectsEditor.Plugins = this;
+            EffectsEditor.ReadAnalysis = snapshot => _engine?.TryReadAnalysis(snapshot) == true;
             ShowDevices(await engine.ListDevicesAsync(_lifetime.Token));
+            await LoadAsioDriversAsync(engine);
             var state = await engine.GetAudioStateAsync(_lifetime.Token);
             ShowState(state, true);
             _chain.Connect(state);
@@ -185,15 +227,13 @@ public sealed partial class MainWindow : Window, IPluginBridge
         }
         catch (Exception error) when (IsConnectionError(error))
         {
-            if (!_closed) { ShowError(error); }
             await DisconnectAsync();
+            if (!_closed) { ShowError(error); }
         }
         finally
         {
             _busy = false;
-            AudioControls.IsEnabled = _engine is not null && !_closed;
-            SetChainEnabled(AudioControls.IsEnabled);
-            SetTransportEnabled(AudioControls.IsEnabled);
+            RestoreEngineControls();
             QueuePendingChain();
         }
     }
@@ -218,11 +258,20 @@ public sealed partial class MainWindow : Window, IPluginBridge
         finally
         {
             _busy = false;
-            AudioControls.IsEnabled = _engine is not null && !_closed;
-            SetChainEnabled(AudioControls.IsEnabled);
-            SetTransportEnabled(AudioControls.IsEnabled);
+            RestoreEngineControls();
             QueuePendingChain();
         }
+    }
+
+    private void RestoreEngineControls()
+    {
+        var connected = _engine is not null && !_closed;
+        // Compact routing lives under the mixer surface, which is disabled
+        // while the preset panel is open. Use the connection state directly.
+        AudioControls.IsEnabled = connected;
+        SetRoutingEnabled(connected);
+        SetChainEnabled(connected);
+        SetTransportEnabled(connected);
     }
 
     /// <summary>An edit that waited for another command, or arrived during the last chain reply, goes next.</summary>
@@ -247,16 +296,20 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
     private void ShowError(Exception error)
     {
-        EngineError.Message = error is OperationCanceledException ? "The engine request timed out. Reconnect to try again." : error.Message;
+        var timeout = error is OperationCanceledException or TimeoutException;
+        EngineError.Message = timeout ? "The engine request timed out. Reconnect to try again." : error.Message;
+        ReconnectButton.Visibility = _engine is null || timeout ? Visibility.Visible : Visibility.Collapsed;
+        EngineError.Visibility = Visibility.Visible;
         EngineError.IsOpen = true;
-        UpdateNotices();
     }
 
     /// <summary>The notice area takes space only while something is shown.</summary>
+    private const double SettingsColumnWidth = 720;
+
     private void UpdateNotices()
     {
-        var any = EngineError.IsOpen || AudioProblemBar.IsOpen || PluginsPaused.IsOpen || CableHint.IsOpen || ChainMessage.Visibility == Visibility.Visible;
-        Notices.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
+        var any = AudioProblemBar.IsOpen || PluginsPaused.IsOpen || CableHint.IsOpen || ChainMessage.Visibility == Visibility.Visible;
+        Notices.Visibility = any && !EffectsEditor.IsBrowserOpen ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>
@@ -271,7 +324,32 @@ public sealed partial class MainWindow : Window, IPluginBridge
         UpdateNotices();
     }
 
-    private void OnCableHintClicked(object sender, RoutedEventArgs e) => ShowSettingsTab(AudioTab);
+    private void OnCableHintClicked(object sender, RoutedEventArgs e) => ShowCableSettings();
+
+    /// <summary>Opens Settings › Audio scrolled to the virtual microphone card.</summary>
+    private void ShowCableSettings()
+    {
+        ShowSettingsTab(AudioTab);
+        // The page may be laid out only after the section switch settles, so
+        // lay it out first and scroll to where the card actually is.
+        void Scroll(int attempt)
+        {
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (_closed || SettingsSurface.Visibility != Visibility.Visible) { return; }
+                AudioScroll.UpdateLayout();
+                if (AudioScroll.Visibility != Visibility.Visible || VirtualMicCard.ActualHeight <= 0)
+                {
+                    if (attempt < 5) { Scroll(attempt + 1); }
+                    return;
+                }
+                var top = VirtualMicCard.TransformToVisual(AudioSettingsBody).TransformPoint(default).Y;
+                // Keep the group's label above the card in view.
+                AudioScroll.ChangeView(null, Math.Max(0, top - 40), null, true);
+            });
+        }
+        Scroll(0);
+    }
 
     private string? CurrentRenderId => _state?.Streams?.Render.DeviceId ?? _state?.Settings.RenderDeviceId;
     /// <summary>Windows' default microphone, from the last device list; what "Windows default" Input means.</summary>
@@ -326,6 +404,11 @@ public sealed partial class MainWindow : Window, IPluginBridge
     {
         var items = CableSwitchMenu.Items;
         items.Clear();
+        void AfterMenuCloses(Func<Task> action)
+        {
+            _afterCableMenuCloses = action;
+            CableSwitchMenu.Hide();
+        }
         var render = CurrentRenderId;
         var cables = CableCard.Cables;
         var inUse = CableSetup.InUse(cables, render);
@@ -347,7 +430,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
                     IsEnabled = ready,
                 };
                 ToolTipService.SetToolTip(item, CableSetup.Describe(cable, render));
-                item.Click += async (_, _) => await SwitchCableAsync(cable);
+                item.Click += (_, _) => AfterMenuCloses(() => SwitchCableAsync(cable));
                 items.Add(item);
             }
         }
@@ -356,11 +439,15 @@ public sealed partial class MainWindow : Window, IPluginBridge
         {
             var back = new MenuFlyoutItem { Text = $"Stop: send to {DeviceName(_cableRouting.OutputAfterCable)}", IsEnabled = ready, Icon = new FontIcon { Glyph = "" } };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(back, "Stop sending to other apps");
-            back.Click += async (_, _) => await StopCableAsync();
+            back.Click += (_, _) => AfterMenuCloses(StopCableAsync);
             items.Add(back);
         }
         var setup = new MenuFlyoutItem { Text = cables.Count == 0 ? "Set up a virtual microphone…" : "Virtual microphone settings…", Icon = new FontIcon { Glyph = "" } };
-        setup.Click += (_, _) => ShowSettingsTab(AudioTab);
+        setup.Click += (_, _) => AfterMenuCloses(() =>
+        {
+            ShowCableSettings();
+            return Task.CompletedTask;
+        });
         items.Add(setup);
     }
 
@@ -370,12 +457,12 @@ public sealed partial class MainWindow : Window, IPluginBridge
         // Choosing the cable in use again leads to its checklist when something needs attention.
         if (change.Outcome == CableOutcome.AlreadyInUse)
         {
-            if (CableCard.Status is not { Working: true }) { ShowSettingsTab(AudioTab); }
+            if (CableCard.Status is not { Working: true }) { ShowCableSettings(); }
             return;
         }
         // The card shows what went wrong and offers the fixes.
         await CableCard.PresentResultAsync(change.Problem, changedWindows: true);
-        if (change.Outcome == CableOutcome.Failed) { ShowSettingsTab(AudioTab); }
+        if (change.Outcome == CableOutcome.Failed) { ShowCableSettings(); }
     }
 
     private string DeviceName(string? id) =>
@@ -386,7 +473,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     {
         var change = await _cableRouting.StopAsync();
         await CableCard.PresentResultAsync(change.Problem);
-        if (change.Problem is not null) { ShowSettingsTab(AudioTab); }
+        if (change.Problem is not null) { ShowCableSettings(); }
     }
 
     /// <summary>
@@ -455,7 +542,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             ?? typeof(App).Assembly.GetName().Version?.ToString(3)
             ?? "unknown";
         var connected = _engine is not null && _engineVersion.Length > 0;
-        AboutVersion.Text = connected ? $"Version {app} · engine {_engineVersion}" : $"Version {app}";
+        AboutVersion.Text = connected && _engineVersion != app ? $"v{app} · engine {_engineVersion}" : $"v{app}";
         UpdateAudioStatus();
     }
 
@@ -471,33 +558,103 @@ public sealed partial class MainWindow : Window, IPluginBridge
         ToolTipService.SetToolTip(StatusIndicator, string.IsNullOrEmpty(_engineVersion) ? status : $"{status} · engine {_engineVersion}");
     }
 
-    private AudioConfiguration Configuration() => new(
-        CaptureDevice.SelectedValue as string, RenderDevice.SelectedValue as string,
-        double.IsFinite(CaptureChannel.Value) && CaptureChannel.Value >= 1 ? (int)CaptureChannel.Value - 1 : null,
-        double.IsFinite(GainDb.Value) ? (float)GainDb.Value : 0, MuteButton.IsChecked == true, LowLatency.IsChecked == true, MonitorButton.IsChecked == true, MonitorDevice.SelectedValue as string);
+    private AudioConfiguration Configuration()
+    {
+        var engineOptions = SupportsEngineOptions(_engine);
+        return new(
+            CaptureDevice.SelectedValue as string, RenderDevice.SelectedValue as string,
+            double.IsFinite(CaptureChannel.Value) && CaptureChannel.Value >= 1 ? (int)CaptureChannel.Value - 1 : null,
+            double.IsFinite(GainDb.Value) ? (float)GainDb.Value : 0, MuteButton.IsChecked == true, LowLatency.IsOn, MonitorButton.IsChecked == true, MonitorDevice.SelectedValue as string,
+            ExclusiveCapture.IsOn, ExclusiveRender.IsOn, Asio.IsOn,
+            engineOptions ? SelectedEnginePreset() : null,
+            engineOptions && double.IsFinite(MarginMs.Value) ? (float)Math.Clamp(MarginMs.Value, 0, 50) : null,
+            engineOptions ? (CableDelayChoice.SelectedIndex == 1 ? CableDelay.Measure : CableDelay.Estimate) : null,
+            AsioDriver: SupportsAsioChoice(_engine) ? AsioDriverChoice.SelectedValue as string ?? AudioNotices.AutomaticAsio : null,
+            AsioLongBuffer: SupportsAsioChoice(_engine) ? AsioLongBuffer.IsOn : null);
+    }
+
+    /// <summary>Engines with "audio.engine.v1" take a preset, a safety margin and a cable delay mode.</summary>
+    private static bool SupportsEngineOptions(EngineConnection? engine) =>
+        engine?.Info.Capabilities?.Contains("audio.engine.v1") == true;
+
+    private EnginePreset SelectedEnginePreset() =>
+        EnginePresetChoice.SelectedIndex == 1 ? EnginePreset.Custom : EnginePreset.Auto;
+
+    private void OnEnginePresetChanged(object sender, SelectionChangedEventArgs e)
+    {
+        UpdateEngineControls();
+        AutoApplyAudio();
+    }
+
+    // Settings › Audio applies each change as it is made; there is no Apply button.
+    private void OnAudioSettingChanged(object sender, SelectionChangedEventArgs e) => AutoApplyAudio();
+    private void OnAudioToggled(object sender, RoutedEventArgs e) => AutoApplyAudio();
+    private void OnAudioNumberChanged(NumberBox sender, NumberBoxValueChangedEventArgs e)
+    {
+        if (double.IsNaN(e.NewValue) || e.NewValue == e.OldValue) { return; }
+        AutoApplyAudio();
+    }
+
+    /// <summary>
+    /// Sends the Settings controls' configuration shortly after a user change. Changes
+    /// made while showing the engine's state, filling device lists or mirroring the
+    /// Routing view (which applies its own) are not user changes.
+    /// </summary>
+    private void AutoApplyAudio()
+    {
+        if (!_preferencesReady || _showingState || _fillingDevices || _mirroringRouting || _engine is null) { return; }
+        QueueRoutingApply(TimeSpan.FromMilliseconds(80));
+    }
+
+    /// <summary>
+    /// Auto hides the options it ignores and says what it runs instead. An engine without
+    /// presets shows the options it has, as before.
+    /// </summary>
+    private void UpdateEngineControls()
+    {
+        var presets = SupportsEngineOptions(_engine);
+        var auto = presets && SelectedEnginePreset() == EnginePreset.Auto;
+        EnginePresetRow.Visibility = presets ? Visibility.Visible : Visibility.Collapsed;
+        EngineCustomDivider.Visibility = presets ? Visibility.Visible : Visibility.Collapsed;
+        EngineSummary.Visibility = auto ? Visibility.Visible : Visibility.Collapsed;
+        EngineSummary.Text = auto ? EngineSummaryText(_state?.Streams) : string.Empty;
+        ToolTipService.SetToolTip(EngineSummary, auto
+            ? "yap picks the smallest buffers your devices keep up with, uses the input's ASIO driver when it has one, and keeps 1 ms in reserve. Nothing is taken exclusively, so other apps keep your devices."
+            : null);
+        EngineCustom.Visibility = auto ? Visibility.Collapsed : Visibility.Visible;
+        EngineTuning.Visibility = presets ? Visibility.Visible : Visibility.Collapsed;
+        AsioLongBufferRow.Visibility = SupportsAsioChoice(_engine) ? Visibility.Visible : Visibility.Collapsed;
+        SyncRouting();
+    }
+
+    /// <summary>Concise technical summary of what the Auto engine preset runs.</summary>
+    internal static string EngineSummaryText(PassthroughInfo? streams) =>
+        "Smallest shared buffer · Auto ASIO · 1 ms reserve" +
+        (streams?.Render.CableRecording is not null ? " · Estimated cable delay" : string.Empty);
 
     private void ShowDevices(DeviceList list)
     {
         _fillingDevices = true;
         try
         {
-            FillDevices(CaptureDevice, list, DataFlow.Capture, _state?.Settings.CaptureDeviceId);
-            FillDevices(RenderDevice, list, DataFlow.Render, _state?.Settings.RenderDeviceId);
-            FillDevices(MonitorDevice, list, DataFlow.Render, _state?.Settings.MonitorDeviceId);
+            FillDevices(CaptureDevice, list, DataFlow.Capture, _state?.Settings.CaptureDeviceId, _state?.Settings.CaptureDeviceName);
+            FillDevices(RenderDevice, list, DataFlow.Render, _state?.Settings.RenderDeviceId, _state?.Settings.RenderDeviceName);
+            FillDevices(MonitorDevice, list, DataFlow.Render, _state?.Settings.MonitorDeviceId, _state?.Settings.MonitorDeviceName);
         }
         finally { _fillingDevices = false; }
         _defaultCaptureId = list.Devices.FirstOrDefault(device => device.Flow == DataFlow.Capture && device.IsDefault)?.Id;
+        SyncRouting();
         UpdateCableAudio();
         // A cable that was just installed or turned on shows up as a device change.
         _ = CableCard.RefreshAsync();
     }
 
-    private static void FillDevices(Microsoft.UI.Xaml.Controls.ComboBox combo, DeviceList list, DataFlow flow, string? configured)
+    private static void FillDevices(Microsoft.UI.Xaml.Controls.ComboBox combo, DeviceList list, DataFlow flow, string? configured, string? savedName)
     {
         var selected = combo.SelectedValue as string ?? configured;
         var choices = new List<DeviceChoice> { new(null, "Windows default") };
         choices.AddRange(list.Devices.Where(d => d.Flow == flow).OrderBy(d => d.Name).Select(d => new DeviceChoice(d.Id, d.Name)));
-        if (selected is not null && !choices.Any(d => d.Id == selected)) { choices.Add(new(selected, "Selected device (unavailable)")); }
+        if (selected is not null && !choices.Any(d => d.Id == selected)) { choices.Add(new(selected, AudioNotices.Unavailable(selected == configured ? savedName : null))); }
         combo.ItemsSource = choices;
         combo.SelectedIndex = Math.Max(0, choices.FindIndex(d => d.Id == selected));
     }
@@ -512,9 +669,10 @@ public sealed partial class MainWindow : Window, IPluginBridge
         PluginsPaused.IsOpen = state.PluginsSuspended is not null;
         PluginsPaused.Message = state.PluginsSuspended ?? string.Empty;
         UpdateAudioStatus();
-        AudioProblemBar.Message = state.Error ?? state.MonitorError ?? string.Empty;
-        AudioProblemBar.IsOpen = state.Error is not null || state.MonitorError is not null;
-        AudioProblemBar.Severity = state.Error is not null ? InfoBarSeverity.Error : InfoBarSeverity.Warning;
+        var problem = AudioNotices.Problem(state);
+        AudioProblemBar.Message = problem?.Message ?? string.Empty;
+        AudioProblemBar.IsOpen = problem is not null;
+        AudioProblemBar.Severity = problem?.IsError == true ? InfoBarSeverity.Error : InfoBarSeverity.Warning;
         UpdateNotices();
         StatusIndicator.Foreground = new SolidColorBrush(state.Status switch
         {
@@ -531,31 +689,55 @@ public sealed partial class MainWindow : Window, IPluginBridge
             var periods = Math.Abs(captureMs - renderMs) < 0.05 ? $"{captureMs:0.#} ms periods" : $"{captureMs:0.#}/{renderMs:0.#} ms periods";
             StreamDetails.Text = $"{streams.SampleRate / 1000.0:0.#} kHz · {periods}" +
                 (streams.Capture.NativeFormat && streams.Render.NativeFormat ? "" : " · converted");
-            ToolTipService.SetToolTip(StreamDetails, $"{streams.Capture.DeviceName} → {streams.Render.DeviceName}");
+            ToolTipService.SetToolTip(StreamDetails, $"{streams.Capture.DeviceName} → {streams.Render.DeviceName}\nClick for quick device & monitor options");
+            var fullNotes = AudioNotices.StreamNotes(streams);
+            AsioStatus.Text = AudioNotices.CompactStreamStatus(streams);
+            AsioStatusPill.Visibility = AsioStatus.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ToolTipService.SetToolTip(AsioStatusPill, fullNotes.Length > 0 ? fullNotes : null);
+            ShowAsioActions(state);
         }
-        else { StreamDetails.Text = string.Empty; _input.Reset(); _output.Reset(); Counters.Text = string.Empty; }
-        if (!updateControls) { return; }
+        else
+        {
+            AsioStatusPill.Visibility = Visibility.Collapsed;
+            ShowAsioActions(state);
+            StreamDetails.Text = _engine is null ? "Disconnected" : "Audio stopped";
+            ToolTipService.SetToolTip(StreamDetails, null);
+            _input.Reset();
+            _output.Reset();
+            Counters.Text = _engine is null ? string.Empty : "Click for quick device options";
+            ToolTipService.SetToolTip(Counters, null);
+        }
+        if (!updateControls) { UpdateEngineControls(); return; }
         _showingState = true;
         try
         {
-            SelectDevice(CaptureDevice, state.Settings.CaptureDeviceId);
-            SelectDevice(RenderDevice, state.Settings.RenderDeviceId);
-            SelectDevice(MonitorDevice, state.Settings.MonitorDeviceId);
+            SelectDevice(CaptureDevice, state.Settings.CaptureDeviceId, state.Settings.CaptureDeviceName);
+            SelectDevice(RenderDevice, state.Settings.RenderDeviceId, state.Settings.RenderDeviceName);
+            SelectDevice(MonitorDevice, state.Settings.MonitorDeviceId, state.Settings.MonitorDeviceName);
             CaptureChannel.Value = state.Settings.CaptureChannel is { } channel ? channel + 1 : 0;
             GainDb.Value = state.Settings.GainDb;
-            LowLatency.IsChecked = state.Settings.LowLatency;
+            LowLatency.IsOn = state.Settings.LowLatency;
+            ExclusiveCapture.IsOn = state.Settings.ExclusiveCapture;
+            ExclusiveRender.IsOn = state.Settings.ExclusiveRender;
+            Asio.IsOn = state.Settings.Asio;
+            AsioLongBuffer.IsOn = state.Settings.AsioLongBuffer;
+            FillAsioDrivers(state.Settings.AsioDriver);
+            EnginePresetChoice.SelectedIndex = state.Settings.EnginePreset == EnginePreset.Custom ? 1 : 0;
+            MarginMs.Value = state.Settings.MarginMs;
+            CableDelayChoice.SelectedIndex = state.Settings.CableDelay == CableDelay.Measure ? 1 : 0;
             MuteButton.IsChecked = state.Settings.Muted;
             MonitorButton.IsChecked = state.Settings.MonitorEnabled;
         }
         finally { _showingState = false; }
+        UpdateEngineControls();
     }
 
-    private static void SelectDevice(Microsoft.UI.Xaml.Controls.ComboBox combo, string? id)
+    private static void SelectDevice(Microsoft.UI.Xaml.Controls.ComboBox combo, string? id, string? savedName)
     {
         var choices = ((IEnumerable<DeviceChoice>?)combo.ItemsSource)?.ToList() ?? [];
         if (id is not null && !choices.Any(d => d.Id == id))
         {
-            choices.Add(new(id, "Selected device (unavailable)"));
+            choices.Add(new(id, AudioNotices.Unavailable(savedName)));
             combo.ItemsSource = choices;
         }
         combo.SelectedIndex = Math.Max(0, choices.FindIndex(d => d.Id == id));
@@ -590,6 +772,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
     {
         ChainControls.IsEnabled = enabled;
         PresetChoice.IsEnabled = PresetMenu.IsEnabled = enabled;
+        SavePresetButton.IsEnabled = ImportPresetButton.IsEnabled = enabled;
+        UpdatePresetActions();
     }
 
     private void ShowChainMessage(string text)
@@ -597,6 +781,56 @@ public sealed partial class MainWindow : Window, IPluginBridge
         ChainMessage.Text = text;
         ChainMessage.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
         UpdateNotices();
+    }
+
+    /// <summary>The cable card's "Discord can hear you" check, for engines that can listen to a cable.</summary>
+    private async Task<CableHearing?> CheckCableHearingAsync(CancellationToken token)
+    {
+        if (_engine is not { } engine || engine.Info.Capabilities?.Contains("cable.check.v1") != true) { return null; }
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _lifetime.Token);
+        return await engine.CheckCableAsync(linked.Token);
+    }
+
+    /// <summary>Shows in the plugin library what each plugin did the first time it loaded.</summary>
+    private async Task RefreshPluginCompatibilityAsync()
+    {
+        if (_engine is not { } engine || engine.Info.Capabilities?.Contains("plugins.compat.v1") != true) { return; }
+        try { _library.SetCompatibility(await engine.GetPluginCompatibilityAsync(_lifetime.Token)); }
+        catch (Exception e) when (e is EngineException or IOException or OperationCanceledException or ObjectDisposedException) { }
+    }
+
+    /// <summary>
+    /// Copies a plain-text description of the setup (devices, formats, buffers, underruns,
+    /// plugins) for a bug report. It holds no audio, and nothing is sent anywhere.
+    /// </summary>
+    private async void OnCopyDiagnosticsClicked(object sender, RoutedEventArgs e)
+    {
+        var app = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "unknown";
+        string text;
+        if (_engine is { } engine && engine.Info.Capabilities?.Contains("diagnostics.v1") == true)
+        {
+            try { text = await engine.GetDiagnosticsAsync(_lifetime.Token); }
+            catch (Exception error) when (error is EngineException or IOException or OperationCanceledException or ObjectDisposedException)
+            {
+                DiagnosticsStatus.Text = $"Could not get diagnostics: {error.Message}";
+                DiagnosticsStatus.Visibility = Visibility.Visible;
+                return;
+            }
+        }
+        else { text = "yap diagnostics\nThe audio engine is not connected, so devices and buffers are unknown."; }
+        var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        package.SetText($"{text.TrimEnd()}\n\nApp {app}\n");
+        try
+        {
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+            DiagnosticsStatus.Text = "Diagnostics copied. Paste them into your report; nothing was sent.";
+            DiagnosticsStatus.Visibility = Visibility.Visible;
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or UnauthorizedAccessException)
+        {
+            DiagnosticsStatus.Text = $"Could not use the clipboard: {error.Message}";
+            DiagnosticsStatus.Visibility = Visibility.Visible;
+        }
     }
 
     private void ShowSettingsResult(string text)
@@ -670,19 +904,42 @@ public sealed partial class MainWindow : Window, IPluginBridge
         if (_closed || !ReferenceEquals(sender, _engine) || !meters.Running || _state?.Status != AudioStatus.Running) { return; }
         _input.Push(20 * Math.Log10(Math.Max(meters.InputPeak, 1e-7)));
         _output.Push(20 * Math.Log10(Math.Max(meters.OutputPeak, 1e-7)));
-        Counters.Text = $"≈{meters.LatencyMs:0} ms · {meters.Underruns} underruns · {meters.CaptureGlitches} gaps · {meters.DroppedFrames} dropped";
-        ToolTipService.SetToolTip(Counters, $"≈{meters.LatencyMs:0} ms buffered: an estimate, not measured round-trip latency.\n{meters.Underruns} output underruns · {meters.CaptureGlitches} capture gaps · {meters.DroppedFrames} dropped frames");
+        // The measured delay leaves out the plugins' own, which they report.
+        var plugins = _state.Streams is { SampleRate: > 0 } streams ? _state.PluginLatencySamples * 1000.0 / streams.SampleRate : 0;
+        var total = meters.LatencyMs + plugins;
+        Counters.Text = $"≈{total:0} ms · {meters.Underruns} underruns · {meters.CaptureGlitches} gaps · {meters.DroppedFrames} dropped";
+        ShowRoutingMeters(meters, total, plugins);
+        ToolTipService.SetToolTip(Counters, $"≈{total:0.0} ms from the input reaching Windows to the output playing it"
+            + (plugins > 0 ? $", including {plugins:0.0} ms the plugins add" : "")
+            + $".\nMeasured with both devices' clocks once audio settles. It leaves out the converters and what the receiving app adds.\n{meters.Underruns} output underruns · {meters.CaptureGlitches} capture gaps · {meters.DroppedFrames} dropped frames");
     });
+
+    /// <summary>
+    /// Makes the window larger by up to this many physical pixels, so a docked
+    /// plugin shows in full. It stays on its screen and is left alone when
+    /// maximized or snapped full screen.
+    /// </summary>
+    private void MakeRoom(int width, int height)
+    {
+        if (_closed || AppWindow.Presenter is not Microsoft.UI.Windowing.OverlappedPresenter { State: Microsoft.UI.Windowing.OverlappedPresenterState.Restored }) { return; }
+        var area = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id, Microsoft.UI.Windowing.DisplayAreaFallback.Nearest).WorkArea;
+        var bounds = LayoutPolicy.Grow(
+            new(AppWindow.Position.X, AppWindow.Position.Y, AppWindow.Size.Width, AppWindow.Size.Height),
+            width, height, new(area.X, area.Y, area.Width, area.Height));
+        AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(bounds.X, bounds.Y, bounds.Width, bounds.Height));
+    }
 
     private void OnEngineDisconnected(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(async () =>
     {
         if (_closed || !ReferenceEquals(sender, _engine)) { return; }
         await DisconnectAsync();
         AudioControls.IsEnabled = false;
+        SetRoutingEnabled(false);
         SetChainEnabled(false);
         SetTransportEnabled(false);
         ShowVersion();
         if (_state is { } state) { ShowState(state with { Status = AudioStatus.Stopped, Streams = null }, false); }
+        ShowRoutingStream();
         ShowError(new IOException("The audio engine stopped. Reconnect to restart it."));
     });
 
@@ -699,14 +956,58 @@ public sealed partial class MainWindow : Window, IPluginBridge
         engine.PluginEditorResized -= OnPluginEditorResized;
         engine.Disconnected -= OnEngineDisconnected;
         EffectsEditor.Plugins = null;
+        EffectsEditor.ReadAnalysis = null;
         await engine.DisposeAsync();
     }
 
     private void ShowPresets(PresetList presets)
     {
         var selected = PresetChoice.SelectedItem as string;
+        var managed = ManagedPreset.SelectedItem as string;
         PresetChoice.ItemsSource = presets.Names;
         PresetChoice.SelectedItem = presets.Names.Contains(selected ?? "") ? selected : presets.Names.FirstOrDefault();
+        ManagedPreset.ItemsSource = presets.Names;
+        ManagedPreset.SelectedItem = presets.Names.Contains(managed ?? "") ? managed : PresetChoice.SelectedItem;
+    }
+
+    private void OnPresetsClicked(object sender, RoutedEventArgs e)
+    {
+        if (PresetOverlay.Visibility == Visibility.Visible) { ClosePresets(restoreFocus: true); return; }
+        if (SettingsSurface.Visibility == Visibility.Visible) { OnSettingsClicked(this, new RoutedEventArgs()); }
+        ManagedPreset.SelectedItem = PresetChoice.SelectedItem;
+        ShowPresetResult(string.Empty);
+        PresetOverlay.Visibility = Visibility.Visible;
+        MainSurface.IsEnabled = false;
+        UpdateMixerView();
+        PresetPanel.ChangeView(null, 0, null, disableAnimation: true);
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (PresetOverlay.Visibility == Visibility.Visible) { ClosePresetsButton.Focus(FocusState.Programmatic); }
+        });
+    }
+
+    private void OnClosePresetsClicked(object sender, RoutedEventArgs e) => ClosePresets(restoreFocus: true);
+
+    private void OnPresetScrimTapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e) => ClosePresets(restoreFocus: true);
+
+    private void ClosePresets(bool restoreFocus)
+    {
+        if (PresetOverlay.Visibility != Visibility.Visible) { return; }
+        PresetOverlay.Visibility = Visibility.Collapsed;
+        MainSurface.IsEnabled = true;
+        UpdateMixerView();
+        if (restoreFocus) { PresetMenu.Focus(FocusState.Programmatic); }
+    }
+
+    private void OnManagedPresetChanged(object sender, SelectionChangedEventArgs e) => UpdatePresetActions();
+
+    private void UpdatePresetActions() =>
+        LoadPresetButton.IsEnabled = ExportPresetButton.IsEnabled = SavePresetButton.IsEnabled && ManagedPreset.SelectedItem is string;
+
+    private void ShowPresetResult(string message)
+    {
+        PresetResult.Text = message;
+        PresetResult.Visibility = message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async void OnApplyChainClicked(object sender, RoutedEventArgs e) => await RunCommandAsync(async engine =>
@@ -727,28 +1028,35 @@ public sealed partial class MainWindow : Window, IPluginBridge
         }
         ShowPresets(await engine.SavePresetAsync(PresetName.Text, _lifetime.Token));
         PresetChoice.SelectedItem = PresetName.Text;
-        ShowChainMessage("Applied chain saved as a preset.");
+        ManagedPreset.SelectedItem = PresetName.Text;
+        ShowPresetResult($"Saved {PresetName.Text}.");
     });
 
-    private async void OnLoadPresetClicked(object sender, RoutedEventArgs e) => await RunCommandAsync(async engine =>
+    private async void OnLoadPresetClicked(object sender, RoutedEventArgs e) =>
+        await LoadPresetAsync(ManagedPreset.SelectedItem as string);
+
+    private async Task LoadPresetAsync(string? name) => await RunCommandAsync(async engine =>
     {
-        if (PresetChoice.SelectedItem is not string name) { return; }
+        if (name is null) { return; }
         if (await _chain.ReplaceAsync(() => engine.LoadPresetAsync(name, _lifetime.Token)) is not { } state) { return; }
         ShowState(state, false);
-        ShowChainMessage($"Loaded {name}. Device, monitor volume and mute settings were preserved.");
+        PresetChoice.SelectedItem = name;
+        ManagedPreset.SelectedItem = name;
+        if (PresetOverlay.Visibility == Visibility.Visible) { ShowPresetResult($"Loaded {name}."); }
+        else { ShowChainMessage($"Loaded {name}. Device, monitor volume and mute settings were preserved."); }
     });
 
     private async void OnExportPresetClicked(object sender, RoutedEventArgs e) => await RunCommandAsync(async engine =>
     {
-        if (PresetChoice.SelectedItem is not string name) { return; }
+        if (ManagedPreset.SelectedItem is not string name) { return; }
         PresetJson.Text = (await engine.ExportPresetAsync(name, _lifetime.Token)).Json;
-        ShowChainMessage("Preset JSON exported below.");
+        ShowPresetResult($"Exported {name} as JSON.");
     });
 
     private async void OnImportPresetClicked(object sender, RoutedEventArgs e) => await RunCommandAsync(async engine =>
     {
         ShowPresets(await engine.ImportPresetAsync(PresetJson.Text, _lifetime.Token));
-        ShowChainMessage("Preset imported. Select it and Load preset to apply it.");
+        ShowPresetResult("Preset imported. Select it to load it.");
     });
 
     private async void OnRoutingChanged(object sender, SelectionChangedEventArgs e)
@@ -760,8 +1068,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     private async void OnPresetChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_busy || _engine is null || PresetChoice.SelectedItem is not string) { return; }
-        OnLoadPresetClicked(sender, new RoutedEventArgs());
-        await Task.CompletedTask;
+        await LoadPresetAsync(PresetChoice.SelectedItem as string);
     }
 
     private async void OnMuteClicked(object sender, RoutedEventArgs e)
@@ -782,13 +1089,17 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
     private void OnSettingsClicked(object sender, RoutedEventArgs e)
     {
+        ClosePresets(restoreFocus: false);
         var settings = SettingsSurface.Visibility != Visibility.Visible;
         SettingsSurface.Visibility = settings ? Visibility.Visible : Visibility.Collapsed;
-        SettingsGlyph.Glyph = settings ? "\uE80F" : "\uE713";
         MixerSurface.Visibility = settings ? Visibility.Collapsed : Visibility.Visible;
+        // The back arrow shows beside the yap menu while Settings is open. Hiding
+        // it while it has focus would drop keyboard focus (and confuse screen
+        // readers), so focus moves to the yap menu first.
+        if (!settings && SettingsButton.FocusState != FocusState.Unfocused) { LogoMenuButton.Focus(SettingsButton.FocusState); }
+        SettingsButton.Visibility = settings ? Visibility.Visible : Visibility.Collapsed;
+        QueueTitleBarRegions();
         UpdateMixerView();
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(SettingsButton, settings ? "Return to mixer" : "Open settings");
-        ToolTipService.SetToolTip(SettingsButton, settings ? "Mixer (Esc)" : "Settings (Ctrl+,)");
     }
 
     private void OnSettingsTabChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs e)
@@ -798,6 +1109,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         AudioScroll.Visibility = selected == AudioTab ? Visibility.Visible : Visibility.Collapsed;
         PluginsScroll.Visibility = selected == PluginsTab ? Visibility.Visible : Visibility.Collapsed;
         AboutScroll.Visibility = selected == AboutButton ? Visibility.Visible : Visibility.Collapsed;
+        if (selected == PluginsTab) { _ = RefreshPluginCompatibilityAsync(); }
         if (_preferencesReady) { AdaptLayout(); }
     }
 
@@ -828,6 +1140,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         {
             TintHex.Text = _preferences.Tint;
             TintPresetChoice.SelectedItem = TintPresets.FirstOrDefault(p=>p.Value==_preferences.Tint).Key ?? "Custom";
+            TintCustomRow.Visibility = TintPresetChoice.SelectedItem as string == "Custom" ? Visibility.Visible : Visibility.Collapsed;
         }
         finally { _updatingTintControls=false; }
     }
@@ -840,7 +1153,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             _preferences = _preferences with { Tint=color };
             UpdateTintControls(); ApplyAppearance(); SavePreferences();
         }
-        else { TintHex.Focus(FocusState.Programmatic); }
+        else { TintCustomRow.Visibility = Visibility.Visible; TintHex.Focus(FocusState.Programmatic); }
     }
 
     private void OnTintHexChanged(object sender, TextChangedEventArgs e)
@@ -882,11 +1195,18 @@ public sealed partial class MainWindow : Window, IPluginBridge
         var light = _preferences.Theme == "Light" || (_preferences.Theme == "System" && new Windows.UI.ViewManagement.UISettings().GetColorValue(Windows.UI.ViewManagement.UIColorType.Background).R > 128);
         var highContrast = HighContrast;
         var contrastBackground = highContrast ? _systemUi.GetColorValue(Windows.UI.ViewManagement.UIColorType.Background) : default;
-        BackdropStatus.Text = _appearance.Apply(Root,_preferences,light,highContrast,contrastBackground);
+        BackdropStatus.Text = _appearance.Apply(Host,_preferences,light,highContrast,contrastBackground);
+        BackdropStatus.Visibility = BackdropStatus.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         TintPresetChoice.IsEnabled = TintHex.IsEnabled = TintStrength.IsEnabled = _preferences.Background != "Solid" && !highContrast;
         ApplyTintButton.IsEnabled = TintHex.IsEnabled && UiPreferences.TryNormalizeTint(TintHex.Text,out _);
         TintStrengthText.Text = $"{_preferences.TintStrength}%";
         Footer.Background = new SolidColorBrush(highContrast ? contrastBackground : light ? Windows.UI.Color.FromArgb(160, 237, 238, 232) : Windows.UI.Color.FromArgb(130, 30, 32, 30));
+        PresetScrim.Background = new SolidColorBrush(highContrast
+            ? Windows.UI.Color.FromArgb(200, contrastBackground.R, contrastBackground.G, contrastBackground.B)
+            : light ? Windows.UI.Color.FromArgb(76, 0, 0, 0) : Windows.UI.Color.FromArgb(128, 0, 0, 0));
+        PresetDialogCard.Background = new SolidColorBrush(highContrast
+            ? contrastBackground
+            : light ? Windows.UI.Color.FromArgb(248, 248, 248, 244) : Windows.UI.Color.FromArgb(245, 28, 30, 28));
         var accent = highContrast ? _systemUi.GetColorValue(Windows.UI.ViewManagement.UIColorType.Foreground) : Windows.UI.Color.FromArgb(255,166,255,0);
         var onAccent = highContrast ? contrastBackground : Microsoft.UI.Colors.Black;
         foreach (var key in new[] {"CheckBoxCheckBackgroundFillChecked","CheckBoxCheckBackgroundFillCheckedPointerOver","CheckBoxCheckBackgroundStrokeChecked","ToggleButtonBackgroundChecked","ToggleButtonBackgroundCheckedPointerOver","ProgressBarForeground"})
@@ -903,93 +1223,159 @@ public sealed partial class MainWindow : Window, IPluginBridge
         AdaptLayout();
     }
 
+    /// <summary>The layout choices that change only at breakpoints, not with every pixel of a resize.</summary>
+    private readonly record struct LayoutMode(bool Tabs, bool WrapFooter, bool SplitBottom, bool ShowMetadata, bool ShowCounters,
+        bool CompactTransport, bool CompactPlugins, bool StackPresetActions, bool SideBySideMeters);
+    private LayoutMode? _layoutMode;
+    private double _creatorFontSize = -1;
+
+    /// <summary>
+    /// Fits the window's content to its size. Runs on every step of a live
+    /// resize, so the per-step part only sets sizes; controls move between
+    /// panels and grid cells only when a breakpoint is crossed. Re-parenting or
+    /// re-templating on every step is what made resizing flicker and stutter.
+    /// </summary>
     private void AdaptLayout()
     {
         if (Root.XamlRoot is not { } xr) { return; }
+        using var timing = ResizeProbe.Time("MainWindow.AdaptLayout");
         var policy = LayoutPolicy.FromViewport(xr.Size.Width, xr.Size.Height, _preferences.Scale);
         var scale = policy.Scale;
-        Root.HorizontalAlignment = HorizontalAlignment.Left; Root.VerticalAlignment = VerticalAlignment.Top;
-        Root.Width = xr.Size.Width / scale; Root.Height = xr.Size.Height / scale;
-        Root.RenderTransform = new ScaleTransform { ScaleX = scale, ScaleY = scale };
-        var width = Root.Width;
+        var width = xr.Size.Width / scale;
+        // The host lays Root out at the window's size divided by the scale, in
+        // the same layout pass as the window's own size change.
+        Host.ContentScale = scale;
         const double gutter = 16;
 
-        // Title bar: routing and presets share it with the name when they fit.
-        // Narrower windows give routing its own row below; the narrowest move
-        // routing and presets to the Routing view of the segmented control.
-        var tabs = policy.Tabs;
-        var inline = policy.InlineRouting;
         // Reserve the caption buttons' width (reported in physical pixels).
-        CaptionSpace.Width = new GridLength(Math.Max(0, AppWindow.TitleBar.RightInset / xr.RasterizationScale / scale));
-        Place(AudioControls, tabs ? RoutingPageBody : inline ? HeaderRouting : RoutingRow, 0);
-        Place(PresetHeader, tabs ? RoutingPageBody : HeaderPresets, 1);
-        RoutingRow.Visibility = !tabs && !inline ? Visibility.Visible : Visibility.Collapsed;
-        MixerTabs.Visibility = tabs ? Visibility.Visible : Visibility.Collapsed;
-        PresetIcon.Visibility = tabs ? Visibility.Visible : Visibility.Collapsed;
-        PresetChoice.Width = tabs ? double.NaN : width < 1000 ? 136 : 176;
-        // The Routing view's card: the window's width on a phone-sized window, at most 480 px.
-        RoutingViewCard.Width = Math.Min(480, Math.Max(240, width - 2 * gutter));
-        FitRouting();
-        var stack = policy.StackRouting;
-        Grid.SetRow(OutputPicker, stack ? 1 : 0); Grid.SetColumn(OutputPicker, stack ? 0 : 1);
-        Grid.SetColumnSpan(InputPicker, stack ? 2 : 1); Grid.SetColumnSpan(OutputPicker, stack ? 2 : 1);
-        RoutingGrid.RowSpacing = stack ? 12 : 0;
-        UpdateMixerView();
-        QueueTitleBarRegions();
+        var caption = new GridLength(Math.Max(0, AppWindow.TitleBar.RightInset / xr.RasterizationScale / scale));
+        if (!CaptionSpace.Width.Equals(caption)) { CaptionSpace.Width = caption; }
+        // The Routing view's cards: the window's width on a phone-sized window, at most 560 px.
+        var routingWidth = Math.Clamp(width - 2 * gutter, 0, 560);
+        if (RoutingViewCard.Width != routingWidth) { RoutingViewCard.Width = routingWidth; }
 
-        // Footer: the meters take the free width. Details show when there is
-        // room for them too; the transport gets its own row only when narrow,
-        // where its buttons keep only their icons.
-        var wrapFooter = policy.WrapFooter;
-        Grid.SetRow(Transport, wrapFooter ? 1 : 0); Grid.SetColumn(Transport, wrapFooter ? 0 : 2);
-        Grid.SetColumnSpan(Transport, wrapFooter ? 3 : 1);
-        Footer.RowSpacing = wrapFooter ? 12 : 0;
-        Transport.HorizontalAlignment = wrapFooter ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
-        Details.Visibility = policy.ShowMetadata ? Visibility.Visible : Visibility.Collapsed;
-        Counters.Visibility = policy.ShowCounters ? Visibility.Visible : Visibility.Collapsed;
-        // Without room for the details column, the counters move under the
-        // meters so underruns and dropped frames stay visible on narrow windows.
-        var countersHost = policy.ShowMetadata ? Details : MeterPanel;
-        if (Counters.Parent is Panel current && current != countersHost)
+        // The footer's stream status needs room beside the input and output pickers.
+        var mode = new LayoutMode(policy.Tabs, policy.WrapFooter, policy.Tabs && width < 350, policy.ShowMetadata && width >= 1240, policy.ShowCounters,
+            policy.CompactTransport, width < 520, width < 320, policy.Tabs && width >= 460);
+        if (mode != _layoutMode)
         {
-            current.Children.Remove(Counters);
-            countersHost.Children.Add(Counters);
-        }
-        Grid.SetColumnSpan(MeterPanel, wrapFooter ? 3 : policy.ShowMetadata ? 1 : 2);
-        foreach (var label in new[] { MonitorLabel, MuteLabel, StartLabel, StopLabel })
-        {
-            label.Visibility = policy.CompactTransport ? Visibility.Collapsed : Visibility.Visible;
-        }
-        foreach (var button in new Control[] { MonitorButton, MuteButton, StartButton, StopButton })
-        {
-            if (policy.CompactTransport) { button.Width = 44; button.Padding = new Thickness(0); }
-            else { button.ClearValue(FrameworkElement.WidthProperty); button.ClearValue(Control.PaddingProperty); }
+            _layoutMode = mode;
+            ApplyLayoutMode(mode);
         }
 
         EffectsEditor.LogicalWidth = Math.Max(240, width - 2 * gutter);
+        if (!mode.Tabs) { FitFooterDevices(width, mode.ShowMetadata); }
 
-        // Settings: cards flow into as many columns as fit, left-aligned with the section bar.
-        LayoutCards(SettingsBody, width, ThemeCard, TintCard, LayoutCard, EditingCard);
-        LayoutCards(AudioSettingsBody, width, RoutingCard, VirtualMicCard);
-        AboutBody.MinHeight = Math.Max(320, AboutScroll.ActualHeight);
-        CreatorName.FontSize = Math.Clamp(width / 16, 32, 56);
+        AdaptAbout(width);
+    }
+
+    private double _deviceWidth = -1;
+
+    /// <summary>
+    /// Sizes the footer's input and output pickers to what the row leaves after
+    /// the transport, the stream status and a usable width of meters.
+    /// </summary>
+    private void FitFooterDevices(double width, bool status)
+    {
+        const double padding = 32, gap = 16, transport = 176, statusWidth = 216, pickerChrome = 112, meters = 150;
+        var free = width - padding - transport - (status ? statusWidth + gap : 0) - 2 * gap - pickerChrome - meters;
+        var each = Math.Round(Math.Clamp(free / 2, 110, 220));
+        if (each == _deviceWidth) { return; }
+        _deviceWidth = each;
+        CaptureDevice.Width = RenderDevice.Width = each;
+    }
+
+    private void AdaptAbout(double width)
+    {
+        if (AboutScroll.Visibility != Visibility.Visible) { return; }
+        var aboutHeight = Math.Max(320, AboutScroll.ActualHeight);
+        if (AboutBody.MinHeight != aboutHeight) { AboutBody.MinHeight = aboutHeight; }
+        var fontSize = Math.Round(Math.Clamp(width / 16, 32, 56));
+        if (fontSize != _creatorFontSize) { _creatorFontSize = fontSize; CreatorName.FontSize = fontSize; }
     }
 
     /// <summary>
-    /// Inline pickers fill the header's free space up to 400 px each, then stay
-    /// beside the name instead of floating in the middle of a wide header.
+    /// Narrow windows keep presets in the footer. While the effect browser is
+    /// open that row steps aside, so the effect list keeps its room.
     /// </summary>
-    private void FitRouting()
+    private void UpdateFooterPresets() => FooterPresets.Visibility =
+        MixerTabs.Visibility == Visibility.Visible && !EffectsEditor.IsBrowserOpen ? Visibility.Visible : Visibility.Collapsed;
+
+    private void ApplyLayoutMode(LayoutMode mode)
     {
-        var inline = HeaderRouting.Children.Contains(AudioControls);
-        var available = AudioControls.ActualWidth;
-        RoutingGrid.HorizontalAlignment = HorizontalAlignment.Left;
-        RoutingGrid.Width = !inline || available <= 0 ? double.NaN : Math.Min(available, 2 * 400 + 12);
-        if (!inline) { RoutingGrid.HorizontalAlignment = HorizontalAlignment.Stretch; }
+        // Wide windows: input and output in the footer, presets at the top of
+        // the effects sidebar. Tabbed (narrow) windows move input and output to
+        // the Routing view and presets to the footer.
+        var tabs = mode.Tabs;
+        // Index 1: under the Routing view's "Input and output" heading.
+        Place(AudioControls, tabs ? RoutingPageBody : FooterDevices, tabs ? 1 : 0);
+        Place(PresetHeader, tabs ? FooterPresets : EffectsEditor.SidebarPresets, 0);
+        FooterDevices.Visibility = tabs ? Visibility.Collapsed : Visibility.Visible;
+        PresetIcon.Visibility = tabs ? Visibility.Collapsed : Visibility.Visible;
+        MixerTabs.Visibility = tabs ? Visibility.Visible : Visibility.Collapsed;
+        UpdateFooterPresets();
+        // The pickers stack in the Routing view and sit side by side in the footer.
+        if (RoutingGrid.ColumnDefinitions.Count == 0)
+        {
+            RoutingGrid.ColumnDefinitions.Add(new ColumnDefinition());
+            RoutingGrid.ColumnDefinitions.Add(new ColumnDefinition());
+        }
+        RoutingGrid.ColumnDefinitions[0].Width = tabs ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        RoutingGrid.ColumnDefinitions[1].Width = tabs ? new GridLength(0) : GridLength.Auto;
+        RoutingGrid.ColumnSpacing = tabs ? 0 : 16;
+        RoutingGrid.RowSpacing = tabs ? 12 : 0;
+        Grid.SetRow(OutputPicker, tabs ? 1 : 0);
+        Grid.SetColumn(OutputPicker, tabs ? 0 : 1);
+        if (tabs) { CaptureDevice.ClearValue(FrameworkElement.WidthProperty); RenderDevice.ClearValue(FrameworkElement.WidthProperty); }
+        _deviceWidth = -1;
+        UpdateMixerView();
+        QueueTitleBarRegions();
+
+        // Footer. Wide windows: one row of meters, input and output, stream
+        // status (when there is room) and transport icons. Tabbed windows: slim
+        // meters, side by side when they fit, then presets and transport; the
+        // stream details are in the Routing view's Stream card there.
+        Grid.SetRow(MeterPanel, 0); Grid.SetColumn(MeterPanel, 0); Grid.SetColumnSpan(MeterPanel, tabs ? 4 : 1);
+        if (mode.SplitBottom)
+        {
+            Grid.SetRow(FooterPresets, 1); Grid.SetColumn(FooterPresets, 0); Grid.SetColumnSpan(FooterPresets, 4);
+            Grid.SetRow(Transport, 2); Grid.SetColumn(Transport, 0); Grid.SetColumnSpan(Transport, 4);
+            Transport.HorizontalAlignment = HorizontalAlignment.Right;
+        }
+        else if (tabs)
+        {
+            Grid.SetRow(FooterPresets, 1); Grid.SetColumn(FooterPresets, 0); Grid.SetColumnSpan(FooterPresets, 3);
+            Grid.SetRow(Transport, 1); Grid.SetColumn(Transport, 3); Grid.SetColumnSpan(Transport, 1);
+            Transport.HorizontalAlignment = HorizontalAlignment.Right;
+        }
+        else
+        {
+            Grid.SetRow(Transport, 0); Grid.SetColumn(Transport, 3); Grid.SetColumnSpan(Transport, 1);
+            Transport.HorizontalAlignment = HorizontalAlignment.Right;
+        }
+        Footer.Padding = tabs ? new Thickness(12, 8, 12, 8) : new Thickness(16, 10, 16, 10);
+        Footer.ColumnSpacing = tabs ? 8 : 16;
+        Footer.RowSpacing = tabs ? 8 : 0;
+        _input.Compact = _output.Compact = true;
+        // Side by side: input in the first column, output in the second.
+        var sideBySide = mode.SideBySideMeters;
+        MeterPanel.ColumnDefinitions[1].Width = sideBySide ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        MeterPanel.ColumnSpacing = sideBySide ? 16 : 0;
+        Grid.SetRow(OutputMeterHost, sideBySide ? 0 : 1);
+        Grid.SetColumn(OutputMeterHost, sideBySide ? 1 : 0);
+        StreamStatusButton.Visibility = mode.ShowMetadata && !tabs ? Visibility.Visible : Visibility.Collapsed;
+        Counters.Visibility = mode.ShowCounters ? Visibility.Visible : Visibility.Collapsed;
+        MonitorMenuButton.Visibility = tabs ? Visibility.Collapsed : Visibility.Visible;
+        Grid.SetRow(PluginScanActions, mode.CompactPlugins ? 1 : 0);
+        Grid.SetColumn(PluginScanActions, mode.CompactPlugins ? 0 : 1);
+        Grid.SetColumnSpan(PluginScanActions, mode.CompactPlugins ? 2 : 1);
+        PresetActions.Orientation = mode.StackPresetActions ? Orientation.Vertical : Orientation.Horizontal;
+        // Centred section bar, unless it needs the whole row.
+        SettingsTabs.HorizontalAlignment = mode.CompactPlugins ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
     }
 
     /// <summary>Controls that can sit in the title bar; everything else there drags the window.</summary>
-    private FrameworkElement[] TitleBarControls => [CaptureDevice, RenderDevice, CableSwitch, PresetChoice, PresetMenu, SettingsButton];
+    private FrameworkElement[] TitleBarControls => [SettingsButton, LogoMenuButton, UpdateButton];
     private bool _titleBarRegionsQueued;
 
     private void QueueTitleBarRegions()
@@ -1037,7 +1423,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     private void Place(FrameworkElement element, Panel target, int index)
     {
         if (target.Children.Contains(element)) { return; }
-        foreach (var panel in new Panel[] { HeaderRouting, HeaderPresets, RoutingRow, RoutingPageBody })
+        foreach (var panel in new Panel[] { RoutingPageBody, EffectsEditor.SidebarPresets, FooterDevices, FooterPresets })
         {
             if (panel != target) { panel.Children.Remove(element); }
         }
@@ -1053,7 +1439,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         // The chain area stays visible and hides its own parts: collapsing the whole
         // control drops its list from UI Automation (and screen readers) after later layout changes.
         EffectsEditor.View = !tabs ? ChainView.Split : routing ? ChainView.Hidden : EditorTab.IsChecked == true ? ChainView.Editor : ChainView.List;
-        EffectsEditor.IsSurfaceActive = SettingsSurface.Visibility != Visibility.Visible && !routing;
+        EffectsEditor.IsSurfaceActive = SettingsSurface.Visibility != Visibility.Visible && PresetOverlay.Visibility != Visibility.Visible && !routing;
     }
 
     private void OnMixerTabChanged(object sender, RoutedEventArgs e)
@@ -1067,134 +1453,208 @@ public sealed partial class MainWindow : Window, IPluginBridge
         if (MixerTabs.Visibility == Visibility.Visible && tab.IsChecked != true) { tab.IsChecked = true; }
     }
 
-    private readonly Dictionary<Grid, StackPanel[]> _cardPanels = [];
-
-    /// <summary>
-    /// Puts cards into equal columns (each 360 to 600 px wide), filled in
-    /// reading order. Each column stacks on its own, so a short card never
-    /// leaves a gap waiting for a taller neighbour.
-    /// </summary>
-    private void LayoutCards(Grid body, double width, params Border[] cards)
-    {
-        const double min = 360, max = 600, gap = 16;
-        width = Math.Max(240, width - body.Padding.Left - body.Padding.Right);
-        var columns = (int)Math.Clamp(Math.Floor((width + gap) / (min + gap)), 1, cards.Length);
-        var columnWidth = Math.Min(max, (width - gap * (columns - 1)) / columns);
-        body.Width = columnWidth * columns + gap * (columns - 1) + body.Padding.Left + body.Padding.Right;
-        if (_cardPanels.TryGetValue(body, out var current))
-        {
-            if (current.Length == columns) { return; }
-            // Parent can be null while Settings is collapsed. Clear the known
-            // containers before reparenting, including when resized in the mixer.
-            foreach (var panel in current) { panel.Children.Clear(); }
-        }
-        body.Children.Clear(); body.ColumnDefinitions.Clear();
-        var panels = new StackPanel[columns];
-        for (var c = 0; c < columns; c++)
-        {
-            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            panels[c] = new StackPanel { Spacing = gap };
-            Grid.SetColumn(panels[c], c);
-            body.Children.Add(panels[c]);
-        }
-        for (var i = 0; i < cards.Length; i++) { panels[i % columns].Children.Add(cards[i]); }
-        _cardPanels[body] = panels;
-    }
-
     private void OnSavePluginPathsClicked(object sender, RoutedEventArgs e)
     {
         _preferences = _preferences with { PluginPaths = PluginPaths.Text };
         SavePreferences(); ShowSettingsResult("Plugin folders saved. Scan to look in them.");
     }
 
-    private async void OnInspectPluginsClicked(object sender, RoutedEventArgs e)
+    private async void OnInspectPluginsClicked(object sender, RoutedEventArgs e) => await ScanPluginsAsync(everything: false);
+
+    private async void OnRescanAllPluginsClicked(object sender, RoutedEventArgs e) => await ScanPluginsAsync(everything: true);
+
+    private IEnumerable<string> PluginRoots() => new[]
     {
-        if (!ScanPluginsButton.IsEnabled) { return; }
-        ScanPluginsButton.IsEnabled = false;
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Common", "VST3"),
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Common Files", "VST3")
+    }.Concat(_preferences.PluginPaths.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
+    /// <summary>
+    /// Finds the VST3 files and opens the new and changed ones in the engine's
+    /// inspector, a few at a time, each in its own process. Unchanged files reuse
+    /// what the last scan found, unless <paramref name="everything"/> is set.
+    /// </summary>
+    private async Task ScanPluginsAsync(bool everything)
+    {
+        if (_scanning) { return; }
+        _scanning = true;
+        ScanPluginsButton.IsEnabled = RescanAllPluginsButton.IsEnabled = false;
         ScanProgress.IsActive = true;
+        ScanProgress.Visibility = Visibility.Visible;
         try
         {
-            var roots = new[]
+            PluginStatus.Text = "Looking for VST3 files…";
+            var token = _lifetime.Token;
+            var problems = new List<string>();
+            var roots = PluginRoots().ToList();
+            var files = await Task.Run(() => FindPluginBundles(roots, problems, token)
+                .Select(bundle => (Bundle: bundle, Stamp: PluginScanCache.Stamp(bundle))).ToArray(), token);
+            var cache = PluginScanCache.Index(PluginScanCache.Load());
+            var results = new PluginScanCache.Item?[files.Length];
+            var leftovers = new List<string>();
+            var toOpen = new List<int>();
+            for (var i = 0; i < files.Length; i++)
             {
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Common", "VST3"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Common Files", "VST3")
-            }.Concat(_preferences.PluginPaths.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-            var bundles = new List<string>();
-            var errors = new List<string>();
-            foreach (var root in roots.Distinct(StringComparer.OrdinalIgnoreCase))
-            {
-                var pending = new Queue<string>(); pending.Enqueue(root);
-                while (pending.Count > 0 && bundles.Count < 128)
-                {
-                    var folder = pending.Dequeue();
-                    if (!Directory.Exists(folder)) { continue; }
-                    try
-                    {
-                        foreach (var path in Directory.EnumerateFileSystemEntries(folder))
-                        {
-                            var attributes = File.GetAttributes(path);
-                            if ((attributes & FileAttributes.ReparsePoint) != 0) { continue; }
-                            if (Path.GetExtension(path).Equals(".vst3", StringComparison.OrdinalIgnoreCase)) { bundles.Add(path); }
-                            else if ((attributes & FileAttributes.Directory) != 0) { pending.Enqueue(path); }
-                        }
-                    }
-                    catch (Exception error) when (error is IOException or UnauthorizedAccessException) { errors.Add(error.Message); }
-                }
+                if (files[i].Stamp is not { } stamp) { leftovers.Add(files[i].Bundle); continue; }
+                if (!everything && PluginScanCache.Reusable(cache, files[i].Bundle, stamp) is { } saved) { results[i] = saved; }
+                else { toOpen.Add(i); }
             }
-            var results = new List<string>();
-            var problems = new List<string>(errors);
-            var catalog = new List<PluginCatalogEntry>();
-            foreach (var bundle in bundles.Distinct(StringComparer.OrdinalIgnoreCase))
+            var opened = 0;
+            // A few inspectors at once: shells such as Waves take seconds each, but a
+            // scan should not starve the audio engine of CPU.
+            using var gate = new SemaphoreSlim(Math.Clamp(Environment.ProcessorCount / 4, 1, 4));
+            PluginStatus.Text = toOpen.Count == 0 ? "No new or changed plugin files." : $"Opening {toOpen.Count} new or changed plugin files…";
+            await Task.WhenAll(toOpen.Select(async i =>
             {
-                PluginStatus.Text = $"Scanning {Path.GetFileName(bundle)} ({results.Count + 1} of {bundles.Count}) in a separate process…";
-                var start = new System.Diagnostics.ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, EngineLauncher.EngineFileName))
-                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-                start.ArgumentList.Add("--inspect-vst3"); start.ArgumentList.Add(bundle);
-                using var process = System.Diagnostics.Process.Start(start) ?? throw new IOException("Plugin inspector could not start.");
-                var stdout = process.StandardOutput.ReadToEndAsync();
-                var stderr = process.StandardError.ReadToEndAsync();
-                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-                // Shell plugins (Waves) enumerate hundreds of classes; give them time.
-                deadline.CancelAfter(TimeSpan.FromSeconds(15));
-                try
-                {
-                    await process.WaitForExitAsync(deadline.Token);
-                    var json = await stdout; var error = await stderr;
-                    if (process.ExitCode == 0)
-                    {
-                        using var document = System.Text.Json.JsonDocument.Parse(json);
-                        var factory = document.RootElement;
-                        var effects = PluginCatalog.Effects(bundle, factory).ToList();
-                        catalog.AddRange(effects);
-                        results.Add(effects.Count == 0
-                            ? $"{Path.GetFileName(bundle)} · {factory.GetProperty("vendor").GetString()}\nNo audio effects (instrument or other plugin type)"
-                            : $"{Path.GetFileName(bundle)} · {factory.GetProperty("vendor").GetString()}\n{string.Join(", ", effects.Select(effect => effect.Name).Distinct())}");
-                    }
-                    else
-                    {
-                        results.Add(bundle);
-                        problems.Add($"{Path.GetFileName(bundle)} — could not be read (exit {process.ExitCode}): {error.Trim()}");
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                    if (!process.HasExited) { process.Kill(entireProcessTree: true); }
-                    results.Add(bundle);
-                    problems.Add($"{Path.GetFileName(bundle)} — took too long to answer and was skipped");
-                    if (_lifetime.IsCancellationRequested) { break; }
-                }
-                _library.SetEntries(catalog);
-            }
+                await gate.WaitAsync(token);
+                try { results[i] = await InspectPluginFileAsync(files[i].Bundle, files[i].Stamp!, token); }
+                finally { gate.Release(); }
+                opened++;
+                PluginStatus.Text = $"Opened {opened} of {toOpen.Count}: {Path.GetFileName(files[i].Bundle)}";
+            }));
+            token.ThrowIfCancellationRequested();
+
+            var items = results.OfType<PluginScanCache.Item>().ToList();
+            var catalog = items.SelectMany(item => item.Effects).ToList();
+            problems.AddRange(items.Where(item => item.Problem is not null).Select(item => $"{Path.GetFileName(item.Bundle)} — {item.Problem}"));
+            var before = PluginCatalog.Load();
+            PluginScanCache.Save(items);
             PluginCatalog.Save(catalog);
-            EffectsEditor.AvailablePlugins = catalog;
-            _library.SetEntries(catalog);
-            _library.SetProblems(problems);
-            PluginStatus.Text = $"Found {catalog.Count} effects in {results.Count} VST3 files. Each plugin is checked in a separate process before it runs in your chain.";
+            PluginShelf.Update(state => state.WithScan(before.Select(PluginLibrary.GroupKey), catalog.Select(PluginLibrary.GroupKey)));
+            ShowPluginCatalog(catalog);
+            _library.SetProblems(problems, leftovers);
+            _library.SetPendingFiles(0);
+            EffectsEditor.SetPendingPluginFiles(0);
             File.WriteAllLines(ScanProblemsFile, problems);
+            File.WriteAllLines(ScanLeftoversFile, leftovers);
+            // The library below counts the plugins; this line says what the scan did.
+            var fileCount = files.Length - leftovers.Count;
+            var newCount = PluginShelf.State.New.Count;
+            PluginStatus.Text = (toOpen.Count == 0 ? $"Scanned {fileCount} files. Nothing changed."
+                    : toOpen.Count < fileCount ? $"Scanned {fileCount} files. Opened {toOpen.Count} new or changed; the rest were unchanged."
+                    : $"Scanned {fileCount} files.")
+                + (newCount > 0 ? $" {newCount} new {(newCount == 1 ? "plugin" : "plugins")}." : string.Empty);
         }
-        catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         { PluginStatus.Text = $"Scan failed: {error.Message}"; }
-        finally { ScanPluginsButton.IsEnabled = true; ScanProgress.IsActive = false; }
+        finally
+        {
+            _scanning = false;
+            ScanPluginsButton.IsEnabled = RescanAllPluginsButton.IsEnabled = true;
+            ScanProgress.IsActive = false;
+            ScanProgress.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    /// <summary>Opens one plugin file in a separate inspector process; a crash or hang there costs only that file.</summary>
+    private static async Task<PluginScanCache.Item> InspectPluginFileAsync(string bundle, string stamp, CancellationToken token)
+    {
+        PluginScanCache.Item Failed(string problem) => new(bundle, stamp, [], problem);
+        var start = new System.Diagnostics.ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, EngineLauncher.EngineFileName))
+        { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        start.ArgumentList.Add("--inspect-vst3"); start.ArgumentList.Add(bundle);
+        using var process = System.Diagnostics.Process.Start(start) ?? throw new IOException("Plugin inspector could not start.");
+        var stdout = process.StandardOutput.ReadToEndAsync(token);
+        var stderr = process.StandardError.ReadToEndAsync(token);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        // Shell plugins (Waves) enumerate hundreds of classes; give them time.
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        try
+        {
+            await process.WaitForExitAsync(deadline.Token);
+            var json = await stdout; var error = await stderr;
+            if (process.ExitCode != 0)
+            {
+                return Failed(PluginScanProblem.Describe(process.ExitCode, error));
+            }
+            using var document = System.Text.Json.JsonDocument.Parse(json);
+            return new(bundle, stamp, PluginCatalog.Effects(bundle, document.RootElement).ToArray(), null);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited) { process.Kill(entireProcessTree: true); }
+            token.ThrowIfCancellationRequested();
+            return Failed("took longer than 30 seconds to open and was skipped. Scan again to retry it.");
+        }
+        catch (Exception error) when (error is System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            return Failed($"the inspector's answer could not be read: {error.Message}");
+        }
+    }
+
+    private void ShowPluginCatalog(IReadOnlyList<PluginCatalogEntry> catalog)
+    {
+        EffectsEditor.AvailablePlugins = catalog;
+        _library.SetEntries(catalog);
+        // Until a scan runs this session, say when to scan rather than repeat the count the library shows.
+        if (!_scanning) { PluginStatus.Text = catalog.Count == 0 ? "Scan for installed VST3 effects." : "Scan again after installing or updating plugins."; }
+    }
+
+    /// <summary>
+    /// At startup, compares the plugin files on disk with the last scan without opening
+    /// any: uninstalled plugins leave the library at once, and new or updated files
+    /// are offered for a scan. Nothing is opened unasked, so a live call is not disturbed.
+    /// </summary>
+    private async Task CheckPluginFilesAsync()
+    {
+        try
+        {
+            var token = _lifetime.Token;
+            var saved = PluginScanCache.Load();
+            if (saved.Count == 0) { return; }
+            var roots = PluginRoots().ToList();
+            var onDisk = await Task.Run(() => FindPluginBundles(roots, [], token)
+                .Select(bundle => (bundle, PluginScanCache.Stamp(bundle))).ToList(), token);
+            if (_closed) { return; }
+            var cache = PluginScanCache.Index(saved);
+            var (changed, removed) = PluginScanCache.Compare(cache, onDisk);
+            if (removed.Count > 0)
+            {
+                var gone = removed.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                PluginScanCache.Save(saved.Where(item => !gone.Contains(item.Bundle)));
+                var catalog = PluginCatalog.Load().Where(entry => !gone.Contains(entry.Path)).ToList();
+                PluginCatalog.Save(catalog);
+                ShowPluginCatalog(catalog);
+            }
+            _library.SetPendingFiles(changed.Count);
+            EffectsEditor.SetPendingPluginFiles(changed.Count);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static IReadOnlyList<string> ReadLines(string path)
+    {
+        try { return File.Exists(path) ? File.ReadAllLines(path).Where(line => line.Length > 0).ToList() : []; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return []; }
+    }
+
+    private static string[] FindPluginBundles(IEnumerable<string> roots, List<string> problems, CancellationToken cancellationToken)
+    {
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var bundles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var folders = new Queue<string>(roots);
+        while (folders.TryDequeue(out var folder))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+                if (!visited.Add(folder) || !Directory.Exists(folder)) { continue; }
+                foreach (var path in Directory.EnumerateFileSystemEntries(folder))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var attributes = File.GetAttributes(path);
+                    if ((attributes & FileAttributes.ReparsePoint) != 0) { continue; }
+                    if (Path.GetExtension(path).Equals(".vst3", StringComparison.OrdinalIgnoreCase)) { bundles.Add(path); }
+                    else if ((attributes & FileAttributes.Directory) != 0) { folders.Enqueue(path); }
+                }
+            }
+            catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
+            { problems.Add($"{folder} — {error.Message}"); }
+        }
+        return bundles.Order(StringComparer.OrdinalIgnoreCase).ToArray();
     }
     private async void OnStartClicked(object sender, RoutedEventArgs e) => await RunCommandAsync(async engine =>
     {
@@ -1216,12 +1676,301 @@ public sealed partial class MainWindow : Window, IPluginBridge
         });
     }
     private async void OnRefreshClicked(object sender, RoutedEventArgs e) => await RunCommandAsync(async engine =>
-        ShowDevices(await engine.ListDevicesAsync(_lifetime.Token)));
+    {
+        ShowDevices(await engine.ListDevicesAsync(_lifetime.Token));
+        await LoadAsioDriversAsync(engine);
+        FillAsioDrivers(_state?.Settings.AsioDriver);
+    });
+
+    /// <summary>Engines with "asio.choice.v1" can record through any installed ASIO driver.</summary>
+    private static bool SupportsAsioChoice(EngineConnection? engine) =>
+        engine?.Info.Capabilities?.Contains("asio.choice.v1") == true;
+
+    private async Task LoadAsioDriversAsync(EngineConnection engine)
+    {
+        if (!SupportsAsioChoice(engine)) { _asioDrivers = []; return; }
+        try { _asioDrivers = await engine.GetAsioDriversAsync(_lifetime.Token); }
+        catch (EngineException) { _asioDrivers = []; }
+    }
+
+    private void FillAsioDrivers(string? saved)
+    {
+        var choices = AudioNotices.AsioChoices(_asioDrivers, saved);
+        var filling = _fillingDevices;
+        _fillingDevices = true;
+        try
+        {
+            AsioDriverChoice.ItemsSource = choices;
+            AsioDriverChoice.SelectedValue = string.IsNullOrWhiteSpace(saved) ? AudioNotices.AutomaticAsio : choices.First(c => string.Equals(c.Value, saved, StringComparison.OrdinalIgnoreCase)).Value;
+        }
+        finally { _fillingDevices = filling; }
+        AsioDriverRow.Visibility = SupportsAsioChoice(_engine) && choices.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // ---- Title bar & bottom bar quick menus -------------------------------
+
+    private void BuildAppMenu()
+    {
+        var items = AppMenuFlyout.Items;
+        items.Clear();
+
+        var connected = _engine is not null;
+        var statusText = !connected
+            ? "Audio engine disconnected"
+            : _state?.Streams is { } s
+                ? $"Running · {s.SampleRate / 1000.0:0.#} kHz"
+                : _state?.Status == AudioStatus.Recovering ? "Reconnecting audio…" : "Audio stopped";
+        items.Add(new MenuFlyoutItem { Text = statusText, IsEnabled = false });
+        items.Add(new MenuFlyoutSeparator());
+
+        if (connected)
+        {
+            var toggleAudio = new MenuFlyoutItem
+            {
+                Text = _state?.Settings.Enabled == true ? "Stop audio" : "Start audio",
+                Icon = new FontIcon { Glyph = _state?.Settings.Enabled == true ? "\uE71A" : "\uE768" },
+                IsEnabled = !_busy,
+            };
+            toggleAudio.Click += async (_, _) =>
+            {
+                if (_state?.Settings.Enabled == true)
+                {
+                    await RunCommandAsync(async engine => ShowState(await engine.StopAudioAsync(_lifetime.Token), true));
+                }
+                else
+                {
+                    await RunCommandAsync(async engine =>
+                    {
+                        await engine.ConfigureAudioAsync(Configuration(), _lifetime.Token);
+                        ShowState(await engine.StartAudioAsync(_lifetime.Token), true);
+                    });
+                }
+            };
+            items.Add(toggleAudio);
+        }
+        else
+        {
+            var reconnect = new MenuFlyoutItem { Text = "Reconnect engine", Icon = new FontIcon { Glyph = "\uE72C" } };
+            reconnect.Click += async (_, _) => await ConnectAsync();
+            items.Add(reconnect);
+        }
+
+        AddPlaybackToggleItems(AppMenuFlyout, connected);
+
+        items.Add(new MenuFlyoutSeparator());
+
+        var presetsSub = new MenuFlyoutSubItem { Text = "Presets", Icon = new FontIcon { Glyph = "\uE8F1" }, IsEnabled = connected };
+        var activePreset = PresetChoice.SelectedItem as string;
+        if (PresetChoice.ItemsSource is IEnumerable<string> presetNames)
+        {
+            foreach (var name in presetNames)
+            {
+                var presetName = name;
+                var presetItem = new RadioMenuFlyoutItem { Text = presetName, GroupName = "AppMenuPreset", IsChecked = presetName == activePreset };
+                presetItem.Click += async (_, _) => await LoadPresetAsync(presetName);
+                presetsSub.Items.Add(presetItem);
+            }
+            if (presetsSub.Items.Count > 0) { presetsSub.Items.Add(new MenuFlyoutSeparator()); }
+        }
+        var managePresets = new MenuFlyoutItem { Text = "Manage presets…" };
+        managePresets.Click += (_, _) => OnPresetsClicked(this, new RoutedEventArgs());
+        presetsSub.Items.Add(managePresets);
+        items.Add(presetsSub);
+
+        // One item: the sections are tabs inside Settings.
+        var settings = new MenuFlyoutItem { Text = "Settings", Icon = new FontIcon { Glyph = "\uE713" }, KeyboardAcceleratorTextOverride = "Ctrl+," };
+        settings.Click += (_, _) => { if (SettingsSurface.Visibility != Visibility.Visible) { OnSettingsClicked(this, new RoutedEventArgs()); } };
+        items.Add(settings);
+        items.Add(UpdateMenuItem());
+
+        items.Add(new MenuFlyoutSeparator());
+
+        var refresh = new MenuFlyoutItem { Text = "Refresh devices", Icon = new FontIcon { Glyph = "\uE72C" }, IsEnabled = connected && !_busy };
+        refresh.Click += (_, _) => OnRefreshClicked(this, new RoutedEventArgs());
+        items.Add(refresh);
+
+        var diag = new MenuFlyoutItem { Text = "Copy diagnostics", Icon = new FontIcon { Glyph = "\uE8C8" } };
+        diag.Click += (_, _) => OnCopyDiagnosticsClicked(this, new RoutedEventArgs());
+        items.Add(diag);
+
+        items.Add(new MenuFlyoutSeparator());
+        var quit = new MenuFlyoutItem { Text = "Quit yap", Icon = new FontIcon { Glyph = "\uE8BB" } };
+        quit.Click += (_, _) => Close();
+        items.Add(quit);
+    }
+
+    /// <summary>
+    /// Monitor, mute and bypass as plain items: an icon, and "On" at the right
+    /// edge while on. Toggle items would make the menu reserve a checkmark
+    /// column for every item, pushing all the icons and text inward.
+    /// </summary>
+    private void AddPlaybackToggleItems(MenuFlyout menu, bool connected)
+    {
+        MenuFlyoutItem Switch(string text, string glyph, bool on, bool enabled, Action<bool> toggle)
+        {
+            var item = new MenuFlyoutItem
+            {
+                Text = text, Icon = new FontIcon { Glyph = glyph }, IsEnabled = enabled,
+                KeyboardAcceleratorTextOverride = on ? "On" : string.Empty,
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(item, on ? "On" : "Off");
+            item.Click += (_, _) => toggle(!on);
+            menu.Items.Add(item);
+            return item;
+        }
+        Switch("Monitor", "\uE7F6", MonitorButton.IsChecked == true, connected && !_busy,
+            on => { MonitorButton.IsChecked = on; OnMonitorClicked(this, new RoutedEventArgs()); });
+        Switch("Mute output", "\uE74F", MuteButton.IsChecked == true, connected && !_busy,
+            async on => { MuteButton.IsChecked = on; await ApplyMuteAsync(); });
+        Switch("Bypass all effects", "\uE7E8", EffectsEditor.ChainBypassed, connected,
+            on => EffectsEditor.ChainBypassed = on);
+    }
+
+    private void BuildMonitorMenu(MenuFlyout menu)
+    {
+        menu.Items.Clear();
+        var connected = _engine is not null;
+        var monitorToggle = new ToggleMenuFlyoutItem
+        {
+            Text = "Monitor enabled",
+            IsChecked = MonitorButton.IsChecked == true,
+            IsEnabled = connected && !_busy,
+        };
+        monitorToggle.Click += (_, _) => { MonitorButton.IsChecked = monitorToggle.IsChecked; OnMonitorClicked(this, new RoutedEventArgs()); };
+        menu.Items.Add(monitorToggle);
+        menu.Items.Add(new MenuFlyoutSeparator());
+
+        if (MonitorDevice.ItemsSource is IEnumerable<DeviceChoice> devices)
+        {
+            var selectedId = MonitorDevice.SelectedValue as string;
+            foreach (var choice in devices)
+            {
+                var id = choice.Id;
+                var item = new RadioMenuFlyoutItem
+                {
+                    Text = choice.Name,
+                    GroupName = "MonitorDeviceMenu",
+                    IsChecked = id == selectedId,
+                    IsEnabled = connected && !_busy,
+                };
+                item.Click += async (_, _) => await SelectComboChoiceAsync(MonitorDevice, id);
+                menu.Items.Add(item);
+            }
+        }
+    }
+
+    private void BuildQuickBarMenu(MenuFlyout menu)
+    {
+        menu.Items.Clear();
+        var connected = _engine is not null;
+
+        AddDeviceSubmenu(menu, "Input device", CaptureDevice, "QuickInput", "\uE720", connected && !_busy);
+        AddDeviceSubmenu(menu, "Output device", RenderDevice, "QuickOutput", "\uE7F5", connected && !_busy);
+        AddDeviceSubmenu(menu, "Monitor device", MonitorDevice, "QuickMonitor", "\uE7F6", connected && !_busy);
+
+        if (SupportsEngineOptions(_engine))
+        {
+            var engineSub = new MenuFlyoutSubItem { Text = "Audio engine", Icon = new FontIcon { Glyph = "\uE9E9" }, IsEnabled = connected && !_busy };
+            var isCustom = SelectedEnginePreset() == EnginePreset.Custom;
+            var autoItem = new RadioMenuFlyoutItem { Text = "Auto (recommended)", GroupName = "QuickEngine", IsChecked = !isCustom };
+            autoItem.Click += async (_, _) => await SetEnginePresetAsync(EnginePreset.Auto);
+            var customItem = new RadioMenuFlyoutItem { Text = "Custom", GroupName = "QuickEngine", IsChecked = isCustom };
+            customItem.Click += async (_, _) => await SetEnginePresetAsync(EnginePreset.Custom);
+            engineSub.Items.Add(autoItem);
+            engineSub.Items.Add(customItem);
+            menu.Items.Add(engineSub);
+        }
+
+        menu.Items.Add(new MenuFlyoutSeparator());
+        AddPlaybackToggleItems(menu, connected);
+        menu.Items.Add(new MenuFlyoutSeparator());
+
+        if (_state is not null && AudioNotices.AsioPanelDriver(_state.Streams, _state.Settings) is { } asioDriver)
+        {
+            var asioPanel = new MenuFlyoutItem { Text = $"Open {asioDriver} panel", Icon = new FontIcon { Glyph = "\uE9E9" }, IsEnabled = connected };
+            asioPanel.Click += (_, _) => OnAsioPanelClicked(this, new RoutedEventArgs());
+            menu.Items.Add(asioPanel);
+        }
+
+        var refresh = new MenuFlyoutItem { Text = "Refresh devices", Icon = new FontIcon { Glyph = "\uE72C" }, IsEnabled = connected && !_busy };
+        refresh.Click += (_, _) => OnRefreshClicked(this, new RoutedEventArgs());
+        menu.Items.Add(refresh);
+
+        var audioSettings = new MenuFlyoutItem { Text = "Audio settings…", Icon = new FontIcon { Glyph = "\uE713" } };
+        audioSettings.Click += (_, _) => ShowSettingsTab(AudioTab);
+        menu.Items.Add(audioSettings);
+    }
+
+    private void AddDeviceSubmenu(MenuFlyout menu, string title, Microsoft.UI.Xaml.Controls.ComboBox source, string groupName, string glyph, bool enabled)
+    {
+        var sub = new MenuFlyoutSubItem { Text = title, Icon = new FontIcon { Glyph = glyph }, IsEnabled = enabled };
+        if (source.ItemsSource is IEnumerable<DeviceChoice> devices)
+        {
+            var selectedId = source.SelectedValue as string;
+            foreach (var choice in devices)
+            {
+                var id = choice.Id;
+                var item = new RadioMenuFlyoutItem { Text = choice.Name, GroupName = groupName, IsChecked = id == selectedId };
+                item.Click += async (_, _) => await SelectComboChoiceAsync(source, id);
+                sub.Items.Add(item);
+            }
+        }
+        menu.Items.Add(sub);
+    }
+
+    private async Task SelectComboChoiceAsync(Microsoft.UI.Xaml.Controls.ComboBox combo, string? id)
+    {
+        if (_engine is null || _busy) { return; }
+        var choices = ((IEnumerable<DeviceChoice>?)combo.ItemsSource)?.ToList();
+        if (choices is null) { return; }
+        var idx = choices.FindIndex(d => d.Id == id);
+        if (idx < 0) { return; }
+        _showingState = true;
+        try { combo.SelectedIndex = idx; }
+        finally { _showingState = false; }
+        await RunCommandAsync(async engine => ShowState(await engine.ConfigureAudioAsync(Configuration(), _lifetime.Token), true));
+    }
+
+    private async Task SetEnginePresetAsync(EnginePreset preset)
+    {
+        if (_engine is null || _busy) { return; }
+        _showingState = true;
+        try { EnginePresetChoice.SelectedIndex = preset == EnginePreset.Custom ? 1 : 0; }
+        finally { _showingState = false; }
+        UpdateEngineControls();
+        await RunCommandAsync(async engine => ShowState(await engine.ConfigureAudioAsync(Configuration(), _lifetime.Token), true));
+    }
+
+    private void ShowAsioActions(AudioState state)
+    {
+        var driver = SupportsAsioChoice(_engine) ? AudioNotices.AsioPanelDriver(state.Streams, state.Settings) : null;
+        AsioActions.Visibility = driver is null ? Visibility.Collapsed : Visibility.Visible;
+        // A short label, so both buttons fit narrow windows; the notice above names the driver.
+        var name = driver is null ? "Open ASIO control panel" : $"Open {driver} control panel";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(AsioPanelButton, name);
+        ToolTipService.SetToolTip(AsioPanelButton, name);
+        AsioRetryButton.Visibility = AudioNotices.CanRetryAsio(state.Streams) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void OnAsioPanelClicked(object sender, RoutedEventArgs e)
+    {
+        if (_engine is not { } engine) { return; }
+        try { await engine.OpenAsioPanelAsync(_lifetime.Token); }
+        catch (Exception error) when (IsConnectionError(error))
+        {
+            if (!_closed) { ShowError(error); }
+        }
+    }
+
+    private async void OnAsioRetryClicked(object sender, RoutedEventArgs e) => await RunCommandAsync(async engine =>
+        ShowState(await engine.RetryAsioAsync(_lifetime.Token), false));
     private async void OnReconnectClicked(object sender, RoutedEventArgs e) => await ConnectAsync();
     private async void OnClosed(object sender, WindowEventArgs args)
     {
         _closed = true;
         _tintSaveTimer.Stop();
+        _updateTimer.Stop();
+        QueueUpdateOnExit();
         if (Root.XamlRoot is { } xr)
         {
             // Resize accepts outer-window pixels; persisting client dimensions

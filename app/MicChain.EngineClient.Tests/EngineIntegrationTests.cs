@@ -148,14 +148,16 @@ public sealed class EngineIntegrationTests
     }
 
     [Fact]
-    public async Task Missing_device_enters_recovery_and_can_be_stopped()
+    public async Task Missing_microphone_falls_back_to_the_default_with_a_notice_and_can_be_stopped()
     {
         await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
         await engine.ConfigureAudioAsync(new("no-such-microphone", null, null, 0, true, true));
         var state = await engine.StartAudioAsync();
-        Assert.Equal(AudioStatus.Recovering, state.Status);
+        // The saved choice is kept, so the microphone is used again when it comes back.
+        Assert.Equal("no-such-microphone", state.Settings.CaptureDeviceId);
+        Assert.Contains(state.DeviceFallbacks ?? [], fallback => fallback.Role == "capture");
+        Assert.True(state.Status is AudioStatus.Running or AudioStatus.Recovering);
         Assert.True(state.Settings.Enabled);
-        Assert.False(string.IsNullOrEmpty(state.Error));
         state = await engine.StopAudioAsync();
         Assert.Equal(AudioStatus.Stopped, state.Status);
         Assert.Null(state.Error);
@@ -231,9 +233,11 @@ public sealed class EngineIntegrationTests
                 Assert.True(state.Settings.Muted);
                 Assert.Equal(-12, state.Settings.GainDb);
                 Assert.Equal(0, state.Settings.CaptureChannel);
-                Assert.Equal(AudioStatus.Recovering, state.Status);
-                Assert.NotNull(state.Error);
+                Assert.Equal("missing-persistence-test-mic", state.Settings.CaptureDeviceId);
+                Assert.Contains(state.DeviceFallbacks ?? [], fallback => fallback.Role == "capture");
+                Assert.True(state.Status is AudioStatus.Running or AudioStatus.Recovering);
                 state = await second.ConfigureAudioAsync(new(null, null, null, -12, true, false));
+                Assert.Empty(state.DeviceFallbacks ?? []);
                 Assert.True(state.Settings.Enabled);
                 Assert.True(state.Status is AudioStatus.Running or AudioStatus.Recovering);
             }
@@ -345,5 +349,38 @@ public sealed class EngineIntegrationTests
             Assert.Null(state.MonitorError);
         }
         finally { await engine.StopAudioAsync(); }
+    }
+
+    [Fact]
+    public async Task Analysis_mapping_and_extended_effects_round_trip_with_the_engine()
+    {
+        await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
+        Assert.NotNull(engine.Info.Capabilities);
+        Assert.Contains("analysis.v1", engine.Info.Capabilities);
+
+        var snapshot = new AnalysisSnapshot();
+        Assert.True(engine.TryReadAnalysis(snapshot));
+        Assert.False(snapshot.Live);
+
+        EffectConfig[] effects =
+        [
+            new EffectConfig { Kind = EffectKind.HighPass, FrequencyHz = 85, Q = 0.707f, SlopeDb = 24 },
+            new EffectConfig
+            {
+                Kind = EffectKind.Equalizer,
+                Bands =
+                [
+                    new EqBand { Shape = EqShape.Bell, FrequencyHz = 350, GainDb = -2.5f, Q = 2.2f, RangeDb = -6, ThresholdDb = -28 },
+                    new EqBand { Shape = EqShape.TiltShelf, FrequencyHz = 1200, GainDb = 3, Q = 0.707f },
+                    new EqBand { Shape = EqShape.HighCut, FrequencyHz = 16000, Q = 0.707f, SlopeDb = 36 },
+                    new EqBand { Shape = EqShape.BandPass, FrequencyHz = 1000, Q = 1.5f, Enabled = false },
+                ],
+            },
+            new EffectConfig { Kind = EffectKind.Gate, ThresholdDb = -42, RangeDb = -24, AttackMs = 5, HoldMs = 60, ReleaseMs = 150 },
+            new EffectConfig { Kind = EffectKind.Compressor, ThresholdDb = -18, Ratio = 4, KneeDb = 8, AttackMs = 8, ReleaseMs = 120, GainDb = 3, Mix = 75 },
+            new EffectConfig { Kind = EffectKind.Limiter, GainDb = 4, CeilingDb = -1, ReleaseMs = 80 },
+        ];
+        var state = await engine.SetChainAsync(new(false, effects));
+        Assert.Equal(effects, state.Settings.Chain!.Effects);
     }
 }

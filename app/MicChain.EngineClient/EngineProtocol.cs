@@ -54,20 +54,77 @@ public sealed record DeviceList(IReadOnlyList<AudioDevice> Devices);
 
 public enum AudioStatus { Stopped, Running, Recovering }
 
+/// <summary>
+/// Whether yap chooses the engine options or the user does. Auto runs fixed
+/// options that adapt to the devices; the stored ones are kept for Custom.
+/// Engines without "audio.engine.v1" have no presets.
+/// </summary>
+public enum EnginePreset
+{
+    [JsonStringEnumMemberName("auto")] Auto,
+    [JsonStringEnumMemberName("custom")] Custom,
+}
+
+/// <summary>How the delay to a virtual cable is worked out.</summary>
+public enum CableDelay
+{
+    /// <summary>The cable counts as one of its periods.</summary>
+    [JsonStringEnumMemberName("estimate")] Estimate,
+    /// <summary>yap records the cable's other side and finds its output there.</summary>
+    [JsonStringEnumMemberName("measure")] Measure,
+}
+
+/// <param name="LowLatency">
+/// The engine options (<paramref name="LowLatency"/> to <paramref name="CableDelay"/>) are the
+/// stored Custom ones; under <see cref="EnginePreset.Auto"/> the engine runs its own.
+/// </param>
 public sealed record AudioSettings(bool Enabled, string? CaptureDeviceId, string? RenderDeviceId,
-    int? CaptureChannel, float GainDb, bool Muted, bool LowLatency, ChainConfig? Chain = null, bool MonitorEnabled = false, string? MonitorDeviceId = null);
+    int? CaptureChannel, float GainDb, bool Muted, bool LowLatency, ChainConfig? Chain = null, bool MonitorEnabled = false, string? MonitorDeviceId = null,
+    bool ExclusiveCapture = false, bool ExclusiveRender = false, bool Asio = true,
+    EnginePreset? EnginePreset = null, float MarginMs = 1, CableDelay CableDelay = CableDelay.Estimate,
+    string? CaptureDeviceName = null, string? RenderDeviceName = null, string? MonitorDeviceName = null,
+    string? AsioDriver = null, bool AsioLongBuffer = false);
 
-/// <summary>A complete configuration. Null device IDs follow the Windows defaults.</summary>
+/// <summary>
+/// A saved device that is not the one in use: it is not connected, or several connected
+/// devices have its name. <paramref name="Role"/> is "capture", "render" or "monitor";
+/// <paramref name="Message"/> is ready to show. Only an input falls back to the Windows default.
+/// </summary>
+public sealed record DeviceFallback(string Role, string? SavedName, bool Ambiguous, string Message);
+
+/// <summary>
+/// A complete configuration. Null device IDs follow the Windows defaults.
+/// The engine options are left as they are unless they are set. Send
+/// <paramref name="EnginePreset"/>, <paramref name="MarginMs"/> and <paramref name="CableDelay"/>
+/// only to engines with "audio.engine.v1".
+/// </summary>
 public sealed record AudioConfiguration(string? CaptureDeviceId, string? RenderDeviceId,
-    int? CaptureChannel, float GainDb, bool Muted, bool LowLatency, bool MonitorEnabled = false, string? MonitorDeviceId = null);
+    int? CaptureChannel, float GainDb, bool Muted, bool LowLatency, bool MonitorEnabled = false, string? MonitorDeviceId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ExclusiveCapture = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ExclusiveRender = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Asio = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] EnginePreset? EnginePreset = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] float? MarginMs = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CableDelay? CableDelay = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AsioDriver = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AsioLongBuffer = null);
 
+/// <param name="Exclusive">yap has the endpoint to itself, without the Windows mixer.</param>
+/// <param name="AsioDriver">The ASIO driver the input runs on, if any.</param>
+/// <param name="AsioFallback">Why the input's ASIO driver was not used.</param>
+/// <param name="AsioTried">The ASIO driver that was tried and not used.</param>
+/// <param name="CableRecording">For a virtual cable, the endpoint ID of its recording side.</param>
+/// <param name="ExclusiveFallback">Why exclusive mode was asked for but the stream is shared.</param>
 public sealed record StreamInfo(string DeviceId, string DeviceName, int SampleRate, int Channels,
-    int PeriodFrames, int BufferFrames, float StreamLatencyMs, bool NativeFormat);
+    int PeriodFrames, int BufferFrames, float StreamLatencyMs, bool NativeFormat, bool Exclusive = false,
+    string? AsioDriver = null, string? AsioFallback = null, string? CableRecording = null, string? ExclusiveFallback = null,
+    string? AsioTried = null);
 
 public sealed record PassthroughInfo(StreamInfo Capture, StreamInfo Render, int SampleRate, int TargetBufferFrames);
 
 public sealed record AudioState(AudioStatus Status, string? Error, AudioSettings Settings, PassthroughInfo? Streams, string? MonitorError = null,
-    IReadOnlyList<PluginStatus>? Plugins = null, string? PluginsSuspended = null, uint PluginLatencySamples = 0);
+    IReadOnlyList<PluginStatus>? Plugins = null, string? PluginsSuspended = null, uint PluginLatencySamples = 0,
+    IReadOnlyList<DeviceFallback>? DeviceFallbacks = null);
 
 /// <summary>
 /// How one plugin effect in the chain is doing. <paramref name="Quarantined"/>: the instance
@@ -94,13 +151,45 @@ public sealed record PluginParameter(uint Id, string Title, string Units, int St
 
 public sealed record PluginParameterList(IReadOnlyList<PluginParameter> Parameters);
 
+/// <summary>How a plugin's editor fit inside yap the first time it was shown.</summary>
+public sealed record FirstEditorFit(bool Fits, double Zoom, bool Resizable, int Width, int Height);
+
+/// <summary>
+/// What yap saw the first time it loaded a plugin class: load time, latency, bus layout and
+/// whether its editor fit. <paramref name="Summary"/> is one line ready to show.
+/// Engines with "plugins.compat.v1".
+/// </summary>
+public sealed record PluginCompatibility(string Path, string ClassId, string Name, string Vendor,
+    long FirstLoaded, string EngineVersion, uint LoadMs, uint? ProbeMs, string Layout,
+    uint? LatencySamples, uint? LatencyRate, FirstEditorFit? Editor, string Summary);
+
+public sealed record PluginCompatibilityList(IReadOnlyList<PluginCompatibility> Plugins);
+
+/// <summary>
+/// What listening to the output cable's recording side has found: moments yap played sound
+/// that arrived there (<paramref name="Heard"/>) or did not (<paramref name="Missed"/>).
+/// Counts only grow, so compare two answers. Engines with "cable.check.v1".
+/// </summary>
+public sealed record CableHearing(bool Checking, ulong Heard, ulong Missed, float? DelayMs, string Recording);
+
+/// <summary>The text behind "Copy diagnostics". Engines with "diagnostics.v1".</summary>
+public sealed record DiagnosticsReport(string Text);
+
+/// <summary>The ASIO drivers registered in Windows, by name.</summary>
+public sealed record AsioDrivers(IReadOnlyList<string> Drivers);
+
+/// <summary>Whose control panel opened, and whether that driver is running yap's input.</summary>
+public sealed record AsioPanel(string Driver, bool Running);
+
 /// <summary>Values a plugin's own editor changed; <see cref="Reset"/> means fetch the list again.</summary>
 public sealed record PluginParameterValue(uint ParamId, double Value, string Text);
 public sealed record PluginParametersChanged(string Id, IReadOnlyList<PluginParameterValue>? Values = null, bool Reset = false);
 public sealed record PluginEditorChanged(string Id, bool Open, bool Embedded = false);
 
 /// <summary>An embedded plugin editor's size in physical pixels.</summary>
-public sealed record PluginEditorSize(int Width, int Height, bool Resizable = false);
+/// <param name="Zoom">How far it was scaled down to fit; 1 is its own size.</param>
+/// <param name="Fits">All of it fits the space last asked for.</param>
+public sealed record PluginEditorSize(int Width, int Height, bool Resizable = false, double Zoom = 1, bool Fits = true);
 public sealed record PluginEditorResized(string Id, int Width, int Height);
 internal sealed record PluginEmbed(string Id, ulong Parent, int X, int Y);
 internal sealed record PluginPlacement(string Id, int X, int Y, int ClipX, int ClipY, int ClipWidth, int ClipHeight, bool Visible);
@@ -130,6 +219,16 @@ public sealed record EffectConfig
     public float AttackMs { get; init; } = 10;
     public float ReleaseMs { get; init; } = 100;
     public float CeilingDb { get; init; } = -1;
+    /// <summary>High-pass steepness in dB/octave; one of <see cref="EqLimits.Slopes"/>.</summary>
+    public float SlopeDb { get; init; } = 12;
+    /// <summary>Compressor soft knee in dB; 0 is a hard knee.</summary>
+    public float KneeDb { get; init; }
+    /// <summary>Compressor wet share in percent.</summary>
+    public float Mix { get; init; } = 100;
+    /// <summary>Gate attenuation while closed, in dB; -100 closes it fully.</summary>
+    public float RangeDb { get; init; } = -100;
+    /// <summary>How long the gate stays open after the level falls, in ms.</summary>
+    public float HoldMs { get; init; }
     /// <summary>
     /// Equalizer bands; empty is flat. Null means the single bell described by
     /// <see cref="FrequencyHz"/>, <see cref="GainDb"/> and <see cref="Q"/> (older presets).
@@ -147,27 +246,32 @@ public sealed record EffectConfig
         && GainDb.Equals(other.GainDb) && FrequencyHz.Equals(other.FrequencyHz) && Q.Equals(other.Q)
         && ThresholdDb.Equals(other.ThresholdDb) && Ratio.Equals(other.Ratio) && AttackMs.Equals(other.AttackMs)
         && ReleaseMs.Equals(other.ReleaseMs) && CeilingDb.Equals(other.CeilingDb) && Plugin == other.Plugin
+        && SlopeDb.Equals(other.SlopeDb) && KneeDb.Equals(other.KneeDb) && Mix.Equals(other.Mix)
+        && RangeDb.Equals(other.RangeDb) && HoldMs.Equals(other.HoldMs)
         && (Bands is null ? other.Bands is null : other.Bands is not null && Bands.SequenceEqual(other.Bands));
 
     public override int GetHashCode() =>
         HashCode.Combine(Kind, Enabled, GainDb, FrequencyHz, Q, ThresholdDb, Ratio,
-            HashCode.Combine(AttackMs, ReleaseMs, CeilingDb, Plugin, Bands?.Count));
+            HashCode.Combine(AttackMs, ReleaseMs, CeilingDb, Plugin, Bands?.Count, SlopeDb, KneeDb, Mix));
 
     /// <summary>The bands an equalizer runs, with older single-bell settings expressed as one band.</summary>
     public IReadOnlyList<EqBand> EffectiveBands() =>
         Bands ?? [new EqBand { Shape = EqShape.Bell, FrequencyHz = FrequencyHz, GainDb = GainDb, Q = Q }];
 }
 
-/// <summary>Band limits. MaxBands must match <c>MAX_EQ_BANDS</c> in chain.rs; the engine accepts ±30 dB, the editor offers ±24.</summary>
+/// <summary>Band limits; they match <c>MAX_EQ_BANDS</c>, <c>CUT_SLOPES</c> and the validation in chain.rs.</summary>
 public static class EqLimits
 {
     public const int MaxBands = 8;
-    public const float MaxGainDb = 24;
+    public const float MaxGainDb = 30;
     public const float MinQ = 0.1f, MaxQ = 40;
+    public const float MaxRangeDb = 30;
+    public const float MinThresholdDb = -80;
+    public static readonly float[] Slopes = [6, 12, 18, 24, 36, 48];
 }
 
 [JsonConverter(typeof(EqShapeConverter))]
-public enum EqShape { Bell, LowShelf, HighShelf, LowCut, HighCut, Notch }
+public enum EqShape { Bell, LowShelf, HighShelf, LowCut, HighCut, Notch, BandPass, TiltShelf }
 
 public sealed record EqBand
 {
@@ -176,9 +280,24 @@ public sealed record EqBand
     public float FrequencyHz { get; init; } = 1000;
     public float GainDb { get; init; }
     public float Q { get; init; } = 1;
-    /// <summary>Cut and notch filters have no gain parameter.</summary>
+    /// <summary>Steepness of a cut band in dB/octave; one of <see cref="EqLimits.Slopes"/>.</summary>
+    public float SlopeDb { get; init; } = 12;
+    /// <summary>
+    /// Dynamic EQ: how far the gain moves once the band's own level passes
+    /// <see cref="ThresholdDb"/>. Negative turns loud parts down; 0 is static.
+    /// </summary>
+    public float RangeDb { get; init; }
+    public float ThresholdDb { get; init; } = -30;
+    /// <summary>Cut, notch and band-pass filters have no gain parameter.</summary>
     [JsonIgnore]
-    public bool HasGain => Shape is EqShape.Bell or EqShape.LowShelf or EqShape.HighShelf;
+    public bool HasGain => Shape is EqShape.Bell or EqShape.LowShelf or EqShape.HighShelf or EqShape.TiltShelf;
+    [JsonIgnore]
+    public bool HasSlope => Shape is EqShape.LowCut or EqShape.HighCut;
+    /// <summary>Bell and shelf bands can be dynamic.</summary>
+    [JsonIgnore]
+    public bool CanBeDynamic => Shape is EqShape.Bell or EqShape.LowShelf or EqShape.HighShelf;
+    [JsonIgnore]
+    public bool IsDynamic => CanBeDynamic && RangeDb != 0;
 }
 
 public sealed class EqShapeConverter : JsonConverter<EqShape>
@@ -192,6 +311,7 @@ public sealed class EqShapeConverter : JsonConverter<EqShape>
         {
             EqShape.Bell => "bell", EqShape.LowShelf => "lowShelf", EqShape.HighShelf => "highShelf",
             EqShape.LowCut => "lowCut", EqShape.HighCut => "highCut", EqShape.Notch => "notch",
+            EqShape.BandPass => "bandPass", EqShape.TiltShelf => "tiltShelf",
             _ => throw new System.Text.Json.JsonException("Unknown EQ band shape.")
         });
 }
@@ -221,6 +341,11 @@ internal sealed record ErrorBody(string Code, string Message);
 [JsonSerializable(typeof(MeterDescriptor))]
 [JsonSerializable(typeof(System.Text.Json.JsonElement))]
 [JsonSerializable(typeof(PluginParameterList))]
+[JsonSerializable(typeof(PluginCompatibilityList))]
+[JsonSerializable(typeof(DiagnosticsReport))]
+[JsonSerializable(typeof(AsioDrivers))]
+[JsonSerializable(typeof(AsioPanel))]
+[JsonSerializable(typeof(CableHearing))]
 [JsonSerializable(typeof(PluginParametersChanged))]
 [JsonSerializable(typeof(PluginEditorChanged))]
 [JsonSerializable(typeof(PluginEditorSize))]

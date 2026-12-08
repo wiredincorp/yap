@@ -4,10 +4,15 @@
 //! hosting coordination and further sinks land here in later milestones (see
 //! `docs/ARCHITECTURE.md`).
 
+pub mod analysis;
+pub mod asio;
+pub mod cable;
+mod cable_meter;
 pub mod chain;
 mod com;
 pub mod devices;
 pub mod dsp;
+pub mod pacing;
 pub mod passthrough;
-
+pub mod pcm;
 pub mod resample;

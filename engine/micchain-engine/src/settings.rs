@@ -10,6 +10,58 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 pub const GAIN_DB_MIN: f32 = -60.0;
 pub const GAIN_DB_MAX: f32 = 24.0;
+pub const MARGIN_MS_MAX: f32 = 50.0;
+
+/// Whether yap chooses the engine options or the user does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EnginePreset {
+    /// The options below are ignored in favour of [`EngineOptions::AUTO`].
+    Auto,
+    Custom,
+}
+
+/// How the delay to a virtual cable is worked out. A cable's own playback
+/// clock can be off by tens of milliseconds, depending on which side opened
+/// first, so it is not used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CableDelay {
+    /// Counts the cable as one of its periods.
+    #[default]
+    Estimate,
+    /// Records the cable's recording side and finds yap's output in it. Only
+    /// updates while there is sound.
+    Measure,
+}
+
+/// The options the audio path actually runs with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EngineOptions {
+    pub low_latency: bool,
+    pub exclusive_capture: bool,
+    pub exclusive_render: bool,
+    pub asio: bool,
+    /// Use ASIO even when its buffer adds delay compared with Windows.
+    pub asio_long_buffer: bool,
+    pub margin_ms: f32,
+    pub cable_delay: CableDelay,
+}
+
+impl EngineOptions {
+    /// What the Auto preset runs. Every part already adapts to the devices:
+    /// periods a driver doesn't keep are not used, and ASIO is only taken when
+    /// it is faster. Exclusive mode stays off because it locks other apps out.
+    pub const AUTO: Self = Self {
+        low_latency: true,
+        exclusive_capture: false,
+        exclusive_render: false,
+        asio: true,
+        asio_long_buffer: false,
+        margin_ms: 1.0,
+        cable_delay: CableDelay::Estimate,
+    };
+}
 
 /// Bumped when the file layout changes in a way older engines cannot read.
 const SETTINGS_VERSION: u32 = 1;
@@ -24,14 +76,43 @@ pub struct AudioSettings {
     pub capture_device_id: Option<String>,
     /// Endpoint ID, or `null` to follow the default playback device.
     pub render_device_id: Option<String>,
+    /// The friendly name the input had when last seen, so it can be found
+    /// again if Windows gives it a new endpoint ID. Absent in older files;
+    /// filled in the first time the saved ID is seen.
+    pub capture_device_name: Option<String>,
+    pub render_device_name: Option<String>,
+    pub monitor_device_name: Option<String>,
     /// 0-based capture channel to use alone, or `null` for the device's own layout.
     pub capture_channel: Option<u16>,
     pub gain_db: f32,
     pub muted: bool,
     /// Ask each driver for its smallest shared-mode buffer.
     pub low_latency: bool,
+    /// Take the input device for yap alone, for a lower delay. Other apps
+    /// cannot use it while audio runs.
+    pub exclusive_capture: bool,
+    /// The same for the main output, which then plays nothing but yap.
+    pub exclusive_render: bool,
+    /// Take the input through its device's ASIO driver when it has one, for
+    /// the lowest delay the interface offers. Other apps keep the device.
+    pub asio: bool,
+    /// A registered ASIO driver to record through instead, by name, such as
+    /// ASIO4ALL or FlexASIO for a device without a driver of its own. `None`
+    /// uses the input device's own driver when it has one.
+    pub asio_driver: Option<String>,
+    /// Use ASIO even when its buffer is no shorter than Windows' period. That
+    /// adds delay; some prefer it for the driver's own timing. A choice
+    /// between delay and stability, so it is the user's to make.
+    pub asio_long_buffer: bool,
     pub monitor_enabled: bool,
     pub monitor_device_id: Option<String>,
+    /// `None` in files from before presets: the options then decide. Absent
+    /// in a file means `None`, not the default of a fresh install.
+    #[serde(default)]
+    pub engine_preset: Option<EnginePreset>,
+    /// Audio kept beyond the worst moment the devices have shown, in ms.
+    pub margin_ms: f32,
+    pub cable_delay: CableDelay,
 }
 
 impl Default for AudioSettings {
@@ -41,12 +122,23 @@ impl Default for AudioSettings {
             enabled: false,
             capture_device_id: None,
             render_device_id: None,
+            capture_device_name: None,
+            render_device_name: None,
+            monitor_device_name: None,
             capture_channel: None,
             gain_db: 0.0,
             muted: true,
             low_latency: true,
+            exclusive_capture: false,
+            exclusive_render: false,
+            asio: true,
+            asio_driver: None,
+            asio_long_buffer: false,
             monitor_enabled: false,
             monitor_device_id: None,
+            engine_preset: Some(EnginePreset::Auto),
+            margin_ms: EngineOptions::AUTO.margin_ms,
+            cable_delay: CableDelay::Estimate,
         }
     }
 }
@@ -65,9 +157,18 @@ pub struct AudioSettingsPatch {
     pub gain_db: Option<f32>,
     pub muted: Option<bool>,
     pub low_latency: Option<bool>,
+    pub exclusive_capture: Option<bool>,
+    pub exclusive_render: Option<bool>,
+    pub asio: Option<bool>,
+    #[serde(deserialize_with = "present")]
+    pub asio_driver: Option<Option<String>>,
+    pub asio_long_buffer: Option<bool>,
     pub monitor_enabled: Option<bool>,
     #[serde(deserialize_with = "present")]
     pub monitor_device_id: Option<Option<String>>,
+    pub engine_preset: Option<EnginePreset>,
+    pub margin_ms: Option<f32>,
+    pub cable_delay: Option<CableDelay>,
 }
 
 /// Distinguishes a field that is present (even as `null`) from an absent one.
@@ -100,13 +201,49 @@ impl AudioSettings {
                 "gainDb must be between {GAIN_DB_MIN} and {GAIN_DB_MAX}"
             ));
         }
+        if let Some(margin) = patch.margin_ms
+            && !(0.0..=MARGIN_MS_MAX).contains(&margin)
+        {
+            return Err(format!("marginMs must be between 0 and {MARGIN_MS_MAX}"));
+        }
 
         let before = self.clone();
+        let options_before = self.engine();
+        // Changing an option without naming a preset (an older app, a script)
+        // means Custom from what Auto runs, rather than a change that does
+        // nothing. Sending back the stored options, as the mute button does,
+        // changes nothing.
+        let stored = self.custom_options();
+        let changes = patch.low_latency.is_some_and(|v| v != stored.low_latency)
+            || patch
+                .exclusive_capture
+                .is_some_and(|v| v != stored.exclusive_capture)
+            || patch
+                .exclusive_render
+                .is_some_and(|v| v != stored.exclusive_render)
+            || patch.asio.is_some_and(|v| v != stored.asio)
+            || patch
+                .asio_long_buffer
+                .is_some_and(|v| v != stored.asio_long_buffer)
+            || patch.margin_ms.is_some_and(|v| v != stored.margin_ms)
+            || patch.cable_delay.is_some_and(|v| v != stored.cable_delay);
+        if patch.engine_preset.is_none() && self.preset() == EnginePreset::Auto && changes {
+            self.set_custom_options(EngineOptions::AUTO);
+            self.engine_preset = Some(EnginePreset::Custom);
+        }
         if let Some(id) = patch.capture_device_id {
             self.capture_device_id = id.filter(|id| !id.is_empty());
         }
         if let Some(id) = patch.render_device_id {
             self.render_device_id = id.filter(|id| !id.is_empty());
+        }
+        // A name belongs to the ID it was seen with; the engine fills in the
+        // new one when it sees the device.
+        if self.capture_device_id != before.capture_device_id {
+            self.capture_device_name = None;
+        }
+        if self.render_device_id != before.render_device_id {
+            self.render_device_name = None;
         }
         if let Some(channel) = patch.capture_channel {
             self.capture_channel = channel;
@@ -114,11 +251,31 @@ impl AudioSettings {
         if let Some(low_latency) = patch.low_latency {
             self.low_latency = low_latency;
         }
+        if let Some(exclusive) = patch.exclusive_capture {
+            self.exclusive_capture = exclusive;
+        }
+        if let Some(exclusive) = patch.exclusive_render {
+            self.exclusive_render = exclusive;
+        }
+        if let Some(asio) = patch.asio {
+            self.asio = asio;
+        }
+        if let Some(driver) = patch.asio_driver {
+            self.asio_driver = driver
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty());
+        }
+        if let Some(long_buffer) = patch.asio_long_buffer {
+            self.asio_long_buffer = long_buffer;
+        }
         if let Some(enabled) = patch.monitor_enabled {
             self.monitor_enabled = enabled;
         }
         if let Some(device) = patch.monitor_device_id {
             self.monitor_device_id = device.filter(|v| !v.is_empty());
+            if self.monitor_device_id != before.monitor_device_id {
+                self.monitor_device_name = None;
+            }
         }
         if let Some(gain_db) = patch.gain_db {
             self.gain_db = gain_db;
@@ -126,12 +283,22 @@ impl AudioSettings {
         if let Some(muted) = patch.muted {
             self.muted = muted;
         }
+        if let Some(preset) = patch.engine_preset {
+            self.engine_preset = Some(preset);
+        }
+        if let Some(margin) = patch.margin_ms {
+            self.margin_ms = margin;
+        }
+        if let Some(cable_delay) = patch.cable_delay {
+            self.cable_delay = cable_delay;
+        }
 
         Ok(
             if self.capture_device_id != before.capture_device_id
                 || self.render_device_id != before.render_device_id
                 || self.capture_channel != before.capture_channel
-                || self.low_latency != before.low_latency
+                || self.asio_driver != before.asio_driver
+                || self.engine() != options_before
             {
                 PatchEffect::Streams
             } else if self.monitor_enabled != before.monitor_enabled
@@ -146,8 +313,90 @@ impl AudioSettings {
         )
     }
 
+    /// The preset in force. Settings from before presets are Auto when their
+    /// options are what Auto runs, so nobody's choices are overridden.
+    pub fn preset(&self) -> EnginePreset {
+        self.engine_preset.unwrap_or({
+            let custom = EngineOptions {
+                margin_ms: EngineOptions::AUTO.margin_ms,
+                cable_delay: CableDelay::Estimate,
+                ..self.custom_options()
+            };
+            if custom == EngineOptions::AUTO {
+                EnginePreset::Auto
+            } else {
+                EnginePreset::Custom
+            }
+        })
+    }
+
+    /// The options the audio path runs with.
+    pub fn engine(&self) -> EngineOptions {
+        match self.preset() {
+            EnginePreset::Auto => EngineOptions::AUTO,
+            EnginePreset::Custom => self.custom_options(),
+        }
+    }
+
+    fn set_custom_options(&mut self, options: EngineOptions) {
+        self.low_latency = options.low_latency;
+        self.exclusive_capture = options.exclusive_capture;
+        self.exclusive_render = options.exclusive_render;
+        self.asio = options.asio;
+        self.asio_long_buffer = options.asio_long_buffer;
+        self.margin_ms = options.margin_ms;
+        self.cable_delay = options.cable_delay;
+    }
+
+    fn custom_options(&self) -> EngineOptions {
+        EngineOptions {
+            low_latency: self.low_latency,
+            exclusive_capture: self.exclusive_capture,
+            exclusive_render: self.exclusive_render,
+            asio: self.asio,
+            asio_long_buffer: self.asio_long_buffer,
+            margin_ms: self.margin_ms,
+            cable_delay: self.cable_delay,
+        }
+    }
+
+    /// Records the current name of each saved endpoint whose ID `name_of`
+    /// knows. `true` when a name changed and the settings should be saved.
+    pub fn remember_names(&mut self, name_of: impl Fn(&str) -> Option<String>) -> bool {
+        let mut changed = false;
+        for (id, name) in [
+            (&self.capture_device_id, &mut self.capture_device_name),
+            (&self.render_device_id, &mut self.render_device_name),
+            (&self.monitor_device_id, &mut self.monitor_device_name),
+        ] {
+            let seen = match id {
+                Some(id) => name_of(id),
+                None => {
+                    // Following the default: no name to keep.
+                    if name.is_some() {
+                        *name = None;
+                        changed = true;
+                    }
+                    continue;
+                }
+            };
+            if let Some(seen) = seen
+                && name.as_deref() != Some(seen.as_str())
+            {
+                *name = Some(seen);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Brings values read from disk back into range.
     fn sanitize(&mut self) {
+        self.engine_preset = Some(self.preset());
+        if !self.margin_ms.is_finite() {
+            self.margin_ms = EngineOptions::AUTO.margin_ms;
+        }
+        self.margin_ms = self.margin_ms.clamp(0.0, MARGIN_MS_MAX);
         if self.chain.validate().is_err() {
             self.chain = ChainConfig::default();
         }
@@ -279,6 +528,33 @@ mod tests {
     }
 
     #[test]
+    fn an_asio_driver_choice_reopens_the_input_and_a_long_buffer_is_custom() {
+        let mut settings = AudioSettings::default();
+        assert_eq!(
+            settings
+                .apply(patch(r#"{"asioDriver": " ASIO4ALL v2 "}"#))
+                .unwrap(),
+            PatchEffect::Streams
+        );
+        assert_eq!(settings.asio_driver.as_deref(), Some("ASIO4ALL v2"));
+        // The driver is a device choice: Auto stays Auto.
+        assert_eq!(settings.preset(), EnginePreset::Auto);
+        assert!(!settings.engine().asio_long_buffer);
+        assert_eq!(
+            settings
+                .apply(patch(r#"{"asioLongBuffer": true}"#))
+                .unwrap(),
+            PatchEffect::Streams
+        );
+        assert_eq!(settings.preset(), EnginePreset::Custom);
+        assert!(settings.engine().asio_long_buffer);
+        settings.apply(patch(r#"{"asioDriver": null}"#)).unwrap();
+        assert_eq!(settings.asio_driver, None);
+        settings.apply(patch(r#"{"asioDriver": ""}"#)).unwrap();
+        assert_eq!(settings.asio_driver, None);
+    }
+
+    #[test]
     fn out_of_range_gain_and_unknown_fields_are_rejected() {
         let mut settings = AudioSettings::default();
         assert!(settings.apply(patch(r#"{"gainDb": 99}"#)).is_err());
@@ -341,6 +617,126 @@ mod tests {
 
         assert_eq!(load(&path).0.gain_db, GAIN_DB_MAX);
     }
+    #[test]
+    fn exclusive_mode_is_off_until_chosen_and_other_changes_keep_it() {
+        let mut settings = AudioSettings::default();
+        assert!(!settings.exclusive_capture && !settings.exclusive_render);
+        let change = patch(r#"{"exclusiveCapture":true,"exclusiveRender":true}"#);
+        assert_eq!(settings.apply(change).unwrap(), PatchEffect::Streams);
+        // Like the app's mute button, which sends every other setting.
+        let mute = patch(r#"{"captureDeviceId":null,"gainDb":0,"muted":false,"lowLatency":true}"#);
+        assert_eq!(settings.apply(mute).unwrap(), PatchEffect::Levels);
+        assert!(settings.exclusive_capture && settings.exclusive_render);
+        let path = temp_file("exclusive");
+        save(&path, &settings).unwrap();
+        assert_eq!(load(&path), (settings, None));
+    }
+
+    #[test]
+    fn auto_runs_its_own_options_and_custom_keeps_the_users() {
+        let mut settings = AudioSettings::default();
+        assert_eq!(settings.preset(), EnginePreset::Auto);
+        let custom =
+            patch(r#"{"enginePreset":"custom","asio":false,"marginMs":4,"cableDelay":"measure"}"#);
+        assert_eq!(settings.apply(custom).unwrap(), PatchEffect::Streams);
+        assert_eq!(settings.engine().margin_ms, 4.0);
+        assert!(!settings.engine().asio);
+        // Back to Auto: Auto's options run, the user's are kept for later.
+        let auto = patch(r#"{"enginePreset":"auto"}"#);
+        assert_eq!(settings.apply(auto).unwrap(), PatchEffect::Streams);
+        assert_eq!(settings.engine(), EngineOptions::AUTO);
+        assert_eq!(settings.cable_delay, CableDelay::Measure);
+        let again = patch(r#"{"enginePreset":"custom"}"#);
+        settings.apply(again).unwrap();
+        assert_eq!(settings.engine().cable_delay, CableDelay::Measure);
+        assert!(settings.apply(patch(r#"{"marginMs":60}"#)).is_err());
+    }
+
+    #[test]
+    fn auto_stays_auto_when_the_stored_options_are_sent_back() {
+        let mut settings = AudioSettings::default();
+        settings
+            .apply(patch(r#"{"enginePreset":"custom","lowLatency":false}"#))
+            .unwrap();
+        settings.apply(patch(r#"{"enginePreset":"auto"}"#)).unwrap();
+        // The mute button sends the stored option along, unchanged.
+        let mute = patch(r#"{"muted":false,"lowLatency":false}"#);
+        assert_eq!(settings.apply(mute).unwrap(), PatchEffect::Levels);
+        assert_eq!(settings.preset(), EnginePreset::Auto);
+        // A change from an app that knows no presets is a choice of Custom.
+        let change = patch(r#"{"exclusiveRender":true}"#);
+        assert_eq!(settings.apply(change).unwrap(), PatchEffect::Streams);
+        assert_eq!(settings.preset(), EnginePreset::Custom);
+        assert_eq!(
+            settings.engine(),
+            EngineOptions {
+                exclusive_render: true,
+                ..EngineOptions::AUTO
+            }
+        );
+    }
+
+    #[test]
+    fn settings_from_before_presets_keep_what_they_ran() {
+        let path = temp_file("presets");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"{"version":1,"audio":{"lowLatency":true,"asio":true}}"#,
+        )
+        .unwrap();
+        let (settings, _) = load(&path);
+        assert_eq!(settings.engine_preset, Some(EnginePreset::Auto));
+        fs::write(&path, r#"{"version":1,"audio":{"exclusiveCapture":true}}"#).unwrap();
+        let (settings, _) = load(&path);
+        assert_eq!(settings.engine_preset, Some(EnginePreset::Custom));
+        assert!(settings.engine().exclusive_capture);
+        assert_eq!(load(&path).0, settings);
+    }
+
+    #[test]
+    fn device_names_are_kept_beside_their_ids_and_old_files_gain_them() {
+        let path = temp_file("names");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // A file from before names were saved.
+        fs::write(
+            &path,
+            r#"{"version":1,"audio":{"captureDeviceId":"{focus}","captureChannel":0}}"#,
+        )
+        .unwrap();
+        let (mut settings, problem) = load(&path);
+        assert!(problem.is_none());
+        assert_eq!(settings.capture_device_name, None);
+        let names =
+            |id: &str| (id == "{focus}").then(|| "Analogue 1 + 2 (Focusrite USB Audio)".to_owned());
+        assert!(settings.remember_names(names));
+        assert!(
+            !settings.remember_names(names),
+            "nothing new the second time"
+        );
+        save(&path, &settings).unwrap();
+        let (loaded, _) = load(&path);
+        assert_eq!(
+            loaded.capture_device_name.as_deref(),
+            Some("Analogue 1 + 2 (Focusrite USB Audio)")
+        );
+        assert_eq!(loaded.capture_channel, Some(0));
+        // An ID that is not active keeps the name it was saved with.
+        let mut settings = loaded;
+        assert!(!settings.remember_names(|_| None));
+        assert!(settings.capture_device_name.is_some());
+        // Choosing another device drops the old name; the channel stays.
+        settings
+            .apply(patch(r#"{"captureDeviceId":"{evo}"}"#))
+            .unwrap();
+        assert_eq!(settings.capture_device_name, None);
+        assert_eq!(settings.capture_channel, Some(0));
+        settings
+            .apply(patch(r#"{"captureDeviceId":null}"#))
+            .unwrap();
+        assert!(!settings.remember_names(|_| Some("x".into())));
+    }
+
     #[test]
     fn monitoring_changes_preserve_the_primary_stream_configuration() {
         let mut settings = AudioSettings::default();

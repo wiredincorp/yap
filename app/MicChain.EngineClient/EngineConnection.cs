@@ -21,6 +21,7 @@ public sealed class EngineConnection : IAsyncDisposable
     private Task _readLoop = Task.CompletedTask;
     private Task _meterLoop = Task.CompletedTask;
     private MeterReader? _meters;
+    private AnalysisReader? _analysis;
     private long _nextId;
     private int _disposed;
 
@@ -81,6 +82,11 @@ public sealed class EngineConnection : IAsyncDisposable
             var descriptor = await connection.RequestAsync("meters.open", EngineJsonContext.Default.MeterDescriptor, handshake.Token).ConfigureAwait(false);
             connection._meters = new MeterReader(descriptor);
             connection._meterLoop = Task.Run(connection.PollMetersAsync, CancellationToken.None);
+            if (capabilities.Contains("analysis.v1"))
+            {
+                var analysis = await connection.RequestAsync("analysis.open", EngineJsonContext.Default.MeterDescriptor, handshake.Token).ConfigureAwait(false);
+                connection._analysis = new AnalysisReader(analysis);
+            }
             return connection;
         }
         catch
@@ -143,6 +149,39 @@ public sealed class EngineConnection : IAsyncDisposable
         RequestAsync("plugins.resume", EngineJsonContext.Default.AudioState, token,
             JsonSerializer.SerializeToElement(new PluginInstance(id), EngineJsonContext.Default.PluginInstance));
 
+    /// <summary>What each plugin did the first time it loaded. Needs "plugins.compat.v1".</summary>
+    public async Task<IReadOnlyList<PluginCompatibility>> GetPluginCompatibilityAsync(CancellationToken token = default) =>
+        (await RequestAsync("plugins.compatibility", EngineJsonContext.Default.PluginCompatibilityList, token).ConfigureAwait(false)).Plugins;
+
+    /// <summary>
+    /// Devices, formats, the buffer plan, counters and plugins as plain text. It holds no audio,
+    /// and the engine sends it nowhere but here. Needs "diagnostics.v1".
+    /// </summary>
+    public async Task<string> GetDiagnosticsAsync(CancellationToken token = default) =>
+        (await RequestAsync("diagnostics.report", EngineJsonContext.Default.DiagnosticsReport, token).ConfigureAwait(false)).Text;
+
+    /// <summary>
+    /// Listens to the recording side of the cable yap plays into for a few seconds more, as
+    /// Discord would, and says whether yap's sound arrives there. Needs "cable.check.v1".
+    /// </summary>
+    public Task<CableHearing> CheckCableAsync(CancellationToken token = default) =>
+        RequestAsync("cable.check", EngineJsonContext.Default.CableHearing, token);
+
+    /// <summary>The ASIO drivers installed, such as ASIO4ALL or an interface's own. Needs "asio.choice.v1".</summary>
+    public async Task<IReadOnlyList<string>> GetAsioDriversAsync(CancellationToken token = default) =>
+        (await RequestAsync("asio.drivers", EngineJsonContext.Default.AsioDrivers, token).ConfigureAwait(false)).Drivers;
+
+    /// <summary>
+    /// Opens the control panel of the ASIO driver the input runs on, or else the one it tried
+    /// or was given. Needs "asio.choice.v1".
+    /// </summary>
+    public Task<AsioPanel> OpenAsioPanelAsync(CancellationToken token = default) =>
+        RequestAsync("asio.controlPanel", EngineJsonContext.Default.AsioPanel, token);
+
+    /// <summary>Reopens the streams so the input tries its ASIO driver again. Needs "asio.choice.v1".</summary>
+    public Task<AudioState> RetryAsioAsync(CancellationToken token = default) =>
+        RequestAsync("asio.retry", EngineJsonContext.Default.AudioState, token);
+
     /// <summary>Opens the plugin's own editor window in the engine process.</summary>
     public Task<JsonElement> OpenPluginEditorAsync(string id, CancellationToken token = default) =>
         RequestAsync("plugins.openEditor", EngineJsonContext.Default.JsonElement, token,
@@ -180,6 +219,13 @@ public sealed class EngineConnection : IAsyncDisposable
     public async Task<string> SetPluginParameterAsync(string id, uint parameter, double value, CancellationToken token = default) =>
         (await RequestAsync("plugins.setParameter", EngineJsonContext.Default.PluginParameterText, token,
             JsonSerializer.SerializeToElement(new PluginParameterEdit(id, parameter, value), EngineJsonContext.Default.PluginParameterEdit)).ConfigureAwait(false)).Text;
+
+    /// <summary>
+    /// Fills <paramref name="into"/> with the latest spectra and stage meters.
+    /// False when the engine has none (an older engine) or was mid-write.
+    /// Cheap enough to call every display frame from the UI thread.
+    /// </summary>
+    public bool TryReadAnalysis(AnalysisSnapshot into) => _disposed == 0 && _analysis is { } reader && reader.Read(into);
 
     private async Task PollMetersAsync()
     {
@@ -380,6 +426,7 @@ public sealed class EngineConnection : IAsyncDisposable
         await _readLoop.ConfigureAwait(false);
         await _meterLoop.ConfigureAwait(false);
         _meters?.Dispose();
+        _analysis?.Dispose();
         _closing.Dispose();
         _writeLock.Dispose();
     }

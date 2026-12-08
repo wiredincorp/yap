@@ -60,7 +60,7 @@ function Check-BuiltIns {
   Start-YapApp
   # Regression: resize across column breakpoints while the Settings cards are unloaded.
   foreach($size in @(@(900,760),@(2200,1100),@(1180,760),@(900,760))){Set-YapWindowSize $size[0] $size[1]}
-  Invoke-Element (Get-Id 'SettingsButton')
+  Switch-YapSettings
   Assert-Reachable @('ThemeChoice','TintPresetChoice','ScaleChoice','EditorChoice') 'first Appearance open at 900x760'
   Pass 'Appearance cards survive resizing while Settings is hidden'
   Set-YapWindowSize 1600 940
@@ -79,12 +79,12 @@ function Check-BuiltIns {
   $saved=Get-YapPreferences
   if($saved.Scale-ne125 -or $saved.Background-ne'Acrylic' -or $saved.Tint-ne'#5AA9E6' -or $saved.TintStrength-ne45 -or $saved.Density-ne'Comfortable' -or $saved.Editor-ne'Pop out'){throw 'Appearance preferences were lost across restart'}
   Pass 'themes, materials, tint, scale, density and editor preference persist across restart'
-  Invoke-Element (Get-Id 'SettingsButton')
-  Select-Choice 'ScaleChoice' 'Auto · system default'
+  Switch-YapSettings
+  Select-Choice 'ScaleChoice' 'Auto'
   Select-Choice 'EditorChoice' 'Inline'
   Select-Choice 'DensityChoice' 'Compact'
   Select-Choice 'BackgroundChoice' 'Solid'
-  Invoke-Element (Get-Id 'SettingsButton')
+  Switch-YapSettings
   Invoke-Element (Get-Name 'Start')
   $null=Wait-Until {(Send-YapRequest 'audio.getState').result.status -eq 'running'} 'muted audio' 20
   Assert-SafeRoute
@@ -130,23 +130,23 @@ function Check-BuiltIns {
   Invoke-YapRowAction 'Actions for Gain 7' 'Remove'
   $null=Wait-Until {@((Get-YapSavedSettings).audio.chain.effects).Count-eq6} 'removed effect'
   Pass 'reorder, per-row bypass, chain bypass and browser Add/Remove persist'
-  foreach($scale in @('Auto · system default','125%','150%')){
+  foreach($scale in @('Auto','125%','150%')){
    Set-YapWindowSize 1600 940
-   Invoke-Element (Get-Id 'SettingsButton');Select-Element (Get-Id 'AppearanceTab');Select-Choice 'ScaleChoice' $scale;Invoke-Element (Get-Id 'SettingsButton')
+   Switch-YapSettings;Select-Element (Get-Id 'AppearanceTab');Select-Choice 'ScaleChoice' $scale;Switch-YapSettings
    foreach($size in @(@(900,760),@(1180,760),@(1600,940),@(2200,1100))){
     Set-YapWindowSize $size[0] $size[1]
     $context="$($size[0])x$($size[1])-$scale"
     # Narrow effective widths (900 px at 125% and 150%) show one mixer view at a time.
     Show-YapView 'Effects'
     Select-Element (Get-Name 'Edit Compressor 5')
-    Assert-WithinWindow @('SettingsButton','InputMeter','OutputMeter','MonitorButton','MuteButton','StartButton','StopButton','AddEffect') $context
+    Assert-WithinWindow @('LogoMenuButton','InputMeter','OutputMeter','MonitorButton','MuteButton','StartButton','StopButton','AddEffect') $context
     Show-YapView 'Editor'
     Assert-Reachable @('EffectResponsePlot') $context
     Show-YapView 'Routing'
     Assert-WithinWindow @('CaptureDevice','RenderDevice','PresetChoice') $context
     Show-YapView 'Effects'
-    if($scale-eq'Auto · system default'){Capture "$context-mixer.png"}
-    Invoke-Element (Get-Id 'SettingsButton')
+    if($scale-eq'Auto'){Capture "$context-mixer.png"}
+    Switch-YapSettings
     foreach($tab in 'AppearanceTab','AudioTab','PluginsTab','AboutButton'){
      Select-Element (Get-Id $tab)
      if($tab-eq'PluginsTab'){
@@ -154,7 +154,7 @@ function Check-BuiltIns {
      }
      $ids=switch($tab){
       'AppearanceTab'{@('ThemeChoice','TintPresetChoice','ScaleChoice','EditorChoice')}
-      'AudioTab'{@('CaptureChannel','GainDb','MonitorDevice','ApplyAudioSettings')}
+      'AudioTab'{@('CaptureChannel','GainDb','MonitorDevice','RefreshDevicesButton')}
       'PluginsTab'{@('ScanPluginsButton','PluginPaths')}
       'AboutButton'{@('CreatorName','AboutVersion')}
      }
@@ -162,9 +162,9 @@ function Check-BuiltIns {
      if($tab-eq'PluginsTab'){
       (Get-Name 'Plugin folders').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse();Invoke-Pump 250
      }
-     if($scale-eq'Auto · system default'){Capture "$context-$tab.png"}
+     if($scale-eq'Auto'){Capture "$context-$tab.png"}
     }
-    Invoke-Element (Get-Id 'SettingsButton')
+    Switch-YapSettings
    }
    Pass "all pages and transport fit all four target sizes at $scale"
   }
@@ -229,7 +229,7 @@ try {
  $null=Wait-Until { (Get-PluginEditors (Get-YapSession).Handle).Count-eq1 } 'the plugin view to return' 15
 
  # The plugin's own separate window, and back.
- Invoke-Element (Find-Name 'Open plugin in its own window')
+ Invoke-Element (Find-Name 'Pop out plugin')
  $own=Wait-Until { $e=Get-PluginEditors ([IntPtr]::Zero); if($e.Count-gt0){$e} } 'the separate plugin window' 20
  $null=Wait-Until { (Get-PluginEditors (Get-YapSession).Handle).Count-eq0 } 'the embedded copy to close' 10
  Pass 'plugin opens in its own window' $own[0].title
@@ -269,7 +269,7 @@ try {
  }
 
  # Settings pages.
- Invoke-Element (Find-Name 'Open settings')
+ Switch-YapSettings
  $null=Wait-Until { (Get-PluginEditors (Get-YapSession).Handle).Count-eq0 } 'the embedded editor to hide behind Settings' 10
  Select-Element (Find-Id 'PluginsTab'); Capture 'settings-plugins.png'
  Select-Element (Find-Id 'AppearanceTab'); Capture 'settings-appearance.png'

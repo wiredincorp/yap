@@ -27,6 +27,9 @@ public enum CableStage { NoCable, TurnedOff, Ready, Routed }
 
 public enum CableAction { None, GetCable, Use, MatchFormats, ResetLevels, Unmute, Start, ChooseInput }
 
+/// <summary>Where the "Discord can hear you" check stands.</summary>
+public enum Hearing { Listening, Heard, NotHeard, NeedsSound }
+
 /// <summary>One line of the setup checklist; a failed check names the action that repairs it.</summary>
 public sealed record CableCheck(bool Ok, string Text, CableAction Fix = CableAction.None, string? FixLabel = null);
 
@@ -195,6 +198,35 @@ public static class CableSetup
             working ? $"Working: other apps hear your processed sound through {cable.Name}."
                 : $"yap is sending to {cable.Name}, but something needs attention.",
             checks);
+    }
+
+    /// <summary>How long the hearing check listens for a voice before it asks for one.</summary>
+    public static readonly TimeSpan HearingPatience = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// The "Discord can hear you" verdict from two answers of the engine's cable check: the
+    /// first one of this check and the latest. yap's sound found on the cable's recording side
+    /// means any app recording <paramref name="microphone"/> hears it; sound that does not
+    /// arrive three times running means something on the cable is off.
+    /// </summary>
+    public static (Hearing Verdict, string Text) JudgeHearing(MicChain.EngineClient.CableHearing first,
+        MicChain.EngineClient.CableHearing latest, bool muted, TimeSpan elapsed, string microphone)
+    {
+        var heard = latest.Heard - Math.Min(first.Heard, latest.Heard);
+        var missed = latest.Missed - Math.Min(first.Missed, latest.Missed);
+        if (heard > 0)
+        {
+            var delay = latest.DelayMs is { } ms ? $" It arrives {ms.ToString("0", CultureInfo.InvariantCulture)} ms after your microphone picks it up." : string.Empty;
+            return (Hearing.Heard, $"Discord can hear you: your voice reaches {microphone}.{delay} Make sure Discord's input device is {microphone}.");
+        }
+        if (missed >= 3)
+        {
+            return (Hearing.NotHeard, $"yap is playing your voice into the cable, but it does not arrive on {microphone}. Check that the cable is not muted in Windows, then check again.");
+        }
+        if (muted) { return (Hearing.NeedsSound, "yap is muted, so there is nothing to hear. Unmute it and check again."); }
+        return elapsed >= HearingPatience
+            ? (Hearing.NeedsSound, "yap heard no voice to check with. Say something into your microphone and check again.")
+            : (Hearing.Listening, "Listening… say something into your microphone.");
     }
 
     /// <summary>

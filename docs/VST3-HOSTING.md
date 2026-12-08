@@ -19,6 +19,13 @@
   is a second output tapped from the processed signal. The earlier design
   opened a second capture and chain for monitoring, which cannot share one
   stateful plugin instance and doubled the cost.
+- **Instance reuse:** an instance that leaves the chain is kept for a while (one
+  per plugin, four in total, five minutes), and the next load of the same plugin
+  reuses it. It first goes back to the state it was created with. If any
+  writable parameter then differs from its original value, it is released and a
+  new instance is created. Preset switches load far faster, and plugins that
+  leak per instance do so much less: RC-20 Retro Color leaves 10,000 event
+  handles behind for each one, even when it is fully released.
 - **State:** component and controller state are stored as base64 in the
   engine's settings and presets. Clients never send or receive state blobs;
   the engine merges its copy by instance ID. Editor edits are saved at most
@@ -30,12 +37,20 @@
   owned by the engine process. The app reserves its space in the editor pane,
   reports the position and visible region whenever layout or scrolling changes
   (`plugins.placeEditor`), and the engine clips the window to the pane.
-  Plugins that allow host resizing are fitted to the pane; plugins that resize
-  themselves report new sizes (`plugins.editorSize`). XAML cannot draw over a
-  native window, so the editor hides while a menu, dropdown or Settings would
-  overlap it.
-- **Own window:** a separate top-level window; closing it returns the editor
-  to the pane.
+  Every editor is fitted to the pane and never made larger than its own size.
+  Resizable plugins shrink in proportion. Others are drawn at a smaller content
+  scale, but only if their real window shrinks too: some report a smaller size
+  and keep drawing at full size. When an editor still does not fit, yap's window
+  grows once to make room, up to its screen. If that is not enough, or the
+  window is made smaller again, a note offers **Pop out** and the pane scrolls.
+  Plugins that resize themselves report new sizes (`plugins.editorSize`). XAML
+  cannot draw over a native window, so the editor hides while a menu, dropdown
+  or Settings would overlap it.
+- **Popped out:** **Pop out** moves the same window out of the pane, without
+  closing the plugin's view, so nothing reloads or flickers. It opens at its own
+  size where it was docked, or where it was last left, fully on one screen.
+  **Dock** moves the same window back. Closing it with its own close button
+  also docks it, with a new view.
 - **Fallback:** plugins without an editor, or by choice, get yap's parameter
   list, filtered to automatable parameters (editor-only and MIDI proxy
   parameters behind a checkbox).
@@ -44,8 +59,13 @@
 
 1. Before a plugin first joins a chain, the engine runs
    `yap-engine --probe-vst3 PATH --class ID` in a disposable process with
-   a 20-second limit. It must initialize, accept stereo float buses and
-   process audio. Results are cached per module path, class, size and date.
+   a 20-second limit. It must initialize, accept float buses and
+   process audio. The main buses are tried as stereo in and out, then mono in
+   with stereo out, mono, and stereo in with mono out. A mono input gets the
+   average of left and right; a mono output is sent to both sides. The layout
+   used is recorded with the plugin's first load time, latency and editor fit
+   in `plugin-compatibility.json` beside the settings. Results are cached per
+   module path, class, size and date.
 2. **Per-plugin quarantine, in process.** Every `process` call runs inside a
    structured exception handler (`engine/micchain-engine/src/host/guard.c`,
    compiled with MSVC through `cc`; Rust has no `__try`). The plugin is called
@@ -106,6 +126,11 @@ faulting can still harm the engine before anything notices.
 $env:YAP_VST3_FIXTURE = "bench/tmp/vst3-fixture/release/examples/gain.dll"   # tools/verify-vst3-fixture.ps1 builds it
 $env:YAP_VST3_EDITOR  = "C:/Program Files/Common Files/VST3/RC-20 Retro Color.vst3|01EFCDAB8291EBFA786C6E4178615243"
 cargo test -p micchain-engine --test vst3_host
+# Reused instances match new ones, and editors fit and pop out (PATH|CLASSID and LABEL|PATH|CLASSID, separated by ;):
+$env:YAP_VST3_REUSE   = $env:YAP_VST3_EDITOR
+cargo test -p micchain-engine --test vst3_host reused
+$env:YAP_VST3_EDITORS = "RC-20|$env:YAP_VST3_EDITOR"
+cargo test -p micchain-engine --test editor_fit
 # Reported plugin latency reaches audio.state (starts muted audio on the default devices):
 $env:YAP_VST3_LATENT  = "C:/Program Files/Common Files/VST3/oeksound/soothe2_x64.vst3|01EFCDAB8291EBFA4F656B5353746842"
 cargo test -p micchain-engine --test control_protocol latent

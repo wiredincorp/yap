@@ -32,11 +32,15 @@ struct RunningServer {
 
 impl RunningServer {
     fn start(exit_when_idle: bool) -> Self {
+        Self::start_with(exit_when_idle, None)
+    }
+
+    fn start_with(exit_when_idle: bool, settings_path: Option<std::path::PathBuf>) -> Self {
         let pipe_name = unique_pipe_name();
         let server = Server::bind(ServerConfig {
             pipe_name: pipe_name.clone(),
             exit_when_idle,
-            settings_path: None,
+            settings_path,
             plugin_probe: None,
         })
         .expect("server binds");
@@ -261,14 +265,58 @@ async fn audio_starts_out_stopped_with_default_settings() {
             "enabled": false,
             "captureDeviceId": null,
             "renderDeviceId": null,
+            "captureDeviceName": null,
+            "renderDeviceName": null,
+            "monitorDeviceName": null,
             "captureChannel": null,
             "gainDb": 0.0,
             "muted": true,
             "lowLatency": true,
+            "asio": true,
+            "asioDriver": null,
+            "asioLongBuffer": false,
+            "exclusiveCapture": false,
+            "exclusiveRender": false,
             "monitorEnabled": false,
-            "monitorDeviceId": null
+            "monitorDeviceId": null,
+            "enginePreset": "auto",
+            "marginMs": 1.0,
+            "cableDelay": "estimate"
         })
     );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn the_engine_preset_is_advertised_and_custom_options_are_kept() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    let hello = client
+        .request(json!({ "id": 1, "method": "engine.hello" }))
+        .await;
+    assert!(
+        hello["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("audio.engine.v1")),
+        "{hello}"
+    );
+
+    let reply = client
+        .request(json!({ "id": 2, "method": "audio.configure", "params": {
+            "enginePreset": "custom", "marginMs": 3.5, "cableDelay": "measure", "asio": false
+        }}))
+        .await;
+    let settings = &reply["result"]["settings"];
+    assert_eq!(settings["enginePreset"], "custom", "{reply}");
+    assert_eq!(settings["marginMs"], 3.5);
+    assert_eq!(settings["cableDelay"], "measure");
+    assert_eq!(settings["asio"], false);
+
+    let reply = client
+        .request(json!({ "id": 3, "method": "audio.configure", "params": { "marginMs": 80 } }))
+        .await;
+    assert!(reply["error"].is_object(), "{reply}");
     server.stop().await;
 }
 
@@ -363,6 +411,236 @@ async fn audio_start_streams_or_explains_why_it_cannot() {
         .await;
     assert_eq!(stopped["result"]["status"], "stopped");
     assert_eq!(stopped["result"]["error"], Value::Null);
+    server.stop().await;
+}
+
+/// A saved input whose endpoint ID is gone is found again by its name, with
+/// its channel; one whose name is gone too falls back to the default, and
+/// the state says so.
+#[tokio::test]
+async fn a_saved_input_is_found_by_name_or_falls_back_with_a_notice() {
+    let folder = std::env::temp_dir().join(format!("micchain-reconnect-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("settings.json");
+
+    // Learn a real input's name from a throwaway engine.
+    let probe = RunningServer::start(false);
+    let mut client = Client::connect(&probe.pipe_name).await;
+    let listed = client
+        .request(json!({ "id": 1, "method": "devices.list" }))
+        .await;
+    probe.stop().await;
+    let devices = listed["result"]["devices"].as_array().unwrap().clone();
+    let inputs: Vec<_> = devices.iter().filter(|d| d["flow"] == "capture").collect();
+    let unique = inputs.iter().find(|d| {
+        inputs
+            .iter()
+            .filter(|other| other["name"] == d["name"])
+            .count()
+            == 1
+    });
+    let Some(input) = unique else {
+        eprintln!("skipped: no input with a unique name on this machine");
+        return;
+    };
+    let (id, name) = (
+        input["id"].as_str().unwrap(),
+        input["name"].as_str().unwrap(),
+    );
+
+    // The interface came back under a new ID: the name finds it again.
+    std::fs::write(
+        &path,
+        json!({ "version": 1, "audio": {
+            "captureDeviceId": "{0.0.1.00000000}.{00000000-0000-0000-0000-00000000dead}",
+            "captureDeviceName": name, "captureChannel": 0, "muted": true
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let server = RunningServer::start_with(false, Some(path.clone()));
+    let mut client = Client::connect(&server.pipe_name).await;
+    let started = client
+        .request(json!({ "id": 2, "method": "audio.start" }))
+        .await;
+    let state = &started["result"];
+    assert_eq!(state["settings"]["captureDeviceId"], id, "{state}");
+    assert_eq!(state["settings"]["captureDeviceName"], name);
+    assert_eq!(state["settings"]["captureChannel"], 0);
+    assert_eq!(state["deviceFallbacks"], json!([]));
+    if state["status"] == "running" {
+        assert_eq!(state["streams"]["capture"]["deviceId"], id);
+    }
+    client
+        .request(json!({ "id": 3, "method": "audio.stop" }))
+        .await;
+    server.stop().await;
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["audio"]["captureDeviceId"], id, "the new ID is saved");
+
+    // Neither the ID nor the name is there: the default runs, with a notice,
+    // and the saved device is kept for when it returns.
+    std::fs::write(
+        &path,
+        json!({ "version": 1, "audio": {
+            "captureDeviceId": "{0.0.1.00000000}.{00000000-0000-0000-0000-00000000dead}",
+            "captureDeviceName": "Not A Real Microphone (yap test)", "muted": true
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let server = RunningServer::start_with(false, Some(path.clone()));
+    let mut client = Client::connect(&server.pipe_name).await;
+    let started = client
+        .request(json!({ "id": 4, "method": "audio.start" }))
+        .await;
+    let state = &started["result"];
+    let fallbacks = state["deviceFallbacks"].as_array().unwrap();
+    assert_eq!(fallbacks.len(), 1, "{state}");
+    assert_eq!(fallbacks[0]["role"], "capture");
+    assert!(
+        fallbacks[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Not A Real Microphone")
+    );
+    assert_eq!(
+        state["settings"]["captureDeviceName"],
+        "Not A Real Microphone (yap test)"
+    );
+    if let Some(default) = inputs.iter().find(|d| d["isDefault"] == true)
+        && state["status"] == "running"
+    {
+        assert_eq!(state["streams"]["capture"]["deviceId"], default["id"]);
+    }
+    client
+        .request(json!({ "id": 5, "method": "audio.stop" }))
+        .await;
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[tokio::test]
+async fn diagnostics_describe_the_running_path_as_text() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    client
+        .request(json!({ "id": 1, "method": "audio.configure", "params": { "muted": true } }))
+        .await;
+    let started = client
+        .request(json!({ "id": 2, "method": "audio.start" }))
+        .await;
+    let reply = client
+        .request(json!({ "id": 3, "method": "diagnostics.report" }))
+        .await;
+    let text = reply["result"]["text"].as_str().expect("a text report");
+    if std::env::var_os("YAP_PRINT_DIAGNOSTICS").is_some() {
+        eprintln!("{text}");
+    }
+    assert!(text.starts_with("yap diagnostics"), "{text}");
+    assert!(text.contains("No audio is included"));
+    assert!(text.contains(
+        "
+Devices"
+    ));
+    if started["result"]["status"] == "running" {
+        assert!(text.contains("Buffer plan"), "{text}");
+        assert!(text.contains("Underruns"), "{text}");
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        assert!(!text.contains(&profile), "the profile folder is shortened");
+    }
+    client
+        .request(json!({ "id": 4, "method": "audio.stop" }))
+        .await;
+    server.stop().await;
+}
+
+/// The "Discord can hear you" check on the Steam cable, muted: the recording
+/// side is opened and listened to, but silence is never judged, so nobody on
+/// the other end hears anything and the counts stay at zero.
+#[tokio::test]
+async fn the_cable_check_listens_to_the_recording_side_without_judging_silence() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    let refused = client
+        .request(json!({ "id": 1, "method": "cable.check" }))
+        .await;
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not running"),
+        "{refused}"
+    );
+    let listed = client
+        .request(json!({ "id": 2, "method": "devices.list" }))
+        .await;
+    let devices = listed["result"]["devices"].as_array().unwrap().clone();
+    let named = |flow: &str, name: &str| {
+        devices
+            .iter()
+            .find(|d| d["flow"] == flow && d["name"] == name)
+            .map(|d| d["id"].as_str().unwrap().to_owned())
+    };
+    let (Some(speakers), Some(microphone)) = (
+        named("render", "Speakers (Steam Streaming Microphone)"),
+        named("capture", "Microphone (Steam Streaming Microphone)"),
+    ) else {
+        eprintln!("skipped: the Steam cable is not turned on");
+        server.stop().await;
+        return;
+    };
+    // Any input but the cable itself.
+    let input = devices
+        .iter()
+        .find(|d| d["flow"] == "capture" && d["id"] != microphone.as_str())
+        .map(|d| d["id"].clone());
+    client
+        .request(json!({ "id": 3, "method": "audio.configure", "params": {
+            "muted": true, "renderDeviceId": speakers, "captureDeviceId": input
+        } }))
+        .await;
+    let started = client
+        .request(json!({ "id": 4, "method": "audio.start" }))
+        .await;
+    if started["result"]["status"] != "running" {
+        eprintln!("skipped: audio did not start: {started}");
+        server.stop().await;
+        return;
+    }
+    let first = client
+        .request(json!({ "id": 5, "method": "cable.check" }))
+        .await;
+    assert_eq!(first["result"]["checking"], true, "{first}");
+    assert_eq!(first["result"]["recording"], microphone.as_str());
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    let later = client
+        .request(json!({ "id": 6, "method": "cable.check" }))
+        .await;
+    assert_eq!(later["result"]["checking"], true, "{later}");
+    assert_eq!(later["result"]["heard"], 0, "muted output is never judged");
+    assert_eq!(later["result"]["missed"], 0, "muted output is never judged");
+    client
+        .request(json!({ "id": 7, "method": "audio.stop" }))
+        .await;
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_fresh_engine_has_no_plugin_records() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    let hello = client
+        .request(json!({ "id": 1, "method": "engine.hello" }))
+        .await;
+    let capabilities = hello["result"]["capabilities"].as_array().unwrap();
+    assert!(capabilities.contains(&json!("plugins.compat.v1")));
+    let records = client
+        .request(json!({ "id": 2, "method": "plugins.compatibility" }))
+        .await;
+    assert_eq!(records["result"], json!({ "plugins": [] }));
     server.stop().await;
 }
 
@@ -503,6 +781,19 @@ async fn a_vst3_plugin_runs_in_the_live_chain_and_takes_parameter_edits() {
     );
     assert_eq!(state["plugins"][0]["id"], id.as_str());
     assert_eq!(state["plugins"][0]["loaded"], true, "{state}");
+
+    // Its first load is on record.
+    let records = client
+        .request(json!({ "id": 30, "method": "plugins.compatibility" }))
+        .await;
+    let record = &records["result"]["plugins"][0];
+    assert_eq!(
+        record["classId"], "5222336E2254004AAA69301AF318797D",
+        "{records}"
+    );
+    assert_eq!(record["layout"], "stereo");
+    assert!(record["loadMs"].as_u64().is_some());
+    assert!(record["summary"].as_str().unwrap().starts_with("loaded in"));
 
     let started = client
         .request(json!({ "id": 3, "method": "audio.start" }))

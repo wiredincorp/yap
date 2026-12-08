@@ -47,8 +47,37 @@ $checks = [Collections.Generic.List[string]]::new()
 function Pass([string]$Text) { $checks.Add($Text); Write-Host "PASS $Text" }
 function Text([string]$Id) { (Get-Id $Id).Current.Name }
 function State { (Send-YapRequest 'audio.getState').result }
+function Show-CardControls([string[]]$Ids, [string[]]$Names = @()) {
+    # Settings is one column, so the card sits below the audio controls: scroll
+    # Settings > Audio until every listed control is above the window's bottom.
+    $pageScroll = (Get-Id 'AudioScroll').GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+    for ($step = 0; $step -lt 60; $step++) {
+        $bottom = (Get-YapSession).Window.Current.BoundingRectangle.Bottom
+        $hidden = @(@($Ids | ForEach-Object { Find-Id $_ }) + @($Names | ForEach-Object { Find-Name $_ }) |
+            Where-Object { -not $_ -or $_.Current.BoundingRectangle.IsEmpty -or $_.Current.BoundingRectangle.Bottom -gt $bottom - 1 })
+        if ($hidden.Count -eq 0 -or $pageScroll.Current.VerticalScrollPercent -ge 100) { return }
+        $pageScroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount, [System.Windows.Automation.ScrollAmount]::SmallIncrement); Invoke-Pump 200
+    }
+}
+
+function Open-PassedChecks {
+    # When every check passes the card folds them into "All checks passed (n/n)".
+    $expander = Wait-Until { Find-Id 'CablePassedChecks' } 'the passed checks' 10
+    $expand = $expander.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    if ($expand.Current.ExpandCollapseState -ne 'Expanded') { $expand.Expand(); Invoke-Pump 300 }
+}
+
 function Wait-Summary([string]$Prefix) {
-    $null = Wait-Until { (Find-Id 'CableSummary') -and (Text 'CableSummary').StartsWith($Prefix) } "the card to say '$Prefix…' (it says '$(Text 'CableSummary')')" 20
+    try {
+        $null = Wait-Until { (Find-Id 'CableSummary') -and (Text 'CableSummary').StartsWith($Prefix) } "the card to say '$Prefix…' (it says '$(Text 'CableSummary')')" 20
+    } catch {
+        # Name what needs attention: each failing check is a fix button named "Fix: what is wrong".
+        Show-CardControls @('CableSummary') @()
+        $null = Save-YapCapture (Join-Path $OutDir 'summary-failure.png')
+        $fixes = @((Get-YapSession).Window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ -match '^[A-Z][^:]{2,30}: ' })
+        if ($fixes) { Write-Host "Needs attention: $($fixes -join ' | ')" }
+        throw
+    }
 }
 
 # --- The mixer notice, against stand-in endpoints --------------------------
@@ -85,7 +114,7 @@ try {
     $null = Wait-Until { -not (Find-Name 'Install Steam audio driver') } 'the setup options dialog to close' 10
     Pass 'Setup options show Steam, VB-CABLE and Windows test signing help'
 
-    Invoke-Element (Get-Id 'SettingsButton')
+    Switch-YapSettings
     $null = Wait-Until { Find-Id 'CableHint' } 'the notice to remain while the cable is not routed' 10
     # What a user does by hand in the Audio card: Output = the cable's playback side. Audio stays stopped.
     $null = Send-YapRequest 'audio.configure' @{ renderDeviceId = $playbackId }
@@ -94,7 +123,7 @@ try {
     $state = State
     if ($state.status -ne 'stopped') { throw "The notice check started audio ($($state.status))" }
     $null = Save-YapCapture (Join-Path $OutDir 'notice-routed.png')
-    Invoke-Element (Get-Id 'SettingsButton')
+    Switch-YapSettings
     Wait-Summary 'yap is sending to yap Test Virtual Cable'
     Pass 'Once yap''s Output is the cable the notice disappears, and the card reports the route'
 } finally { Stop-YapApp }
@@ -179,7 +208,7 @@ try {
     Set-YapWindowSize 1180 760
     Pass 'The switcher stays beside Output in a 420 px wide window'
 
-    Invoke-Element (Get-Id 'SettingsButton')
+    Switch-YapSettings
     Select-Element (Get-Id 'AudioTab')
     Invoke-Element (Get-Name 'Switch to this: yap Test Virtual Cable A')
     Wait-Output $cableA 'cable A'
@@ -227,10 +256,13 @@ try {
     Start-YapApp
     Set-YapWindowSize 1180 760
     if (Find-Name 'Set up a virtual microphone') { throw 'The first-run notice appeared in a UI test session' }
-    Invoke-Element (Get-Id 'SettingsButton')
+    Switch-YapSettings
     Select-Element (Get-Id 'AudioTab')
     $null = Wait-Until { (Find-Id 'CableSummary') -and (Text 'CableSummary') -notlike 'Looking for*' } 'the card to finish looking at Windows' 20
-    Assert-WithinWindow @('CableSummary','CablePrimary','MonitorDevice','ApplyAudioSettings') '1180x760 before setup'
+    # Settings is one column: the audio controls come first, the card below them.
+    Assert-WithinWindow @('MonitorDevice','RefreshDevicesButton') '1180x760 Audio settings'
+    Show-CardControls @('CableSummary','CablePrimary')
+    Assert-WithinWindow @('CableSummary','CablePrimary') '1180x760 before setup'
     $null = Save-YapCapture (Join-Path $OutDir 'before.png')
     $summary = Text 'CableSummary'; $primary = Text 'CablePrimary'
     $stage = 'none'
@@ -272,6 +304,8 @@ try {
         if ($state.settings.monitorDeviceId -eq $state.settings.renderDeviceId) { throw 'Monitor was left on the cable, where the user cannot hear it' }
         if (-not ($devices | Where-Object { $_.flow -eq 'capture' -and $_.name -eq $microphone })) { throw "'$microphone' is not a recording device Windows lists" }
         if (-not ($devices | Where-Object { $_.flow -eq 'render' -and $_.id -eq $state.settings.renderDeviceId })) { throw 'yap was routed to a device Windows does not list' }
+        Open-PassedChecks
+        Show-CardControls @('CableSummary','CableMicrophone') @('Copy microphone name','yap is unmuted')
         Assert-WithinWindow @('CableSummary','CableMicrophone') '1180x760 after setup' -Names @('Copy microphone name','yap is unmuted')
         $null = Save-YapCapture (Join-Path $OutDir 'working.png')
         Pass "One step routes yap to '$($state.streams.render.deviceName)', unmuted and running, and names '$microphone' for other apps"
@@ -293,6 +327,8 @@ try {
         Set-YapWindowSize 420 700
         # Cards stack at this width, so the card starts below the fold.
         (Get-Name 'Copy microphone name').GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView(); Invoke-Pump 500
+        Open-PassedChecks
+        Show-CardControls @('CableMicrophone') @('Copy microphone name','yap is unmuted')
         Assert-WithinWindow @('CableMicrophone') '420x700' -Names @('Copy microphone name','yap is unmuted') -HorizontalOnly
         $null = Save-YapCapture (Join-Path $OutDir 'working-narrow.png')
         Pass 'The card fits a 420 px wide window'

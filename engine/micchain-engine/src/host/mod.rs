@@ -22,6 +22,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use micchain_core::chain::{PluginNode, PluginRef};
 use serde::Serialize;
@@ -64,6 +65,8 @@ pub struct LoadedPlugin {
     pub latency_samples: u32,
     pub parameter_count: i32,
     pub has_controller: bool,
+    /// How the plugin's main buses carry the stereo signal.
+    pub layout: crate::plugin_probe::MainLayout,
     /// Non-zero once the instance's audio processing raised an exception
     /// (the exception code). Written by the audio thread.
     #[serde(skip)]
@@ -296,12 +299,32 @@ impl PluginHost {
     }
 }
 
+/// An instance no chain uses any more, kept for the next chain that does.
+///
+/// Switching presets gives every plugin a new instance. Creating one takes
+/// hundreds of milliseconds for many plugins, and some never give back all
+/// they allocate: RC-20 Retro Color leaves 10,000 event handles behind for
+/// each instance, even though it is fully released. Reuse keeps the number of
+/// instances ever created close to the number used at once.
+struct Parked {
+    instance: Instance,
+    since: Instant,
+}
+
+/// Parked instances of one plugin, and of all plugins together. They hold
+/// memory, so only a few wait, and only for so long.
+const MAX_PARKED_PER_PLUGIN: usize = 1;
+const MAX_PARKED: usize = 4;
+const PARKED_FOR: Duration = Duration::from_secs(5 * 60);
+
 struct HostState {
     host: vst3::ComPtr<FUnknown>,
     modules: HashMap<PathBuf, Rc<Module>>,
     instances: HashMap<String, Instance>,
     /// Instances waiting for their audio node to be released.
     unloading: Vec<String>,
+    /// Oldest first.
+    parked: Vec<Parked>,
     events: broadcast::Sender<Arc<str>>,
     dirty: Arc<AtomicBool>,
     inbox: mpsc::Receiver<Request>,
@@ -347,6 +370,7 @@ fn plugin_thread(
             modules: HashMap::new(),
             instances: HashMap::new(),
             unloading: Vec::new(),
+            parked: Vec::new(),
             events,
             dirty,
             inbox,
@@ -589,23 +613,10 @@ impl HostState {
         if !self.instances.contains_key(&plugin.id) {
             // A removed instance coming back before its release finished.
             self.unloading.retain(|id| *id != plugin.id);
-            let path = PathBuf::from(&plugin.path);
-            let module = match self.modules.get(&path) {
-                Some(module) => Rc::clone(module),
-                None => {
-                    let module = Rc::new(Module::load(&path)?);
-                    self.modules.insert(path, Rc::clone(&module));
-                    module
-                }
+            let instance = match self.unpark(plugin) {
+                Some(instance) => instance,
+                None => self.create(plugin)?,
             };
-            let instance = Instance::create(
-                plugin,
-                module,
-                self.host.clone(),
-                Arc::clone(&self.dirty),
-                Arc::clone(&self.crash_site),
-            )?;
-            info!("plugin loaded: '{}' ({})", plugin.name, plugin.path);
             self.instances.insert(plugin.id.clone(), instance);
         }
         let instance = &self.instances[&plugin.id];
@@ -614,11 +625,91 @@ impl HostState {
             latency_samples: instance.latency,
             parameter_count: instance.parameter_count(),
             has_controller: instance.controller.is_some(),
+            layout: instance.layout,
             fault: Arc::clone(&instance.fault),
         })
     }
 
-    /// Releases instances whose audio node is gone, then unused modules.
+    fn create(&mut self, plugin: &PluginRef) -> Result<Instance, String> {
+        let path = PathBuf::from(&plugin.path);
+        let module = match self.modules.get(&path) {
+            Some(module) => Rc::clone(module),
+            None => {
+                let module = Rc::new(Module::load(&path)?);
+                self.modules.insert(path, Rc::clone(&module));
+                module
+            }
+        };
+        let instance = Instance::create(
+            plugin,
+            module,
+            self.host.clone(),
+            Arc::clone(&self.dirty),
+            Arc::clone(&self.crash_site),
+        )?;
+        info!("plugin loaded: '{}' ({})", plugin.name, plugin.path);
+        Ok(instance)
+    }
+
+    /// A parked instance of the same plugin, set up as `plugin`.
+    fn unpark(&mut self, plugin: &PluginRef) -> Option<Instance> {
+        while let Some(index) = self
+            .parked
+            .iter()
+            .rposition(|parked| parked.instance.is_same_plugin(plugin))
+        {
+            let mut instance = self.parked.remove(index).instance;
+            if instance.reuse(plugin) {
+                info!("plugin reused: '{}'", plugin.name);
+                return Some(instance);
+            }
+            self.destroy(instance);
+        }
+        None
+    }
+
+    /// Keeps an idle instance for reuse and releases the ones over the limits.
+    fn park(&mut self, mut instance: Instance) {
+        instance.park();
+        let same = |parked: &Parked| parked.instance.is_same_plugin(&instance.plugin);
+        let siblings = self.parked.iter().filter(|parked| same(parked)).count();
+        let excess = if siblings >= MAX_PARKED_PER_PLUGIN {
+            self.parked.iter().position(same)
+        } else if self.parked.len() >= MAX_PARKED {
+            Some(0)
+        } else {
+            None
+        };
+        self.parked.push(Parked {
+            instance,
+            since: Instant::now(),
+        });
+        if let Some(index) = excess {
+            let oldest = self.parked.remove(index);
+            self.destroy(oldest.instance);
+        }
+    }
+
+    fn release_expired(&mut self) {
+        while self
+            .parked
+            .first()
+            .is_some_and(|parked| parked.since.elapsed() >= PARKED_FOR)
+        {
+            let oldest = self.parked.remove(0);
+            self.destroy(oldest.instance);
+        }
+    }
+
+    fn destroy(&mut self, instance: Instance) {
+        let _scope = self.crash_site.plugin_scope(&instance.plugin.id);
+        info!("plugin released: '{}'", instance.plugin.name);
+        drop(instance);
+        self.modules
+            .retain(|_, module| Rc::strong_count(module) > 1);
+    }
+
+    /// Parks instances whose audio node is gone.
     fn finish_unloads(&mut self) {
         let ready: Vec<String> = self
             .unloading
@@ -643,13 +734,10 @@ impl HostState {
                     );
                     std::mem::forget(instance);
                 } else {
-                    info!("plugin released: '{}'", instance.plugin.name);
-                    drop(instance);
+                    self.park(instance);
                 }
             }
         }
-        self.modules
-            .retain(|_, module| Rc::strong_count(module) > 1);
     }
 
     fn release_all(&mut self) {
@@ -670,6 +758,10 @@ impl HostState {
                 std::mem::forget(instance);
             }
         }
+        for parked in self.parked.drain(..) {
+            let _scope = self.crash_site.plugin_scope(&parked.instance.plugin.id);
+            drop(parked.instance);
+        }
         // A leaked instance keeps its own module reference, so its code stays loaded.
         self.modules.clear();
     }
@@ -678,6 +770,7 @@ impl HostState {
         if !self.unloading.is_empty() {
             self.finish_unloads();
         }
+        self.release_expired();
         for (id, instance) in &self.instances {
             if instance.faulted().is_some() {
                 continue;

@@ -28,6 +28,7 @@ use micchain_core::chain::{
 };
 use serde::Serialize;
 
+use crate::compat::CompatStore;
 use crate::host::crash::{crash_key, describe_exception};
 use crate::host::{LastCrashSite, PluginHost};
 use crate::{info, warn};
@@ -72,6 +73,8 @@ pub struct PluginManager {
     pending_initial: Option<InitialOutcome>,
     /// Instances turned off after a crash, with what happened.
     quarantined: HashMap<String, String>,
+    /// What each plugin did the first time it loaded.
+    compat: CompatStore,
 }
 
 impl PluginManager {
@@ -97,6 +100,7 @@ impl PluginManager {
             .and_then(|folder| std::fs::read_to_string(folder.join(QUARANTINE_FILE)).ok())
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
+        let folder_ref = folder.clone();
         Self {
             host,
             loaded: HashMap::new(),
@@ -108,8 +112,14 @@ impl PluginManager {
             verified,
             probe,
             pending_initial: None,
+            compat: CompatStore::open(folder_ref.as_deref()),
             quarantined,
         }
+    }
+
+    /// The first-load records, shared with whoever shows editors.
+    pub fn compat(&self) -> CompatStore {
+        self.compat.clone()
     }
 
     /// After an unexpected exit, quarantines just the instance the crash site
@@ -184,6 +194,10 @@ impl PluginManager {
 
     pub fn suspended(&self) -> Option<&str> {
         self.suspended.as_deref()
+    }
+
+    pub fn has_loaded(&self) -> bool {
+        !self.loaded.is_empty()
     }
 
     /// Gives every plugin effect without an instance ID a new one.
@@ -279,16 +293,34 @@ impl PluginManager {
             if self.loaded.contains_key(&plugin.id) || self.quarantined.contains_key(&plugin.id) {
                 continue;
             }
-            if let Err(error) = self.verify(&plugin).await {
-                warn!(
-                    "plugin '{}' failed its isolated check: {error}",
-                    plugin.name
-                );
-                self.errors.insert(plugin.id.clone(), error);
-                continue;
-            }
+            let probe = match self.verify(&plugin).await {
+                Ok(probe) => probe,
+                Err(error) => {
+                    warn!(
+                        "plugin '{}' failed its isolated check: {error}",
+                        plugin.name
+                    );
+                    self.errors.insert(plugin.id.clone(), error);
+                    continue;
+                }
+            };
+            let module = verification_key(Path::new(&plugin.path), &plugin.class_id).ok();
+            let began = Instant::now();
             match self.host.load(plugin.clone()).await {
                 Ok(loaded) => {
+                    let took = began.elapsed();
+                    if let Some(module) = &module {
+                        if self.compat.is_new(&plugin, module) {
+                            info!(
+                                "plugin '{}' first loaded in {} ms ({})",
+                                plugin.name,
+                                took.as_millis(),
+                                loaded.layout.describe()
+                            );
+                        }
+                        self.compat
+                            .loaded(&plugin, module, took, probe, loaded.layout);
+                    }
                     self.errors.remove(&plugin.id);
                     self.loaded.insert(plugin.id.clone(), loaded);
                     self.write_marker();
@@ -348,7 +380,7 @@ impl PluginManager {
                 Ok(node) => {
                     slots[slot] = SlotChange::Set(node);
                     self.installed.insert(plugin.id.clone());
-                    self.refresh_latency(plugin).await;
+                    self.refresh_latency(plugin, rate).await;
                 }
                 Err(error) => {
                     self.errors.insert(plugin.id.clone(), error);
@@ -405,7 +437,7 @@ impl PluginManager {
     }
 
     /// Records what the initial update installed once the path has started.
-    pub async fn started(&mut self, chain: &ChainConfig) {
+    pub async fn started(&mut self, chain: &ChainConfig, rate: u32) {
         if let Some(outcome) = self.pending_initial.take() {
             let outcome: Vec<_> = outcome.lock().unwrap().drain(..).collect();
             for (id, error) in outcome {
@@ -424,19 +456,21 @@ impl PluginManager {
             .cloned()
             .collect();
         for plugin in &installed {
-            self.refresh_latency(plugin).await;
+            self.refresh_latency(plugin, rate).await;
         }
     }
 
     /// Plugins report latency only once processing is set up, so the value
     /// from loading is replaced after the instance's node is prepared. Loading
     /// an instance that exists only reads its current values.
-    async fn refresh_latency(&mut self, plugin: &PluginRef) {
+    async fn refresh_latency(&mut self, plugin: &PluginRef, rate: u32) {
         if self.loaded.contains_key(&plugin.id)
             && let Ok(current) = self.host.load(plugin.clone()).await
             && let Some(loaded) = self.loaded.get_mut(&plugin.id)
         {
             loaded.latency_samples = current.latency_samples;
+            self.compat
+                .latency(&plugin.id, current.latency_samples, rate);
         }
     }
 
@@ -555,19 +589,22 @@ impl PluginManager {
     }
 
     /// Runs the plugin in a disposable child first. Results are cached per
-    /// module file, so a plugin is checked again after it is updated.
-    async fn verify(&mut self, plugin: &PluginRef) -> Result<(), String> {
+    /// module file, so a plugin is checked again after it is updated. Returns
+    /// how long the check took, when it ran.
+    async fn verify(&mut self, plugin: &PluginRef) -> Result<Option<Duration>, String> {
         let Some(probe) = self.probe.clone() else {
-            return Ok(());
+            return Ok(None);
         };
         let key = verification_key(Path::new(&plugin.path), &plugin.class_id)?;
         if self.verified.contains(&key) {
-            return Ok(());
+            return Ok(None);
         }
         let (path, class) = (plugin.path.clone(), plugin.class_id.clone());
+        let began = Instant::now();
         tokio::task::spawn_blocking(move || run_probe(&probe, &path, &class))
             .await
             .map_err(|e| e.to_string())??;
+        let took = began.elapsed();
         self.verified.insert(key);
         if let Some(folder) = &self.folder {
             let list: Vec<&String> = self.verified.iter().collect();
@@ -577,7 +614,7 @@ impl PluginManager {
                 serde_json::to_string(&list).unwrap_or_default(),
             );
         }
-        Ok(())
+        Ok(Some(took))
     }
 }
 

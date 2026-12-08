@@ -12,16 +12,31 @@ namespace MicChain.App;
 public sealed class CableSetupCard : UserControl
 {
     private const string SteamDriverInstall = "steam://installaudiocapturedriver";
-    private readonly TextBlock _summary = TextStyles.Text("Looking for a virtual cable…", TextStyles.Body, wrap: true);
+    private readonly Border _statusBadge = new()
+    {
+        CornerRadius = new(10),
+        Padding = new(8, 2, 8, 2),
+        VerticalAlignment = VerticalAlignment.Center,
+    };
+    private readonly TextBlock _statusBadgeText = TextStyles.Text("", TextStyles.Caption);
+    private readonly TextBlock _summary = TextStyles.Text("Looking for a virtual cable…", TextStyles.SecondaryBody, wrap: true);
     private readonly StackPanel _others = new() { Spacing = 8, Visibility = Visibility.Collapsed };
     private readonly StackPanel _otherRows = new() { Spacing = 8 };
-    private readonly StackPanel _checks = new() { Spacing = 8, Visibility = Visibility.Collapsed };
+    private readonly StackPanel _checks = new() { Spacing = 6, Visibility = Visibility.Collapsed };
+    private readonly Expander _checksExpander = new()
+    {
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        IsExpanded = false,
+        Visibility = Visibility.Collapsed,
+    };
+    private readonly StackPanel _passedChecks = new() { Spacing = 6 };
     private readonly Button _primary = new() { Style = TextStyles.Get("AccentButtonStyle"), Visibility = Visibility.Collapsed };
-    private readonly StackPanel _appMicrophone = new() { Spacing = 4, Visibility = Visibility.Collapsed };
+    private readonly StackPanel _appMicrophone = new() { Spacing = 8, Visibility = Visibility.Collapsed };
     private readonly TextBlock _microphoneName = TextStyles.Text("", TextStyles.BodyStrong, wrap: true);
     private readonly TextBlock _result = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
     private readonly HyperlinkButton _soundSettings = new() { Content = "Open Windows sound settings", Padding = new(0), Visibility = Visibility.Collapsed };
-    private readonly HyperlinkButton _setupOptions = new() { Content = "Cable setup options", Padding = new(0), Visibility = Visibility.Collapsed };
+    private readonly Button _setupOptions = new() { Content = "Setup options", Style = TextStyles.Get("QuietButtonStyle"), Padding = new(10, 5, 10, 5), Visibility = Visibility.Collapsed };
     private string? _renderDeviceId, _inputDeviceId, _audioProblem;
     private bool _running, _muted, _connected, _loaded;
     private CableRouting? _routing;
@@ -34,6 +49,15 @@ public sealed class CableSetupCard : UserControl
 
     /// <summary>Takes the user to yap's Input picker.</summary>
     public Action? ChooseInput { get; set; }
+
+    /// <summary>Asks the engine whether yap's sound reaches the cable's recording side; null when it cannot check.</summary>
+    public Func<CancellationToken, Task<MicChain.EngineClient.CableHearing?>>? CheckHearing { get; set; }
+
+    private readonly Button _hearingButton = new() { Content = "Test mic", Visibility = Visibility.Collapsed };
+    private readonly TextBlock _hearingText = TextStyles.Text("", TextStyles.Body, wrap: true);
+    private readonly FontIcon _hearingIcon = new() { FontSize = 16, VerticalAlignment = VerticalAlignment.Top, Margin = new(0, 2, 0, 0) };
+    private readonly Grid _hearingRow = new() { ColumnSpacing = 12, Visibility = Visibility.Collapsed };
+    private CancellationTokenSource? _hearingRun;
 
     /// <summary>The cables Windows has, turned on or off; empty until the first look has finished.</summary>
     public IReadOnlyList<Cable> Cables => _routing?.Cables ?? [];
@@ -50,51 +74,77 @@ public sealed class CableSetupCard : UserControl
         AutomationProperties.SetAutomationId(_primary, "CablePrimary");
         AutomationProperties.SetAutomationId(_microphoneName, "CableMicrophone");
         AutomationProperties.SetAutomationId(_otherRows, "CableOthers");
+        AutomationProperties.SetName(_hearingButton, "Check that Discord can hear you");
+        ToolTipService.SetToolTip(_hearingButton, "Listen to the virtual cable's recording side to verify Discord/OBS can hear you");
+        AutomationProperties.SetName(_setupOptions, "Cable setup options");
+        _statusBadge.Child = _statusBadgeText;
         _result.Visibility = Visibility.Collapsed;
         _microphoneName.IsTextSelectionEnabled = true;
 
-        var copy = new Button { Content = "Copy name", VerticalAlignment = VerticalAlignment.Center };
+        var copy = new Button { Content = "Copy", Padding = new(10, 4, 10, 4), VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(copy, "Copy microphone name");
         copy.Click += (_, _) =>
         {
             var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
             package.SetText(_microphoneName.Text);
-            try { Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package); ShowResult("Microphone name copied."); }
+            try { Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package); ShowResult("Copied microphone name."); }
             catch (System.Runtime.InteropServices.COMException) { ShowResult("The clipboard is busy. Try again."); }
         };
-        var microphoneRow = new Grid { ColumnSpacing = 12 };
+        var microphoneRow = new Grid { ColumnSpacing = 10 };
         microphoneRow.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         microphoneRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        _microphoneName.VerticalAlignment = VerticalAlignment.Center;
-        microphoneRow.Children.Add(_microphoneName);
+        var micText = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        micText.Children.Add(TextStyles.Text("Use in Discord, OBS & other apps", TextStyles.TertiaryCaption));
+        micText.Children.Add(_microphoneName);
+        microphoneRow.Children.Add(micText);
         microphoneRow.Children.Add(copy); Grid.SetColumn(copy, 1);
-        _appMicrophone.Children.Add(TextStyles.Text("In Discord, OBS or any other app, choose this microphone:", TextStyles.Body, wrap: true));
-        _appMicrophone.Children.Add(microphoneRow);
-        _appMicrophone.Children.Add(TextStyles.Text("yap's Input stays on your own microphone. Turn on Monitor to hear yourself.", TextStyles.SecondaryCaption, wrap: true));
+        var micPill = TextStyles.Card(microphoneRow);
+        micPill.CornerRadius = new(8);
+        micPill.Padding = new(12, 8, 10, 8);
+        _appMicrophone.Children.Add(micPill);
+        _hearingRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        _hearingRow.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        _hearingRow.Children.Add(_hearingIcon);
+        _hearingRow.Children.Add(_hearingText); Grid.SetColumn(_hearingText, 1);
+        AutomationProperties.SetAutomationId(_hearingText, "CableHearing");
+        _hearingText.SetValue(AutomationProperties.LiveSettingProperty, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        _hearingButton.Click += async (_, _) => await CheckHearingAsync();
+        _appMicrophone.Children.Add(_hearingRow);
 
-        var again = new Button { Content = "Check again" };
+        var again = new Button { Content = "Recheck" };
+        AutomationProperties.SetName(again, "Check again");
         again.Click += async (_, _) => { ShowResult(string.Empty); await RefreshAsync(); };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         actions.Children.Add(_primary);
+        actions.Children.Add(_hearingButton);
         actions.Children.Add(again);
+        actions.Children.Add(_setupOptions);
 
+        _checksExpander.Content = _passedChecks;
+        AutomationProperties.SetAutomationId(_checksExpander, "CablePassedChecks");
         _primary.Click += async (_, _) => await RunAsync(Status?.Primary ?? CableAction.None);
-        _others.Children.Add(TextStyles.Text("Other cables on this PC", TextStyles.BodyStrong));
+        _others.Children.Add(TextStyles.Text("Other cables", TextStyles.BodyStrong));
         _others.Children.Add(_otherRows);
         _soundSettings.Click += (_, _) => OpenLink("ms-settings:sound");
         _setupOptions.Click += async (_, _) => await ShowSetupOptionsAsync();
 
+        var header = new Grid { ColumnSpacing = 8 };
+        header.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        // The section above is titled "Virtual microphone", so the card opens with what it found.
+        header.Children.Add(_summary);
+        _statusBadge.VerticalAlignment = VerticalAlignment.Top;
+        header.Children.Add(_statusBadge); Grid.SetColumn(_statusBadge, 1);
+
         var root = new StackPanel { Spacing = 12 };
-        var title = TextStyles.Text("Use yap in other apps", "CardTitleTextStyle");
-        root.Children.Add(title);
-        root.Children.Add(_summary);
+        root.Children.Add(header);
         root.Children.Add(_checks);
         root.Children.Add(_appMicrophone);
         root.Children.Add(actions);
+        root.Children.Add(_checksExpander);
         root.Children.Add(_others);
         root.Children.Add(_result);
         root.Children.Add(_soundSettings);
-        root.Children.Add(_setupOptions);
         Content = root;
     }
 
@@ -128,9 +178,24 @@ public sealed class CableSetupCard : UserControl
         _others.Visibility = _otherRows.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         _summary.Text = Status.Summary;
+        var allOk = Status.Checks.Count > 0 && Status.Checks.All(c => c.Ok);
         _checks.Children.Clear();
-        foreach (var check in Status.Checks) { _checks.Children.Add(CheckRow(check)); }
-        _checks.Visibility = Status.Checks.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _passedChecks.Children.Clear();
+        if (allOk)
+        {
+            foreach (var check in Status.Checks) { _passedChecks.Children.Add(CheckRow(check)); }
+            _checks.Visibility = Visibility.Collapsed;
+            _checksExpander.Header = $"All checks passed ({Status.Checks.Count}/{Status.Checks.Count})";
+            _checksExpander.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            foreach (var check in Status.Checks) { _checks.Children.Add(CheckRow(check)); }
+            _checks.Visibility = Status.Checks.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            _checksExpander.Visibility = Visibility.Collapsed;
+        }
+
+        UpdateBadge(Status);
 
         _primary.Content = Status.PrimaryLabel;
         _primary.Visibility = Status.Primary == CableAction.None ? Visibility.Collapsed : Visibility.Visible;
@@ -141,7 +206,78 @@ public sealed class CableSetupCard : UserControl
 
         _microphoneName.Text = cable?.Recording.Name ?? string.Empty;
         _appMicrophone.Visibility = Status.Stage == CableStage.Routed ? Visibility.Visible : Visibility.Collapsed;
+        // Only while sound can reach the cable; an earlier verdict goes with a change of route.
+        _hearingButton.Visibility = Status.Stage == CableStage.Routed && _running && _audioProblem is null && CheckHearing is not null
+            ? Visibility.Visible : Visibility.Collapsed;
+        _hearingButton.IsEnabled = _connected && _hearingRun is null;
+        if (Status.Stage != CableStage.Routed) { _hearingRun?.Cancel(); _hearingRow.Visibility = Visibility.Collapsed; }
         StatusChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// Listens to the cable's recording side, as Discord would, until yap's sound is found
+    /// there, is clearly missing, or nobody spoke for a while.
+    /// </summary>
+    private async Task CheckHearingAsync()
+    {
+        if (CheckHearing is not { } check || _hearingRun is not null || Status?.Cable is not { } cable) { return; }
+        using var run = _hearingRun = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        _hearingButton.IsEnabled = false;
+        _hearingRow.Visibility = Visibility.Visible;
+        var started = DateTime.UtcNow;
+        try
+        {
+            MicChain.EngineClient.CableHearing? first = null;
+            while (!run.IsCancellationRequested)
+            {
+                var latest = await check(run.Token);
+                if (latest is null) { ShowHearing(Hearing.NotHeard, "yap could not listen to the cable. Make sure audio is running and check again."); return; }
+                first ??= latest;
+                var (verdict, text) = CableSetup.JudgeHearing(first, latest, _muted, DateTime.UtcNow - started, cable.Recording.Name);
+                ShowHearing(verdict, text);
+                if (verdict != Hearing.Listening) { return; }
+                await Task.Delay(700, run.Token);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) when (error is MicChain.EngineClient.EngineException or IOException or ObjectDisposedException)
+        {
+            ShowHearing(Hearing.NotHeard, $"yap could not listen to the cable: {error.Message}");
+        }
+        finally
+        {
+            _hearingRun = null;
+            _hearingButton.IsEnabled = _connected;
+        }
+    }
+
+    private void UpdateBadge(CableStatus status)
+    {
+        var (text, bg, fg) = status switch
+        {
+            { Working: true } => ("Ready",
+                Windows.UI.Color.FromArgb(44, 166, 255, 0),
+                Windows.UI.Color.FromArgb(255, 166, 255, 0)),
+            { Stage: CableStage.NoCable } => ("No cable",
+                Windows.UI.Color.FromArgb(30, 160, 160, 160),
+                Windows.UI.Color.FromArgb(255, 170, 170, 170)),
+            { Stage: CableStage.Ready } => ("Available",
+                Windows.UI.Color.FromArgb(36, 90, 169, 230),
+                Windows.UI.Color.FromArgb(255, 120, 195, 255)),
+            _ => ("Action needed",
+                Windows.UI.Color.FromArgb(44, 255, 196, 0),
+                Windows.UI.Color.FromArgb(255, 255, 206, 64)),
+        };
+        _statusBadgeText.Text = text;
+        _statusBadge.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(bg);
+        _statusBadgeText.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(fg);
+    }
+
+    private void ShowHearing(Hearing verdict, string text)
+    {
+        _hearingIcon.Glyph = verdict switch { Hearing.Heard => "\uE73E", Hearing.NotHeard => "\uE7BA", _ => "\uE720" };
+        AutomationProperties.SetName(_hearingIcon, verdict switch { Hearing.Heard => "Heard", Hearing.NotHeard => "Not heard", _ => "Listening" });
+        _hearingText.Text = text;
     }
 
     private Grid CheckRow(CableCheck check)

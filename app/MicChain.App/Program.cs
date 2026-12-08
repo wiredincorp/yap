@@ -16,6 +16,9 @@ internal static class Program
     /// </summary>
     internal static Task<EngineConnection>? TakeEngineStart() => Interlocked.Exchange(ref _engineStart, null);
 
+    /// <summary>Runs once the app has exited, such as a downloaded update's installer.</summary>
+    internal static Action? AfterExit { get; set; }
+
     [STAThread]
     private static void Main()
     {
@@ -43,6 +46,7 @@ internal static class Program
             SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(queue));
             _ = new App();
         });
+        AfterExit?.Invoke();
     }
 
     [DllImport("ole32.dll", ExactSpelling = true)]

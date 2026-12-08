@@ -271,3 +271,37 @@ public sealed class CableSetupTests
         Assert.True(CableSetup.Evaluate(Steam(), "play", true, false, "focusrite").Working);
     }
 }
+/// <summary>The "Discord can hear you" verdict from the engine's cable check.</summary>
+public sealed class CableHearingTests
+{
+    private const string Mic = "Microphone (Steam Streaming Microphone)";
+    private static CableHearing At(ulong heard, ulong missed, float? delay = null) => new(true, heard, missed, delay, "{rec}");
+
+    [Fact]
+    public void Sound_found_on_the_recording_side_means_discord_can_hear()
+    {
+        var (verdict, text) = CableSetup.JudgeHearing(At(4, 9), At(5, 9, 38.4f), false, TimeSpan.FromSeconds(2), Mic);
+        Assert.Equal(Hearing.Heard, verdict);
+        Assert.Contains("Discord can hear you", text);
+        Assert.Contains("38 ms", text);
+    }
+
+    [Fact]
+    public void Sound_that_keeps_missing_the_recording_side_is_reported()
+    {
+        Assert.Equal(Hearing.Listening, CableSetup.JudgeHearing(At(0, 0), At(0, 2), false, TimeSpan.FromSeconds(3), Mic).Verdict);
+        var (verdict, text) = CableSetup.JudgeHearing(At(0, 0), At(0, 3), false, TimeSpan.FromSeconds(4), Mic);
+        Assert.Equal(Hearing.NotHeard, verdict);
+        Assert.Contains("muted in Windows", text);
+    }
+
+    [Fact]
+    public void Without_sound_the_check_asks_for_some()
+    {
+        Assert.Equal(Hearing.NeedsSound, CableSetup.JudgeHearing(At(0, 0), At(0, 0), true, TimeSpan.Zero, Mic).Verdict);
+        Assert.Equal(Hearing.Listening, CableSetup.JudgeHearing(At(0, 0), At(0, 0), false, TimeSpan.FromSeconds(5), Mic).Verdict);
+        Assert.Equal(Hearing.NeedsSound, CableSetup.JudgeHearing(At(0, 0), At(0, 0), false, CableSetup.HearingPatience, Mic).Verdict);
+        // Counts from before this check do not count.
+        Assert.Equal(Hearing.Listening, CableSetup.JudgeHearing(At(7, 7), At(7, 7), false, TimeSpan.FromSeconds(1), Mic).Verdict);
+    }
+}

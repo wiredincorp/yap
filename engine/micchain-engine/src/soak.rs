@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use micchain_core::cable::CableDelay;
 use micchain_core::passthrough::{
     MonitorStats, Passthrough, PassthroughConfig, PassthroughInfo, PassthroughStats, RenderTrace,
     StreamInfo,
@@ -31,6 +32,19 @@ pub struct SoakOptions {
     /// unattended run cannot cause feedback through speakers.
     pub audible: bool,
     pub low_latency: bool,
+    pub exclusive_capture: bool,
+    pub exclusive_render: bool,
+    /// Use the input device's ASIO driver when it has one.
+    pub asio: bool,
+    /// Record through this registered ASIO driver instead.
+    pub asio_driver: Option<String>,
+    /// Use ASIO even when its buffer adds delay.
+    pub asio_long_buffer: bool,
+    /// Reserve beyond the worst case seen; `None` is what the app uses.
+    pub margin_ms: Option<f32>,
+    /// How the delay to a virtual cable is worked out. Measuring needs sound
+    /// on the cable, so it only works with `audible`.
+    pub cable_delay: CableDelay,
     pub capture_device: Option<String>,
     pub render_device: Option<String>,
     pub capture_channel: Option<u16>,
@@ -66,6 +80,15 @@ pub struct SoakReport {
     pub min_buffered_frames: u32,
     pub max_buffered_frames: u32,
     pub max_latency_ms: f32,
+    /// Average frames in the output's Windows buffer, after the first moments.
+    pub mean_render_padding_frames: f64,
+    /// The latency at the end of each second.
+    pub latency_series_ms: Vec<f32>,
+    /// The same for the monitor, when there is one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub monitor_latency_series_ms: Vec<f32>,
+    /// Second in which each underrun was noticed.
+    pub underrun_seconds: Vec<u32>,
     /// Message from the stream if it died before the time was up.
     pub failure: Option<String>,
     /// `true` when the run lasted its full time with no gaps of any kind.
@@ -94,6 +117,13 @@ pub fn run(options: &SoakOptions) -> Result<SoakReport, String> {
             render_device: options.render_device.clone(),
             capture_channel: options.capture_channel,
             low_latency: options.low_latency,
+            exclusive_capture: options.exclusive_capture,
+            exclusive_render: options.exclusive_render,
+            asio: options.asio,
+            asio_driver: options.asio_driver.clone(),
+            asio_long_buffer: options.asio_long_buffer,
+            margin_ms: options.margin_ms,
+            cable_delay: options.cable_delay,
             gain: 1.0,
             muted: !options.audible,
         };
@@ -131,7 +161,10 @@ pub fn run(options: &SoakOptions) -> Result<SoakReport, String> {
     let started = Instant::now();
     let (mut max_input_peak, mut max_latency_ms) = (0.0f32, 0.0f32);
     let (mut min_buffered, mut max_buffered) = (u32::MAX, 0u32);
+    let (mut padding_sum, mut padding_count) = (0u64, 0u64);
     let mut stats = passthrough.stats();
+    let (mut latency_series, mut monitor_series) = (Vec::new(), Vec::new());
+    let (mut underrun_seconds, mut underruns_seen) = (Vec::new(), 0);
     // Skip the first moments while the path primes, so the buffer range
     // reflects steady state.
     let settle = Duration::from_millis(500).min(options.duration / 2);
@@ -146,11 +179,24 @@ pub fn run(options: &SoakOptions) -> Result<SoakReport, String> {
                 }
             }
         }
+        let second = started.elapsed().as_secs();
+        if second > latency_series.len() as u64 {
+            latency_series.push(stats.latency_ms);
+            if let Some(monitor) = passthrough.monitor_stats() {
+                monitor_series.push(monitor.latency_ms);
+            }
+        }
+        for _ in underruns_seen..stats.underruns {
+            underrun_seconds.push(second as u32);
+        }
+        underruns_seen = stats.underruns;
         max_input_peak = max_input_peak.max(stats.input_peak);
         if started.elapsed() >= settle {
             min_buffered = min_buffered.min(stats.buffered_frames);
             max_buffered = max_buffered.max(stats.buffered_frames);
             max_latency_ms = max_latency_ms.max(stats.latency_ms);
+            padding_sum += u64::from(stats.render_padding_frames);
+            padding_count += 1;
         }
     }
 
@@ -195,6 +241,10 @@ pub fn run(options: &SoakOptions) -> Result<SoakReport, String> {
         },
         max_buffered_frames: max_buffered,
         max_latency_ms,
+        mean_render_padding_frames: padding_sum as f64 / padding_count.max(1) as f64,
+        latency_series_ms: latency_series,
+        monitor_latency_series_ms: monitor_series,
+        underrun_seconds,
         failure,
         clean,
         monitor,

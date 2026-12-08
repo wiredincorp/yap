@@ -8,7 +8,7 @@ obj/
 .vs/
 
 # Local benchmark captures and results (bench/ and tools/ scripts write here)
-/bench/tmp/
+**/bench/tmp/
 /bench/results/*
 !/bench/results/.gitkeep
 
