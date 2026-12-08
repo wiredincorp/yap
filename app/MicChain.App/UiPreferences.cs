@@ -31,6 +31,8 @@ public sealed record UiPreferences
     public string? OutputBeforeCable { get; set; }
     /// <summary>Download new versions in the background and install them on restart or quit.</summary>
     public bool AutoUpdate { get; set; } = true;
+    /// <summary>The preset last loaded or saved; built-in ones start with "built-in:".</summary>
+    public string? Preset { get; set; }
 
     public static string FilePath => Path.Combine(
         Environment.GetEnvironmentVariable("APPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MicChain", "ui.json");

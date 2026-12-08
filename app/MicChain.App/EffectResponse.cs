@@ -425,3 +425,28 @@ public static class EffectResponse
         return true;
     }
 }
+
+/// <summary>Where a parameter value sits on a knob or fader, as 0 to 1.</summary>
+public static class ParameterScale
+{
+    /// <summary>
+    /// Bipolar ranges that are not symmetric keep 0 at the middle: each side is
+    /// spread over its own half, so a gain of 0 dB points straight up.
+    /// </summary>
+    private static bool Centered(double min, double max, bool logarithmic, bool bipolar) =>
+        bipolar && !logarithmic && min < 0 && max > 0;
+
+    public static double ToNorm(double value, double min, double max, bool logarithmic, bool bipolar)
+    {
+        if (!Centered(min, max, logarithmic, bipolar)) { return EffectResponse.ToSlider(value, min, max, logarithmic); }
+        var clamped = Math.Clamp(value, min, max);
+        return clamped < 0 ? 0.5 * (clamped - min) / -min : 0.5 + 0.5 * clamped / max;
+    }
+
+    public static double FromNorm(double norm, double min, double max, bool logarithmic, bool bipolar)
+    {
+        if (!Centered(min, max, logarithmic, bipolar)) { return EffectResponse.FromSlider(norm, min, max, logarithmic); }
+        var clamped = Math.Clamp(norm, 0, 1);
+        return clamped < 0.5 ? min + (clamped / 0.5) * -min : (clamped - 0.5) / 0.5 * max;
+    }
+}

@@ -1,0 +1,158 @@
+using MicChain.EngineClient;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
+namespace MicChain.App;
+
+/// <summary>The Ctrl+K palette: what it lists, and what each row does.</summary>
+public sealed partial class MainWindow
+{
+    private readonly CommandPalette _palette = new();
+
+    private void SetUpPalette()
+    {
+        // Under the title bar, so the caption buttons and dragging still work.
+        Grid.SetRow(_palette, 1);
+        Grid.SetRowSpan(_palette, 3);
+        Root.Children.Add(_palette);
+        // Native plugin editors are windows and would cover the palette.
+        _palette.OpenChanged += (_, open) => EffectsEditor.SetOverlayOpen(open);
+        var shortcut = new Microsoft.UI.Xaml.Input.KeyboardAccelerator
+        { Key = Windows.System.VirtualKey.K, Modifiers = Windows.System.VirtualKeyModifiers.Control };
+        shortcut.Invoked += (_, e) => { TogglePalette(); e.Handled = true; };
+        Root.KeyboardAccelerators.Add(shortcut);
+    }
+
+    private void TogglePalette()
+    {
+        if (_palette.IsOpen) { _palette.Close(); return; }
+        if (_closed) { return; }
+        _palette.Open(PaletteCommands());
+    }
+
+    /// <summary>Back to the mixer from Settings or the preset dialog, for commands that work there.</summary>
+    private void ShowMixer()
+    {
+        if (PresetOverlay.Visibility == Visibility.Visible) { ClosePresets(restoreFocus: false); }
+        if (SettingsSurface.Visibility == Visibility.Visible) { OnSettingsClicked(this, new RoutedEventArgs()); }
+    }
+
+    private List<Command> PaletteCommands()
+    {
+        var commands = new List<Command>();
+        var ready = _engine is not null && !_busy;
+        var chainReady = ready && ChainControls.IsEnabled;
+
+        // The chain first: with an empty search, the effects you have are one Enter away.
+        var effects = EffectsEditor.EffectList;
+        for (var i = 0; i < effects.Count; i++)
+        {
+            var index = i;
+            var (name, summary, glyph) = effects[i];
+            commands.Add(new(name, "In chain", glyph, () => { ShowMixer(); ShowMixerTab(EditorTab); EffectsEditor.SelectEffect(index); },
+                summary, "effect edit open jump"));
+        }
+
+        if (ready)
+        {
+            var running = _state?.Settings.Enabled ?? false;
+            if (!running && StartButton.IsEnabled) { commands.Add(new("Start audio", "Audio", "", () => OnStartClicked(this, new RoutedEventArgs()), Keywords: "play run on")); }
+            if (running && StopButton.IsEnabled) { commands.Add(new("Stop audio", "Audio", "", () => OnStopClicked(this, new RoutedEventArgs()), Keywords: "off pause")); }
+            if (MuteButton.IsEnabled)
+            {
+                var muted = MuteButton.IsChecked == true;
+                commands.Add(new(muted ? "Unmute output" : "Mute output", "Audio", muted ? "" : "", () =>
+                {
+                    MuteButton.IsChecked = !muted;
+                    OnMuteClicked(this, new RoutedEventArgs());
+                }, Keywords: "silence sound volume"));
+            }
+            if (MonitorButton.IsEnabled)
+            {
+                var monitoring = MonitorButton.IsChecked == true;
+                commands.Add(new(monitoring ? "Stop monitoring" : "Monitor: hear yourself", "Audio", "", () =>
+                {
+                    MonitorButton.IsChecked = !monitoring;
+                    OnMonitorClicked(this, new RoutedEventArgs());
+                }, Keywords: "headphones listen"));
+            }
+        }
+
+        foreach (var name in _presetNames)
+        {
+            var preset = name;
+            commands.Add(new(preset, "Preset", "", () => _ = LoadPresetAsync(preset),
+                _activePreset is { Starter: false } a && a.Name == preset ? "Loaded" : "Load this preset", "preset load"));
+        }
+        foreach (var starter in StarterPresets.All)
+        {
+            var choice = starter;
+            commands.Add(new(choice.Name, "Built-in preset", "", () => _ = LoadStarterAsync(choice), choice.Description, "preset load starter"));
+        }
+        commands.Add(new("Save current chain as a preset…", "Preset", "", () => OpenPresets(focusName: true), Keywords: "preset store"));
+        commands.Add(new("Manage presets…", "Preset", "", () => OpenPresets(focusName: false), Keywords: "preset import export delete"));
+
+        if (chainReady)
+        {
+            foreach (var (kind, glyph, description) in EffectBrowser.BuiltInEffects)
+            {
+                var effect = kind;
+                commands.Add(new(EffectBrowser.Label(kind), "Add effect", glyph, () =>
+                {
+                    ShowMixer();
+                    EffectsEditor.Add(EffectBrowser.Default(effect));
+                    ShowMixerTab(EditorTab);
+                }, description, "add new built-in"));
+            }
+            var shelf = PluginShelf.State;
+            foreach (var group in PluginLibrary.Group(EffectsEditor.AvailablePlugins).Where(g => !g.Surround && !shelf.IsHidden(g.Key)))
+            {
+                var plugin = group.Preferred.Entry;
+                commands.Add(new(group.Name, "Add plugin", EffectBrowser.PluginIcon, () =>
+                {
+                    ShowMixer();
+                    EffectsEditor.Add(new EffectConfig { Kind = EffectKind.Plugin, Plugin = plugin.ToPluginRef() });
+                    ShowMixerTab(EditorTab);
+                }, $"{group.Vendor} · {PluginLibrary.Category(group.SubCategories)} · {PluginLibrary.Format(plugin.ClassId)}",
+                    $"add plugin {string.Join(' ', group.Variants.Select(v => v.Label))}"));
+            }
+        }
+
+        if (ready && AudioControls.IsEnabled)
+        {
+            AddDevices(commands, CaptureDevice, "Input", "", "microphone mic record");
+            AddDevices(commands, RenderDevice, "Output", "", "speaker headphones play");
+        }
+
+        commands.Add(new("Virtual microphone", "Settings", "", () =>
+        {
+            ShowSettingsTab(AudioTab);
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => VirtualMicCard.StartBringIntoView());
+        }, "Send yap to Discord, OBS and other apps through a virtual cable", "cable vb voicemeeter route"));
+        commands.Add(new("Scan for plugins", "Plugins", "", () => { ShowSettingsTab(PluginsTab); OnInspectPluginsClicked(this, new RoutedEventArgs()); },
+            "Look for new VST3 and VST2 plugins", "vst vst2 vst3 find refresh"));
+        commands.Add(new("Plugin library", "Settings", "", () => ShowSettingsTab(PluginsTab), "Favorites, hidden plugins and plugin folders", "vst folders"));
+        commands.Add(new("Audio settings", "Settings", "", () => ShowSettingsTab(AudioTab), "Engine, buffer, sample rate and ASIO", "latency asio buffer"));
+        commands.Add(new("Appearance", "Settings", "", () => ShowSettingsTab(AppearanceTab), "Theme, background, tint, size and density", "theme color dark light"));
+        foreach (var theme in new[] { "Dark", "Light", "System" })
+        {
+            var choice = theme;
+            commands.Add(new($"{choice} theme", "Appearance", "", () => ThemeChoice.SelectedItem = choice, Keywords: "theme mode"));
+        }
+        commands.Add(new("About yap", "Settings", "", () => ShowSettingsTab(AboutButton), Keywords: "version"));
+        if (ready) { commands.Add(new("Refresh devices", "Audio", "", () => OnRefreshClicked(this, new RoutedEventArgs()), Keywords: "reload rescan devices")); }
+        return commands;
+    }
+
+    private static void AddDevices(List<Command> commands, ComboBox picker, string section, string glyph, string keywords)
+    {
+        if (picker.ItemsSource is not IEnumerable<DeviceChoice> choices) { return; }
+        foreach (var choice in choices)
+        {
+            var device = choice;
+            var current = ReferenceEquals(picker.SelectedItem, device) || (picker.SelectedItem is DeviceChoice selected && selected.Id == device.Id);
+            commands.Add(new(device.Name, section, glyph, () => picker.SelectedItem = device,
+                current ? $"Current {section.ToLowerInvariant()}" : $"Use as {section.ToLowerInvariant()}", keywords));
+        }
+    }
+}

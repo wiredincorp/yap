@@ -29,6 +29,7 @@
   <ItemGroup><Compile Include="..\MicChain.App\LimiterGuide.cs" Link="LimiterGuide.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\EffectHelp.cs" Link="EffectHelp.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\PluginLibrary.cs" Link="PluginLibrary.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="..\MicChain.App\CompressorGuide.cs" Link="CompressorGuide.cs"/><Compile Include="..\MicChain.App\StarterPresets.cs" Link="StarterPresets.cs"/><Compile Include="..\MicChain.App\CommandSearch.cs" Link="CommandSearch.cs"/></ItemGroup>
   <Import Project="..\EngineBinary.targets" />
 
 </Project>

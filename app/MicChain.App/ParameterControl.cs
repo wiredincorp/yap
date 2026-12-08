@@ -117,7 +117,7 @@ internal sealed class ParameterControl : UserControl
         _format = format;
         _changed = changed;
         _value = _defaultValue;
-        _norm = EffectResponse.ToSlider(_value, _min, _max, _logarithmic);
+        _norm = ToNorm(_value);
 
         IsTabStop = true;
         UseSystemFocusVisuals = true;
@@ -375,7 +375,7 @@ internal sealed class ParameterControl : UserControl
         if (_valueInitialized && Math.Abs(clamped - _value) < 1e-6) { return; }
         _valueInitialized = true;
         _value = clamped;
-        _norm = EffectResponse.ToSlider(clamped, _min, _max, _logarithmic);
+        _norm = ToNorm(clamped);
         if (!_editing)
         {
             var text = _format(_value);
@@ -574,9 +574,18 @@ internal sealed class ParameterControl : UserControl
         _valueText.Text = _format(_value);
     }
 
+    /// <summary>
+    /// Where a value sits on the control, 0 to 1. A bipolar range that is not
+    /// symmetric (gain from -60 to +24 dB) puts 0 in the middle, with each side
+    /// spread over its half, so "no change" points straight up on a knob.
+    /// </summary>
+    private double ToNorm(double value) => ParameterScale.ToNorm(value, _min, _max, _logarithmic, _bipolar);
+
+    private double FromNorm(double norm) => ParameterScale.FromNorm(norm, _min, _max, _logarithmic, _bipolar);
+
     private void ApplyNormalized(double normalized)
     {
-        var raw = EffectResponse.FromSlider(normalized, _min, _max, _logarithmic);
+        var raw = FromNorm(normalized);
         var snapped = Math.Clamp(Math.Round(raw / _step) * _step, _min, _max);
         if (Math.Abs(snapped) < _step * 0.5 && _min < 0 && _max > 0) { snapped = 0; }
         ApplyValue(snapped);
@@ -683,7 +692,7 @@ internal sealed class ParameterControl : UserControl
         {
             var valueAngle = SweepStartDeg + _norm * SweepSpanDeg;
             var originNorm = _bipolar && _min < 0 && _max > 0
-                ? EffectResponse.ToSlider(0, _min, _max, false)
+                ? ToNorm(0)
                 : 0;
             var originAngle = SweepStartDeg + originNorm * SweepSpanDeg;
             var a0 = Math.Min(originAngle, valueAngle);
@@ -716,7 +725,7 @@ internal sealed class ParameterControl : UserControl
 
             if (_knobDefaultPip is not null)
             {
-                var defaultNorm = EffectResponse.ToSlider(_defaultValue, _min, _max, _logarithmic);
+                var defaultNorm = ToNorm(_defaultValue);
                 var showPip = _bipolar || (defaultNorm > 0.02 && defaultNorm < 0.98);
                 _knobDefaultPip.Visibility = showPip ? Visibility.Visible : Visibility.Collapsed;
                 if (showPip)
@@ -740,7 +749,7 @@ internal sealed class ParameterControl : UserControl
         Canvas.SetTop(_trackBg, trackTop);
         _trackBg.Width = usable;
 
-        var faderDefaultNorm = EffectResponse.ToSlider(_defaultValue, _min, _max, _logarithmic);
+        var faderDefaultNorm = ToNorm(_defaultValue);
         var showTick = _bipolar || (faderDefaultNorm > 0.02 && faderDefaultNorm < 0.98);
         _defaultTick.Visibility = showTick ? Visibility.Visible : Visibility.Collapsed;
         if (showTick)
@@ -750,7 +759,7 @@ internal sealed class ParameterControl : UserControl
         }
 
         var faderOriginNorm = _bipolar && _min < 0 && _max > 0
-            ? EffectResponse.ToSlider(0, _min, _max, false)
+            ? ToNorm(0)
             : 0;
         var startX = pad + Math.Min(faderOriginNorm, _norm) * usable;
         var endX = pad + Math.Max(faderOriginNorm, _norm) * usable;

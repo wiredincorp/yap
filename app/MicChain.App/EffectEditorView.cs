@@ -430,17 +430,25 @@ internal sealed class EffectEditorView : UserControl
                 break;
 
             case EffectKind.Compressor:
-                AddKnob("Threshold", v => v.ThresholdDb, -100, 0, 0.1, -18, false, false, FormatDb, (v, n) => v with { ThresholdDb = n }, TeLime);
-                AddKnob("Ratio", v => v.Ratio, 1, 20, 0.1, 3, true, false, n => $"{n:0.#}:1", (v, n) => v with { Ratio = n }, TeOrange);
+                // Voice levels sit between -60 and 0 dB; the engine accepts down to -100.
+                AddKnob("Threshold", v => v.ThresholdDb, -60, 0, 0.1, -18, false, false, FormatDb, (v, n) => FollowMakeup(v, v with { ThresholdDb = n }), TeLime);
+                AddKnob("Ratio", v => v.Ratio, 1, 20, 0.1, 3, true, false, n => n >= 19.95 ? "∞:1" : $"{n:0.#}:1", (v, n) => FollowMakeup(v, v with { Ratio = n }), TeOrange);
                 AddKnob("Soft knee", v => v.KneeDb, 0, 24, 0.5, 0, false, false, n => n < 0.05 ? "Hard" : $"{n:0.#} dB", (v, n) => v with { KneeDb = n }, TeChalk);
                 AddKnob("Attack", v => v.AttackMs, 0.1, 200, 0.1, 10, true, false, FormatMs, (v, n) => v with { AttackMs = n }, TeCyan);
                 AddKnob("Release", v => v.ReleaseMs, 5, 2000, 1, 100, true, false, FormatMs, (v, n) => v with { ReleaseMs = n }, TeCyan);
-                AddKnob("Makeup", v => v.GainDb, -60, 24, 0.1, 0, false, true, FormatSignedDb, (v, n) => v with { GainDb = n }, TeLime);
+                AddKnob("Makeup", v => v.GainDb, -12, 24, 0.1, 0, false, true, FormatSignedDb, (v, n) => v with { GainDb = n }, TeLime);
                 AddKnob("Mix", v => v.Mix, 0, 100, 1, 100, false, false, n => n >= 99.5 ? "Wet" : n <= 0.5 ? "Dry" : $"{n:0}%", (v, n) => v with { Mix = n }, TeChalk);
-                // Parallel compression in one click; the Mix knob sets anything between.
-                DeckHeader(StepPillBar("Mix", (float[])[0f, 25f, 50f, 75f, 100f],
-                    s => s == 0 ? "Dry" : s == 100 ? "Wet" : $"{s:0}%",
-                    v => v.Mix, (v, s) => v with { Mix = s }, "Compressor mix"));
+                // A style sets the dynamics in one tap; Auto keeps speech at the level it went in at.
+                // Mix gives parallel compression in one click; the Mix knob sets anything between.
+                DeckHeaderLines([
+                    [PillRow("Style", CompressorGuide.Styles.Select(style =>
+                        (style.Name, (string?)style.Hint, (Func<EffectConfig, EffectConfig>)(v => CompressorGuide.Apply(v, style)),
+                         (Func<EffectConfig, bool>)(v => ReferenceEquals(CompressorGuide.Match(v), style)))).ToList(), "Compressor style")],
+                    [PillRow("Makeup", [("Auto", "Make up what the compressor takes off a speaking voice, so it stays as loud as it went in",
+                        v => v with { GainDb = CompressorGuide.AutoMakeup(v) }, CompressorGuide.HasAutoMakeup)], "Compressor makeup"),
+                    StepPillBar("Mix", (float[])[0f, 25f, 50f, 75f, 100f],
+                        s => s == 0 ? "Dry" : s == 100 ? "Wet" : $"{s:0}%",
+                        v => v.Mix, (v, s) => v with { Mix = s }, "Compressor mix")]]);
                 body.Children.Add(_knobDeck);
                 break;
 
@@ -455,6 +463,10 @@ internal sealed class EffectEditorView : UserControl
                 break;
         }
     }
+
+    /// <summary>While makeup is on Auto, it follows threshold and ratio changes.</summary>
+    private static EffectConfig FollowMakeup(EffectConfig before, EffectConfig after) =>
+        before.GainDb > 0.05f && CompressorGuide.HasAutoMakeup(before) ? after with { GainDb = CompressorGuide.AutoMakeup(after) } : after;
 
     private ParameterControl AddKnob(
         string label,
@@ -560,18 +572,25 @@ internal sealed class EffectEditorView : UserControl
     /// Puts quick choices at the top of the knob panel, above a rule, so an
     /// effect's controls are one block: choices first, then the knobs.
     /// </summary>
-    private void DeckHeader(params FrameworkElement[] parts)
+    private void DeckHeader(params FrameworkElement[] parts) => DeckHeaderLines([parts]);
+
+    /// <summary>Like <see cref="DeckHeader"/>, with the choices on several lines.</summary>
+    private void DeckHeaderLines(IEnumerable<FrameworkElement[]> lines)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 20 };
-        foreach (var part in parts) { row.Children.Add(part); }
-        var header = new ScrollViewer
+        var header = new StackPanel { Spacing = 8 };
+        foreach (var line in lines)
         {
-            Content = row,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
-            HorizontalScrollMode = ScrollMode.Enabled,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            VerticalScrollMode = ScrollMode.Disabled,
-        };
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 20 };
+            foreach (var part in line) { row.Children.Add(part); }
+            header.Children.Add(new ScrollViewer
+            {
+                Content = row,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+                HorizontalScrollMode = ScrollMode.Enabled,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalScrollMode = ScrollMode.Disabled,
+            });
+        }
         var rule = new Border { Height = 1, Margin = new(-12, 0, -12, 0), Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"] };
         _knobDeck.Child = null;
         _knobDeck.Child = new StackPanel { Spacing = 10, Children = { header, rule, _parameters } };

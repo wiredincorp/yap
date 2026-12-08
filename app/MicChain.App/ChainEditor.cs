@@ -473,6 +473,20 @@ public sealed class ChainEditor : UserControl
     /// <summary>Adds an effect to the end of the chain and selects it.</summary>
     public void Add(EffectConfig value) => AddEffect(value);
 
+    /// <summary>The chain's effects in order, as search finds them.</summary>
+    public IReadOnlyList<(string Name, string Summary, string Glyph)> EffectList =>
+        _effects.Select(model => (EffectName(model.Value), Summary(model), EffectBrowser.Glyph(model.Value))).ToList();
+
+    /// <summary>Selects the effect at <paramref name="index"/> and shows its editor.</summary>
+    public void SelectEffect(int index)
+    {
+        if (index < 0 || index >= _effects.Count) { return; }
+        CloseBrowser(restoreFocus: false);
+        _selected = _effects[index];
+        RenderRows(); RenderPane();
+        if (_view == ChainView.List) { EditRequested?.Invoke(this, EventArgs.Empty); }
+    }
+
     private void AddEffect(EffectConfig value)
     {
         if (_effects.Count >= 16) { Message?.Invoke(this, "A chain holds at most 16 effects."); return; }

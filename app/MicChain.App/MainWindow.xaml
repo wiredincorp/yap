@@ -98,8 +98,12 @@
           <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <FontIcon Glyph="&#xE7F5;" FontSize="16" Width="20" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" ToolTipService.ToolTip="Output"/>
           <ComboBox x:Name="RenderDevice" Grid.Column="1" Height="32" VerticalAlignment="Center" AccessKey="O" PlaceholderText="Output" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="OnRoutingChanged" AutomationProperties.Name="Output"/>
-          <Button x:Name="CableSwitch" Grid.Column="2" Style="{StaticResource QuietButtonStyle}" Width="32" Height="32" VerticalAlignment="Center" AccessKey="V" AutomationProperties.AutomationId="CableSwitch" AutomationProperties.Name="Virtual microphone" ToolTipService.ToolTip="Send yap to other apps through a virtual cable">
-           <FontIcon x:Name="CableSwitchIcon" Glyph="&#xE72D;" FontSize="16"/>
+          <!-- A labelled pill, not an icon: the dot says whether other apps hear yap. -->
+          <Button x:Name="CableSwitch" Grid.Column="2" Height="32" Padding="10,0,12,0" CornerRadius="16" VerticalAlignment="Center" AccessKey="V" AutomationProperties.AutomationId="CableSwitch" AutomationProperties.Name="Virtual microphone" ToolTipService.ToolTip="Send yap to other apps through a virtual cable">
+           <StackPanel Orientation="Horizontal" Spacing="8">
+            <Ellipse x:Name="CableSwitchDot" Width="8" Height="8" VerticalAlignment="Center" StrokeThickness="1.5" Stroke="{ThemeResource TextFillColorTertiaryBrush}"/>
+            <TextBlock Text="Virtual mic" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}"/>
+           </StackPanel>
            <Button.Flyout><MenuFlyout x:Name="CableSwitchMenu" Placement="TopEdgeAlignedRight"/></Button.Flyout>
           </Button>
          </Grid>
@@ -108,10 +112,14 @@
        <!-- Presets: top of the effects sidebar, or this view in narrow windows (AdaptLayout). -->
        <local:MovablePart x:Name="PresetHeader" VerticalAlignment="Center" HorizontalContentAlignment="Stretch">
         <Grid ColumnSpacing="8" VerticalAlignment="Center">
-         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-         <FontIcon x:Name="PresetIcon" Glyph="&#xE8F1;" FontSize="16" Width="20" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" ToolTipService.ToolTip="Preset"/>
-         <ComboBox x:Name="PresetChoice" Grid.Column="1" PlaceholderText="Preset" Height="32" HorizontalAlignment="Stretch" VerticalAlignment="Center" AutomationProperties.Name="Preset" SelectionChanged="OnPresetChanged"/>
-         <Button x:Name="PresetMenu" Grid.Column="2" Style="{StaticResource QuietButtonStyle}" AutomationProperties.Name="Presets" ToolTipService.ToolTip="Save, load, import and export presets" Width="32" Height="32" VerticalAlignment="Center" Click="OnPresetsClicked">
+         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+         <DropDownButton x:Name="PresetChoice" Height="32" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" VerticalAlignment="Center" AutomationProperties.Name="Preset" ToolTipService.ToolTip="Load a preset">
+          <TextBlock x:Name="PresetChoiceText" Text="Preset" TextTrimming="CharacterEllipsis"/>
+          <DropDownButton.Flyout>
+           <MenuFlyout x:Name="PresetChoiceMenu" Placement="BottomEdgeAlignedLeft" Opening="OnPresetChoiceOpening" Closed="OnPresetChoiceClosed"/>
+          </DropDownButton.Flyout>
+         </DropDownButton>
+         <Button x:Name="PresetMenu" Grid.Column="1" Style="{StaticResource QuietButtonStyle}" AutomationProperties.Name="Presets" ToolTipService.ToolTip="Save, load, import and export presets" Width="32" Height="32" VerticalAlignment="Center" Click="OnPresetsClicked">
           <FontIcon Glyph="&#xE74E;" FontSize="16"/>
          </Button>
         </Grid>
@@ -478,7 +486,7 @@
     transport icons), two on tabbed ones (meters, then presets and transport).
     ApplyLayoutMode moves the parts between those arrangements.
   -->
-  <Grid Grid.Row="3" x:Name="Footer" Padding="16,10" ColumnSpacing="16" RowSpacing="8" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource GlassStrokeBrush}">
+  <Grid Grid.Row="3" x:Name="Footer" Padding="16,12" ColumnSpacing="16" RowSpacing="8" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource GlassStrokeBrush}">
    <Grid.ContextFlyout><MenuFlyout x:Name="FooterContextMenu" Placement="Top"/></Grid.ContextFlyout>
    <Grid.ColumnDefinitions><ColumnDefinition Width="*" MinWidth="120"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -500,7 +508,7 @@
    </Button>
    <Grid x:Name="FooterPresets" Visibility="Collapsed" VerticalAlignment="Center"/>
    <!-- Transport: icons, named by tooltip and for screen readers. -->
-   <StackPanel x:Name="Transport" Grid.Column="3" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+   <StackPanel x:Name="Transport" Grid.Column="3" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
     <StackPanel Orientation="Horizontal" Spacing="0">
      <ToggleButton x:Name="MonitorButton" Click="OnMonitorClicked" Width="36" Height="32" Padding="0" CornerRadius="8" AutomationProperties.Name="Enable monitor sound" ToolTipService.ToolTip="Monitor: hear yourself (right-click to switch device)">
       <FontIcon Glyph="&#xE7F6;" FontSize="16"/>

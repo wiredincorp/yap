@@ -29,6 +29,12 @@ public sealed class EffectBrowser : UserControl
         (EffectKind.Limiter, "\uEC4A", "Drive loudness into a clean peak ceiling"),
     ];
 
+    /// <summary>The built-in effects, in the order Add effect lists them.</summary>
+    public static IReadOnlyList<(EffectKind Kind, string Glyph, string Description)> BuiltInEffects => BuiltIns;
+
+    /// <summary>Plugin glyph: a puzzle piece.</summary>
+    public const string PluginIcon = PluginGlyph;
+
     /// <summary>Glyph for plugins: a puzzle piece.</summary>
     private const string PluginGlyph = "";
     private const int RowLimit = 400;
