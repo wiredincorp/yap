@@ -123,9 +123,9 @@ export function Chain() {
           className="mt-3 flex flex-col gap-6 rounded-[22px] bg-night p-6 text-day md:flex-row md:items-center md:justify-between md:p-10"
         >
           <div>
-            <p className="label text-volt">+ VST3</p>
+            <p className="label text-volt">+ VST3 / VST2</p>
             <p className="mt-4 text-[28px] leading-[1.05] font-bold tracking-[-0.04em] md:text-[40px]">
-              And every VST3 you own.
+              And every plugin you own.
             </p>
           </div>
           <p className="max-w-md text-[15px] leading-snug text-day/75 md:text-[17px]">

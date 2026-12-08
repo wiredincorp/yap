@@ -19,6 +19,22 @@
 
 ### Mixer
 
+- **Ctrl+K** opens one search over everything: the effects in your chain,
+  built-in effects and plugins to add, your presets and the built-in ones,
+  Start, Stop, Mute and Monitor, input and output devices, the virtual
+  microphone and each Settings page. Arrow keys move, Enter runs, Esc closes.
+- The preset dropdown runs the width of the effects column. Your presets come
+  first, then a **Built-in** submenu: Clean voice, Broadcast, Podcast, Noisy
+  room, Game chat and Start fresh. They use only yap's own effects, so they
+  work without plugins, and saving one keeps your own copy. The dropdown also
+  saves the current chain and opens preset management, and it shows the last
+  preset you loaded after a restart.
+- The virtual microphone button beside the output picker is now labelled
+  **Virtual mic**, with a dot that is green while other apps hear yap, amber
+  when it needs attention and empty when it is off. Footer controls are evenly
+  spaced.
+- Knobs that go below and above zero point straight up at 0, even when the
+  range is lopsided (such as −60 to +24 dB).
 - The title bar has only the yap menu. Settings is in that menu (or press
   Ctrl+,), and a back arrow in Settings returns to the mixer.
 - The footer is one slim row: the In and Out meters, the input and output
@@ -109,6 +125,11 @@
 
 ### Audio
 
+- The compressor has one-tap styles (Gentle, Vocal, Broadcast, Squash and
+  Peaks) and **Auto** makeup, which brings a speaking voice back to the level
+  it went in at and follows the threshold and ratio while it is on. Threshold
+  runs from −60 to 0 dB, a ratio of 20 shows as ∞:1, and makeup ranges from
+  −12 to +24 dB.
 - Output peak protection catches overload from effect boosts or output gain
   before audio reaches the device, with no extra buffering.
 - Exclusive audio rounds correctly when a device stores 24-bit PCM in
@@ -163,6 +184,14 @@
 
 ### Plugins
 
+- **VST2 plugins** load too. Scans look at `.dll` files and the usual VST2
+  folders as well as `.vst3`. Many `.dll` files are VST3 plugins with an older
+  name, such as FabFilter and Tube-Tech; yap now finds them. When a plugin is
+  installed as both, the VST3 is used. VST2 shell plugins, which hold several
+  plugins in one file, aren't supported yet.
+- Plugin search ignores spaces, dashes and dots: "proq" finds Pro-Q and
+  "tubetech" finds Tube-Tech.
+- Plugins you added recently are listed first in Add effect and in Ctrl+K.
 - yap's parameter list for a plugin gives each parameter a control that suits
   it: a switch for on/off parameters, ‹ › arrows for short lists such as Key
   and Scale (the mouse wheel steps through them too), and a slider for the

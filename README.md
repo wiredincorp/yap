@@ -8,7 +8,7 @@
 ![The yap mixer running on Windows](assets/screenshots/yap-mixer.png)
 
 yap cleans up your microphone before anyone hears it. Pick your mic, build a
-chain of effects or VST3 plugins, and send the result to your speakers,
+chain of effects or VST3 and VST2 plugins, and send the result to your speakers,
 headphones, or a virtual cable so Discord, OBS and every other app hear the
 processed voice. The window is native WinUI 3; the audio engine is Rust and
 keeps running in the notification area after you close the window.
@@ -24,7 +24,7 @@ keeps running in the notification area after you close the window.
 - **Built-in effects:** high-pass, gate, parametric EQ (up to 8 bands you drag
   on the response curve), compressor, gain and sample-peak limiter. Each has a
   graphical editor with sliders and exact values, docked or in its own window.
-- **VST3 plugins** run in the same chain. A plugin's own interface opens inside
+- **VST3 and VST2 plugins** run in the same chain. A plugin's own interface opens inside
   yap or in a separate window, and its state is saved with your settings and
   presets. Plugins without an interface get yap's parameter controls.
 - **Safe with third-party code:** every plugin is first loaded and run in a

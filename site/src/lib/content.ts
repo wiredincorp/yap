@@ -46,7 +46,7 @@ export const TOUR = [
   },
   {
     key: 'Chain',
-    body: 'Stack effects and VST3 plugins. Drag to reorder, switch each one on or off.',
+    body: 'Stack effects and VST3 or VST2 plugins. Drag to reorder, switch each one on or off.',
     pin: { x: 14, y: 34 },
   },
   {
@@ -67,7 +67,7 @@ export const SPECS: [string, string][] = [
   ['Interface', 'WinUI 3, native'],
   ['Audio engine', 'Rust, separate process'],
   ['Effects', 'High-pass, gate, 8-band EQ, compressor, gain, limiter'],
-  ['Plugins', 'VST3, sandboxed before joining the chain'],
+  ['Plugins', 'VST3 and VST2, sandboxed before joining the chain'],
   ['Routing', 'VB-CABLE, Virtual Audio Cable, Steam'],
   ['Presets', 'Versioned JSON: save, load, import, export'],
   ['Appearance', 'Light, dark, system · Mica, Acrylic, Gradient · 100–150%'],
