@@ -62,6 +62,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         };
         Root.KeyboardAccelerators.Add(escape);
         SetUpPalette();
+        SetUpPages();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         // Tall caption buttons match the 48 px toolbar that shares their row.
@@ -120,13 +121,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         CableCard.CheckHearing = CheckCableHearingAsync;
         CableCard.StatusChanged += (_, _) => { UpdateCableHint(); UpdateCableSwitch(); };
         CableSwitchMenu.Opening += (_, _) => { EffectsEditor.SetOverlayOpen(true); BuildCableMenu(); };
-        CableSwitchMenu.Closed += async (_, _) =>
-        {
-            EffectsEditor.SetOverlayOpen(false);
-            var action = _afterCableMenuCloses;
-            _afterCableMenuCloses = null;
-            if (action is not null && !_closed) { await action(); }
-        };
+        CableSwitchMenu.Closed += OnCableMenuClosed;
         CableHint.Closed += (_, e) =>
         {
             if (e.Reason == InfoBarCloseReason.CloseButton) { _preferences = _preferences with { CableHintDismissed = true }; SavePreferences(); }
@@ -150,8 +145,15 @@ public sealed partial class MainWindow : Window, IPluginBridge
         }
         AppMenuFlyout.Opening += (_, _) => { EffectsEditor.SetOverlayOpen(true); BuildAppMenu(); };
         AppMenuFlyout.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false);
-        StreamQuickMenu.Opening += (_, _) => { EffectsEditor.SetOverlayOpen(true); BuildQuickBarMenu(StreamQuickMenu); };
-        StreamQuickMenu.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false);
+        StreamQuickMenu.Opening += (_, _) =>
+        {
+            EffectsEditor.SetOverlayOpen(true);
+            StreamQuickMenu.Items.Clear();
+            AddCableItems(StreamQuickMenu);
+            StreamQuickMenu.Items.Add(new MenuFlyoutSeparator());
+            BuildQuickBarMenu(StreamQuickMenu, clear: false);
+        };
+        StreamQuickMenu.Closed += OnCableMenuClosed;
         FooterContextMenu.Opening += (_, _) => { EffectsEditor.SetOverlayOpen(true); BuildQuickBarMenu(FooterContextMenu); };
         FooterContextMenu.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false);
         MonitorQuickMenu.Opening += (_, _) => { EffectsEditor.SetOverlayOpen(true); BuildMonitorMenu(MonitorQuickMenu); };
@@ -234,6 +236,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             ShowPresets(await engine.ListPresetsAsync(_lifetime.Token));
             _engineVersion = engine.Info.Version;
             ShowVersion();
+            if (_soundboardView is { } soundboard) { _ = soundboard.EngineConnectedAsync(); }
             EngineError.IsOpen = false;
             UpdateNotices();
         }
@@ -320,7 +323,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
     private void UpdateNotices()
     {
-        var any = AudioProblemBar.IsOpen || PluginsPaused.IsOpen || CableHint.IsOpen || ChainMessage.Visibility == Visibility.Visible;
+        var any = AudioProblemBar.IsOpen || PluginsPaused.IsOpen || CableHint.IsOpen;
         Notices.Visibility = any && !EffectsEditor.IsBrowserOpen ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -390,16 +393,25 @@ public sealed partial class MainWindow : Window, IPluginBridge
     }
 
     /// <summary>The switcher beside Output names the cable in use and turns accent while other apps hear yap.</summary>
+    private string CableStatusText() => CableCard.Status switch
+    {
+        { Working: true, Cable: { } cable } => $"Virtual microphone: other apps hear yap through {cable.Name}",
+        { Stage: CableStage.Routed, Cable: { } cable } => $"Virtual microphone: {cable.Name} needs attention",
+        { Stage: CableStage.NoCable } => "Virtual microphone: no cable installed",
+        _ => "Virtual microphone: not in use",
+    };
+
     private void UpdateCableSwitch()
     {
         var status = CableCard.Status;
-        var text = status switch
+        var text = CableStatusText();
+        StatusCableText.Text = status switch
         {
-            { Working: true, Cable: { } cable } => $"Virtual microphone: other apps hear yap through {cable.Name}",
-            { Stage: CableStage.Routed, Cable: { } cable } => $"Virtual microphone: {cable.Name} needs attention",
-            { Stage: CableStage.NoCable } => "Virtual microphone: no cable installed",
-            _ => "Virtual microphone: not in use",
+            { Working: true } => "Virtual mic on",
+            { Stage: CableStage.Routed } => "Check virtual mic",
+            _ => "Virtual mic off",
         };
+        ShowStreamStatus();
         ToolTipService.SetToolTip(CableSwitch, text);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(CableSwitch, text);
         // The same colours as the audio status dot: running, needs attention;
@@ -410,14 +422,14 @@ public sealed partial class MainWindow : Window, IPluginBridge
             { Stage: CableStage.Routed } => Windows.UI.Color.FromArgb(255, 255, 196, 0),
             _ => null,
         };
-        if (color is { } dot)
+        foreach (var ring in new[] { CableSwitchDot, StatusCableDot })
         {
-            CableSwitchDot.Fill = CableSwitchDot.Stroke = new SolidColorBrush(dot);
-        }
-        else
-        {
-            CableSwitchDot.Fill = null;
-            CableSwitchDot.Stroke = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"];
+            if (color is { } dot) { ring.Fill = ring.Stroke = new SolidColorBrush(dot); }
+            else
+            {
+                ring.Fill = null;
+                ring.Stroke = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"];
+            }
         }
     }
 
@@ -427,12 +439,18 @@ public sealed partial class MainWindow : Window, IPluginBridge
     /// </summary>
     private void BuildCableMenu()
     {
-        var items = CableSwitchMenu.Items;
-        items.Clear();
+        CableSwitchMenu.Items.Clear();
+        AddCableItems(CableSwitchMenu);
+    }
+
+    /// <summary>The virtual mic's cables, stop and settings, at the end of a menu.</summary>
+    private void AddCableItems(MenuFlyout menu)
+    {
+        var items = menu.Items;
         void AfterMenuCloses(Func<Task> action)
         {
             _afterCableMenuCloses = action;
-            CableSwitchMenu.Hide();
+            menu.Hide();
         }
         var render = CurrentRenderId;
         var cables = CableCard.Cables;
@@ -579,8 +597,26 @@ public sealed partial class MainWindow : Window, IPluginBridge
             AudioStatus.Recovering => "Reconnecting audio…",
             _ => "Audio stopped",
         };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(StatusIndicator, status);
-        ToolTipService.SetToolTip(StatusIndicator, string.IsNullOrEmpty(_engineVersion) ? status : $"{status} · engine {_engineVersion}");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(LogoTile, status);
+        ToolTipService.SetToolTip(LogoMenuButton, string.IsNullOrEmpty(_engineVersion) ? $"yap menu · {status}" : $"yap menu · {status} · engine {_engineVersion}");
+        ShowLogoStatus(_engine is null ? AudioStatus.Stopped : _state?.Status ?? AudioStatus.Stopped);
+    }
+
+    /// <summary>
+    /// The logo's tile is the audio status: the accent while audio runs, amber
+    /// while it reconnects, and white (with a hairline, for light themes) while
+    /// it is stopped or the engine is away.
+    /// </summary>
+    private void ShowLogoStatus(AudioStatus status)
+    {
+        var (fill, stroke) = status switch
+        {
+            AudioStatus.Running => (Windows.UI.Color.FromArgb(255, 166, 255, 0), Windows.UI.Color.FromArgb(0, 0, 0, 0)),
+            AudioStatus.Recovering => (Windows.UI.Color.FromArgb(255, 255, 196, 0), Windows.UI.Color.FromArgb(0, 0, 0, 0)),
+            _ => (Windows.UI.Color.FromArgb(255, 255, 255, 255), Windows.UI.Color.FromArgb(0x33, 0, 0, 0)),
+        };
+        if (LogoTile.Background is not SolidColorBrush current || current.Color != fill) { LogoTile.Background = new SolidColorBrush(fill); }
+        if (LogoTile.BorderBrush is not SolidColorBrush edge || edge.Color != stroke) { LogoTile.BorderBrush = new SolidColorBrush(stroke); }
     }
 
     private AudioConfiguration Configuration()
@@ -699,12 +735,6 @@ public sealed partial class MainWindow : Window, IPluginBridge
         AudioProblemBar.IsOpen = problem is not null;
         AudioProblemBar.Severity = problem?.IsError == true ? InfoBarSeverity.Error : InfoBarSeverity.Warning;
         UpdateNotices();
-        StatusIndicator.Foreground = new SolidColorBrush(state.Status switch
-        {
-            AudioStatus.Running => Windows.UI.Color.FromArgb(255, 166, 255, 0),
-            AudioStatus.Recovering => Windows.UI.Color.FromArgb(255, 255, 196, 0),
-            _ => Windows.UI.Color.FromArgb(255, 128, 128, 128),
-        });
         StartButton.IsEnabled = !_busy && !state.Settings.Enabled;
         StopButton.IsEnabled = !_busy && state.Settings.Enabled;
         if (state.Streams is { } streams)
@@ -712,9 +742,10 @@ public sealed partial class MainWindow : Window, IPluginBridge
             var captureMs = streams.Capture.PeriodFrames * 1000.0 / streams.SampleRate;
             var renderMs = streams.Render.PeriodFrames * 1000.0 / streams.SampleRate;
             var periods = Math.Abs(captureMs - renderMs) < 0.05 ? $"{captureMs:0.#} ms periods" : $"{captureMs:0.#}/{renderMs:0.#} ms periods";
-            StreamDetails.Text = $"{streams.SampleRate / 1000.0:0.#} kHz · {periods}" +
+            _streamRate = $"{streams.SampleRate / 1000.0:0.#} kHz";
+            _streamDetail = $"{streams.Capture.DeviceName} → {streams.Render.DeviceName}\n{_streamRate} · {periods}" +
                 (streams.Capture.NativeFormat && streams.Render.NativeFormat ? "" : " · converted");
-            ToolTipService.SetToolTip(StreamDetails, $"{streams.Capture.DeviceName} → {streams.Render.DeviceName}\nClick for quick device & monitor options");
+            ShowStreamStatus();
             var fullNotes = AudioNotices.StreamNotes(streams);
             AsioStatus.Text = AudioNotices.CompactStreamStatus(streams);
             AsioStatusPill.Visibility = AsioStatus.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -725,12 +756,11 @@ public sealed partial class MainWindow : Window, IPluginBridge
         {
             AsioStatusPill.Visibility = Visibility.Collapsed;
             ShowAsioActions(state);
-            StreamDetails.Text = _engine is null ? "Disconnected" : "Audio stopped";
-            ToolTipService.SetToolTip(StreamDetails, null);
+            _streamRate = _engine is null ? "Disconnected" : "Audio stopped";
+            _streamDetail = _streamLatency = string.Empty;
+            ShowStreamStatus();
             _input.Reset();
             _output.Reset();
-            Counters.Text = _engine is null ? string.Empty : "Click for quick device options";
-            ToolTipService.SetToolTip(Counters, null);
         }
         if (!updateControls) { UpdateEngineControls(); return; }
         _showingState = true;
@@ -801,11 +831,25 @@ public sealed partial class MainWindow : Window, IPluginBridge
         UpdatePresetActions();
     }
 
+    private DispatcherTimer? _messageTimer;
+
+    /// <summary>
+    /// Shows a short message in the title bar, after the logo. It fades after a
+    /// few seconds, longer for longer text; an empty text hides it now.
+    /// </summary>
     private void ShowChainMessage(string text)
     {
+        _messageTimer?.Stop();
+        if (string.IsNullOrEmpty(text)) { TitleMessage.Opacity = 0; return; }
         ChainMessage.Text = text;
-        ChainMessage.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
-        UpdateNotices();
+        TitleMessage.Opacity = 1;
+        if (_messageTimer is null)
+        {
+            _messageTimer = new DispatcherTimer();
+            _messageTimer.Tick += (_, _) => { _messageTimer.Stop(); TitleMessage.Opacity = 0; };
+        }
+        _messageTimer.Interval = TimeSpan.FromSeconds(Math.Clamp(3 + text.Length * 0.06, 4, 10));
+        _messageTimer.Start();
     }
 
     /// <summary>The cable card's "Discord can hear you" check, for engines that can listen to a cable.</summary>
@@ -932,12 +976,26 @@ public sealed partial class MainWindow : Window, IPluginBridge
         // The measured delay leaves out the plugins' own, which they report.
         var plugins = _state.Streams is { SampleRate: > 0 } streams ? _state.PluginLatencySamples * 1000.0 / streams.SampleRate : 0;
         var total = meters.LatencyMs + plugins;
-        Counters.Text = $"≈{total:0} ms · {meters.Underruns} underruns · {meters.CaptureGlitches} gaps · {meters.DroppedFrames} dropped";
         ShowRoutingMeters(meters, total, plugins);
-        ToolTipService.SetToolTip(Counters, $"≈{total:0.0} ms from the input reaching Windows to the output playing it"
+        var latency = $"≈{total:0} ms";
+        var counters = $"≈{total:0.0} ms from the input reaching Windows to the output playing it"
             + (plugins > 0 ? $", including {plugins:0.0} ms the plugins add" : "")
-            + $".\nMeasured with both devices' clocks once audio settles. It leaves out the converters and what the receiving app adds.\n{meters.Underruns} output underruns · {meters.CaptureGlitches} capture gaps · {meters.DroppedFrames} dropped frames");
+            + $".\n{meters.Underruns} output underruns · {meters.CaptureGlitches} capture gaps · {meters.DroppedFrames} dropped frames";
+        if (latency != _streamLatency || counters != _streamCounters) { _streamLatency = latency; _streamCounters = counters; ShowStreamStatus(); }
     });
+
+    private string _streamRate = "Disconnected", _streamDetail = string.Empty, _streamLatency = string.Empty, _streamCounters = string.Empty;
+
+    /// <summary>
+    /// The footer's status button: the virtual mic on the first line, the
+    /// stream's rate and delay under it, and the full numbers in its tooltip.
+    /// </summary>
+    private void ShowStreamStatus()
+    {
+        StreamDetails.Text = _streamLatency.Length > 0 && _state?.Status == AudioStatus.Running ? $"{_streamRate} · {_streamLatency}" : _streamRate;
+        var tip = string.Join("\n", new[] { CableStatusText(), _streamDetail, _state?.Status == AudioStatus.Running ? _streamCounters : string.Empty }.Where(line => line.Length > 0));
+        ToolTipService.SetToolTip(StreamStatusButton, tip + "\nClick to switch the cable, devices, monitor and engine.");
+    }
 
     /// <summary>
     /// Makes the window larger by up to this many physical pixels, so a docked
@@ -1376,6 +1434,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     }
 
     private double _deviceWidth = -1;
+    private const double StatusFullWidth = 196, StatusCompactWidth = 148;
 
     /// <summary>
     /// Sizes the footer's input and output pickers to what the row leaves after
@@ -1384,12 +1443,12 @@ public sealed partial class MainWindow : Window, IPluginBridge
     private void FitFooterDevices(double width, bool status)
     {
         // Transport: monitor and its chevron (56), three 36 px buttons, 8 px apart.
-        // Pickers: two 20 px icons 8 px from their lists, 16 between the pickers,
-        // and the virtual mic pill 8 px after the output list.
-        const double padding = 32, gap = 16, transport = 188, statusWidth = 216, meters = 150;
-        var pill = CableSwitch.ActualWidth > 0 ? CableSwitch.ActualWidth : 100;
-        var pickerChrome = 2 * (20 + 8) + 16 + 8 + pill;
-        var free = width - padding - transport - (status ? statusWidth + gap : 0) - 2 * gap - pickerChrome - meters;
+        // Pickers: two 20 px icons 8 px from their lists, 16 between the pickers.
+        // Status: its content and 20 px of padding.
+        const double padding = 32, gap = 16, transport = 188, meters = 150;
+        var statusWidth = (status ? StatusFullWidth : StatusCompactWidth) + 20;
+        var pickerChrome = 2 * (20 + 8) + 16;
+        var free = width - padding - transport - statusWidth - 3 * gap - pickerChrome - meters;
         var each = Math.Round(Math.Clamp(free / 2, 110, 220));
         if (each == _deviceWidth) { return; }
         _deviceWidth = each;
@@ -1473,8 +1532,11 @@ public sealed partial class MainWindow : Window, IPluginBridge
         MeterPanel.ColumnSpacing = sideBySide ? 16 : 0;
         Grid.SetRow(OutputMeterHost, sideBySide ? 0 : 1);
         Grid.SetColumn(OutputMeterHost, sideBySide ? 1 : 0);
-        StreamStatusButton.Visibility = mode.ShowMetadata && !tabs ? Visibility.Visible : Visibility.Collapsed;
-        Counters.Visibility = mode.ShowCounters ? Visibility.Visible : Visibility.Collapsed;
+        // Wide windows: the status button carries the virtual mic, narrower when
+        // the row is short of room. Tabbed windows: the pill in the Routing view.
+        StreamStatusButton.Visibility = tabs ? Visibility.Collapsed : Visibility.Visible;
+        CableSwitch.Visibility = tabs ? Visibility.Visible : Visibility.Collapsed;
+        Details.Width = mode.ShowMetadata ? StatusFullWidth : StatusCompactWidth;
         MonitorMenuButton.Visibility = tabs ? Visibility.Collapsed : Visibility.Visible;
         Grid.SetRow(PluginScanActions, mode.CompactPlugins ? 1 : 0);
         Grid.SetColumn(PluginScanActions, mode.CompactPlugins ? 0 : 1);
@@ -1546,14 +1608,21 @@ public sealed partial class MainWindow : Window, IPluginBridge
         var tabs = MixerTabs.Visibility == Visibility.Visible;
         var routing = tabs && RoutingTab.IsChecked == true;
         RoutingPage.Visibility = routing ? Visibility.Visible : Visibility.Collapsed;
+        var page = routing ? MixerPage.Effects : _page;
+        SoundboardHost.Visibility = page == MixerPage.Soundboard ? Visibility.Visible : Visibility.Collapsed;
+        AppAudioHost.Visibility = page == MixerPage.AppAudio ? Visibility.Visible : Visibility.Collapsed;
+        if (_appAudioView is { } apps) { apps.Active = page == MixerPage.AppAudio && SettingsSurface.Visibility != Visibility.Visible; }
+        var effects = page == MixerPage.Effects;
         // The chain area stays visible and hides its own parts: collapsing the whole
         // control drops its list from UI Automation (and screen readers) after later layout changes.
-        EffectsEditor.View = !tabs ? ChainView.Split : routing ? ChainView.Hidden : EditorTab.IsChecked == true ? ChainView.Editor : ChainView.List;
-        EffectsEditor.IsSurfaceActive = SettingsSurface.Visibility != Visibility.Visible && PresetOverlay.Visibility != Visibility.Visible && !routing;
+        EffectsEditor.View = routing || !effects ? ChainView.Hidden : !tabs ? ChainView.Split : EditorTab.IsChecked == true ? ChainView.Editor : ChainView.List;
+        EffectsEditor.IsSurfaceActive = SettingsSurface.Visibility != Visibility.Visible && PresetOverlay.Visibility != Visibility.Visible && !routing && effects;
     }
 
     private void OnMixerTabChanged(object sender, RoutedEventArgs e)
     {
+        // The narrow layout's tabs are views of the effects page.
+        _page = MixerPage.Effects;
         if (_preferencesReady) { UpdateMixerView(); }
     }
 
@@ -1964,9 +2033,17 @@ public sealed partial class MainWindow : Window, IPluginBridge
         }
     }
 
-    private void BuildQuickBarMenu(MenuFlyout menu)
+    private async void OnCableMenuClosed(object? sender, object e)
     {
-        menu.Items.Clear();
+        EffectsEditor.SetOverlayOpen(false);
+        var action = _afterCableMenuCloses;
+        _afterCableMenuCloses = null;
+        if (action is not null && !_closed) { await action(); }
+    }
+
+    private void BuildQuickBarMenu(MenuFlyout menu, bool clear = true)
+    {
+        if (clear) { menu.Items.Clear(); }
         var connected = _engine is not null;
 
         AddDeviceSubmenu(menu, "Input device", CaptureDevice, "QuickInput", "\uE720", connected && !_busy);

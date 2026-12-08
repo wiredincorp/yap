@@ -167,6 +167,36 @@ public sealed class EngineConnection : IAsyncDisposable
     public Task<CableHearing> CheckCableAsync(CancellationToken token = default) =>
         RequestAsync("cable.check", EngineJsonContext.Default.CableHearing, token);
 
+    /// <summary>
+    /// Plays a soundboard sound (a WAV file) into the microphone, between two points in
+    /// milliseconds; playing it again restarts it. Needs "soundboard.v1" and running audio.
+    /// </summary>
+    public Task<SoundboardState> PlaySoundAsync(string id, string path, double startMs, double? endMs, double gain, CancellationToken token = default) =>
+        RequestAsync("sounds.play", EngineJsonContext.Default.SoundboardState, token,
+            JsonSerializer.SerializeToElement(new SoundPlayRequest(id, path, startMs, endMs, gain), EngineJsonContext.Default.SoundPlayRequest));
+
+    /// <summary>Stops sound <paramref name="id"/>, or every sound, with a short fade.</summary>
+    public Task<SoundboardState> StopSoundsAsync(string? id = null, CancellationToken token = default) =>
+        RequestAsync("sounds.stop", EngineJsonContext.Default.SoundboardState, token,
+            JsonSerializer.SerializeToElement(new SoundStopRequest(id), EngineJsonContext.Default.SoundStopRequest));
+
+    public Task<SoundboardState> GetSoundsAsync(CancellationToken token = default) =>
+        RequestAsync("sounds.state", EngineJsonContext.Default.SoundboardState, token);
+
+    /// <summary>The soundboard's volume, linear (1 is as recorded).</summary>
+    public Task<SoundboardState> SetSoundVolumeAsync(double volume, CancellationToken token = default) =>
+        RequestAsync("sounds.volume", EngineJsonContext.Default.SoundboardState, token,
+            JsonSerializer.SerializeToElement(new SoundVolumeRequest(volume), EngineJsonContext.Default.SoundVolumeRequest));
+
+    /// <summary>Apps with sound now, and apps routed before. Needs "apps.audio.v1".</summary>
+    public async Task<IReadOnlyList<AppAudioInfo>> GetAppsAsync(CancellationToken token = default) =>
+        (await RequestAsync("apps.list", EngineJsonContext.Default.AppAudioList, token).ConfigureAwait(false)).Apps;
+
+    /// <summary>Sends app <paramref name="exe"/>'s sound into the microphone, or stops, or sets its volume.</summary>
+    public async Task<IReadOnlyList<AppAudioInfo>> SetAppAsync(string exe, string? name, bool? enabled, double? gain, CancellationToken token = default) =>
+        (await RequestAsync("apps.set", EngineJsonContext.Default.AppAudioList, token,
+            JsonSerializer.SerializeToElement(new AppAudioRequest(exe, name, enabled, gain), EngineJsonContext.Default.AppAudioRequest)).ConfigureAwait(false)).Apps;
+
     /// <summary>The ASIO drivers installed, such as ASIO4ALL or an interface's own. Needs "asio.choice.v1".</summary>
     public async Task<IReadOnlyList<string>> GetAsioDriversAsync(CancellationToken token = default) =>
         (await RequestAsync("asio.drivers", EngineJsonContext.Default.AsioDrivers, token).ConfigureAwait(false)).Drivers;

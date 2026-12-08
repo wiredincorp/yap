@@ -1,0 +1,770 @@
+//! The soundboard and app audio: sounds and other apps' sound that the audio
+//! core mixes into the processed microphone (see `micchain_core::mix`).
+//!
+//! The app keeps the soundboard's list and its files (WAV, converted when
+//! they are added) and asks for a sound by path; this side decodes it once,
+//! at the rate the microphone path runs at, and keeps it for the next time.
+//! App audio routes are kept here, next to the settings, so they keep working
+//! while no window is open.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Instant, SystemTime};
+
+use micchain_core::apps::{self, AppCapture};
+use micchain_core::mix::{self, Bus, Clip, SourceHandle};
+use serde::{Deserialize, Serialize};
+
+/// Longest sound the soundboard plays, in seconds.
+const MAX_SECONDS: u64 = 600;
+/// Sounds kept decoded between plays.
+const CACHED: usize = 48;
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A stable, non-zero key for a name (FNV-1a).
+pub fn key(name: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in name.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash | 1
+}
+
+/// Reads a WAV file's audio as interleaved stereo: 8, 16, 24 or 32-bit PCM
+/// and 32 or 64-bit float, plain or extensible.
+pub fn read_wav(bytes: &[u8]) -> Result<(u32, Vec<f32>), String> {
+    let bad = || "not a WAV file yap can read".to_owned();
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(bad());
+    }
+    let u16_at = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+    let u32_at =
+        |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    let mut format = None;
+    let mut data = None;
+    let mut at = 12;
+    while at + 8 <= bytes.len() {
+        let id = &bytes[at..at + 4];
+        let size = u32_at(at + 4) as usize;
+        let body = at + 8;
+        let end = body.saturating_add(size).min(bytes.len());
+        if id == b"fmt " && end - body >= 16 {
+            let mut tag = u16_at(body);
+            if tag == 0xFFFE && end - body >= 26 {
+                // WAVE_FORMAT_EXTENSIBLE: the sub-format GUID starts with the tag.
+                tag = u16_at(body + 24);
+            }
+            format = Some((tag, u16_at(body + 2), u32_at(body + 4), u16_at(body + 14)));
+        } else if id == b"data" {
+            data = Some(&bytes[body..end]);
+        }
+        at = body.saturating_add(size + (size & 1));
+    }
+    let (tag, channels, rate, bits) = format.ok_or_else(bad)?;
+    let data = data.ok_or_else(bad)?;
+    if channels == 0 || !(8_000..=384_000).contains(&rate) {
+        return Err(bad());
+    }
+    let samples: Vec<f32> = match (tag, bits) {
+        (1, 8) => data
+            .iter()
+            .map(|&b| (f32::from(b) - 128.0) / 128.0)
+            .collect(),
+        (1, 16) => data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| f32::from(i16::from_le_bytes(*b)) / 32_768.0)
+            .collect(),
+        (1, 24) => data
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|b| (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8_388_608.0)
+            .collect(),
+        (1, 32) => data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| i32::from_le_bytes(*b) as f32 / 2_147_483_648.0)
+            .collect(),
+        (3, 32) => data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect(),
+        (3, 64) => data
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|b| f64::from_le_bytes(*b) as f32)
+            .collect(),
+        _ => {
+            return Err(format!(
+                "this WAV format ({tag}, {bits}-bit) is not supported"
+            ));
+        }
+    };
+    let channels = usize::from(channels);
+    let whole = samples.len() / channels * channels;
+    if (whole / channels) as u64 > u64::from(rate) * MAX_SECONDS {
+        return Err(format!(
+            "sounds can be up to {} minutes long",
+            MAX_SECONDS / 60
+        ));
+    }
+    Ok((rate, mix::to_stereo(&samples[..whole], channels)))
+}
+
+struct Cached {
+    modified: Option<SystemTime>,
+    source_rate: u32,
+    source: std::sync::Arc<[f32]>,
+    clip: Clip,
+    used: Instant,
+}
+
+/// What a soundboard sound is doing, for the app.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Playing {
+    pub id: String,
+    pub progress: f32,
+}
+
+#[derive(Default)]
+pub struct Sounds {
+    cache: Mutex<HashMap<PathBuf, Cached>>,
+    ids: Mutex<HashMap<u64, String>>,
+}
+
+impl Sounds {
+    /// Decodes `path` for `rate`, or takes it from the cache.
+    fn clip(&self, path: &Path, rate: u32) -> Result<Clip, String> {
+        let modified = std::fs::metadata(path)
+            .map_err(|e| format!("could not open the sound: {e}"))?
+            .modified()
+            .ok();
+        let mut cache = lock(&self.cache);
+        if let Some(cached) = cache.get_mut(path)
+            && cached.modified == modified
+        {
+            cached.used = Instant::now();
+            if cached.clip.rate != rate {
+                cached.clip = Clip {
+                    rate,
+                    samples: mix::resample(&cached.source, cached.source_rate, rate).into(),
+                };
+            }
+            return Ok(cached.clip.clone());
+        }
+        let bytes = std::fs::read(path).map_err(|e| format!("could not read the sound: {e}"))?;
+        let (source_rate, source) = read_wav(&bytes)?;
+        let clip = Clip {
+            rate,
+            samples: mix::resample(&source, source_rate, rate).into(),
+        };
+        if cache.len() >= CACHED
+            && let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, c)| c.used)
+                .map(|(p, _)| p.clone())
+        {
+            cache.remove(&oldest);
+        }
+        cache.insert(
+            path.to_path_buf(),
+            Cached {
+                modified,
+                source_rate,
+                source: source.into(),
+                clip: clip.clone(),
+                used: Instant::now(),
+            },
+        );
+        Ok(clip)
+    }
+
+    /// Plays sound `id` from `path`, between `start_ms` and `end_ms` (the
+    /// end of the file when `None`), at `gain`. Playing a sound that plays
+    /// starts it again.
+    pub fn play(
+        &self,
+        id: &str,
+        path: &Path,
+        start_ms: f64,
+        end_ms: Option<f64>,
+        gain: f32,
+    ) -> Result<(), String> {
+        let bus = Bus::get();
+        let rate = bus.rate().ok_or("Start audio to play sounds.")?;
+        let clip = self.clip(path, rate)?;
+        let at = |ms: f64| (ms.max(0.0) * f64::from(rate) / 1000.0) as usize;
+        let start = at(start_ms);
+        let end = end_ms.map_or(clip.frames(), at);
+        let key = key(id);
+        lock(&self.ids).insert(key, id.to_owned());
+        bus.stop(Some(key))?;
+        bus.play(key, &clip, start, end, gain)
+    }
+
+    pub fn stop(&self, id: Option<&str>) -> Result<(), String> {
+        Bus::get().stop(id.map(key))
+    }
+
+    pub fn playing(&self) -> Vec<Playing> {
+        let ids = lock(&self.ids);
+        Bus::get()
+            .playing()
+            .into_iter()
+            .filter_map(|(key, progress)| {
+                ids.get(&key).map(|id| Playing {
+                    id: id.clone(),
+                    progress,
+                })
+            })
+            .collect()
+    }
+}
+
+/// An app whose sound goes into the microphone, by executable name.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppRoute {
+    /// The executable's file name, lower case, such as `spotify.exe`.
+    pub exe: String,
+    pub name: String,
+    pub enabled: bool,
+    #[serde(default = "unity")]
+    pub gain: f32,
+}
+
+fn unity() -> f32 {
+    1.0
+}
+
+/// An app for the app audio page: one that plays sound now, or one with a route.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInfo {
+    pub exe: String,
+    pub name: String,
+    pub running: bool,
+    /// Has an audio session that is playing now.
+    pub active: bool,
+    pub enabled: bool,
+    pub gain: f32,
+    /// Its sound reaches the microphone now.
+    pub capturing: bool,
+    pub error: Option<String>,
+    /// Its recent peak in the mix, linear.
+    pub level: f32,
+}
+
+struct Running {
+    capture: AppCapture,
+    handle: SourceHandle,
+    pid: u32,
+}
+
+#[derive(Default)]
+struct AppState {
+    routes: Vec<AppRoute>,
+    running: HashMap<String, Running>,
+    errors: HashMap<String, String>,
+    names: HashMap<String, String>,
+}
+
+pub struct AppAudio {
+    state: Mutex<AppState>,
+    path: Option<PathBuf>,
+}
+
+/// A process from a snapshot: its parent and executable file name, lower case.
+struct ProcessEntry {
+    pid: u32,
+    parent: u32,
+    exe: String,
+}
+
+fn processes() -> Vec<ProcessEntry> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut list = Vec::new();
+    // SAFETY: the snapshot handle is closed below; the entry is sized as required.
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return list;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        while more {
+            let length = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            list.push(ProcessEntry {
+                pid: entry.th32ProcessID,
+                parent: entry.th32ParentProcessID,
+                exe: String::from_utf16_lossy(&entry.szExeFile[..length]).to_lowercase(),
+            });
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    list
+}
+
+/// The process to record for `exe`: the top of the tree (the app's main
+/// process, whose children often do the playing) that holds one of the
+/// `playing` processes, else the first such top. Several separate trees of one
+/// program (two windows of a terminal, say) are told apart this way.
+fn root_of(list: &[ProcessEntry], exe: &str, playing: &[u32]) -> Option<u32> {
+    let entry = |pid: u32| list.iter().find(|p| p.pid == pid);
+    let top = |mut pid: u32| {
+        // Bounded: a reused parent ID can make a loop.
+        for _ in 0..64 {
+            match entry(pid).and_then(|p| entry(p.parent)) {
+                Some(parent) if parent.exe == exe && parent.pid != pid => pid = parent.pid,
+                _ => break,
+            }
+        }
+        pid
+    };
+    playing
+        .iter()
+        .filter(|&&pid| entry(pid).is_some_and(|p| p.exe == exe))
+        .map(|&pid| top(pid))
+        .next()
+        .or_else(|| {
+            list.iter()
+                .filter(|p| p.exe == exe)
+                .find(|p| entry(p.parent).is_none_or(|parent| parent.exe != exe))
+                .map(|p| p.pid)
+        })
+}
+
+/// A readable name for an executable: its file description, else its file name.
+fn display_name(path: &str) -> String {
+    let stem = Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_owned());
+    description(path)
+        .filter(|d| !d.trim().is_empty())
+        .unwrap_or_else(|| {
+            let mut chars = stem.chars();
+            chars
+                .next()
+                .map(|c| c.to_uppercase().chain(chars).collect())
+                .unwrap_or(stem.clone())
+        })
+}
+
+fn description(path: &str) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    };
+    use windows::core::HSTRING;
+    let file = HSTRING::from(path);
+    // SAFETY: the buffer is sized by GetFileVersionInfoSizeW and outlives every pointer into it.
+    unsafe {
+        let size = GetFileVersionInfoSizeW(&file, None);
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(&file, None, size, data.as_mut_ptr().cast()).ok()?;
+        let mut pointer = std::ptr::null_mut();
+        let mut length = 0u32;
+        if !VerQueryValueW(
+            data.as_ptr().cast(),
+            &HSTRING::from("\\VarFileInfo\\Translation"),
+            &mut pointer,
+            &mut length,
+        )
+        .as_bool()
+            || length < 4
+        {
+            return None;
+        }
+        let words = std::slice::from_raw_parts(pointer.cast::<u16>(), 2);
+        let query = format!(
+            "\\StringFileInfo\\{:04x}{:04x}\\FileDescription",
+            words[0], words[1]
+        );
+        if !VerQueryValueW(
+            data.as_ptr().cast(),
+            &HSTRING::from(query),
+            &mut pointer,
+            &mut length,
+        )
+        .as_bool()
+            || length == 0
+        {
+            return None;
+        }
+        let text = std::slice::from_raw_parts(pointer.cast::<u16>(), length as usize);
+        let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
+        Some(String::from_utf16_lossy(&text[..end]).trim().to_owned())
+    }
+}
+
+/// yap's own processes never show as apps to add.
+fn own(exe: &str) -> bool {
+    matches!(exe, "yap.exe" | "yap-engine.exe")
+}
+
+impl AppAudio {
+    pub fn open(path: Option<PathBuf>) -> Self {
+        let routes = path
+            .as_deref()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice::<Vec<AppRoute>>(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            state: Mutex::new(AppState {
+                routes,
+                ..AppState::default()
+            }),
+            path,
+        }
+    }
+
+    pub fn has_routes(&self) -> bool {
+        lock(&self.state).routes.iter().any(|r| r.enabled)
+    }
+
+    fn save(&self, routes: &[AppRoute]) {
+        if let Some(path) = &self.path
+            && let Ok(text) = serde_json::to_vec_pretty(routes)
+        {
+            let temporary = path.with_extension("json.tmp");
+            if std::fs::write(&temporary, text).is_ok() {
+                let _ = std::fs::rename(&temporary, path);
+            }
+        }
+    }
+
+    /// Adds, changes or turns off the route for `exe`, then starts or stops its capture.
+    pub fn set(
+        &self,
+        exe: &str,
+        name: Option<String>,
+        enabled: Option<bool>,
+        gain: Option<f32>,
+    ) -> Result<(), String> {
+        let exe = exe.trim().to_lowercase();
+        if exe.is_empty() || own(&exe) {
+            return Err("choose another app".to_owned());
+        }
+        {
+            let mut state = lock(&self.state);
+            let known = state.names.get(&exe).cloned();
+            let index = match state.routes.iter().position(|r| r.exe == exe) {
+                Some(index) => index,
+                None => {
+                    state.routes.push(AppRoute {
+                        exe: exe.clone(),
+                        name: name.clone().or(known).unwrap_or_else(|| exe.clone()),
+                        enabled: false,
+                        gain: 1.0,
+                    });
+                    state.routes.len() - 1
+                }
+            };
+            let route = &mut state.routes[index];
+            if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
+                route.name = name;
+            }
+            if let Some(enabled) = enabled {
+                route.enabled = enabled;
+            }
+            if let Some(gain) = gain {
+                route.gain = gain.clamp(0.0, 4.0);
+            }
+            let route = route.clone();
+            if let Some(running) = state.running.get(&exe) {
+                running.handle.set_gain(route.gain);
+            }
+            if !route.enabled {
+                state.errors.remove(&exe);
+            }
+            let routes = state.routes.clone();
+            drop(state);
+            self.save(&routes);
+        }
+        self.reconcile();
+        Ok(())
+    }
+
+    /// Starts captures for routed apps that run, and stops the rest. Blocks
+    /// on Windows; call it away from the async runtime.
+    pub fn reconcile(&self) {
+        let bus = Bus::get();
+        let rate = bus.rate();
+        let mut state = lock(&self.state);
+        let wanted: Vec<AppRoute> = state.routes.iter().filter(|r| r.enabled).cloned().collect();
+        let list = if wanted.is_empty() && state.running.is_empty() {
+            Vec::new()
+        } else {
+            processes()
+        };
+        // Stop what is no longer wanted, runs at the old rate or has lost its app.
+        let stale: Vec<String> = state
+            .running
+            .iter()
+            .filter(|(exe, running)| {
+                !wanted.iter().any(|r| &r.exe == *exe)
+                    || Some(running.handle.rate) != rate
+                    || !running.capture.is_running()
+                    || !list.iter().any(|p| p.pid == running.pid)
+            })
+            .map(|(exe, _)| exe.clone())
+            .collect();
+        for exe in stale {
+            if let Some(running) = state.running.remove(&exe) {
+                bus.detach(running.handle.key);
+                drop(running);
+            }
+        }
+        let Some(rate) = rate else { return };
+        // Processes playing now, active ones first: they pick the tree to record.
+        let mut playing: Vec<apps::AudioSession> =
+            if wanted.iter().any(|r| !state.running.contains_key(&r.exe)) {
+                apps::sessions().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+        playing.sort_by_key(|s| !s.active);
+        let playing: Vec<u32> = playing.into_iter().map(|s| s.pid).collect();
+        for route in wanted {
+            if state.running.contains_key(&route.exe) {
+                continue;
+            }
+            let Some(pid) = root_of(&list, &route.exe, &playing) else {
+                state.errors.remove(&route.exe);
+                continue;
+            };
+            let key = key(&format!("app:{}", route.exe));
+            let started = bus.attach(key, rate).and_then(|(input, handle)| {
+                handle.set_gain(route.gain);
+                match AppCapture::start(pid, rate, input) {
+                    Ok(capture) => Ok(Running {
+                        capture,
+                        handle,
+                        pid,
+                    }),
+                    Err(error) => {
+                        bus.detach(key);
+                        Err(error)
+                    }
+                }
+            });
+            match started {
+                Ok(running) => {
+                    state.errors.remove(&route.exe);
+                    state.running.insert(route.exe.clone(), running);
+                }
+                Err(error) => {
+                    state.errors.insert(route.exe.clone(), error);
+                }
+            }
+        }
+    }
+
+    /// Apps that play sound now, then routed apps that do not, by name.
+    pub fn list(&self) -> Vec<AppInfo> {
+        let sessions = apps::sessions().unwrap_or_default();
+        let list = processes();
+        let mut state = lock(&self.state);
+        let mut found: Vec<AppInfo> = Vec::new();
+        for session in sessions {
+            let Some(path) = apps::process_image(session.pid) else {
+                continue;
+            };
+            let exe = Path::new(&path)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if exe.is_empty() || own(&exe) {
+                continue;
+            }
+            if let Some(known) = found.iter_mut().find(|a| a.exe == exe) {
+                known.active |= session.active;
+                continue;
+            }
+            let name = state
+                .names
+                .entry(exe.clone())
+                .or_insert_with(|| display_name(&path))
+                .clone();
+            found.push(AppInfo {
+                exe,
+                name,
+                running: true,
+                active: session.active,
+                enabled: false,
+                gain: 1.0,
+                capturing: false,
+                error: None,
+                level: 0.0,
+            });
+        }
+        for route in &state.routes {
+            if !found.iter().any(|a| a.exe == route.exe) {
+                found.push(AppInfo {
+                    exe: route.exe.clone(),
+                    name: route.name.clone(),
+                    running: list.iter().any(|p| p.exe == route.exe),
+                    active: false,
+                    enabled: false,
+                    gain: route.gain,
+                    capturing: false,
+                    error: None,
+                    level: 0.0,
+                });
+            }
+        }
+        for app in &mut found {
+            if let Some(route) = state.routes.iter().find(|r| r.exe == app.exe) {
+                app.enabled = route.enabled;
+                app.gain = route.gain;
+                app.name.clone_from(&route.name);
+            }
+            if let Some(running) = state.running.get(&app.exe) {
+                app.capturing = true;
+                app.level = running.handle.take_peak();
+            }
+            app.error = state.errors.get(&app.exe).cloned();
+        }
+        // A steady order: apps that run, by name, then routed apps that do not.
+        // Sorting by what plays would move rows under the pointer.
+        found.sort_by(|a, b| {
+            b.running
+                .cmp(&a.running)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wav(tag: u16, channels: u16, rate: u32, bits: u16, data: &[u8]) -> Vec<u8> {
+        let mut bytes = b"RIFF\0\0\0\0WAVE".to_vec();
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&tag.to_le_bytes());
+        bytes.extend_from_slice(&channels.to_le_bytes());
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        let block = channels * bits / 8;
+        bytes.extend_from_slice(&(rate * u32::from(block)).to_le_bytes());
+        bytes.extend_from_slice(&block.to_le_bytes());
+        bytes.extend_from_slice(&bits.to_le_bytes());
+        bytes.extend_from_slice(b"LIST\x04\0\0\0abcd");
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(data);
+        bytes
+    }
+
+    #[test]
+    fn reads_pcm_and_float_wav() {
+        let data: Vec<u8> = [16_384i16, -16_384]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        let (rate, samples) = read_wav(&wav(1, 1, 48_000, 16, &data)).unwrap();
+        assert_eq!(rate, 48_000);
+        assert_eq!(samples, vec![0.5, 0.5, -0.5, -0.5]);
+        let data: Vec<u8> = [0.25f32, -0.75]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        let (rate, samples) = read_wav(&wav(3, 2, 44_100, 32, &data)).unwrap();
+        assert_eq!(rate, 44_100);
+        assert_eq!(samples, vec![0.25, -0.75]);
+        let data = [0x00, 0x00, 0x40];
+        let (_, samples) = read_wav(&wav(1, 1, 48_000, 24, &data)).unwrap();
+        assert_eq!(samples, vec![0.5, 0.5]);
+        assert!(read_wav(b"RIFF\0\0\0\0AVI ").is_err());
+        assert!(read_wav(&wav(2, 1, 48_000, 4, &[0, 0])).is_err());
+    }
+
+    #[test]
+    fn keys_are_stable_and_never_zero() {
+        assert_eq!(key("a"), key("a"));
+        assert_ne!(key("a"), key("b"));
+        assert_ne!(key(""), 0);
+    }
+
+    #[test]
+    fn the_root_process_holds_the_tree() {
+        let list = vec![
+            ProcessEntry {
+                pid: 1,
+                parent: 0,
+                exe: "explorer.exe".into(),
+            },
+            ProcessEntry {
+                pid: 10,
+                parent: 1,
+                exe: "spotify.exe".into(),
+            },
+            ProcessEntry {
+                pid: 11,
+                parent: 10,
+                exe: "spotify.exe".into(),
+            },
+            ProcessEntry {
+                pid: 12,
+                parent: 10,
+                exe: "spotify.exe".into(),
+            },
+        ];
+        assert_eq!(root_of(&list, "spotify.exe", &[]), Some(10));
+        assert_eq!(root_of(&list, "spotify.exe", &[12]), Some(10));
+        assert_eq!(root_of(&list, "discord.exe", &[]), None);
+        // Two separate trees of one program: the one that plays wins.
+        let list = vec![
+            ProcessEntry {
+                pid: 1,
+                parent: 0,
+                exe: "explorer.exe".into(),
+            },
+            ProcessEntry {
+                pid: 20,
+                parent: 1,
+                exe: "pwsh.exe".into(),
+            },
+            ProcessEntry {
+                pid: 30,
+                parent: 1,
+                exe: "pwsh.exe".into(),
+            },
+            ProcessEntry {
+                pid: 31,
+                parent: 30,
+                exe: "pwsh.exe".into(),
+            },
+        ];
+        assert_eq!(root_of(&list, "pwsh.exe", &[]), Some(20));
+        assert_eq!(root_of(&list, "pwsh.exe", &[31]), Some(30));
+    }
+}

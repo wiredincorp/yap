@@ -5,6 +5,7 @@
 //! `docs/ARCHITECTURE.md`).
 
 pub mod analysis;
+pub mod apps;
 pub mod asio;
 pub mod cable;
 mod cable_meter;
@@ -12,6 +13,7 @@ pub mod chain;
 mod com;
 pub mod devices;
 pub mod dsp;
+pub mod mix;
 pub mod pacing;
 pub mod passthrough;
 pub mod pcm;

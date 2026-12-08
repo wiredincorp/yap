@@ -209,6 +209,8 @@ public sealed class ChainEditor : UserControl
     /// output here. It shows only while the list is a sidebar (Split view).
     /// </summary>
     public Grid SidebarFooter { get; } = new();
+    /// <summary>The list's heading: "Effects", or the window's page switcher.</summary>
+    public ContentControl TitleSlot { get; } = new();
     private readonly Border _sidebarFooter = new();
 
     public double ListWidth
@@ -248,9 +250,12 @@ public sealed class ChainEditor : UserControl
         header.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        // The window puts the page switcher here; until then, the plain title.
         var title = TextStyles.Text("Effects", TextStyles.Subtitle);
         title.VerticalAlignment = VerticalAlignment.Center;
-        header.Children.Add(title);
+        TitleSlot.Content = title;
+        TitleSlot.VerticalAlignment = VerticalAlignment.Center;
+        header.Children.Add(TitleSlot);
         _count.VerticalAlignment = VerticalAlignment.Center;
         _count.Margin = new(0, 4, 0, 0);
         header.Children.Add(_count); Grid.SetColumn(_count, 1);

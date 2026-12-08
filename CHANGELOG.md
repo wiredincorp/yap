@@ -1,5 +1,43 @@
 # Changelog
 
+## Unreleased
+
+### Soundboard
+
+- The mixer's heading is now a switcher between three pages: **Effects**,
+  **Soundboard** and **App audio**. Ctrl+1, Ctrl+2 and Ctrl+3 go straight to
+  each, and Ctrl+K finds them too.
+- **Soundboard** plays sounds into your mic. Add MP3, WAV, M4A, FLAC, OGG and
+  other files with **Add sounds** or by dropping them on the page. yap keeps a
+  WAV copy in its own folder, so the list survives the original moving.
+  Click a pad, or press 1 to 9, to play it; Esc or **Stop all** stops them. A
+  bar along the pad shows how far it has played.
+- Each pad's menu opens **Trim, rename and volume**: drag the handles on the
+  waveform to choose what plays, preview it on your own speakers, rename it
+  and set its volume from -24 to +12 dB. Pads can also be moved and removed.
+  The soundboard has its own volume slider. Your monitor hears the
+  soundboard, so you know what everyone else hears.
+
+### App audio
+
+- **App audio** sends other apps' sound into your mic, such as music or a game
+  for your stream. Each app playing sound gets a switch, a volume and a level
+  meter. Your choices are kept, and an app rejoins your mic when it restarts.
+  Your monitor doesn't play app audio, so it doesn't echo what you already
+  hear. Needs Windows 10 version 2004 or later.
+
+### Layout
+
+- Messages such as **Plugins resumed** and **No updates found** appear in the
+  title bar and fade after a few seconds.
+- The yap logo shows whether the audio engine is on: green while it runs,
+  amber while it reconnects and white when it is off. The separate status dot
+  is gone, and **Restart to update** sits where it was.
+- The virtual mic status moved into the stream status button in the footer,
+  with the sample rate and latency under it. Its menu holds the virtual mic,
+  devices, monitor and engine controls. Footer controls share one height and
+  rounding.
+
 ## 1.0.0-alpha.3
 
 - The same as 1.0.0-alpha.2, under a higher version number. Copies built as

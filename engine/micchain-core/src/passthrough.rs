@@ -56,6 +56,7 @@ use crate::chain::{ChainConfig, ChainProcessor, ChainUpdate, MAX_EFFECTS, Retire
 use crate::com::{CoTaskMem, ComApartment, describe, endpoint_id, friendly_name};
 use crate::devices::read_mix_format;
 use crate::dsp::{ENGINE_CHANNELS, OutputLimiter, from_stereo, to_stereo};
+use crate::mix::Seat;
 use crate::pacing::Pacing;
 use crate::pcm::SampleFormat;
 use crate::resample::{DriftResampler, TAPS};
@@ -1795,6 +1796,8 @@ fn run_capture(
         mut taps,
     } = start;
     let mut tap: Option<Box<Tap>> = None;
+    // The soundboard and other apps' sound, mixed in after the effects.
+    let mut seat = Seat::new(stream.info.sample_rate);
     let in_channels = usize::from(stream.info.channels);
     let format = stream.format;
     let frame_bytes = in_channels * format.bytes();
@@ -1878,10 +1881,14 @@ fn run_capture(
                     }
                     processor.process(stereo);
                     let timed = stamp.zip(now_100ns());
-                    feed.push(stereo, timed, shared);
+                    // The monitor hears the soundboard but not the apps, which
+                    // the user already hears from the apps themselves.
+                    seat.sounds(stereo);
                     if let Some(tap) = &mut tap {
                         tap.feed.push(stereo, timed, &tap.shared);
                     }
+                    seat.apps(stereo);
+                    feed.push(stereo, timed, shared);
                     stamp = None;
                     done += chunk;
                 }
@@ -1895,6 +1902,7 @@ fn run_capture(
     }
     // Leaving the real-time loop: freeing here is fine.
     drop(tap);
+    drop(seat);
     Ok(())
 }
 
@@ -2142,6 +2150,7 @@ fn asio_capture(
         // The driver's input latency covers the buffer itself, so the first
         // frame of each buffer was captured this long before it arrives.
         latency_100ns: (f64::from(latencies.0.max(0)) * 1e7 / rate) as u64,
+        seat: Seat::new(rate as u32),
     };
     let result = run_asio(driver, &config, handler, shared);
     if let Err(error) = result {
@@ -2307,6 +2316,7 @@ struct AsioCapture {
     shared: Arc<Shared>,
     stereo: Vec<f32>,
     latency_100ns: u64,
+    seat: Seat,
 }
 
 impl asio::Process for AsioCapture {
@@ -2359,10 +2369,12 @@ impl asio::Process for AsioCapture {
         }
         self.processor.process(stereo);
         let timed = now.map(|now| (now.saturating_sub(self.latency_100ns), now));
-        self.feed.push(stereo, timed, &self.shared);
+        self.seat.sounds(stereo);
         if let Some(tap) = &mut self.tap {
             tap.feed.push(stereo, timed, &tap.shared);
         }
+        self.seat.apps(stereo);
+        self.feed.push(stereo, timed, &self.shared);
         self.shared
             .capture_frames
             .fetch_add(frames as u64, Ordering::Relaxed);

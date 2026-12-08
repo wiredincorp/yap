@@ -49,7 +49,7 @@ public sealed partial class MainWindow
         {
             var index = i;
             var (name, summary, glyph) = effects[i];
-            commands.Add(new(name, "In chain", glyph, () => { ShowMixer(); ShowMixerTab(EditorTab); EffectsEditor.SelectEffect(index); },
+            commands.Add(new(name, "In chain", glyph, () => { ShowPage(MixerPage.Effects); ShowMixerTab(EditorTab); EffectsEditor.SelectEffect(index); },
                 summary, "effect edit open jump"));
         }
 
@@ -86,6 +86,9 @@ public sealed partial class MainWindow
                 }, Keywords: "headphones listen"));
             }
         }
+
+        // The pages, then the soundboard's sounds: playing one is a search away.
+        AddPageCommands(commands);
 
         foreach (var name in _presetNames)
         {

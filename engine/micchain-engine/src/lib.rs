@@ -11,6 +11,7 @@ pub mod protocol;
 pub mod server;
 pub mod settings;
 pub mod soak;
+pub mod sounds;
 pub mod tray;
 
 pub mod meters;

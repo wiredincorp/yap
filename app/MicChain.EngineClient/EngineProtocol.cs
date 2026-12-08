@@ -172,6 +172,31 @@ public sealed record PluginCompatibilityList(IReadOnlyList<PluginCompatibility> 
 /// </summary>
 public sealed record CableHearing(bool Checking, ulong Heard, ulong Missed, float? DelayMs, string Recording);
 
+/// <summary>A soundboard sound playing, and how far it is (0 to 1).</summary>
+public sealed record SoundPlaying(string Id, float Progress);
+
+/// <summary>
+/// The soundboard: what plays, its volume (linear) and whether audio runs, which sounds
+/// need. Engines with "soundboard.v1".
+/// </summary>
+public sealed record SoundboardState(IReadOnlyList<SoundPlaying> Playing, float Volume, bool Running);
+
+internal sealed record SoundPlayRequest(string Id, string Path, double StartMs, double? EndMs, double Gain);
+internal sealed record SoundStopRequest(string? Id);
+internal sealed record SoundVolumeRequest(double Volume);
+
+/// <summary>
+/// An app for app audio: one with sound on an output now, or one routed before. While
+/// <paramref name="Enabled"/>, its sound goes into the microphone whenever it runs and
+/// audio does; <paramref name="Capturing"/> says it does now. Engines with "apps.audio.v1".
+/// </summary>
+public sealed record AppAudioInfo(string Exe, string Name, bool Running, bool Active, bool Enabled, float Gain,
+    bool Capturing, string? Error, float Level);
+
+public sealed record AppAudioList(IReadOnlyList<AppAudioInfo> Apps);
+
+internal sealed record AppAudioRequest(string Exe, string? Name, bool? Enabled, double? Gain);
+
 /// <summary>The text behind "Copy diagnostics". Engines with "diagnostics.v1".</summary>
 public sealed record DiagnosticsReport(string Text);
 
@@ -344,6 +369,12 @@ internal sealed record ErrorBody(string Code, string Message);
 [JsonSerializable(typeof(PluginCompatibilityList))]
 [JsonSerializable(typeof(DiagnosticsReport))]
 [JsonSerializable(typeof(AsioDrivers))]
+[JsonSerializable(typeof(SoundboardState))]
+[JsonSerializable(typeof(SoundPlayRequest))]
+[JsonSerializable(typeof(SoundStopRequest))]
+[JsonSerializable(typeof(SoundVolumeRequest))]
+[JsonSerializable(typeof(AppAudioList))]
+[JsonSerializable(typeof(AppAudioRequest))]
 [JsonSerializable(typeof(AsioPanel))]
 [JsonSerializable(typeof(CableHearing))]
 [JsonSerializable(typeof(PluginParametersChanged))]

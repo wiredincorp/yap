@@ -55,6 +55,8 @@ struct Shared {
     /// Signalled by the `engine.shutdown` request.
     shutdown: Notify,
     exit_when_idle: bool,
+    sounds: Arc<crate::sounds::Sounds>,
+    apps: Arc<crate::sounds::AppAudio>,
 }
 
 pub struct Server {
@@ -111,7 +113,27 @@ impl Server {
             idle: Notify::new(),
             shutdown: Notify::new(),
             exit_when_idle: config.exit_when_idle,
+            sounds: Arc::new(crate::sounds::Sounds::default()),
+            apps: Arc::new(crate::sounds::AppAudio::open(
+                config
+                    .settings_path
+                    .as_ref()
+                    .and_then(|path| path.parent())
+                    .map(|folder| folder.join("app-audio.json")),
+            )),
         });
+        // Routed apps follow the microphone path: their captures start once
+        // audio runs (at its rate) and once the app does, and stop with them.
+        {
+            let apps = Arc::clone(&shared.apps);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    let apps = Arc::clone(&apps);
+                    let _ = tokio::task::spawn_blocking(move || apps.reconcile()).await;
+                }
+            });
+        }
 
         Ok(Self {
             config,
@@ -385,7 +407,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol": PROTOCOL_VERSION,
                 "pid": std::process::id(),
-                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "asio.choice.v1", "analysis.v1"],
+                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1"],
             }),
         ),
         method::ENGINE_SHUTDOWN => {
@@ -445,6 +467,8 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 },
             }
         }
+        "sounds.play" | "sounds.stop" | "sounds.state" | "sounds.volume" | "apps.list"
+        | "apps.set" => mixer_request(shared, request.method.as_str(), request.params, id).await,
         "cable.check" => match shared.audio.check_cable().await {
             Some(Ok(hearing)) => Outgoing::result(id, json!(hearing)),
             Some(Err(error)) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, error),
@@ -617,6 +641,66 @@ async fn plugin_request(shared: &Shared, id: u64, method: &str, params: &Value) 
     match result {
         Ok(result) => Outgoing::result(id, result),
         Err(message) => Outgoing::error(Some(id), error_code::PLUGIN_ERROR, message),
+    }
+}
+
+/// The soundboard and app audio. Each runs away from the runtime: decoding a
+/// sound and asking Windows about apps both block.
+async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) -> Outgoing {
+    let sounds = Arc::clone(&shared.sounds);
+    let apps = Arc::clone(&shared.apps);
+    let text = |key: &str| params.get(key).and_then(Value::as_str).map(str::to_owned);
+    let number = |key: &str| params.get(key).and_then(Value::as_f64);
+    let method = method.to_owned();
+    let (sound, path, exe, name) = (text("id"), text("path"), text("exe"), text("name"));
+    let (start, end, gain, volume) = (
+        number("startMs"),
+        number("endMs"),
+        number("gain"),
+        number("volume"),
+    );
+    let enabled = params.get("enabled").and_then(Value::as_bool);
+    let work = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let state = |sounds: &crate::sounds::Sounds| {
+            let bus = micchain_core::mix::Bus::get();
+            json!({ "playing": sounds.playing(), "volume": bus.volume(), "running": bus.rate().is_some() })
+        };
+        match method.as_str() {
+            "sounds.play" => {
+                let (Some(sound), Some(path)) = (sound, path) else {
+                    return Err("expected \"id\" and \"path\"".to_owned());
+                };
+                sounds.play(
+                    &sound,
+                    std::path::Path::new(&path),
+                    start.unwrap_or(0.0),
+                    end,
+                    gain.unwrap_or(1.0) as f32,
+                )?;
+                Ok(state(&sounds))
+            }
+            "sounds.stop" => {
+                sounds.stop(sound.as_deref())?;
+                Ok(state(&sounds))
+            }
+            "sounds.volume" => {
+                let volume = volume.ok_or("expected \"volume\"")?;
+                micchain_core::mix::Bus::get().set_volume(volume.clamp(0.0, 4.0) as f32);
+                Ok(state(&sounds))
+            }
+            "sounds.state" => Ok(state(&sounds)),
+            "apps.set" => {
+                let exe = exe.ok_or("expected \"exe\"")?;
+                apps.set(&exe, name, enabled, gain.map(|g| g as f32))?;
+                Ok(json!({ "apps": apps.list() }))
+            }
+            _ => Ok(json!({ "apps": apps.list() })),
+        }
+    });
+    match work.await {
+        Ok(Ok(result)) => Outgoing::result(id, result),
+        Ok(Err(message)) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, message),
+        Err(error) => Outgoing::error(Some(id), error_code::DEVICE_ERROR, error.to_string()),
     }
 }
 
