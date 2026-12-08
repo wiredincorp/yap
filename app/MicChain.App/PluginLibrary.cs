@@ -135,7 +135,7 @@ public sealed record PluginShelfState
 
     /// <summary>Most recent first, without repeats.</summary>
     public PluginShelfState WithUsed(string key) =>
-        this with { Recent = [key, .. Recent.Where(k => k != key).Take(RecentLimit - 1)], New = Toggle(New, key, false) };
+        this with { Recent = (string[])[key, .. Recent.Where(k => k != key).Take(RecentLimit - 1)], New = Toggle(New, key, false) };
 
     /// <summary>After a scan: the plugins it found that were not in the library before.</summary>
     public PluginShelfState WithScan(IEnumerable<string> before, IEnumerable<string> after)
@@ -147,7 +147,7 @@ public sealed record PluginShelfState
     }
 
     private static IReadOnlyList<string> Toggle(IReadOnlyList<string> keys, string key, bool on) =>
-        on ? (keys.Contains(key) ? keys : [.. keys, key]) : keys.Where(k => k != key).ToList();
+        on ? (keys.Contains(key) ? keys : (string[])[.. keys, key]) : keys.Where(k => k != key).ToList();
 }
 
 /// <summary>Loads and saves <see cref="PluginShelfState"/> beside the other preferences, and says when it changes.</summary>

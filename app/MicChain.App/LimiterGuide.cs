@@ -12,7 +12,7 @@ public static class LimiterGuide
     public sealed record Style(string Name, float DriveDb, float CeilingDb, float ReleaseMs, string Hint);
 
     public static readonly IReadOnlyList<Style> Styles =
-    [
+    (Style[])[
         new("Safety", 0, -1, 150, "Only catches the loudest peaks, such as a laugh or a shout"),
         new("Even", 4, -1, 120, "Evens out your voice a little and keeps it clear of clipping"),
         new("Loud", 8, -1, 80, "Loud and steady, like a streamer's voice"),

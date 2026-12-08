@@ -48,7 +48,7 @@ public static class EffectHelp
         if (Graph(kind) is { Count: > 0 } graph) { sections.Add(new(kind == EffectKind.Limiter ? "Level view" : "Graph", graph)); }
         if (kind == EffectKind.Plugin)
         {
-            sections.Add(new("Plugin", [
+            sections.Add(new("Plugin", (Tip[])[
                 new("Parameters", "Switch between the plugin's own view and yap's parameter list"),
                 new("Pop out", "Open the plugin in its own window; Dock brings it back"),
                 new("Double-click a parameter", "Reset it to the plugin's default"),
@@ -56,7 +56,7 @@ public static class EffectHelp
         }
         else
         {
-            sections.Add(new("Knobs", [
+            sections.Add(new("Knobs", (Tip[])[
                 new("Drag up or down", "Turn the knob"),
                 new("Shift + drag", "Fine control"),
                 new("Double-click", "Reset to the default"),
@@ -70,7 +70,7 @@ public static class EffectHelp
     }
 
     public static IReadOnlyList<Tip> Shortcuts { get; } =
-    [
+    (Tip[])[
         new("Ctrl + ,", "Open Settings"),
         new("Esc", "Close Add effect, presets or Settings"),
         new("Drag an effect", "Change the order of the chain"),
@@ -81,7 +81,7 @@ public static class EffectHelp
     private static IReadOnlyList<Tip> Graph(EffectKind kind) => kind switch
     {
         EffectKind.Equalizer =>
-        [
+        (Tip[])[
             new("Double-click the graph", "Add a band there"),
             new("Drag a point", "Move its frequency and gain"),
             new("Shift + drag", "Fine control"),
@@ -95,23 +95,23 @@ public static class EffectHelp
             new("Delete", "Remove the selected band"),
         ],
         EffectKind.HighPass =>
-        [
+        (Tip[])[
             new("Drag the curve", "Set the cutoff frequency"),
             new("Shift + drag", "Fine control"),
             new("Shift + scroll", "Change the slope"),
         ],
         EffectKind.Gain =>
-        [
+        (Tip[])[
             new("Drag the line", "Set the gain"),
             new("Shift + drag", "Fine control"),
         ],
         EffectKind.Gate or EffectKind.Compressor =>
-        [
+        (Tip[])[
             new("Drag across the graph", "Set the threshold"),
             new("Shift + drag", "Fine control"),
         ],
         EffectKind.Limiter =>
-        [
+        (Tip[])[
             new("Drag the line", "Set the max level"),
             new("Shift + drag", "Fine control"),
             new("Style", "Set loudness, max level and recovery in one click"),

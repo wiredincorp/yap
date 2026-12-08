@@ -377,7 +377,7 @@ internal sealed class EffectEditorView : UserControl
         {
             case EffectKind.Gain:
                 AddKnob("Gain", v => v.GainDb, -60, 24, 0.1, 0, false, true, FormatSignedDb, (v, n) => v with { GainDb = n }, TeLime);
-                DeckHeader(StepPillBar("Quick level", [-12f, -6f, 0f, 6f, 12f],
+                DeckHeader(StepPillBar("Quick level", (float[])[-12f, -6f, 0f, 6f, 12f],
                     s => s == 0 ? "0 dB" : $"{s:+0;-0} dB",
                     v => v.GainDb, (v, s) => v with { GainDb = s }, "Gain preset"));
                 body.Children.Add(_knobDeck);
@@ -438,7 +438,7 @@ internal sealed class EffectEditorView : UserControl
                 AddKnob("Makeup", v => v.GainDb, -60, 24, 0.1, 0, false, true, FormatSignedDb, (v, n) => v with { GainDb = n }, TeLime);
                 AddKnob("Mix", v => v.Mix, 0, 100, 1, 100, false, false, n => n >= 99.5 ? "Wet" : n <= 0.5 ? "Dry" : $"{n:0}%", (v, n) => v with { Mix = n }, TeChalk);
                 // Parallel compression in one click; the Mix knob sets anything between.
-                DeckHeader(StepPillBar("Mix", [0f, 25f, 50f, 75f, 100f],
+                DeckHeader(StepPillBar("Mix", (float[])[0f, 25f, 50f, 75f, 100f],
                     s => s == 0 ? "Dry" : s == 100 ? "Wet" : $"{s:0}%",
                     v => v.Mix, (v, s) => v with { Mix = s }, "Compressor mix"));
                 body.Children.Add(_knobDeck);
