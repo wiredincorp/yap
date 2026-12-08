@@ -1,7 +1,8 @@
 import { m, useScroll, useTransform } from 'motion/react';
 import { useEffect, useRef } from 'react';
-import { VERSION, WIREDIN_URL } from '../lib/content';
+import { WIREDIN_URL } from '../lib/content';
 import { externalProps, useDownload } from '../lib/platform';
+import { useRelease } from '../lib/release';
 import { useThemeContext } from '../lib/theme';
 import type { Mic } from '../lib/useMicLevel';
 import { HalftoneField } from './HalftoneField';
@@ -55,6 +56,7 @@ function MeterBar({ levelRef, active }: { levelRef: React.RefObject<number>; act
 
 export function Hero({ mic }: { mic: Mic }) {
   const section = useRef<HTMLElement>(null);
+  const { version } = useRelease();
   const { scrollYProgress } = useScroll({ target: section, offset: ['start start', 'end start'] });
   const glyphScale = useTransform(scrollYProgress, [0, 1], [1, 1.5]);
   const glyphY = useTransform(scrollYProgress, [0, 1], ['0%', '25%']);
@@ -94,7 +96,7 @@ export function Hero({ mic }: { mic: Mic }) {
             (wired-in) presents
           </a>
           <p className="label rounded-md bg-paper px-2 py-1.5 text-right leading-[1.5] text-ink">
-            v{VERSION}
+            v{version}
             <br />
             <span className="text-ink/65">Windows 11 · x64</span>
           </p>

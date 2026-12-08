@@ -1,7 +1,8 @@
 import { m } from 'motion/react';
 import { useRise } from '../lib/useRise';
-import { ISSUES_URL, RUNTIMES, STAGE, VERSION } from '../lib/content';
+import { ISSUES_URL, RUNTIMES } from '../lib/content';
 import { externalProps, useDownload } from '../lib/platform';
+import { stageOf, useRelease } from '../lib/release';
 import { Glyph } from './Glyph';
 import { HalftoneField } from './HalftoneField';
 import { DownloadIcon, GitHubIcon } from './Icons';
@@ -11,6 +12,8 @@ const EASE = [0.16, 1, 0.3, 1] as const;
 export function Download() {
   const rise = useRise<HTMLElement>();
   const DOWNLOAD = useDownload();
+  const { version } = useRelease();
+  const stage = stageOf(version);
   return (
     <m.section
       id="download"
@@ -43,7 +46,7 @@ export function Download() {
         >
           {DOWNLOAD.supported ? (
             <>
-              Download yap {VERSION}
+              Download yap {version}
               <DownloadIcon className="size-5" />
             </>
           ) : (
@@ -61,7 +64,7 @@ export function Download() {
               : 'Windows 11 x64 · per-user install · no admin prompt'}
         </p>
         <p className="label mt-2 text-day/65">
-          {STAGE} · expect rough edges ·{' '}
+          {stage && `${stage} · expect rough edges · `}
           <a
             href={ISSUES_URL}
             target="_blank"

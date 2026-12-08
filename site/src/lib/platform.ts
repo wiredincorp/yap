@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import { DOWNLOAD_URL, GITHUB_URL } from './content';
+import { GITHUB_URL } from './content';
+import { useRelease } from './release';
 
 export type Arch = 'x64' | 'arm64' | 'x86' | 'unknown';
 export type Platform = { windows: boolean; arch: Arch };
@@ -76,11 +77,12 @@ export type DownloadTarget = {
  */
 export function useDownload(): DownloadTarget {
   const { windows, arch } = usePlatform();
+  const { url } = useRelease();
   if (!windows || arch === 'x86') {
     return { supported: false, href: GITHUB_URL, external: true, archLabel: '', emulated: false };
   }
   const arm = arch === 'arm64';
-  return { supported: true, href: DOWNLOAD_URL, external: false, archLabel: arm ? 'Arm64' : 'x64', emulated: arm };
+  return { supported: true, href: url, external: false, archLabel: arm ? 'Arm64' : 'x64', emulated: arm };
 }
 
 export const externalProps = (t: DownloadTarget) =>
