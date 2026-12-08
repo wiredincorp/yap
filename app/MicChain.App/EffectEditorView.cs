@@ -440,15 +440,15 @@ internal sealed class EffectEditorView : UserControl
                 AddKnob("Mix", v => v.Mix, 0, 100, 1, 100, false, false, n => n >= 99.5 ? "Wet" : n <= 0.5 ? "Dry" : $"{n:0}%", (v, n) => v with { Mix = n }, TeChalk);
                 // A style sets the dynamics in one tap; Auto keeps speech at the level it went in at.
                 // Mix gives parallel compression in one click; the Mix knob sets anything between.
-                DeckHeaderLines([
+                DeckHeaderLines(
                     [PillRow("Style", CompressorGuide.Styles.Select(style =>
                         (style.Name, (string?)style.Hint, (Func<EffectConfig, EffectConfig>)(v => CompressorGuide.Apply(v, style)),
                          (Func<EffectConfig, bool>)(v => ReferenceEquals(CompressorGuide.Match(v), style)))).ToList(), "Compressor style")],
-                    [PillRow("Makeup", [("Auto", "Make up what the compressor takes off a speaking voice, so it stays as loud as it went in",
-                        v => v with { GainDb = CompressorGuide.AutoMakeup(v) }, CompressorGuide.HasAutoMakeup)], "Compressor makeup"),
+                    [PillRow("Makeup", new (string, string?, Func<EffectConfig, EffectConfig>, Func<EffectConfig, bool>)[] { ("Auto", "Make up what the compressor takes off a speaking voice, so it stays as loud as it went in",
+                        v => v with { GainDb = CompressorGuide.AutoMakeup(v) }, CompressorGuide.HasAutoMakeup) }, "Compressor makeup"),
                     StepPillBar("Mix", (float[])[0f, 25f, 50f, 75f, 100f],
                         s => s == 0 ? "Dry" : s == 100 ? "Wet" : $"{s:0}%",
-                        v => v.Mix, (v, s) => v with { Mix = s }, "Compressor mix")]]);
+                        v => v.Mix, (v, s) => v with { Mix = s }, "Compressor mix")]);
                 body.Children.Add(_knobDeck);
                 break;
 
@@ -572,10 +572,10 @@ internal sealed class EffectEditorView : UserControl
     /// Puts quick choices at the top of the knob panel, above a rule, so an
     /// effect's controls are one block: choices first, then the knobs.
     /// </summary>
-    private void DeckHeader(params FrameworkElement[] parts) => DeckHeaderLines([parts]);
+    private void DeckHeader(params FrameworkElement[] parts) => DeckHeaderLines(parts);
 
     /// <summary>Like <see cref="DeckHeader"/>, with the choices on several lines.</summary>
-    private void DeckHeaderLines(IEnumerable<FrameworkElement[]> lines)
+    private void DeckHeaderLines(params FrameworkElement[][] lines)
     {
         var header = new StackPanel { Spacing = 8 };
         foreach (var line in lines)
