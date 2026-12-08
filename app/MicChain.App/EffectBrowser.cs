@@ -176,10 +176,11 @@ public sealed class EffectBrowser : UserControl
         {
             var byKey = plugins.ToDictionary(g => g.Key);
             var favorites = plugins.Where(g => shelf.IsFavorite(g.Key)).Select(PluginChoice).ToList();
-            var recent = shelf.Recent.Where(k => byKey.ContainsKey(k) && !shelf.IsFavorite(k)).Select(k => PluginChoice(byKey[k])).ToList();
+            // What you reach for again goes first, favorites or not; most recent at the top.
+            var recent = shelf.Recent.Where(byKey.ContainsKey).Select(k => PluginChoice(byKey[k])).ToList();
+            if (recent.Count > 0) { sections.Add(("Recently used", recent)); }
             if (favorites.Count > 0) { sections.Add(("Favorites", favorites)); }
             sections.Add(("Built-in effects", builtIns));
-            if (recent.Count > 0) { sections.Add(("Recently used", recent)); }
             if (plugins.Count > 0) { sections.Add(("All plugins", plugins.Select(PluginChoice).ToList())); }
         }
         else

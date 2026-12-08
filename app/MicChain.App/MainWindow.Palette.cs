@@ -53,6 +53,15 @@ public sealed partial class MainWindow
                 summary, "effect edit open jump"));
         }
 
+        // Plugins you added lately come next, most recent first; the rest wait further down.
+        var shelf = PluginShelf.State;
+        var groups = chainReady
+            ? PluginLibrary.Group(EffectsEditor.AvailablePlugins).Where(g => !g.Surround && !shelf.IsHidden(g.Key)).ToList()
+            : [];
+        var recentKeys = shelf.Recent.ToList();
+        var recentGroups = groups.Where(g => recentKeys.Contains(g.Key)).OrderBy(g => recentKeys.IndexOf(g.Key)).ToList();
+        foreach (var group in recentGroups) { commands.Add(PluginCommand(group, "Recent plugin")); }
+
         if (ready)
         {
             var running = _state?.Settings.Enabled ?? false;
@@ -104,18 +113,7 @@ public sealed partial class MainWindow
                     ShowMixerTab(EditorTab);
                 }, description, "add new built-in"));
             }
-            var shelf = PluginShelf.State;
-            foreach (var group in PluginLibrary.Group(EffectsEditor.AvailablePlugins).Where(g => !g.Surround && !shelf.IsHidden(g.Key)))
-            {
-                var plugin = group.Preferred.Entry;
-                commands.Add(new(group.Name, "Add plugin", EffectBrowser.PluginIcon, () =>
-                {
-                    ShowMixer();
-                    EffectsEditor.Add(new EffectConfig { Kind = EffectKind.Plugin, Plugin = plugin.ToPluginRef() });
-                    ShowMixerTab(EditorTab);
-                }, $"{group.Vendor} · {PluginLibrary.Category(group.SubCategories)} · {PluginLibrary.Format(plugin.ClassId)}",
-                    $"add plugin {string.Join(' ', group.Variants.Select(v => v.Label))}"));
-            }
+            foreach (var group in groups.Except(recentGroups)) { commands.Add(PluginCommand(group, "Add plugin")); }
         }
 
         if (ready && AudioControls.IsEnabled)
@@ -142,6 +140,19 @@ public sealed partial class MainWindow
         commands.Add(new("About yap", "Settings", "", () => ShowSettingsTab(AboutButton), Keywords: "version"));
         if (ready) { commands.Add(new("Refresh devices", "Audio", "", () => OnRefreshClicked(this, new RoutedEventArgs()), Keywords: "reload rescan devices")); }
         return commands;
+    }
+
+    private Command PluginCommand(PluginGroup group, string section)
+    {
+        var plugin = group.Preferred.Entry;
+        return new(group.Name, section, EffectBrowser.PluginIcon, () =>
+        {
+            ShowMixer();
+            EffectsEditor.Add(new EffectConfig { Kind = EffectKind.Plugin, Plugin = plugin.ToPluginRef() });
+            PluginShelf.Update(state => state.WithUsed(group.Key));
+            ShowMixerTab(EditorTab);
+        }, $"{group.Vendor} · {PluginLibrary.Category(group.SubCategories)} · {PluginLibrary.Format(plugin.ClassId)}",
+            $"add plugin {string.Join(' ', group.Variants.Select(v => v.Label))}");
     }
 
     private static void AddDevices(List<Command> commands, ComboBox picker, string section, string glyph, string keywords)
