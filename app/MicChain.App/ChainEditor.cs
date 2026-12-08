@@ -893,10 +893,9 @@ public sealed class ChainEditor : UserControl
         using var timing = ResizeProbe.Time("ChainEditor.RenderPaneHeader");
         if (_selected is not { } model) { _paneHeader.Content = null; _paneSubtitle = null; return; }
         var header = new Grid { ColumnSpacing = 12, MinHeight = 40 };
-        header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        // No badge: the effect's icon is beside it in the chain list already.
         header.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        header.Children.Add(EffectBrowser.Badge(model.Value, 40));
         var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         titles.Children.Add(TextStyles.Text(EffectName(model.Value), TextStyles.Subtitle));
         var subtitle = model.IsPlugin
@@ -905,7 +904,7 @@ public sealed class ChainEditor : UserControl
         var subtitleBlock = TextStyles.Text(subtitle, TextStyles.SecondaryCaption);
         _paneSubtitle = subtitleBlock;
         titles.Children.Add(subtitleBlock);
-        header.Children.Add(titles); Grid.SetColumn(titles, 1);
+        header.Children.Add(titles);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         // Pop out is an icon (its tooltip and name say what it does); Dock keeps
         // its label, since a popped-out editor is the less familiar state.
@@ -938,7 +937,7 @@ public sealed class ChainEditor : UserControl
             if (model.Window is null) { Act("Pop out", "\uE8A7", "Pop out", () => PopOut(model), iconOnly: true); }
             else { Act("Dock", "\uE737", "Dock", () => Dock(model), true); }
         }
-        header.Children.Add(actions); Grid.SetColumn(actions, 2);
+        header.Children.Add(actions); Grid.SetColumn(actions, 1);
         _paneHeader.Content = header;
     }
 

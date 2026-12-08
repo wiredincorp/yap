@@ -36,6 +36,8 @@ internal sealed class AppAudioView : UserControl
         public required ToggleSwitch Switch;
         public required Border Level;
         public required Border Track;
+        public required Grid Icon;
+        public string? IconPath;
         public required AppAudioInfo App;
     }
 
@@ -126,17 +128,9 @@ internal sealed class AppAudioView : UserControl
 
     private Row BuildRow(AppAudioInfo app)
     {
-        var initial = new Border
-        {
-            Width = 32, Height = 32, CornerRadius = new(8), VerticalAlignment = VerticalAlignment.Center,
-            Background = (Brush)Application.Current.Resources["SegmentTrackBrush"],
-            Child = new TextBlock
-            {
-                Text = app.Name.Length > 0 ? char.ToUpperInvariant(app.Name[0]).ToString() : "?",
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            },
-        };
+        // The app's own icon, or a plain app glyph until it loads or when it can't be read.
+        var icon = new Grid { Width = 32, Height = 32, VerticalAlignment = VerticalAlignment.Center };
+        icon.Children.Add(new FontIcon { Glyph = "", FontSize = 20, Style = TextStyles.Get("TertiaryIconStyle") });
         var name = TextStyles.Text(app.Name, TextStyles.BodyStrong);
         var status = TextStyles.Text("", TextStyles.SecondaryCaption);
         var text = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center, Children = { name, status } };
@@ -166,13 +160,13 @@ internal sealed class AppAudioView : UserControl
         {
             grid.ColumnDefinitions.Add(new() { Width = width });
         }
-        grid.Children.Add(initial);
+        grid.Children.Add(icon);
         grid.Children.Add(text); Grid.SetColumn(text, 1);
         grid.Children.Add(track); Grid.SetColumn(track, 2);
         grid.Children.Add(gain); Grid.SetColumn(gain, 3);
         grid.Children.Add(gainText); Grid.SetColumn(gainText, 4);
         grid.Children.Add(toggle); Grid.SetColumn(toggle, 5);
-        var row = new Row { Root = grid, Status = status, Gain = gain, GainText = gainText, Switch = toggle, Level = level, Track = track, App = app };
+        var row = new Row { Root = grid, Status = status, Gain = gain, GainText = gainText, Switch = toggle, Level = level, Track = track, Icon = icon, App = app };
         // Toggled is raised after IsOn changes, even when a refresh changed it:
         // only a switch that differs from what the engine said is the user's.
         toggle.Toggled += async (_, _) =>
@@ -200,6 +194,11 @@ internal sealed class AppAudioView : UserControl
     private void Update(Row row, AppAudioInfo app)
     {
         row.App = app;
+        if (app.Path is { Length: > 0 } path && row.IconPath is null)
+        {
+            row.IconPath = path;
+            _ = ShowIconAsync(row.Icon, path);
+        }
         _showing = true;
         try
         {
@@ -226,6 +225,14 @@ internal sealed class AppAudioView : UserControl
         // A rough peak meter in dB, from -48 to 0.
         var db = 20 * Math.Log10(Math.Max(app.Level, 1e-5));
         row.Level.Width = app.Capturing ? Math.Clamp((db + 48) / 48, 0, 1) * 48 : 0;
+    }
+
+    private static async Task ShowIconAsync(Grid holder, string path)
+    {
+        // 64 px, drawn at 32, stays sharp at 200% scale.
+        if (await AppIcons.LoadAsync(path, 64) is not { } source) { return; }
+        holder.Children.Clear();
+        holder.Children.Add(new Image { Source = source, Width = 32, Height = 32, Stretch = Stretch.Uniform });
     }
 
     private async Task SetAsync(AppAudioInfo app, bool? enabled, double? gain)

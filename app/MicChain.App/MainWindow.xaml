@@ -103,17 +103,17 @@
        <local:MovablePart x:Name="AudioControls" IsEnabled="False" HorizontalContentAlignment="Stretch">
         <Grid x:Name="RoutingGrid" RowSpacing="8" HorizontalAlignment="Stretch">
          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-         <Grid ColumnSpacing="8" x:Name="InputPicker">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-          <FontIcon Glyph="&#xE720;" FontSize="16" Width="20" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" ToolTipService.ToolTip="Input"/>
-          <ComboBox x:Name="CaptureDevice" Grid.Column="1" Height="36" CornerRadius="8" VerticalAlignment="Center" AccessKey="I" PlaceholderText="Input" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="OnRoutingChanged" AutomationProperties.Name="Input"/>
+         <!-- Each picker's icon sits inside it, left of the device name. -->
+         <Grid x:Name="InputPicker">
+          <ComboBox x:Name="CaptureDevice" Height="36" Padding="36,5,0,7" CornerRadius="8" VerticalAlignment="Center" AccessKey="I" PlaceholderText="Input" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="OnRoutingChanged" AutomationProperties.Name="Input" ToolTipService.ToolTip="Input: your microphone"/>
+          <FontIcon Glyph="&#xE720;" FontSize="14" Width="16" Margin="12,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
          </Grid>
          <Grid ColumnSpacing="8" x:Name="OutputPicker" Grid.Row="1">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-          <FontIcon Glyph="&#xE7F5;" FontSize="16" Width="20" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" ToolTipService.ToolTip="Output"/>
-          <ComboBox x:Name="RenderDevice" Grid.Column="1" Height="36" CornerRadius="8" VerticalAlignment="Center" AccessKey="O" PlaceholderText="Output" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="OnRoutingChanged" AutomationProperties.Name="Output"/>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <ComboBox x:Name="RenderDevice" Height="36" Padding="36,5,0,7" CornerRadius="8" VerticalAlignment="Center" AccessKey="O" PlaceholderText="Output" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="OnRoutingChanged" AutomationProperties.Name="Output" ToolTipService.ToolTip="Output: where the processed sound plays"/>
+          <FontIcon Glyph="&#xE7F5;" FontSize="14" Width="16" Margin="12,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
           <!-- Narrow windows (the Routing view): a labelled pill whose dot says whether other apps hear yap. Wide windows have it in the footer's status button. -->
-          <Button x:Name="CableSwitch" Grid.Column="2" Height="36" Padding="10,0,12,0" CornerRadius="8" VerticalAlignment="Center" AccessKey="V" AutomationProperties.AutomationId="CableSwitch" AutomationProperties.Name="Virtual microphone" ToolTipService.ToolTip="Send yap to other apps through a virtual cable">
+          <Button x:Name="CableSwitch" Grid.Column="1" Margin="8,0,0,0" Height="36" Padding="10,0,12,0" CornerRadius="8" VerticalAlignment="Center" AccessKey="V" AutomationProperties.AutomationId="CableSwitch" AutomationProperties.Name="Virtual microphone" ToolTipService.ToolTip="Send yap to other apps through a virtual cable">
            <StackPanel Orientation="Horizontal" Spacing="8">
             <Ellipse x:Name="CableSwitchDot" Width="8" Height="8" VerticalAlignment="Center" StrokeThickness="1.5" Stroke="{ThemeResource TextFillColorTertiaryBrush}"/>
             <TextBlock Text="Virtual mic" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}"/>
@@ -533,6 +533,15 @@
    <Grid x:Name="FooterPresets" Visibility="Collapsed" VerticalAlignment="Center"/>
    <!-- Transport: icons, named by tooltip and for screen readers. -->
    <StackPanel x:Name="Transport" Grid.Column="3" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+    <Button x:Name="StartButton" Click="OnStartClicked" Width="36" Height="36" Padding="0" CornerRadius="8" Style="{StaticResource AccentButtonStyle}" AutomationProperties.Name="Start" ToolTipService.ToolTip="Start audio">
+     <FontIcon Glyph="&#xE768;" FontSize="16"/>
+    </Button>
+    <Button x:Name="StopButton" Click="OnStopClicked" Width="36" Height="36" Padding="0" CornerRadius="8" AutomationProperties.Name="Stop" ToolTipService.ToolTip="Stop audio">
+     <FontIcon Glyph="&#xE71A;" FontSize="16"/>
+    </Button>
+    <ToggleButton x:Name="MuteButton" AccessKey="U" IsChecked="True" Width="36" Height="36" Padding="0" CornerRadius="8" Click="OnMuteClicked" AutomationProperties.Name="Mute audio output" ToolTipService.ToolTip="Mute: silence the processed output">
+     <FontIcon Glyph="&#xE74F;" FontSize="16"/>
+    </ToggleButton>
     <StackPanel Orientation="Horizontal" Spacing="0">
      <ToggleButton x:Name="MonitorButton" Click="OnMonitorClicked" Width="36" Height="36" Padding="0" CornerRadius="8" AutomationProperties.Name="Enable monitor sound" ToolTipService.ToolTip="Monitor: hear yourself (right-click to switch device)">
       <FontIcon Glyph="&#xE7F6;" FontSize="16"/>
@@ -543,15 +552,6 @@
       <Button.Flyout><MenuFlyout x:Name="MonitorQuickMenu" Placement="Top"/></Button.Flyout>
      </Button>
     </StackPanel>
-    <ToggleButton x:Name="MuteButton" AccessKey="U" IsChecked="True" Width="36" Height="36" Padding="0" CornerRadius="8" Click="OnMuteClicked" AutomationProperties.Name="Mute audio output" ToolTipService.ToolTip="Mute: silence the processed output">
-     <FontIcon Glyph="&#xE74F;" FontSize="16"/>
-    </ToggleButton>
-    <Button x:Name="StartButton" Click="OnStartClicked" Width="36" Height="36" Padding="0" CornerRadius="8" Style="{StaticResource AccentButtonStyle}" AutomationProperties.Name="Start" ToolTipService.ToolTip="Start audio">
-     <FontIcon Glyph="&#xE768;" FontSize="16"/>
-    </Button>
-    <Button x:Name="StopButton" Click="OnStopClicked" Width="36" Height="36" Padding="0" CornerRadius="8" AutomationProperties.Name="Stop" ToolTipService.ToolTip="Stop audio">
-     <FontIcon Glyph="&#xE71A;" FontSize="16"/>
-    </Button>
    </StackPanel>
   </Grid>
  </Grid>

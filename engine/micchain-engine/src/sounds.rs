@@ -243,6 +243,9 @@ pub struct AppRoute {
     pub enabled: bool,
     #[serde(default = "unity")]
     pub gain: f32,
+    /// Where the executable was last seen, for its icon while it is closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 fn unity() -> f32 {
@@ -265,6 +268,8 @@ pub struct AppInfo {
     pub error: Option<String>,
     /// Its recent peak in the mix, linear.
     pub level: f32,
+    /// The executable's full path, for its icon; unknown for an app not seen yet.
+    pub path: Option<String>,
 }
 
 struct Running {
@@ -279,6 +284,8 @@ struct AppState {
     running: HashMap<String, Running>,
     errors: HashMap<String, String>,
     names: HashMap<String, String>,
+    /// Executable paths by file name, from apps seen playing.
+    paths: HashMap<String, String>,
 }
 
 pub struct AppAudio {
@@ -474,6 +481,7 @@ impl AppAudio {
         {
             let mut state = lock(&self.state);
             let known = state.names.get(&exe).cloned();
+            let seen = state.paths.get(&exe).cloned();
             let index = match state.routes.iter().position(|r| r.exe == exe) {
                 Some(index) => index,
                 None => {
@@ -482,6 +490,7 @@ impl AppAudio {
                         name: name.clone().or(known).unwrap_or_else(|| exe.clone()),
                         enabled: false,
                         gain: 1.0,
+                        path: None,
                     });
                     state.routes.len() - 1
                 }
@@ -495,6 +504,9 @@ impl AppAudio {
             }
             if let Some(gain) = gain {
                 route.gain = gain.clamp(0.0, 4.0);
+            }
+            if seen.is_some() {
+                route.path = seen;
             }
             let route = route.clone();
             if let Some(running) = state.running.get(&exe) {
@@ -612,6 +624,7 @@ impl AppAudio {
                 .entry(exe.clone())
                 .or_insert_with(|| display_name(&path))
                 .clone();
+            state.paths.insert(exe.clone(), path.clone());
             found.push(AppInfo {
                 exe,
                 name,
@@ -622,6 +635,7 @@ impl AppAudio {
                 capturing: false,
                 error: None,
                 level: 0.0,
+                path: Some(path),
             });
         }
         for route in &state.routes {
@@ -636,6 +650,11 @@ impl AppAudio {
                     capturing: false,
                     error: None,
                     level: 0.0,
+                    path: state
+                        .paths
+                        .get(&route.exe)
+                        .cloned()
+                        .or_else(|| route.path.clone()),
                 });
             }
         }
@@ -648,6 +667,9 @@ impl AppAudio {
             if let Some(running) = state.running.get(&app.exe) {
                 app.capturing = true;
                 app.level = running.handle.take_peak();
+                if app.path.is_none() {
+                    app.path = apps::process_image(running.pid);
+                }
             }
             app.error = state.errors.get(&app.exe).cloned();
         }

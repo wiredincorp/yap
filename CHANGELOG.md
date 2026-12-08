@@ -21,8 +21,8 @@
 ### App audio
 
 - **App audio** sends other apps' sound into your mic, such as music or a game
-  for your stream. Each app playing sound gets a switch, a volume and a level
-  meter. Your choices are kept, and an app rejoins your mic when it restarts.
+  for your stream. Each app playing sound is listed with its own icon, a
+  switch, a volume and a level meter. Your choices are kept, and an app rejoins your mic when it restarts.
   Your monitor doesn't play app audio, so it doesn't echo what you already
   hear. Needs Windows 10 version 2004 or later.
 
@@ -37,6 +37,12 @@
   with the sample rate and latency under it. Its menu holds the virtual mic,
   devices, monitor and engine controls. Footer controls share one height and
   rounding.
+- The level meters in the footer are wider, and the input and output icons
+  sit inside their pickers.
+- Start and Stop come first in the footer, then Mute, then Monitor at the far
+  right.
+- The effect editor's heading no longer repeats the effect's icon, which is
+  beside it in the chain list.
 
 ## 1.0.0-alpha.3
 

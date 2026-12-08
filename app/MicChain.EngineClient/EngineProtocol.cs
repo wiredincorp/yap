@@ -188,10 +188,11 @@ internal sealed record SoundVolumeRequest(double Volume);
 /// <summary>
 /// An app for app audio: one with sound on an output now, or one routed before. While
 /// <paramref name="Enabled"/>, its sound goes into the microphone whenever it runs and
-/// audio does; <paramref name="Capturing"/> says it does now. Engines with "apps.audio.v1".
+/// audio does; <paramref name="Capturing"/> says it does now. <paramref name="Path"/> is the
+/// executable, for its icon, when the engine has seen it. Engines with "apps.audio.v1".
 /// </summary>
 public sealed record AppAudioInfo(string Exe, string Name, bool Running, bool Active, bool Enabled, float Gain,
-    bool Capturing, string? Error, float Level);
+    bool Capturing, string? Error, float Level, string? Path = null);
 
 public sealed record AppAudioList(IReadOnlyList<AppAudioInfo> Apps);
 

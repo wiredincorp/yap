@@ -1442,14 +1442,15 @@ public sealed partial class MainWindow : Window, IPluginBridge
     /// </summary>
     private void FitFooterDevices(double width, bool status)
     {
-        // Transport: monitor and its chevron (56), three 36 px buttons, 8 px apart.
-        // Pickers: two 20 px icons 8 px from their lists, 16 between the pickers.
+        // Transport: three 36 px buttons and the monitor with its chevron (56), 8 px apart.
+        // Pickers: their icons are inside them; 16 px between the two.
         // Status: its content and 20 px of padding.
-        const double padding = 32, gap = 16, transport = 188, meters = 150;
+        // The meters get at least 320 px before the pickers grow past 140.
+        const double padding = 32, gap = 16, transport = 188, meters = 320;
         var statusWidth = (status ? StatusFullWidth : StatusCompactWidth) + 20;
-        var pickerChrome = 2 * (20 + 8) + 16;
+        const double pickerChrome = 16;
         var free = width - padding - transport - statusWidth - 3 * gap - pickerChrome - meters;
-        var each = Math.Round(Math.Clamp(free / 2, 110, 220));
+        var each = Math.Round(Math.Clamp(free / 2, 140, 240));
         if (each == _deviceWidth) { return; }
         _deviceWidth = each;
         CaptureDevice.Width = RenderDevice.Width = each;
