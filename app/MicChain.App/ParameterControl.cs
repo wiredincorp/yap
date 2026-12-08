@@ -9,17 +9,17 @@ using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
 using Windows.System;
 using Windows.UI;
-using PathShape = Microsoft.UI.Xaml.Shapes.Path;
 
 namespace MicChain.App;
 
 internal enum ParameterVisual { Fader, Knob }
 
 /// <summary>
-/// Precision audio parameter control supporting both a linear fader and a
-/// Teenage Engineering–inspired rotary encoder knob, with bipolar zero-origin
-/// arcs/fills, Shift fine-tuning, double-click / Ctrl-click reset to default,
-/// and click-to-type inline value entry.
+/// Precision audio parameter control: a linear fader, or a rotary encoder
+/// drawn like a hardware one (a flat cap with a notch, inside a ring of dots
+/// that light from the origin to the value in the parameter's colour). Both
+/// fill from zero on bipolar ranges and take Shift fine-tuning,
+/// double-click / Ctrl-click reset to default and click-to-type entry.
 /// </summary>
 internal sealed class ParameterControl : UserControl
 {
@@ -28,9 +28,13 @@ internal sealed class ParameterControl : UserControl
 
     // Rotary knob geometry (270° sweep: 135° bottom-left clockwise to 405° bottom-right).
     private const double KnobWidth = 76, KnobHeight = 64, KnobCx = 38, KnobCy = 35;
-    private const double ArcRadius = 26.5, CapRadius = 19.5, DishRadius = 15.0;
+    private const double RingRadius = 27, DotSize = 2.6, CapRadius = 18;
     private const double SweepStartDeg = 135.0, SweepSpanDeg = 270.0;
-    private const int TickCount = 11;
+    /// <summary>One dot every 10° of the sweep, both ends included.</summary>
+    private const int DotCount = 28;
+    private const byte DotOff = 0, DotDefault = 1, DotLit = 2;
+    /// <summary>The knob's value type: fixed-width digits, so a value doesn't shift as it changes.</summary>
+    private static readonly FontFamily ValueFont = new("Cascadia Mono, Consolas");
 
     private static readonly InputSystemCursor HandCursor = InputSystemCursor.Create(InputSystemCursorShape.Hand);
     private static readonly InputSystemCursor VerticalDragCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeNorthSouth);
@@ -57,30 +61,20 @@ internal sealed class ParameterControl : UserControl
     private readonly Ellipse? _thumb;
 
     // Rotary knob visuals.
-    private readonly Ellipse? _labelDot;
     private readonly Canvas? _knobCanvas;
-    private readonly Line[]? _ticks;
-    private readonly Ellipse? _knobDefaultPip;
-    private readonly PathShape? _arcBg;
-    private readonly PathShape? _arcFill;
-    private readonly PathFigure? _arcFillFigure;
-    private readonly ArcSegment? _arcFillSegment;
-    private readonly Ellipse? _capOuter;
-    private readonly Ellipse? _capDish;
-    private readonly Line? _pointer;
-    private readonly Ellipse? _centerDot;
+    private readonly Ellipse[]? _dots;
+    /// <summary>What each dot shows now, so a turn only repaints the dots that change.</summary>
+    private readonly byte[]? _dotStates;
+    private readonly Ellipse? _cap;
+    private readonly Line? _notch;
 
     // Cached mutable brushes (zero COM SolidColorBrush allocations after construction).
     private readonly SolidColorBrush _accentBrush = new();
     private readonly SolidColorBrush _trackBrush = new();
-    private readonly SolidColorBrush _tickMinorBrush = new();
     private readonly SolidColorBrush _tickMajorBrush = new();
     private readonly SolidColorBrush _capFillBrush = new();
     private readonly SolidColorBrush _capStrokeBrush = new();
-    private readonly SolidColorBrush _dishFillBrush = new();
-    private readonly SolidColorBrush _dishStrokeBrush = new();
     private readonly SolidColorBrush _pointerBrush = new();
-    private readonly SolidColorBrush _centerBrush = new();
 
     private double _value;
     private double _norm;
@@ -182,119 +176,56 @@ internal sealed class ParameterControl : UserControl
                 HorizontalAlignment = HorizontalAlignment.Stretch,
             };
 
-            // Label row with Teenage Engineering–style color-coded encoder pip.
-            _labelDot = new Ellipse { Width = 5, Height = 5, VerticalAlignment = VerticalAlignment.Center };
-            _nameText.FontSize = 11.5;
+            // Label: a square pip in the parameter's colour and a small spaced capital name.
+            var pip = new Rectangle { Width = 5, Height = 5, RadiusX = 1, RadiusY = 1, Fill = _accentBrush, VerticalAlignment = VerticalAlignment.Center };
+            _nameText.Text = label.ToUpperInvariant();
+            _nameText.FontSize = 10;
+            _nameText.CharacterSpacing = 80;
             var labelRow = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                Spacing = 5,
+                Spacing = 6,
                 HorizontalAlignment = HorizontalAlignment.Center,
-                Children = { _labelDot, _nameText },
+                Margin = new(0, 0, 0, 2),
+                Children = { pip, _nameText },
             };
             root.Children.Add(labelRow);
 
+            // The ring: a dot every 10°, lit from the origin to the value.
             _knobCanvas = new Canvas { Width = KnobWidth, Height = KnobHeight, IsHitTestVisible = false };
-            _ticks = new Line[TickCount];
-            for (var i = 0; i < TickCount; i++)
+            _dots = new Ellipse[DotCount];
+            _dotStates = new byte[DotCount];
+            for (var i = 0; i < DotCount; i++)
             {
-                var t = i / (double)(TickCount - 1);
-                var deg = SweepStartDeg + t * SweepSpanDeg;
-                var major = i == 0 || i == TickCount - 1 || i == TickCount / 2;
-                var inner = ArcRadius + 4.5;
-                var outer = ArcRadius + (major ? 8.2 : 6.6);
-                var p0 = PointOnCircle(KnobCx, KnobCy, inner, deg);
-                var p1 = PointOnCircle(KnobCx, KnobCy, outer, deg);
-                var tick = new Line
-                {
-                    X1 = p0.X, Y1 = p0.Y, X2 = p1.X, Y2 = p1.Y,
-                    Stroke = major ? _tickMajorBrush : _tickMinorBrush,
-                    StrokeThickness = major ? 1.4 : 1.0,
-                    StrokeStartLineCap = PenLineCap.Round,
-                    StrokeEndLineCap = PenLineCap.Round,
-                    IsHitTestVisible = false,
-                };
-                _ticks[i] = tick;
-                _knobCanvas.Children.Add(tick);
+                var p = PointOnCircle(KnobCx, KnobCy, RingRadius, SweepStartDeg + i * SweepSpanDeg / (DotCount - 1));
+                var dot = new Ellipse { Width = DotSize, Height = DotSize, Fill = _trackBrush, IsHitTestVisible = false };
+                Canvas.SetLeft(dot, p.X - DotSize / 2);
+                Canvas.SetTop(dot, p.Y - DotSize / 2);
+                _dots[i] = dot;
+                _knobCanvas.Children.Add(dot);
             }
 
-            _labelDot.Fill = _accentBrush;
+            // The cap: one flat disc and a notch, no rim or shading.
+            _cap = new Ellipse { Width = CapRadius * 2, Height = CapRadius * 2, Fill = _capFillBrush, IsHitTestVisible = false };
+            Canvas.SetLeft(_cap, KnobCx - CapRadius);
+            Canvas.SetTop(_cap, KnobCy - CapRadius);
+            _knobCanvas.Children.Add(_cap);
 
-            _knobDefaultPip = new Ellipse { Width = 3.5, Height = 3.5, Fill = _tickMajorBrush, IsHitTestVisible = false };
-            _knobCanvas.Children.Add(_knobDefaultPip);
-
-            _arcBg = new PathShape
-            {
-                Stroke = _trackBrush,
-                StrokeThickness = 3.25,
-                StrokeStartLineCap = PenLineCap.Round,
-                StrokeEndLineCap = PenLineCap.Round,
-                Data = BuildArcGeometry(KnobCx, KnobCy, ArcRadius, SweepStartDeg, SweepStartDeg + SweepSpanDeg),
-                IsHitTestVisible = false,
-            };
-            _knobCanvas.Children.Add(_arcBg);
-
-            _arcFillSegment = new ArcSegment
-            {
-                Size = new Size(ArcRadius, ArcRadius),
-                SweepDirection = SweepDirection.Clockwise,
-            };
-            _arcFillFigure = new PathFigure { IsClosed = false, IsFilled = false };
-            _arcFillFigure.Segments.Add(_arcFillSegment);
-            var fillGeometry = new PathGeometry();
-            fillGeometry.Figures.Add(_arcFillFigure);
-
-            _arcFill = new PathShape
-            {
-                Stroke = _accentBrush,
-                StrokeThickness = 3.25,
-                StrokeStartLineCap = PenLineCap.Round,
-                StrokeEndLineCap = PenLineCap.Round,
-                Data = fillGeometry,
-                IsHitTestVisible = false,
-            };
-            _knobCanvas.Children.Add(_arcFill);
-
-            _capOuter = new Ellipse
-            {
-                Width = CapRadius * 2,
-                Height = CapRadius * 2,
-                Fill = _capFillBrush,
-                Stroke = _capStrokeBrush,
-                StrokeThickness = 1.25,
-                IsHitTestVisible = false,
-            };
-            Canvas.SetLeft(_capOuter, KnobCx - CapRadius);
-            Canvas.SetTop(_capOuter, KnobCy - CapRadius);
-            _knobCanvas.Children.Add(_capOuter);
-
-            _capDish = new Ellipse
-            {
-                Width = DishRadius * 2,
-                Height = DishRadius * 2,
-                Fill = _dishFillBrush,
-                Stroke = _dishStrokeBrush,
-                StrokeThickness = 1,
-                IsHitTestVisible = false,
-            };
-            Canvas.SetLeft(_capDish, KnobCx - DishRadius);
-            Canvas.SetTop(_capDish, KnobCy - DishRadius);
-            _knobCanvas.Children.Add(_capDish);
-
-            _pointer = new Line
+            _notch = new Line
             {
                 Stroke = _pointerBrush,
-                StrokeThickness = 2.6,
+                StrokeThickness = 2.4,
                 StrokeStartLineCap = PenLineCap.Round,
                 StrokeEndLineCap = PenLineCap.Round,
                 IsHitTestVisible = false,
             };
-            _knobCanvas.Children.Add(_pointer);
+            _knobCanvas.Children.Add(_notch);
 
-            _centerDot = new Ellipse { Width = 4.5, Height = 4.5, Fill = _centerBrush, IsHitTestVisible = false };
-            Canvas.SetLeft(_centerDot, KnobCx - 2.25);
-            Canvas.SetTop(_centerDot, KnobCy - 2.25);
-            _knobCanvas.Children.Add(_centerDot);
+            _valueText.FontFamily = ValueFont;
+            _valueText.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
+            _valueText.FontSize = 11;
+            _editor.FontFamily = ValueFont;
+            _editor.FontSize = 11;
 
             _hitHost = new Grid
             {
@@ -628,31 +559,22 @@ internal sealed class ParameterControl : UserControl
 
         if (_visual == ParameterVisual.Knob)
         {
+            var active = _hovered || _dragging;
+            // Unlit dots, then the brighter dot at the default.
             _trackBrush.Color = _highContrast
-                ? (dark ? Color.FromArgb(120, 255, 255, 255) : Color.FromArgb(120, 0, 0, 0))
+                ? (dark ? Color.FromArgb(130, 255, 255, 255) : Color.FromArgb(130, 0, 0, 0))
                 : dark
-                    ? Color.FromArgb((byte)(_hovered || _dragging ? 54 : 36), 255, 255, 255)
-                    : Color.FromArgb((byte)(_hovered || _dragging ? 44 : 28), 0, 0, 0);
+                    ? Color.FromArgb((byte)(active ? 56 : 38), 255, 255, 255)
+                    : Color.FromArgb((byte)(active ? 52 : 34), 0, 0, 0);
+            _tickMajorBrush.Color = dark ? Color.FromArgb(160, 255, 255, 255) : Color.FromArgb(150, 0, 0, 0);
 
-            _tickMinorBrush.Color = dark ? Color.FromArgb(42, 255, 255, 255) : Color.FromArgb(48, 0, 0, 0);
-            _tickMajorBrush.Color = dark ? Color.FromArgb(92, 255, 255, 255) : Color.FromArgb(96, 0, 0, 0);
-
+            // A flat cap, a step lighter under the pointer and while turning.
+            // Light theme: a dark cap, like a black encoder on a white panel.
             _capFillBrush.Color = dark
-                ? (_dragging ? Color.FromArgb(255, 34, 38, 34) : _hovered ? Color.FromArgb(255, 32, 35, 32) : Color.FromArgb(255, 26, 29, 26))
-                : (_dragging ? Color.FromArgb(255, 236, 240, 232) : _hovered ? Color.FromArgb(255, 244, 247, 242) : Color.FromArgb(255, 248, 250, 246));
-            _capStrokeBrush.Color = _dragging
-                ? accentColor
-                : _hovered
-                    ? (dark ? Color.FromArgb(140, 255, 255, 255) : Color.FromArgb(120, 0, 0, 0))
-                    : (dark ? Color.FromArgb(64, 255, 255, 255) : Color.FromArgb(56, 0, 0, 0));
-
-            _dishFillBrush.Color = dark ? Color.FromArgb(255, 20, 22, 20) : Color.FromArgb(255, 238, 241, 235);
-            _dishStrokeBrush.Color = dark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(24, 0, 0, 0);
-
-            _pointerBrush.Color = _dragging || _hovered
-                ? accentColor
-                : dark ? Color.FromArgb(245, 242, 246, 240) : Color.FromArgb(240, 24, 28, 24);
-            _centerBrush.Color = dark ? Color.FromArgb(72, 255, 255, 255) : Color.FromArgb(64, 0, 0, 0);
+                ? (_dragging ? Color.FromArgb(255, 58, 61, 58) : _hovered ? Color.FromArgb(255, 50, 53, 50) : Color.FromArgb(255, 42, 44, 42))
+                : (_dragging ? Color.FromArgb(255, 58, 60, 58) : _hovered ? Color.FromArgb(255, 44, 46, 44) : Color.FromArgb(255, 30, 32, 30));
+            // The notch is white, and takes the parameter's colour while turning.
+            _pointerBrush.Color = _dragging && !_highContrast ? accentColor : Color.FromArgb(255, 246, 246, 240);
 
             ProtectedCursor = _dragging ? VerticalDragCursor : _hovered ? HandCursor : null;
             UpdateGeometry();
@@ -691,50 +613,33 @@ internal sealed class ParameterControl : UserControl
         if (_visual == ParameterVisual.Knob)
         {
             var valueAngle = SweepStartDeg + _norm * SweepSpanDeg;
-            var originNorm = _bipolar && _min < 0 && _max > 0
-                ? ToNorm(0)
-                : 0;
-            var originAngle = SweepStartDeg + originNorm * SweepSpanDeg;
-            var a0 = Math.Min(originAngle, valueAngle);
-            var a1 = Math.Max(originAngle, valueAngle);
-
-            if (_arcFill is not null && _arcFillFigure is not null && _arcFillSegment is not null)
+            if (_dots is not null && _dotStates is not null)
             {
-                if (a1 - a0 < 0.75)
-                {
-                    _arcFill.Visibility = Visibility.Collapsed;
-                }
-                else
-                {
-                    _arcFill.Visibility = Visibility.Visible;
-                    _arcFillFigure.StartPoint = PointOnCircle(KnobCx, KnobCy, ArcRadius, a0);
-                    _arcFillSegment.Point = PointOnCircle(KnobCx, KnobCy, ArcRadius, a1);
-                    _arcFillSegment.IsLargeArc = (a1 - a0) > 180.0;
-                }
-            }
-
-            if (_pointer is not null)
-            {
-                var p0 = PointOnCircle(KnobCx, KnobCy, 5.5, valueAngle);
-                var p1 = PointOnCircle(KnobCx, KnobCy, CapRadius - 3.2, valueAngle);
-                _pointer.X1 = p0.X;
-                _pointer.Y1 = p0.Y;
-                _pointer.X2 = p1.X;
-                _pointer.Y2 = p1.Y;
-            }
-
-            if (_knobDefaultPip is not null)
-            {
+                // Lit from the origin (zero on a bipolar range, else the start)
+                // to the value, so even the lowest value shows one dot.
+                var originNorm = _bipolar && _min < 0 && _max > 0 ? ToNorm(0) : 0;
+                var last = DotCount - 1;
+                var from = (int)Math.Round(Math.Min(originNorm, _norm) * last);
+                var to = (int)Math.Round(Math.Max(originNorm, _norm) * last);
                 var defaultNorm = ToNorm(_defaultValue);
-                var showPip = _bipolar || (defaultNorm > 0.02 && defaultNorm < 0.98);
-                _knobDefaultPip.Visibility = showPip ? Visibility.Visible : Visibility.Collapsed;
-                if (showPip)
+                var defaultDot = _bipolar || (defaultNorm > 0.02 && defaultNorm < 0.98) ? (int)Math.Round(defaultNorm * last) : -1;
+                for (var i = 0; i < DotCount; i++)
                 {
-                    var deg = SweepStartDeg + defaultNorm * SweepSpanDeg;
-                    var p = PointOnCircle(KnobCx, KnobCy, ArcRadius + 5.5, deg);
-                    Canvas.SetLeft(_knobDefaultPip, p.X - _knobDefaultPip.Width / 2.0);
-                    Canvas.SetTop(_knobDefaultPip, p.Y - _knobDefaultPip.Height / 2.0);
+                    var state = i >= from && i <= to ? DotLit : i == defaultDot ? DotDefault : DotOff;
+                    if (_dotStates[i] == state) { continue; }
+                    _dotStates[i] = state;
+                    _dots[i].Fill = state switch { DotLit => _accentBrush, DotDefault => _tickMajorBrush, _ => _trackBrush };
                 }
+            }
+
+            if (_notch is not null)
+            {
+                var p0 = PointOnCircle(KnobCx, KnobCy, 7, valueAngle);
+                var p1 = PointOnCircle(KnobCx, KnobCy, CapRadius - 4, valueAngle);
+                _notch.X1 = p0.X;
+                _notch.Y1 = p0.Y;
+                _notch.X2 = p1.X;
+                _notch.Y2 = p1.Y;
             }
             return;
         }
@@ -776,29 +681,5 @@ internal sealed class ParameterControl : UserControl
     {
         var rad = degrees * (Math.PI / 180.0);
         return new Point(cx + radius * Math.Cos(rad), cy + radius * Math.Sin(rad));
-    }
-
-    private static PathGeometry BuildArcGeometry(double cx, double cy, double radius, double startDeg, double endDeg)
-    {
-        var sweep = endDeg - startDeg;
-        var start = PointOnCircle(cx, cy, radius, startDeg);
-        var end = PointOnCircle(cx, cy, radius, endDeg);
-        var segment = new ArcSegment
-        {
-            Point = end,
-            Size = new Size(radius, radius),
-            IsLargeArc = sweep > 180.0,
-            SweepDirection = SweepDirection.Clockwise,
-        };
-        var figure = new PathFigure
-        {
-            StartPoint = start,
-            IsClosed = false,
-            IsFilled = false,
-        };
-        figure.Segments.Add(segment);
-        var geometry = new PathGeometry();
-        geometry.Figures.Add(figure);
-        return geometry;
     }
 }

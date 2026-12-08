@@ -43,6 +43,11 @@
   right.
 - The effect editor's heading no longer repeats the effect's icon, which is
   beside it in the chain list.
+- Knobs are redrawn as flat hardware encoders: a ring of dots that light from
+  zero to the value in the parameter's colour, with a brighter dot at the
+  default, and a plain cap with a notch that takes that colour while you turn
+  it. Names are small spaced capitals and values use fixed-width digits, so
+  they hold still while they change.
 
 ## 1.0.0-alpha.3
 
