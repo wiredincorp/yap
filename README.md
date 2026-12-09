@@ -51,8 +51,8 @@ keeps running in the notification area after you close the window.
   with the title bar. The effect list sits beside a glass editor pane; drag
   effects to reorder them and drag the divider to resize. On narrow windows yap
   shows **Effects**, **Editor** and **Routing** one at a time. Light, dark or
-  system theme; Solid, Mica, Mica Alt, Acrylic or Gradient backgrounds with a
-  tint; 100–150% interface scale.
+  system theme; Solid, Mica, Mica Alt or Acrylic backgrounds with a tint;
+  100–150% interface scale.
 - **Tray menu** with the essentials, so the window can stay closed: status and
   route at a glance, mute, monitor, bypass, input and output pickers, presets,
   start/stop and exit. It follows the Windows light or dark mode and stays sharp

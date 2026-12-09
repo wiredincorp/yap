@@ -89,7 +89,7 @@ public sealed class ChainEditor : UserControl
     private Dictionary<string, PluginStatus> _pluginStatus = [];
     private bool _supportsPluginRetry;
     private Model? _selected;
-    private bool _showing, _comfortable, _surfaceActive = true, _syncingSelection;
+    private bool _showing, _surfaceActive = true, _syncingSelection;
     private int _overlays;
     private double _width = 900;
     private double _listWidth = 340;
@@ -179,8 +179,6 @@ public sealed class ChainEditor : UserControl
             UpdateSuspension();
         }
     }
-
-    public bool Comfortable { get => _comfortable; set { if (_comfortable != value) { _comfortable = value; RenderRows(); } } }
 
     /// <summary>Available width in logical pixels; bounds the list width and labels the pane's buttons.</summary>
     public double LogicalWidth
@@ -750,7 +748,7 @@ public sealed class ChainEditor : UserControl
         var name = EffectName(model.Value);
         // Sidebar row: icon, name and summary, then the row's actions, the
         // on/off switch and, in the List view, a chevron that opens the editor.
-        var row = new Grid { Tag = model, ColumnSpacing = 12, Padding = new(0, _comfortable ? 12 : 8, 0, _comfortable ? 12 : 8), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        var row = new Grid { Tag = model, ColumnSpacing = 12, Padding = new(0, 8, 0, 8), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         AutomationProperties.SetName(row, $"Edit {name} {index + 1}");
         row.ColumnDefinitions.Add(new() { Width = new(24) });
         row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });

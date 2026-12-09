@@ -277,7 +277,7 @@
         </local:SettingRow>
         <Border Style="{StaticResource SettingsDividerStyle}"/>
         <local:SettingRow Title="Background">
-         <local:SegmentedChoice x:Name="BackgroundChoice" Options="Solid|Mica|Mica Alt|Acrylic|Gradient" SelectionChanged="OnAppearanceChanged" AutomationProperties.Name="Window background"/>
+         <local:SegmentedChoice x:Name="BackgroundChoice" Options="Solid|Mica|Mica Alt|Acrylic" SelectionChanged="OnAppearanceChanged" AutomationProperties.Name="Window background"/>
         </local:SettingRow>
         <Border Style="{StaticResource SettingsDividerStyle}"/>
         <local:SettingRow Title="Tint" Description="Colours the window background.">
@@ -309,10 +309,6 @@
        <StackPanel>
         <local:SettingRow Title="Interface size" Description="Auto follows Windows display scaling.">
          <local:SegmentedChoice x:Name="ScaleChoice" Options="Auto|125%|150%" SelectionChanged="OnAppearanceChanged" AutomationProperties.Name="Interface scale"/>
-        </local:SettingRow>
-        <Border Style="{StaticResource SettingsDividerStyle}"/>
-        <local:SettingRow Title="Effect list">
-         <local:SegmentedChoice x:Name="DensityChoice" Options="Compact|Comfortable" SelectionChanged="OnAppearanceChanged" AutomationProperties.Name="Density"/>
         </local:SettingRow>
        </StackPanel>
       </Border>

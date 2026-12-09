@@ -149,7 +149,7 @@ public sealed partial class MainWindow
             "Look for new VST3 and VST2 plugins", "vst vst2 vst3 find refresh"));
         commands.Add(new("Plugin library", "Settings", "", () => ShowSettingsTab(PluginsTab), "Favorites, hidden plugins and plugin folders", "vst folders"));
         commands.Add(new("Audio settings", "Settings", "", () => ShowSettingsTab(AudioTab), "Engine, buffer, sample rate and ASIO", "latency asio buffer"));
-        commands.Add(new("Appearance", "Settings", "", () => ShowSettingsTab(AppearanceTab), "Theme, background, tint, size and density", "theme color dark light"));
+        commands.Add(new("Appearance", "Settings", "", () => ShowSettingsTab(AppearanceTab), "Theme, background, tint and size", "theme color dark light mica acrylic"));
         foreach (var theme in new[] { "Dark", "Light", "System" })
         {
             var choice = theme;

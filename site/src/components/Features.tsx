@@ -151,7 +151,7 @@ export function Features() {
           <Card className="border border-ink/10 md:col-span-2" delay={0.12}>
             <p className="label text-ink/60">Appearance</p>
             <p className="mt-6 text-[22px] leading-[1.1] font-bold tracking-[-0.035em]">
-              Mica, Acrylic or Gradient. Light or dark. 100–150%.
+              Mica or Acrylic, tinted. Light or dark. 100–150%.
             </p>
           </Card>
         </div>

@@ -11,7 +11,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
 {
     private readonly Windows.UI.ViewManagement.UISettings _systemUi = new();
     private readonly Windows.UI.ViewManagement.AccessibilitySettings _accessibility = new();
-    private UiPreferences _preferences = UiPreferences.Load();
+    private UiPreferences _preferences = UiPreferences.Load(Microsoft.UI.Composition.SystemBackdrops.DesktopAcrylicController.IsSupported());
     private bool _preferencesReady;
     private bool _fillingDevices;
     private readonly CableRouting _cableRouting;
@@ -79,7 +79,6 @@ public sealed partial class MainWindow : Window, IPluginBridge
         TintStrength.Value = _preferences.TintStrength;
         UpdateTintControls();
         ScaleChoice.SelectedIndex = _preferences.Scale switch { 125 => 1, 150 => 2, _ => 0 };
-        DensityChoice.SelectedItem = _preferences.Density;
         if (_preferences.Preset is { Length: > 0 } preset)
         {
             var starter = preset.StartsWith(BuiltInPresetPrefix, StringComparison.Ordinal);
@@ -1301,7 +1300,6 @@ public sealed partial class MainWindow : Window, IPluginBridge
             Theme = ThemeChoice.SelectedItem as string ?? "Dark",
             Background = BackgroundChoice.SelectedItem as string ?? "Solid",
             Scale = ScaleChoice.SelectedIndex switch { 1 => 125, 2 => 150, _ => 0 },
-            Density = DensityChoice.SelectedItem as string ?? "Compact",
             Editor = EditorChoice.SelectedItem as string ?? "Inline"
         };
         ApplyAppearance(); SavePreferences();
@@ -1402,7 +1400,6 @@ public sealed partial class MainWindow : Window, IPluginBridge
         {
             editor.ApplyPresentation(light ? ElementTheme.Light : ElementTheme.Dark, _preferences.Scale == 0 ? 1 : _preferences.Scale / 100.0, _preferences, highContrast, contrastBackground);
             editor.PreferPopOut = _preferences.Editor == "Pop out";
-            editor.Comfortable = _preferences.Density == "Comfortable";
         }
         StyleEditor(EffectsEditor);
         if (_headphoneView is { } headphones) { StyleEditor(headphones.Editor); }

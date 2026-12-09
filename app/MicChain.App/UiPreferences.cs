@@ -15,7 +15,6 @@ public sealed record UiPreferences
     public string Tint { get; set; } = "#A6FF00";
     public int TintStrength { get; set; } = 20;
     public int Scale { get; set; } // 0 = system default; Windows DPI is always respected.
-    public string Density { get; set; } = "Compact";
     public string Editor { get; set; } = "Inline";
     public string PluginPaths { get; set; } = string.Empty;
     public double Width { get; set; } = 1180;
@@ -37,28 +36,42 @@ public sealed record UiPreferences
     public static string FilePath => Path.Combine(
         Environment.GetEnvironmentVariable("APPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MicChain", "ui.json");
 
-    public static UiPreferences Load()
+    /// <param name="acrylicSupported">
+    /// Whether this session can show Acrylic. The Gradient background is gone:
+    /// a ui.json that chose it moves to Acrylic, or to Solid without Acrylic.
+    /// </param>
+    public static UiPreferences Load(bool acrylicSupported)
     {
         try
         {
             var value = JsonSerializer.Deserialize(File.ReadAllText(FilePath), UiJsonContext.Default.UiPreferences) ?? new();
-            return value with
-            {
-                Scale = value.Scale is 0 or 125 or 150 ? value.Scale : 0,
-                Theme = value.Theme is "Dark" or "Light" or "System" ? value.Theme : "Dark",
-                Background = value.Background is "Solid" or "Mica" or "Mica Alt" or "Acrylic" or "Gradient" ? value.Background : "Solid",
-                Tint = TryNormalizeTint(value.Tint, out var tint) ? tint : "#A6FF00",
-                TintStrength = Math.Clamp(value.TintStrength, 0, 100),
-                Density = value.Density is "Compact" or "Comfortable" ? value.Density : "Compact",
-                Editor = value.Editor is "Inline" or "Pop out" ? value.Editor : "Inline",
-                PluginPaths = value.PluginPaths ?? string.Empty,
-                Width = Math.Clamp(value.Width, 360, 2400),
-                Height = Math.Clamp(value.Height, 320, 1600),
-                ChainWidth = Math.Clamp(value.ChainWidth is 0 ? 340 : value.ChainWidth, 240, 1600)
-            };
+            return Normalize(value, acrylicSupported);
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return new(); }
     }
+
+    /// <summary>
+    /// Keeps a loaded file's values to the ones this version offers. Keys this
+    /// version dropped, such as the old effect list "Density", are ignored.
+    /// </summary>
+    public static UiPreferences Normalize(UiPreferences value, bool acrylicSupported) => value with
+    {
+        Scale = value.Scale is 0 or 125 or 150 ? value.Scale : 0,
+        Theme = value.Theme is "Dark" or "Light" or "System" ? value.Theme : "Dark",
+        Background = value.Background switch
+        {
+            "Solid" or "Mica" or "Mica Alt" or "Acrylic" => value.Background,
+            "Gradient" when acrylicSupported => "Acrylic",
+            _ => "Solid",
+        },
+        Tint = TryNormalizeTint(value.Tint, out var tint) ? tint : "#A6FF00",
+        TintStrength = Math.Clamp(value.TintStrength, 0, 100),
+        Editor = value.Editor is "Inline" or "Pop out" ? value.Editor : "Inline",
+        PluginPaths = value.PluginPaths ?? string.Empty,
+        Width = Math.Clamp(value.Width, 360, 2400),
+        Height = Math.Clamp(value.Height, 320, 1600),
+        ChainWidth = Math.Clamp(value.ChainWidth is 0 ? 340 : value.ChainWidth, 240, 1600)
+    };
 
     public static bool TryNormalizeTint(string? input, out string normalized)
     {
