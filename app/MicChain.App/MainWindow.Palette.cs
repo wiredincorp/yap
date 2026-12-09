@@ -68,8 +68,12 @@ public sealed partial class MainWindow
         if (ready)
         {
             var running = _state?.Settings.Enabled ?? false;
-            if (!running && StartButton.IsEnabled) { commands.Add(new("Start audio", "Audio", "", () => OnStartClicked(this, new RoutedEventArgs()), Keywords: "play run on")); }
-            if (running && StopButton.IsEnabled) { commands.Add(new("Stop audio", "Audio", "", () => OnStopClicked(this, new RoutedEventArgs()), Keywords: "off pause")); }
+            if (PlayButton.IsEnabled)
+            {
+                commands.Add(running
+                    ? new("Stop audio", "Audio", "", () => OnStopClicked(this, new RoutedEventArgs()), Keywords: "off pause")
+                    : new("Start audio", "Audio", "", () => OnStartClicked(this, new RoutedEventArgs()), Keywords: "play run on"));
+            }
             if (MuteButton.IsEnabled)
             {
                 var muted = MuteButton.IsChecked == true;
@@ -156,6 +160,7 @@ public sealed partial class MainWindow
             commands.Add(new($"{choice} theme", "Appearance", "", () => ThemeChoice.SelectedItem = choice, Keywords: "theme mode"));
         }
         commands.Add(new("About yap", "Settings", "", () => ShowSettingsTab(AboutButton), Keywords: "version"));
+        commands.Add(new("Customize footer…", "Appearance", "\uE70F", OpenFooterCustomizer, "Reorder, show or hide the meters, pickers, status and buttons", "footer bar layout arrange hide show order"));
         if (ready) { commands.Add(new("Refresh devices", "Audio", "", () => OnRefreshClicked(this, new RoutedEventArgs()), Keywords: "reload rescan devices")); }
     }
 

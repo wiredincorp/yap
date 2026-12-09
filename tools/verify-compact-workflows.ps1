@@ -61,7 +61,7 @@ try {
     $reconnect = Get-Name 'Reconnect'
     Assert-WithinWindow @() 'engine disconnect in Settings' -Names @('Reconnect')
     Invoke-Element $reconnect
-    $null = Wait-Until { (Find-Id 'StartButton').Current.IsEnabled } 'transport to recover'
+    $null = Wait-Until { (Find-Id 'PlayButton').Current.IsEnabled } 'transport to recover'
     $app.EnginePid = [uint32](Send-YapRequest 'engine.hello').result.pid
     Write-Host 'PASS Settings exposes the engine error and allows reconnection'
 

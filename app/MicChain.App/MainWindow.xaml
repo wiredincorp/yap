@@ -102,14 +102,18 @@
        <TextBlock Text="Input and output" Style="{StaticResource BodyStrongTextBlockStyle}"/>
        <!-- Input and output: the bottom of the effects sidebar, or this view in narrow windows (AdaptLayout). -->
        <local:MovablePart x:Name="AudioControls" IsEnabled="False" HorizontalContentAlignment="Stretch">
-        <Grid x:Name="RoutingGrid" RowSpacing="8" HorizontalAlignment="Stretch">
+        <Grid x:Name="RoutingGrid" RowSpacing="12" HorizontalAlignment="Stretch">
          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
          <!-- Each picker's icon sits inside it, left of the device name. -->
+         <!-- Each picker is its own part: they stack here in narrow windows and take their own places in the footer of wide ones (ApplyFooterLayout). -->
+         <local:MovablePart x:Name="InputPart" HorizontalContentAlignment="Stretch" VerticalAlignment="Center">
          <Grid x:Name="InputPicker">
           <ComboBox x:Name="CaptureDevice" Height="36" Padding="36,5,0,7" CornerRadius="8" VerticalAlignment="Center" AccessKey="I" PlaceholderText="Input" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="OnRoutingChanged" AutomationProperties.Name="Input" ToolTipService.ToolTip="Input: your microphone"/>
           <FontIcon Glyph="&#xE720;" FontSize="14" Width="16" Margin="12,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
          </Grid>
-         <Grid ColumnSpacing="8" x:Name="OutputPicker" Grid.Row="1">
+         </local:MovablePart>
+         <local:MovablePart x:Name="OutputPart" Grid.Row="1" HorizontalContentAlignment="Stretch" VerticalAlignment="Center">
+         <Grid ColumnSpacing="8" x:Name="OutputPicker">
           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <ComboBox x:Name="RenderDevice" Height="36" Padding="36,5,0,7" CornerRadius="8" VerticalAlignment="Center" AccessKey="O" PlaceholderText="Output" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="OnRoutingChanged" AutomationProperties.Name="Output" ToolTipService.ToolTip="Output: where the processed sound plays"/>
           <FontIcon Glyph="&#xE7F5;" FontSize="14" Width="16" Margin="12,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
@@ -122,6 +126,7 @@
            <Button.Flyout><MenuFlyout x:Name="CableSwitchMenu" Placement="TopEdgeAlignedRight"/></Button.Flyout>
           </Button>
          </Grid>
+         </local:MovablePart>
         </Grid>
        </local:MovablePart>
        <!-- Presets: top of the effects sidebar, or this view in narrow windows (AdaptLayout). -->
@@ -497,13 +502,14 @@
   </Grid>
 
   <!--
-    Footer: one row on wide windows (meters · input and output · stream status ·
-    transport icons), two on tabbed ones (meters, then presets and transport).
-    ApplyLayoutMode moves the parts between those arrangements.
+    Footer: one row on wide windows (meters · input · output · stream status ·
+    transport), rows on tabbed ones (meters, then presets and transport).
+    ApplyFooterLayout arranges the parts in the user's order and leaves out the
+    ones they hid; its right-click menu customizes it.
   -->
   <Grid Grid.Row="3" x:Name="Footer" Padding="16,12" ColumnSpacing="16" RowSpacing="8" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource GlassStrokeBrush}">
    <Grid.ContextFlyout><MenuFlyout x:Name="FooterContextMenu" Placement="Top"/></Grid.ContextFlyout>
-   <Grid.ColumnDefinitions><ColumnDefinition Width="*" MinWidth="120"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+   <Grid.ColumnDefinitions><ColumnDefinition Width="*" MinWidth="120"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
    <!-- Meters stack, or sit side by side in the footer of a tabbed window (ApplyLayoutMode). -->
    <Grid x:Name="MeterPanel" RowSpacing="4" VerticalAlignment="Center">
@@ -512,19 +518,20 @@
     <ContentControl x:Name="InputMeterHost" HorizontalContentAlignment="Stretch"/>
     <ContentControl x:Name="OutputMeterHost" Grid.Row="1" HorizontalContentAlignment="Stretch"/>
    </Grid>
-   <!-- Input and output pickers on wide windows; the Routing view has them on narrow ones. -->
-   <Grid x:Name="FooterDevices" Grid.Column="1" VerticalAlignment="Center"/>
+   <!-- The input and output pickers on wide windows; the Routing view has them on narrow ones. -->
+   <Grid x:Name="FooterInput" Grid.Column="1" VerticalAlignment="Center"/>
+   <Grid x:Name="FooterOutput" Grid.Column="2" VerticalAlignment="Center"/>
    <!--
      Status: whether other apps hear yap (the virtual mic) over the stream's
-     rate and delay. Its menu switches the cable and has the quick device,
-     monitor and engine options; the full numbers are in its tooltip.
+     rate and delay. Its menu chooses the virtual cable; its hover card lists
+     the stream's numbers (MainWindow.Footer.cs).
    -->
-   <Button x:Name="StreamStatusButton" Grid.Column="2" Height="36" Padding="10,0,10,0" CornerRadius="8" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" AutomationProperties.AutomationId="StreamStatus" AutomationProperties.Name="Virtual microphone and audio status">
+   <Button x:Name="StreamStatusButton" Grid.Column="3" Height="36" Padding="10,0,10,0" CornerRadius="8" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" AccessKey="S" AutomationProperties.AutomationId="StreamStatus" AutomationProperties.Name="Virtual microphone and audio status">
     <Grid x:Name="Details" ColumnSpacing="10" Width="196">
      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
      <Ellipse x:Name="StatusCableDot" Width="8" Height="8" VerticalAlignment="Center" StrokeThickness="1.5" Stroke="{ThemeResource TextFillColorTertiaryBrush}"/>
      <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="0">
-      <TextBlock x:Name="StatusCableText" Text="Virtual mic" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+      <TextBlock x:Name="StatusCableText" Text="Virtual mic" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
       <TextBlock x:Name="StreamDetails" Style="{StaticResource TertiaryCaptionTextStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
      </StackPanel>
      <FontIcon Grid.Column="2" Glyph="&#xE70E;" FontSize="10" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
@@ -532,25 +539,24 @@
     <Button.Flyout><MenuFlyout x:Name="StreamQuickMenu" Placement="TopEdgeAlignedRight"/></Button.Flyout>
    </Button>
    <Grid x:Name="FooterPresets" Visibility="Collapsed" VerticalAlignment="Center"/>
-   <!-- Transport: icons, named by tooltip and for screen readers. -->
-   <StackPanel x:Name="Transport" Grid.Column="3" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-    <Button x:Name="StartButton" Click="OnStartClicked" Width="36" Height="36" Padding="0" CornerRadius="8" Style="{StaticResource AccentButtonStyle}" AutomationProperties.Name="Start" ToolTipService.ToolTip="Start audio">
-     <FontIcon Glyph="&#xE768;" FontSize="16"/>
-    </Button>
-    <Button x:Name="StopButton" Click="OnStopClicked" Width="36" Height="36" Padding="0" CornerRadius="8" AutomationProperties.Name="Stop" ToolTipService.ToolTip="Stop audio">
-     <FontIcon Glyph="&#xE71A;" FontSize="16"/>
-    </Button>
-    <ToggleButton x:Name="MuteButton" AccessKey="U" IsChecked="True" Width="36" Height="36" Padding="0" CornerRadius="8" Click="OnMuteClicked" AutomationProperties.Name="Mute audio output" ToolTipService.ToolTip="Mute: silence the processed output">
-     <FontIcon Glyph="&#xE74F;" FontSize="16"/>
-    </ToggleButton>
+   <!--
+     Transport: one play/stop toggle, mute and monitor, each with its own
+     state colour (TransportColors). Icons, named for screen readers.
+   -->
+   <StackPanel x:Name="Transport" Grid.Column="4" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+    <local:TransportToggle x:Name="PlayButton" AccessKey="P" Width="36" Height="36" Padding="0" CornerRadius="8" AutomationProperties.Name="Start audio" ToolTipService.ToolTip="Start audio">
+     <FontIcon x:Name="PlayGlyph" Glyph="&#xE768;" FontSize="16"/>
+    </local:TransportToggle>
+    <local:TransportToggle x:Name="MuteButton" AccessKey="U" IsChecked="True" Width="36" Height="36" Padding="0" CornerRadius="8" AutomationProperties.Name="Mute output" ToolTipService.ToolTip="Output muted: click to unmute">
+     <FontIcon x:Name="MuteGlyph" Glyph="&#xE74F;" FontSize="16"/>
+    </local:TransportToggle>
     <StackPanel Orientation="Horizontal" Spacing="0">
-     <ToggleButton x:Name="MonitorButton" Click="OnMonitorClicked" Width="36" Height="36" Padding="0" CornerRadius="8" AutomationProperties.Name="Enable monitor sound" ToolTipService.ToolTip="Monitor: hear yourself (right-click to switch device)">
+     <local:TransportToggle x:Name="MonitorButton" AccessKey="M" Width="36" Height="36" Padding="0" CornerRadius="8" AutomationProperties.Name="Monitor: hear yourself" ToolTipService.ToolTip="Monitor: hear yourself">
       <FontIcon Glyph="&#xE7F6;" FontSize="16"/>
-      <ToggleButton.ContextFlyout><MenuFlyout x:Name="MonitorContextMenu" Placement="Top"/></ToggleButton.ContextFlyout>
-     </ToggleButton>
+     </local:TransportToggle>
      <Button x:Name="MonitorMenuButton" Style="{StaticResource QuietButtonStyle}" Width="20" Height="36" CornerRadius="8" AutomationProperties.Name="Choose monitor device" ToolTipService.ToolTip="Choose monitor device">
       <FontIcon Glyph="&#xE70E;" FontSize="10"/>
-      <Button.Flyout><MenuFlyout x:Name="MonitorQuickMenu" Placement="Top"/></Button.Flyout>
+      <Button.Flyout><MenuFlyout x:Name="MonitorQuickMenu" Placement="TopEdgeAlignedRight"/></Button.Flyout>
      </Button>
     </StackPanel>
    </StackPanel>
