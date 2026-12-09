@@ -698,7 +698,7 @@ public sealed class ChainEditor : UserControl
         {
             // One after the other: two translucent layers crossfading read as a smear.
             Motion.Exit(_browserPanel, Hide, dy: Motion.Rise / 2);
-            Motion.FadeTo(_editors, 1, Motion.Medium, delay: Motion.Fast * 0.6);
+            Motion.FadeTo(_editors, 1, Motion.Medium, delay: Motion.Fast);
         }
         else
         {
