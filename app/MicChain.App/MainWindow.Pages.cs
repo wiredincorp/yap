@@ -5,15 +5,17 @@ using Microsoft.UI.Xaml.Controls;
 namespace MicChain.App;
 
 /// <summary>
-/// The mixer's pages: the effect chain, the soundboard and app audio. The
-/// heading of each is a switcher between them; Ctrl+1, Ctrl+2 and Ctrl+3 go
-/// straight to one.
+/// The mixer pages share a heading switcher and Ctrl+1 through Ctrl+4 shortcuts.
 /// </summary>
 public sealed partial class MainWindow : IMixerHost
 {
     private MixerPage _page = MixerPage.Effects;
     private SoundboardView? _soundboardView;
     private AppAudioView? _appAudioView;
+    private HeadphoneView? _headphoneView;
+    private readonly ChainDraft _headphoneChain = new(state => state.Settings.Headphones?.Chain);
+    private DeviceList _devices = new([]);
+    private ChainEditor ActiveChainEditor => _page == MixerPage.Headphones && _headphoneView is { } view ? view.Editor : EffectsEditor;
 
     EngineConnection? IMixerHost.Engine => _engine;
     CancellationToken IMixerHost.Lifetime => _lifetime.Token;
@@ -44,14 +46,39 @@ public sealed partial class MainWindow : IMixerHost
     {
         if (_closed) { return; }
         ShowMixer();
+        if (page == MixerPage.Headphones && _headphoneView is null) { SetUpHeadphones(); }
         // In the narrow layout the pages replace the Effects tab's view.
-        if (MixerTabs.Visibility == Visibility.Visible && RoutingTab.IsChecked == true) { EffectsTab.IsChecked = true; }
+        if (MixerTabs.Visibility == Visibility.Visible && (RoutingTab.IsChecked == true || page != _page)) { EffectsTab.IsChecked = true; }
         _page = page;
         UpdateMixerView();
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
             if (_page == MixerPage.Soundboard) { _soundboardView?.FocusFirst(); }
         });
+    }
+
+    private void SetUpHeadphones()
+    {
+        var view = new HeadphoneView(ShowPage, configuration => _ = RunCommandAsync(async engine =>
+        {
+            ShowState(await engine.ConfigureHeadphonesAsync(configuration, _lifetime.Token), false);
+        }));
+        _headphoneView = view;
+        HeadphoneHost.Content = view;
+        var editor = view.Editor;
+        editor.ListWidth = EffectsEditor.ListWidth;
+        editor.LogicalWidth = EffectsEditor.LogicalWidth;
+        editor.EditRequested += (_, _) => ShowMixerTab(EditorTab);
+        editor.Message += (_, text) => ShowChainMessage(text);
+        _headphoneChain.Replaced += editor.ShowDraft;
+        editor.DraftEdited += (_, chain) => _headphoneChain.Edit(chain);
+        editor.EditDebounced += (_, _) => { _headphoneChain.DebounceElapsed(); ApplyPendingChain(); };
+        editor.ShowDraft(_headphoneChain.Draft);
+        if (_engine is { } engine) { editor.ReadAnalysis = engine.TryReadHeadphoneAnalysis; }
+        view.ShowDevices(_devices);
+        view.ShowState(_state, _engine is not null);
+        view.SetControlsEnabled(!_busy && _engine is not null);
+        ApplyAppearance();
     }
 
     /// <summary>Ctrl+K: the pages, the soundboard's sounds and stopping them.</summary>

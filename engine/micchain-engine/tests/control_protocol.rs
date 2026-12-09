@@ -265,6 +265,11 @@ async fn audio_starts_out_stopped_with_default_settings() {
             "enabled": false,
             "captureDeviceId": null,
             "renderDeviceId": null,
+            "headphones": {
+                "enabled": false, "sourceDeviceId": null, "sourceDeviceName": null,
+                "outputDeviceId": null, "outputDeviceName": null, "gainDb": 0.0,
+                "chain": { "bypassed": false, "effects": [] }
+            },
             "captureDeviceName": null,
             "renderDeviceName": null,
             "monitorDeviceName": null,
@@ -356,6 +361,73 @@ async fn audio_configure_applies_partial_updates_and_rejects_bad_ones() {
         .request(json!({ "id": 4, "method": "audio.configure", "params": { "volume": 1 } }))
         .await;
     assert_eq!(unknown_field["error"]["code"], "invalid_params");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn the_headphone_path_has_its_own_chain_and_explains_what_it_needs() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+
+    let mic = client
+        .request(json!({ "id": 9, "method": "analysis.open" }))
+        .await;
+    let phones = client
+        .request(json!({ "id": 10, "method": "headphones.analysis" }))
+        .await;
+    assert!(phones["result"]["name"].is_string());
+    assert_ne!(mic["result"]["name"], phones["result"]["name"]);
+
+    let state = client
+        .request(json!({ "id": 1, "method": "audio.getState" }))
+        .await;
+    assert_eq!(state["result"]["headphones"]["status"], "stopped");
+    assert_eq!(state["result"]["settings"]["headphones"]["enabled"], false);
+
+    // Without devices it is wanted but cannot run, and says why.
+    let reply = client
+        .request(json!({ "id": 2, "method": "headphones.configure", "params": { "enabled": true, "gainDb": -3 } }))
+        .await;
+    assert_eq!(reply["result"]["headphones"]["status"], "recovering");
+    assert!(reply["result"]["headphones"]["error"].is_string());
+    assert_eq!(reply["result"]["settings"]["headphones"]["gainDb"], -3.0);
+    // The microphone path is untouched.
+    assert_eq!(reply["result"]["status"], "stopped");
+
+    let looped = client
+        .request(json!({ "id": 3, "method": "headphones.configure", "params": { "sourceDeviceId": "same", "outputDeviceId": "same" } }))
+        .await;
+    let error = looped["result"]["headphones"]["error"].as_str().unwrap();
+    assert!(error.contains("loop"), "{error}");
+
+    let eq = json!({ "bypassed": false, "effects": [{ "kind": "equalizer", "frequencyHz": 3000, "gainDb": -4 }] });
+    let reply = client
+        .request(json!({ "id": 4, "method": "headphones.setChain", "params": eq }))
+        .await;
+    let chain = &reply["result"]["settings"]["headphones"]["chain"];
+    assert_eq!(chain["effects"][0]["kind"], "equalizer");
+    assert_eq!(chain["effects"][0]["gainDb"], -4.0);
+    // The microphone chain is a different chain.
+    assert_eq!(reply["result"]["settings"]["chain"]["effects"], json!([]));
+
+    let plugin = json!({ "bypassed": false, "effects": [{ "kind": "plugin", "plugin": { "path": "C:/x.vst3", "classId": "00000000000000000000000000000000" } }] });
+    let refused = client
+        .request(json!({ "id": 5, "method": "headphones.setChain", "params": plugin }))
+        .await;
+    assert_eq!(refused["error"]["code"], "invalid_params");
+
+    let unknown = client
+        .request(json!({ "id": 6, "method": "headphones.configure", "params": { "volume": 1 } }))
+        .await;
+    assert_eq!(unknown["error"]["code"], "invalid_params");
+
+    let reply = client
+        .request(
+            json!({ "id": 7, "method": "headphones.configure", "params": { "enabled": false } }),
+        )
+        .await;
+    assert_eq!(reply["result"]["headphones"]["status"], "stopped");
+    assert_eq!(reply["result"]["headphones"]["error"], Value::Null);
     server.stop().await;
 }
 

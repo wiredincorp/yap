@@ -32,11 +32,11 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT,
     AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED,
     AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, EDataFlow,
-    IAudioCaptureClient, IAudioClient, IAudioClient3, IAudioClock, IAudioRenderClient,
-    IAudioSessionControl, IAudioSessionControl2, IMMDevice, IMMDeviceEnumerator,
-    MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0, eCapture,
-    eConsole, eRender,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, EDataFlow, IAudioCaptureClient, IAudioClient,
+    IAudioClient3, IAudioClock, IAudioRenderClient, IAudioSessionControl, IAudioSessionControl2,
+    IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+    WAVEFORMATEXTENSIBLE_0, eCapture, eConsole, eRender,
 };
 use windows::Win32::Media::KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE};
 use windows::Win32::Media::Multimedia::KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
@@ -75,8 +75,14 @@ const RING_MS: u32 = 500;
 #[derive(Debug, Clone, PartialEq)]
 pub struct PassthroughConfig {
     pub chain: ChainConfig,
-    /// Capture endpoint ID, or `None` for the default recording device.
+    /// Capture endpoint ID, or `None` for the default recording device. With
+    /// `loopback`, a playback endpoint instead.
     pub capture_device: Option<String>,
+    /// Capture what Windows plays to `capture_device`, a playback endpoint,
+    /// rather than record from a microphone. Such a path never uses ASIO or
+    /// exclusive capture and does not mix in the soundboard or other apps:
+    /// it is a listening path, such as headphones with their own effects.
+    pub loopback: bool,
     /// Render endpoint ID, or `None` for the default playback device.
     pub render_device: Option<String>,
     /// Take this capture channel alone (0-based) and send it to both sides,
@@ -469,6 +475,19 @@ impl Passthrough {
         initial: impl FnOnce(u32) -> Result<ChainUpdate, String>,
     ) -> Result<Self, AudioError> {
         config.chain.validate().map_err(AudioError::new)?;
+        if config.loopback
+            && (config.capture_device.is_none()
+                || config.render_device.is_none()
+                || config
+                    .capture_device
+                    .as_deref()
+                    .zip(config.render_device.as_deref())
+                    .is_some_and(|(source, output)| source.eq_ignore_ascii_case(output)))
+        {
+            return Err(AudioError::new(
+                "Loopback requires two different playback devices",
+            ));
+        }
         let shared = Arc::new(Shared::new(config.gain, config.muted));
         let on_failure: Arc<dyn Fn(AudioError) + Send + Sync> = Arc::new(on_failure);
 
@@ -482,8 +501,9 @@ impl Passthrough {
             let channel = config.capture_channel;
             let mode = OpenMode {
                 low_latency: config.low_latency,
-                exclusive: config.exclusive_capture,
-                asio: config.asio,
+                exclusive: config.exclusive_capture && !config.loopback,
+                asio: config.asio && !config.loopback,
+                loopback: config.loopback,
             };
             let asio = AsioChoice {
                 driver: config.asio_driver.clone(),
@@ -522,6 +542,7 @@ impl Passthrough {
                 low_latency: config.low_latency,
                 exclusive: config.exclusive_render,
                 asio: false,
+                loopback: false,
             };
             spawn_stream_thread("micchain-render", move || {
                 render_thread(
@@ -831,6 +852,7 @@ impl Passthrough {
                 low_latency: self.low_latency,
                 exclusive: false,
                 asio: false,
+                loopback: false,
             };
             spawn_stream_thread("micchain-monitor", move || {
                 render_thread(
@@ -1113,6 +1135,97 @@ impl Drop for StreamEvent {
     }
 }
 
+/// Buffer of a loopback capture stream: 100 ms, in 100 ns units.
+const LOOPBACK_BUFFER_HNS: i64 = 1_000_000;
+
+/// A silent stream on the playback endpoint a loopback stream captures from.
+///
+/// Windows only runs an endpoint while something plays to it, and it does
+/// not signal event-driven loopback streams on every version. So the
+/// loopback path plays silence to its own source: that keeps the endpoint
+/// running, so its sound is captured without gaps even when no app plays,
+/// and its period events pace the capture loop, as Microsoft's loopback
+/// recording guide suggests.
+struct KeepAlive {
+    client: IAudioClient,
+    service: IAudioRenderClient,
+    event: StreamEvent,
+    buffer_frames: u32,
+}
+
+impl KeepAlive {
+    /// Opens and starts the silent stream on `device_id`.
+    fn start(device_id: &str) -> Result<Self, AudioError> {
+        let device = open_endpoint(eRender, Some(device_id))?;
+        let event = StreamEvent::new()?;
+        let failed = |e: windows::core::Error| {
+            AudioError::windows("failed to keep the source device running", &e)
+        };
+        // SAFETY: COM calls on the capture thread, which owns the client; the
+        // mix format is owned by `_mix_guard` while it is used.
+        unsafe {
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(failed)?;
+            let mix = client.GetMixFormat().map_err(failed)?;
+            let _mix_guard = CoTaskMem(mix);
+            client
+                .Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                    0,
+                    0,
+                    mix,
+                    None,
+                )
+                .map_err(failed)?;
+            client.SetEventHandle(event.0).map_err(failed)?;
+            // Silence is not ducked, but it should not lower anything either.
+            if let Ok(control) = client.GetService::<IAudioSessionControl>()
+                && let Ok(control) = control.cast::<IAudioSessionControl2>()
+            {
+                let _ = control.SetDuckingPreference(true);
+            }
+            let service: IAudioRenderClient = client.GetService().map_err(failed)?;
+            let buffer_frames = client.GetBufferSize().map_err(failed)?;
+            let keep = Self {
+                client,
+                service,
+                event,
+                buffer_frames,
+            };
+            keep.top_up()?;
+            keep.client.Start().map_err(failed)?;
+            Ok(keep)
+        }
+    }
+
+    /// Fills the free part of the buffer with silence. Never blocks.
+    fn top_up(&self) -> Result<(), AudioError> {
+        let lost = |e: windows::core::Error| AudioError::windows("the source device was lost", &e);
+        // SAFETY: COM calls on the thread that owns the client. The buffer is
+        // released at once, flagged silent, without being written.
+        unsafe {
+            let padding = self.client.GetCurrentPadding().map_err(lost)?;
+            let free = self.buffer_frames.saturating_sub(padding);
+            if free > 0 {
+                self.service.GetBuffer(free).map_err(lost)?;
+                self.service
+                    .ReleaseBuffer(free, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)
+                    .map_err(lost)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for KeepAlive {
+    fn drop(&mut self) {
+        // SAFETY: COM call on the thread that owns the client.
+        unsafe {
+            let _ = self.client.Stop();
+        }
+    }
+}
+
 /// One opened, initialized, not yet started endpoint.
 struct OpenStream {
     client: IAudioClient,
@@ -1341,6 +1454,10 @@ struct OpenMode {
     exclusive: bool,
     /// Try the device's ASIO driver first (capture only).
     asio: bool,
+    /// Capture what a playback endpoint plays (capture only). The stream is
+    /// not event-driven: Windows does not signal loopback streams reliably,
+    /// so a [`KeepAlive`] stream on the same endpoint paces it.
+    loopback: bool,
 }
 
 /// Opens an event-driven stream: exclusive when asked for and possible,
@@ -1356,7 +1473,9 @@ fn open_stream(
     required_rate: Option<u32>,
     mode: OpenMode,
 ) -> Result<OpenStream, AudioError> {
-    let device = open_endpoint(flow, device_id)?;
+    // A loopback stream captures from a playback endpoint.
+    let endpoint_flow = if mode.loopback { eRender } else { flow };
+    let device = open_endpoint(endpoint_flow, device_id)?;
     let device_id = endpoint_id(&device)
         .ok_or_else(|| AudioError::new("the audio device did not report an ID"))?;
     let device_name = friendly_name(&device).unwrap_or_else(|| "Unknown device".to_owned());
@@ -1392,6 +1511,7 @@ fn open_stream(
         };
 
         let fits_natively = exclusive.is_none()
+            && !mode.loopback
             && mix_format.float
             && mix_format.bits_per_sample == 32
             && required_rate.is_none_or(|rate| rate == mix_format.sample_rate);
@@ -1449,13 +1569,20 @@ fn open_stream(
                 })?;
                 let sample_rate = required_rate.unwrap_or(mix_format.sample_rate);
                 let format = stream_format(mix, sample_rate, SampleFormat::Float32, 32, true);
+                // A loopback stream is polled, so it gets room for several
+                // periods rather than the engine's minimum.
+                let (pacing, duration) = if mode.loopback {
+                    (AUDCLNT_STREAMFLAGS_LOOPBACK, LOOPBACK_BUFFER_HNS)
+                } else {
+                    (AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0)
+                };
                 client
                     .Initialize(
                         AUDCLNT_SHAREMODE_SHARED,
-                        AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+                        pacing
                             | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
                             | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-                        0,
+                        duration,
                         0,
                         (&raw const format).cast(),
                         None,
@@ -1472,9 +1599,11 @@ fn open_stream(
             }
         };
 
-        client
-            .SetEventHandle(event.0)
-            .map_err(|e| AudioError::windows("failed to attach the stream event", &e))?;
+        if !mode.loopback {
+            client
+                .SetEventHandle(event.0)
+                .map_err(|e| AudioError::windows("failed to attach the stream event", &e))?;
+        }
         if flow == eRender && !is_exclusive {
             // Windows lowers "other" sessions by up to 80% while a call or
             // voice app is active. Our output is the processed microphone
@@ -1744,6 +1873,17 @@ fn capture_thread(
     stream.info.asio_tried = asio_tried;
     // SAFETY: COM call on the thread that owns the client.
     let service: Result<IAudioCaptureClient, _> = unsafe { stream.client.GetService() };
+    let keep_alive = if mode.loopback {
+        match KeepAlive::start(&stream.info.device_id) {
+            Ok(keep) => Some(keep),
+            Err(error) => {
+                let _ = ready.send(Err(error));
+                return;
+            }
+        }
+    } else {
+        None
+    };
     let service = match service {
         Ok(service) => service,
         Err(error) => {
@@ -1770,6 +1910,7 @@ fn capture_thread(
         channel,
         &shared,
         start,
+        keep_alive.as_ref(),
         (scratch, device_samples),
     );
     // SAFETY: COM call on the thread that owns the client.
@@ -1787,6 +1928,7 @@ fn run_capture(
     channel: Option<u16>,
     shared: &Shared,
     start: CaptureStart,
+    keep_alive: Option<&KeepAlive>,
     (mut scratch, mut device_samples): (Vec<f32>, Vec<f32>),
 ) -> Result<(), AudioError> {
     let CaptureStart {
@@ -1796,8 +1938,13 @@ fn run_capture(
         mut taps,
     } = start;
     let mut tap: Option<Box<Tap>> = None;
-    // The soundboard and other apps' sound, mixed in after the effects.
-    let mut seat = Seat::new(stream.info.sample_rate);
+    // The soundboard and other apps' sound, mixed in after the effects. A
+    // loopback path is for listening, so it leaves them to the microphone.
+    let mut seat = keep_alive
+        .is_none()
+        .then(|| Seat::new(stream.info.sample_rate));
+    // A loopback stream is paced by its keep-alive stream's periods.
+    let wake = keep_alive.map_or(&stream.event, |keep| &keep.event);
     let in_channels = usize::from(stream.info.channels);
     let format = stream.format;
     let frame_bytes = in_channels * format.bytes();
@@ -1811,7 +1958,10 @@ fn run_capture(
 
     let mut waiter = Waiter::new("input");
     let mut first_packet = true;
-    while waiter.wait(shared, &stream.event, None)?.is_some() {
+    while waiter.wait(shared, wake, None)?.is_some() {
+        if let Some(keep) = keep_alive {
+            keep.top_up()?;
+        }
         while let Ok(command) = taps.pop() {
             let old = match command {
                 TapCommand::Attach(new) => tap.replace(new),
@@ -1883,11 +2033,15 @@ fn run_capture(
                     let timed = stamp.zip(now_100ns());
                     // The monitor hears the soundboard but not the apps, which
                     // the user already hears from the apps themselves.
-                    seat.sounds(stereo);
+                    if let Some(seat) = &mut seat {
+                        seat.sounds(stereo);
+                    }
                     if let Some(tap) = &mut tap {
                         tap.feed.push(stereo, timed, &tap.shared);
                     }
-                    seat.apps(stereo);
+                    if let Some(seat) = &mut seat {
+                        seat.apps(stereo);
+                    }
                     feed.push(stereo, timed, shared);
                     stamp = None;
                     done += chunk;

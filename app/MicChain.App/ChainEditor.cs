@@ -75,7 +75,7 @@ public sealed class ChainEditor : UserControl
     private readonly TextBlock _pluginLatency = TextStyles.Text("", TextStyles.SecondaryCaption);
     private readonly StackPanel _empty = new() { Spacing = 4, Margin = new(0, 16, 0, 0), Visibility = Visibility.Collapsed };
     private readonly Button _add = new() { Width = 32, Height = 32 };
-    private readonly EffectBrowser _browser = new();
+    private readonly EffectBrowser _browser;
     private readonly UserControl _editors = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly Border _browserPanel = TextStyles.Card();
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(180) };
@@ -219,10 +219,13 @@ public sealed class ChainEditor : UserControl
         set { _listWidth = Math.Max(MinListWidth, value); ApplyLayout(); }
     }
 
-    public ChainEditor()
+    public ChainEditor() : this(headphones: false) { }
+
+    internal ChainEditor(bool headphones)
     {
+        _browser = new EffectBrowser(builtInsOnly: headphones);
         HorizontalContentAlignment = HorizontalAlignment.Stretch; VerticalContentAlignment = VerticalAlignment.Stretch;
-        BuildListPanel();
+        BuildListPanel(headphones);
         BuildPane();
         _splitter.Dragged += (_, delta) => { ListWidth = _listWidth + delta; };
         _splitter.Finished += (_, _) => ListWidthChanged?.Invoke(this, _listWidth);
@@ -239,7 +242,7 @@ public sealed class ChainEditor : UserControl
         ApplyLayout(); RenderRows(); RenderPane();
     }
 
-    private void BuildListPanel()
+    private void BuildListPanel(bool headphones)
     {
         _listPanel.RowDefinitions.Add(new() { Height = GridLength.Auto });
         _listPanel.RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -268,7 +271,7 @@ public sealed class ChainEditor : UserControl
         // A plain plus in the accent colour: the one primary action of the list.
         _add.Content = new FontIcon { Glyph = "\uE710", FontSize = 16, Style = TextStyles.Get("EffectIconStyle") };
         _add.Style = TextStyles.Get("QuietButtonStyle");
-        ToolTipService.SetToolTip(_add, "Add an effect or plugin");
+        ToolTipService.SetToolTip(_add, headphones ? "Add a headphone effect" : "Add an effect or plugin");
         AutomationProperties.SetAutomationId(_add, "AddEffect");
         AutomationProperties.SetName(_add, "Add effect");
         _add.Click += (_, _) =>
@@ -327,7 +330,7 @@ public sealed class ChainEditor : UserControl
         _list.ContainerContentChanging += (_, e) => { if (e.Item is Grid row) { AutomationProperties.SetName(e.ItemContainer, AutomationProperties.GetName(row)); } };
         var listArea = new Grid();
         listArea.Children.Add(_list);
-        _empty.Children.Add(TextStyles.Text("Your microphone, without the noise.", TextStyles.BodyStrong, wrap: true));
+        _empty.Children.Add(TextStyles.Text(headphones ? "Add Parametric EQ to shape your headphone sound." : "Your microphone, without the noise.", TextStyles.BodyStrong, wrap: true));
         _empty.Children.Add(TextStyles.Text("Add an effect to start your chain. Drag effects to reorder them.", TextStyles.SecondaryBody, wrap: true));
         listArea.Children.Add(_empty);
         _listPanel.Children.Add(listArea); Grid.SetRow(listArea, 2);

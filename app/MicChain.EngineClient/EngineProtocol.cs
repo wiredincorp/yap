@@ -83,7 +83,14 @@ public sealed record AudioSettings(bool Enabled, string? CaptureDeviceId, string
     bool ExclusiveCapture = false, bool ExclusiveRender = false, bool Asio = true,
     EnginePreset? EnginePreset = null, float MarginMs = 1, CableDelay CableDelay = CableDelay.Estimate,
     string? CaptureDeviceName = null, string? RenderDeviceName = null, string? MonitorDeviceName = null,
-    string? AsioDriver = null, bool AsioLongBuffer = false);
+    string? AsioDriver = null, bool AsioLongBuffer = false, HeadphoneSettings? Headphones = null);
+
+public sealed record HeadphoneSettings(bool Enabled, string? SourceDeviceId, string? OutputDeviceId,
+    string? SourceDeviceName, string? OutputDeviceName, float GainDb, ChainConfig Chain);
+
+public sealed record HeadphoneConfiguration(bool Enabled, string? SourceDeviceId, string? OutputDeviceId, float GainDb);
+
+public sealed record HeadphoneState(AudioStatus Status, string? Error, PassthroughInfo? Streams);
 
 /// <summary>
 /// A saved device that is not the one in use: it is not connected, or several connected
@@ -124,7 +131,7 @@ public sealed record PassthroughInfo(StreamInfo Capture, StreamInfo Render, int 
 
 public sealed record AudioState(AudioStatus Status, string? Error, AudioSettings Settings, PassthroughInfo? Streams, string? MonitorError = null,
     IReadOnlyList<PluginStatus>? Plugins = null, string? PluginsSuspended = null, uint PluginLatencySamples = 0,
-    IReadOnlyList<DeviceFallback>? DeviceFallbacks = null);
+    IReadOnlyList<DeviceFallback>? DeviceFallbacks = null, HeadphoneState? Headphones = null);
 
 /// <summary>
 /// How one plugin effect in the chain is doing. <paramref name="Quarantined"/>: the instance
@@ -357,6 +364,7 @@ internal sealed record ErrorBody(string Code, string Message);
 [JsonSerializable(typeof(DeviceList))]
 [JsonSerializable(typeof(ErrorBody))]
 [JsonSerializable(typeof(AudioState))]
+[JsonSerializable(typeof(HeadphoneConfiguration))]
 [JsonSerializable(typeof(PluginStatus))]
 [JsonSerializable(typeof(AudioMeters))]
 [JsonSerializable(typeof(AudioConfiguration))]

@@ -6,7 +6,7 @@ using MicChain.EngineClient;
 namespace MicChain.App;
 
 /// <summary>What the mixer shows: the effect chain, the soundboard or app audio.</summary>
-public enum MixerPage { Effects, Soundboard, AppAudio }
+public enum MixerPage { Effects, Soundboard, AppAudio, Headphones }
 
 /// <summary>What the soundboard and app audio pages need from the window.</summary>
 internal interface IMixerHost
@@ -25,6 +25,7 @@ internal static class MixerPages
     {
         MixerPage.Soundboard => "Soundboard",
         MixerPage.AppAudio => "App audio",
+        MixerPage.Headphones => "Headphones",
         _ => "Effects",
     };
 
@@ -32,6 +33,7 @@ internal static class MixerPages
     {
         MixerPage.Soundboard => "",
         MixerPage.AppAudio => "",
+        MixerPage.Headphones => "\uE7F6",
         _ => "",
     };
 
@@ -39,12 +41,13 @@ internal static class MixerPages
     {
         MixerPage.Soundboard => "Play sounds into your mic",
         MixerPage.AppAudio => "Send apps' sound into your mic",
+        MixerPage.Headphones => "EQ and effects for your headphones",
         _ => "Your mic's effect chain",
     };
 
     /// <summary>
     /// A page's heading: its name with a chevron, opening a menu of the
-    /// three pages. It sits where each page's title would.
+    /// mixer pages. It sits where each page's title would.
     /// </summary>
     public static Button Switcher(MixerPage page, Action<MixerPage> choose)
     {
@@ -62,7 +65,7 @@ internal static class MixerPages
         };
         AutomationProperties.SetName(button, $"{Title(page)}. Switch page");
         AutomationProperties.SetAutomationId(button, "MixerPageSwitcher");
-        ToolTipService.SetToolTip(button, "Effects, soundboard and app audio");
+        ToolTipService.SetToolTip(button, "Switch mixer page");
         var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
         foreach (var each in Enum.GetValues<MixerPage>())
         {

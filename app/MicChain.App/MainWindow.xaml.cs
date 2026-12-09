@@ -56,7 +56,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         {
             if (_palette.IsOpen) { _palette.Close(); e.Handled = true; }
             else if (PresetOverlay.Visibility == Visibility.Visible) { ClosePresets(restoreFocus: true); e.Handled = true; }
-            else if (EffectsEditor.CloseBrowser()) { e.Handled = true; }
+            else if (ActiveChainEditor.CloseBrowser()) { e.Handled = true; }
             else if (SettingsSurface.Visibility == Visibility.Visible) { OnSettingsClicked(this, new RoutedEventArgs()); LogoMenuButton.Focus(FocusState.Keyboard); e.Handled = true; }
             else if (MixerTabs.Visibility == Visibility.Visible && EffectsTab.IsChecked != true) { EffectsTab.IsChecked = true; e.Handled = true; }
         };
@@ -108,7 +108,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             }
             EffectsEditor.Add(new EffectConfig { Kind = EffectKind.Plugin, Plugin = entry.ToPluginRef() });
             PluginShelf.Update(state => state.WithUsed(PluginLibrary.GroupKey(entry)));
-            if (SettingsSurface.Visibility == Visibility.Visible) { OnSettingsClicked(this, new RoutedEventArgs()); }
+            ShowPage(MixerPage.Effects);
             ShowMixerTab(EffectsTab);
         };
         ICableEndpoints endpoints = UiTestSession.CableEndpointsFile is { } snapshot
@@ -228,11 +228,13 @@ public sealed partial class MainWindow : Window, IPluginBridge
             engine.Disconnected += OnEngineDisconnected;
             EffectsEditor.Plugins = this;
             EffectsEditor.ReadAnalysis = snapshot => _engine?.TryReadAnalysis(snapshot) == true;
+            if (_headphoneView is { } view) { view.Editor.ReadAnalysis = engine.TryReadHeadphoneAnalysis; }
             ShowDevices(await engine.ListDevicesAsync(_lifetime.Token));
             await LoadAsioDriversAsync(engine);
             var state = await engine.GetAudioStateAsync(_lifetime.Token);
             ShowState(state, true);
             _chain.Connect(state);
+            _headphoneChain.Connect(state);
             ShowPresets(await engine.ListPresetsAsync(_lifetime.Token));
             _engineVersion = engine.Info.Version;
             ShowVersion();
@@ -292,15 +294,18 @@ public sealed partial class MainWindow : Window, IPluginBridge
     /// <summary>An edit that waited for another command, or arrived during the last chain reply, goes next.</summary>
     private void QueuePendingChain()
     {
-        if (_chain.HasPendingUpdate && !_closed) { DispatcherQueue.TryEnqueue(ApplyPendingChain); }
+        if ((_chain.HasPendingUpdate || _headphoneChain.HasPendingUpdate) && !_closed) { DispatcherQueue.TryEnqueue(ApplyPendingChain); }
     }
 
     private async void ApplyPendingChain()
     {
-        if (_closed || !_chain.HasPendingUpdate) { return; }
+        var microphones = _chain.HasPendingUpdate;
+        var draft = microphones ? _chain : _headphoneChain;
+        if (_closed || !draft.HasPendingUpdate) { return; }
         await RunCommandAsync(async engine =>
         {
-            if (await _chain.ApplyAsync(chain => engine.SetChainAsync(chain, _lifetime.Token)) is not { } state) { return; }
+            if (await draft.ApplyAsync(chain => microphones ? engine.SetChainAsync(chain, _lifetime.Token)
+                : engine.SetHeadphoneChainAsync(chain, _lifetime.Token)) is not { } state) { return; }
             _state = state;
             ShowChainMessage(string.Empty);
         });
@@ -324,7 +329,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     private void UpdateNotices()
     {
         var any = AudioProblemBar.IsOpen || PluginsPaused.IsOpen || CableHint.IsOpen;
-        Notices.Visibility = any && !EffectsEditor.IsBrowserOpen ? Visibility.Visible : Visibility.Collapsed;
+        Notices.Visibility = any && _page != MixerPage.Headphones && !EffectsEditor.IsBrowserOpen ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>
@@ -383,7 +388,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     /// <summary>Back to the mixer with the Input list open.</summary>
     private void OpenInputPicker()
     {
-        if (SettingsSurface.Visibility == Visibility.Visible) { OnSettingsClicked(this, new RoutedEventArgs()); }
+        ShowPage(MixerPage.Effects);
         ShowMixerTab(RoutingTab);
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
@@ -591,15 +596,19 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
     private void UpdateAudioStatus()
     {
+        var headphoneStatus = _state?.Headphones?.Status;
         var status = _engine is null ? "Audio engine disconnected" : _state?.Status switch
         {
             AudioStatus.Running => "Audio running",
             AudioStatus.Recovering => "Reconnecting audio…",
+            _ when headphoneStatus == AudioStatus.Running => "Headphones running",
+            _ when headphoneStatus == AudioStatus.Recovering => "Waiting for headphone routing",
             _ => "Audio stopped",
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(LogoTile, status);
         ToolTipService.SetToolTip(LogoMenuButton, string.IsNullOrEmpty(_engineVersion) ? $"yap menu · {status}" : $"yap menu · {status} · engine {_engineVersion}");
-        ShowLogoStatus(_engine is null ? AudioStatus.Stopped : _state?.Status ?? AudioStatus.Stopped);
+        var active = _state?.Status == AudioStatus.Stopped ? headphoneStatus : _state?.Status;
+        ShowLogoStatus(_engine is null ? AudioStatus.Stopped : active ?? AudioStatus.Stopped);
     }
 
     /// <summary>
@@ -695,6 +704,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
     private void ShowDevices(DeviceList list)
     {
+        _devices = list;
+        _headphoneView?.ShowDevices(list);
         _fillingDevices = true;
         try
         {
@@ -726,6 +737,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
         UpdateCableAudio();
         EffectsEditor.ActiveSampleRate = state.Streams?.SampleRate;
         _chain.Observe(state);
+        _headphoneChain.Observe(state);
+        _headphoneView?.ShowState(state, _engine is not null);
         EffectsEditor.ShowPluginStatus(state, SupportsPluginRetry(_engine));
         PluginsPaused.IsOpen = state.PluginsSuspended is not null;
         PluginsPaused.Message = state.PluginsSuspended ?? string.Empty;
@@ -826,6 +839,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     private void SetChainEnabled(bool enabled)
     {
         ChainControls.IsEnabled = enabled;
+        _headphoneView?.SetControlsEnabled(enabled);
         PresetChoice.IsEnabled = PresetMenu.IsEnabled = enabled;
         SavePresetButton.IsEnabled = ImportPresetButton.IsEnabled = enabled;
         UpdatePresetActions();
@@ -1031,6 +1045,9 @@ public sealed partial class MainWindow : Window, IPluginBridge
         if (_engine is not { } engine) { return; }
         _engine = null;
         _chain.Disconnect();
+        _headphoneChain.Disconnect();
+        _headphoneView?.ShowState(null, false);
+        _headphoneView?.SetControlsEnabled(false);
         engine.DevicesChanged -= OnDevicesChanged;
         engine.AudioStateChanged -= OnAudioStateChanged;
         engine.AudioMetersChanged -= OnAudioMetersChanged;
@@ -1040,6 +1057,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         engine.Disconnected -= OnEngineDisconnected;
         EffectsEditor.Plugins = null;
         EffectsEditor.ReadAnalysis = null;
+        if (_headphoneView is { } view) { view.Editor.ReadAnalysis = null; }
         await engine.DisposeAsync();
     }
 
@@ -1380,10 +1398,15 @@ public sealed partial class MainWindow : Window, IPluginBridge
         var sliderAccent=highContrast?accent:light?Windows.UI.Color.FromArgb(255,63,99,0):accent;
         foreach(var key in new[]{"SliderThumbBackground","SliderThumbBackgroundPointerOver","SliderThumbBackgroundPressed","SliderTrackValueFill","SliderTrackValueFillPointerOver","SliderTrackValueFillPressed"})
         {Application.Current.Resources[key]=new SolidColorBrush(sliderAccent);}
-        EffectsEditor.ApplyPresentation(light ? ElementTheme.Light : ElementTheme.Dark, _preferences.Scale == 0 ? 1 : _preferences.Scale / 100.0, _preferences, highContrast, contrastBackground);
+        void StyleEditor(ChainEditor editor)
+        {
+            editor.ApplyPresentation(light ? ElementTheme.Light : ElementTheme.Dark, _preferences.Scale == 0 ? 1 : _preferences.Scale / 100.0, _preferences, highContrast, contrastBackground);
+            editor.PreferPopOut = _preferences.Editor == "Pop out";
+            editor.Comfortable = _preferences.Density == "Comfortable";
+        }
+        StyleEditor(EffectsEditor);
+        if (_headphoneView is { } headphones) { StyleEditor(headphones.Editor); }
         if (_engine is { } engine) { WindowAppearance.ApplyPluginCaptions(engine.Info.Pid, _preferences, light, highContrast); }
-        EffectsEditor.PreferPopOut = _preferences.Editor == "Pop out";
-        EffectsEditor.Comfortable = _preferences.Density == "Comfortable";
         AdaptLayout();
     }
 
@@ -1428,6 +1451,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         }
 
         EffectsEditor.LogicalWidth = Math.Max(240, width - 2 * gutter);
+        if (_headphoneView is { } headphones) { headphones.Editor.LogicalWidth = EffectsEditor.LogicalWidth; }
         if (!mode.Tabs) { FitFooterDevices(width, mode.ShowMetadata); }
 
         AdaptAbout(width);
@@ -1470,7 +1494,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     /// open that row steps aside, so the effect list keeps its room.
     /// </summary>
     private void UpdateFooterPresets() => FooterPresets.Visibility =
-        MixerTabs.Visibility == Visibility.Visible && !EffectsEditor.IsBrowserOpen ? Visibility.Visible : Visibility.Collapsed;
+        MixerTabs.Visibility == Visibility.Visible && _page != MixerPage.Headphones && !EffectsEditor.IsBrowserOpen ? Visibility.Visible : Visibility.Collapsed;
 
     private void ApplyLayoutMode(LayoutMode mode)
     {
@@ -1612,18 +1636,32 @@ public sealed partial class MainWindow : Window, IPluginBridge
         var page = routing ? MixerPage.Effects : _page;
         SoundboardHost.Visibility = page == MixerPage.Soundboard ? Visibility.Visible : Visibility.Collapsed;
         AppAudioHost.Visibility = page == MixerPage.AppAudio ? Visibility.Visible : Visibility.Collapsed;
+        var headphones = page == MixerPage.Headphones;
+        HeadphoneHost.Visibility = headphones ? Visibility.Visible : Visibility.Collapsed;
+        Footer.Visibility = headphones && SettingsSurface.Visibility != Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        RoutingTab.Visibility = headphones ? Visibility.Collapsed : Visibility.Visible;
+        RoutingTabColumn.Width = headphones ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        UpdateFooterPresets();
+        UpdateNotices();
         if (_appAudioView is { } apps) { apps.Active = page == MixerPage.AppAudio && SettingsSurface.Visibility != Visibility.Visible; }
         var effects = page == MixerPage.Effects;
         // The chain area stays visible and hides its own parts: collapsing the whole
         // control drops its list from UI Automation (and screen readers) after later layout changes.
-        EffectsEditor.View = routing || !effects ? ChainView.Hidden : !tabs ? ChainView.Split : EditorTab.IsChecked == true ? ChainView.Editor : ChainView.List;
-        EffectsEditor.IsSurfaceActive = SettingsSurface.Visibility != Visibility.Visible && PresetOverlay.Visibility != Visibility.Visible && !routing && effects;
+        var view = !tabs ? ChainView.Split : EditorTab.IsChecked == true ? ChainView.Editor : ChainView.List;
+        var active = SettingsSurface.Visibility != Visibility.Visible && PresetOverlay.Visibility != Visibility.Visible && !routing;
+        EffectsEditor.View = routing || !effects ? ChainView.Hidden : view;
+        EffectsEditor.IsSurfaceActive = active && effects;
+        if (_headphoneView is { } phones)
+        {
+            phones.Editor.View = headphones ? view : ChainView.Hidden;
+            phones.Editor.IsSurfaceActive = active && headphones;
+        }
     }
 
     private void OnMixerTabChanged(object sender, RoutedEventArgs e)
     {
         // The narrow layout's tabs are views of the effects page.
-        _page = MixerPage.Effects;
+        if (_page != MixerPage.Headphones) { _page = MixerPage.Effects; }
         if (_preferencesReady) { UpdateMixerView(); }
     }
 
@@ -1908,7 +1946,9 @@ public sealed partial class MainWindow : Window, IPluginBridge
             ? "Audio engine disconnected"
             : _state?.Streams is { } s
                 ? $"Running · {s.SampleRate / 1000.0:0.#} kHz"
-                : _state?.Status == AudioStatus.Recovering ? "Reconnecting audio…" : "Audio stopped";
+                : _state?.Status == AudioStatus.Recovering ? "Reconnecting audio…"
+                : _state?.Headphones?.Status == AudioStatus.Running ? "Headphones running"
+                : _state?.Headphones?.Status == AudioStatus.Recovering ? "Waiting for headphone routing" : "Audio stopped";
         items.Add(new MenuFlyoutItem { Text = statusText, IsEnabled = false });
         items.Add(new MenuFlyoutSeparator());
 
@@ -1916,7 +1956,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         {
             var toggleAudio = new MenuFlyoutItem
             {
-                Text = _state?.Settings.Enabled == true ? "Stop audio" : "Start audio",
+                Text = _state?.Settings.Enabled == true ? "Stop microphone" : "Start microphone",
                 Icon = new FontIcon { Glyph = _state?.Settings.Enabled == true ? "\uE71A" : "\uE768" },
                 IsEnabled = !_busy,
             };
@@ -1948,7 +1988,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
         items.Add(new MenuFlyoutSeparator());
 
-        var presetsSub = new MenuFlyoutSubItem { Text = "Presets", Icon = new FontIcon { Glyph = "\uE8F1" }, IsEnabled = connected };
+        var presetsSub = new MenuFlyoutSubItem { Text = _page == MixerPage.Headphones ? "Microphone presets" : "Presets", Icon = new FontIcon { Glyph = "\uE8F1" }, IsEnabled = connected };
         AddPresetItems(presetsSub.Items, "AppMenuPreset");
         items.Add(presetsSub);
 
@@ -1997,8 +2037,9 @@ public sealed partial class MainWindow : Window, IPluginBridge
             on => { MonitorButton.IsChecked = on; OnMonitorClicked(this, new RoutedEventArgs()); });
         Switch("Mute output", "\uE74F", MuteButton.IsChecked == true, connected && !_busy,
             async on => { MuteButton.IsChecked = on; await ApplyMuteAsync(); });
-        Switch("Bypass all effects", "\uE7E8", EffectsEditor.ChainBypassed, connected,
-            on => EffectsEditor.ChainBypassed = on);
+        Switch(_page == MixerPage.Headphones ? "Bypass headphone effects" : "Bypass all effects", "\uE7E8",
+            ActiveChainEditor.ChainBypassed, connected && ActiveChainEditor.IsEnabled,
+            on => ActiveChainEditor.ChainBypassed = on);
     }
 
     private void BuildMonitorMenu(MenuFlyout menu)
@@ -2162,6 +2203,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             SavePreferences();
         }
         EffectsEditor.CloseEditors();
+        _headphoneView?.Editor.CloseEditors();
         _appearance.Close();
         await _lifetime.CancelAsync();
         await DisconnectAsync();

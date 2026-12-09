@@ -41,21 +41,24 @@ public sealed partial class MainWindow
     {
         var commands = new List<Command>();
         var ready = _engine is not null && !_busy;
-        var chainReady = ready && ChainControls.IsEnabled;
+        var headphones = _page == MixerPage.Headphones;
+        var editor = ActiveChainEditor;
+        var chainPage = headphones ? MixerPage.Headphones : MixerPage.Effects;
+        var chainReady = ready && ChainControls.IsEnabled && editor.IsEnabled;
 
         // The chain first: with an empty search, the effects you have are one Enter away.
-        var effects = EffectsEditor.EffectList;
+        var effects = editor.EffectList;
         for (var i = 0; i < effects.Count; i++)
         {
             var index = i;
             var (name, summary, glyph) = effects[i];
-            commands.Add(new(name, "In chain", glyph, () => { ShowPage(MixerPage.Effects); ShowMixerTab(EditorTab); EffectsEditor.SelectEffect(index); },
+            commands.Add(new(name, "In chain", glyph, () => { ShowPage(chainPage); ShowMixerTab(EditorTab); editor.SelectEffect(index); },
                 summary, "effect edit open jump"));
         }
 
         // Plugins you added lately come next, most recent first; the rest wait further down.
         var shelf = PluginShelf.State;
-        var groups = chainReady
+        var groups = chainReady && !headphones
             ? PluginLibrary.Group(EffectsEditor.AvailablePlugins).Where(g => !g.Surround && !shelf.IsHidden(g.Key)).ToList()
             : [];
         var recentKeys = shelf.Recent.ToList();
@@ -90,6 +93,29 @@ public sealed partial class MainWindow
         // The pages, then the soundboard's sounds: playing one is a search away.
         AddPageCommands(commands);
 
+        if (!headphones) { AddPresetCommands(commands); }
+
+        if (chainReady)
+        {
+            foreach (var (kind, glyph, description) in EffectBrowser.BuiltInEffects)
+            {
+                var effect = kind;
+                commands.Add(new(EffectBrowser.Label(kind), "Add effect", glyph, () =>
+                {
+                    ShowPage(chainPage);
+                    editor.Add(EffectBrowser.Default(effect));
+                    ShowMixerTab(EditorTab);
+                }, description, "add new built-in"));
+            }
+            foreach (var group in groups.Except(recentGroups)) { commands.Add(PluginCommand(group, "Add plugin")); }
+        }
+
+        AddSettingsCommands(commands, ready);
+        return commands;
+    }
+
+    private void AddPresetCommands(List<Command> commands)
+    {
         foreach (var name in _presetNames)
         {
             var preset = name;
@@ -104,21 +130,10 @@ public sealed partial class MainWindow
         commands.Add(new("Save current chain as a preset…", "Preset", "", () => OpenPresets(focusName: true), Keywords: "preset store"));
         commands.Add(new("Manage presets…", "Preset", "", () => OpenPresets(focusName: false), Keywords: "preset import export delete"));
 
-        if (chainReady)
-        {
-            foreach (var (kind, glyph, description) in EffectBrowser.BuiltInEffects)
-            {
-                var effect = kind;
-                commands.Add(new(EffectBrowser.Label(kind), "Add effect", glyph, () =>
-                {
-                    ShowMixer();
-                    EffectsEditor.Add(EffectBrowser.Default(effect));
-                    ShowMixerTab(EditorTab);
-                }, description, "add new built-in"));
-            }
-            foreach (var group in groups.Except(recentGroups)) { commands.Add(PluginCommand(group, "Add plugin")); }
-        }
+    }
 
+    private void AddSettingsCommands(List<Command> commands, bool ready)
+    {
         if (ready && AudioControls.IsEnabled)
         {
             AddDevices(commands, CaptureDevice, "Input", "", "microphone mic record");
@@ -142,7 +157,6 @@ public sealed partial class MainWindow
         }
         commands.Add(new("About yap", "Settings", "", () => ShowSettingsTab(AboutButton), Keywords: "version"));
         if (ready) { commands.Add(new("Refresh devices", "Audio", "", () => OnRefreshClicked(this, new RoutedEventArgs()), Keywords: "reload rescan devices")); }
-        return commands;
     }
 
     private Command PluginCommand(PluginGroup group, string section)
@@ -150,7 +164,7 @@ public sealed partial class MainWindow
         var plugin = group.Preferred.Entry;
         return new(group.Name, section, EffectBrowser.PluginIcon, () =>
         {
-            ShowMixer();
+            ShowPage(MixerPage.Effects);
             EffectsEditor.Add(new EffectConfig { Kind = EffectKind.Plugin, Plugin = plugin.ToPluginRef() });
             PluginShelf.Update(state => state.WithUsed(group.Key));
             ShowMixerTab(EditorTab);

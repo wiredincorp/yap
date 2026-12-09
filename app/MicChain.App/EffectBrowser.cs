@@ -53,7 +53,7 @@ public sealed class EffectBrowser : UserControl
     /// <summary>The user wants to scan for plugins.</summary>
     public event EventHandler? ScanRequested;
 
-    public EffectBrowser()
+    public EffectBrowser(bool builtInsOnly = false)
     {
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
@@ -83,7 +83,12 @@ public sealed class EffectBrowser : UserControl
         _scan.Click += (_, _) => ScanRequested?.Invoke(this, EventArgs.Empty);
         _builtIns = BuiltIns.Select(b => new Choice(Label(b.Kind), b.Description, "Built-in", b.Glyph, () => Default(b.Kind), null)).ToList();
         // Favorites, hiding and recent use change from the library too.
-        PluginShelf.Changed += (_, _) => QueueRender();
+        if (builtInsOnly)
+        {
+            _scan.Visibility = Visibility.Collapsed;
+            _search.PlaceholderText = "Search effects";
+        }
+        else { PluginShelf.Changed += (_, _) => QueueRender(); }
         SetPlugins([]);
     }
 

@@ -115,6 +115,7 @@ pub fn run(options: &SoakOptions) -> Result<SoakReport, String> {
             chain: Default::default(),
             capture_device: options.capture_device.clone(),
             render_device: options.render_device.clone(),
+            loopback: false,
             capture_channel: options.capture_channel,
             low_latency: options.low_latency,
             exclusive_capture: options.exclusive_capture,

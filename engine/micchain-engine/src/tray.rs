@@ -79,6 +79,8 @@ pub enum TrayAudio {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TrayStatus {
     pub audio: TrayAudio,
+    pub headphones: TrayAudio,
+    pub headphone_route_chosen: bool,
     pub muted: bool,
     pub monitor: bool,
     pub bypassed: bool,
@@ -103,6 +105,7 @@ pub enum TrayEvent {
     Exit,
     /// Start (`true`) or stop the audio path.
     SetEnabled(bool),
+    SetHeadphones(bool),
     SetMuted(bool),
     SetMonitor(bool),
     SetBypassed(bool),
@@ -236,6 +239,12 @@ fn choice(text: impl Into<String>, checked: bool, event: TrayEvent) -> MenuEntry
 pub fn status_line(status: &TrayStatus) -> String {
     match &status.audio {
         TrayAudio::Unknown => "Starting…".into(),
+        TrayAudio::Stopped if status.headphones == TrayAudio::Running => {
+            "Headphones running".into()
+        }
+        TrayAudio::Stopped if matches!(status.headphones, TrayAudio::Recovering(_)) => {
+            "Waiting for headphone routing".into()
+        }
         TrayAudio::Stopped => "Audio is off".into(),
         TrayAudio::Recovering(why) => {
             let why = why.trim();
@@ -256,6 +265,10 @@ fn tone(status: &TrayStatus) -> Tone {
         TrayAudio::Running if status.muted => Tone::Attention,
         TrayAudio::Running => Tone::Good,
         TrayAudio::Recovering(_) => Tone::Attention,
+        TrayAudio::Stopped if status.headphones == TrayAudio::Running => Tone::Good,
+        TrayAudio::Stopped if matches!(status.headphones, TrayAudio::Recovering(_)) => {
+            Tone::Attention
+        }
         TrayAudio::Stopped | TrayAudio::Unknown => Tone::Quiet,
     }
 }
@@ -345,6 +358,19 @@ pub fn menu(status: &TrayStatus) -> Vec<MenuEntry> {
             TrayEvent::SetMonitor(!status.monitor),
         ),
     ];
+    let headphones_on = matches!(
+        status.headphones,
+        TrayAudio::Running | TrayAudio::Recovering(_)
+    );
+    if status.headphone_route_chosen || headphones_on {
+        entries.push(toggle(
+            "Headphone processing",
+            Glyph::Headphones,
+            headphones_on,
+            known,
+            TrayEvent::SetHeadphones(!headphones_on),
+        ));
+    }
     let bypass = match status.effects {
         0 => "Bypass effects".to_owned(),
         1 => "Bypass effects (1)".to_owned(),

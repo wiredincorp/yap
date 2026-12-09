@@ -39,6 +39,13 @@ keeps running in the notification area after you close the window.
 - **Monitoring** on a second device (use headphones), a mute for the processed
   output, chain and per-effect bypass, and versioned JSON presets you can save,
   load, import and export.
+- **Headphone EQ** has its own built-in effect chain. Open **Headphones**
+  from the mixer heading or press **Ctrl+4**. In **Routing**, select a spare
+  virtual cable's playback endpoint as the source and your headphones as the
+  output. Send your apps or Windows default playback to that cable, turn on
+  **Headphone processing**, and choose **Apply**. Add **Parametric EQ** to
+  adjust what you hear. When running both chains, use a separate cable for
+  the virtual microphone.
 - **Meters** with real ballistics: instant attack, steady release, peak hold.
 - **A clean, adaptive window.** Routing, presets and Settings share one toolbar
   with the title bar. The effect list sits beside a glass editor pane; drag

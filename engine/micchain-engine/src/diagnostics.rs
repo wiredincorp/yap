@@ -113,6 +113,29 @@ pub fn report(snapshot: &Snapshot) -> String {
         settings.gain_db,
         yes(settings.muted)
     );
+    let headphones = &settings.headphones;
+    // The headphone path never follows a default device.
+    let chosen = |name: Option<&str>, id: Option<&str>| {
+        id.map_or_else(|| "not chosen".to_owned(), |_| saved(name, id))
+    };
+    let _ = writeln!(
+        out,
+        "  Headphones: {}{} -> {} · {} effects · gain {} dB",
+        if headphones.enabled { "on, " } else { "off, " },
+        chosen(
+            headphones.source_device_name.as_deref(),
+            headphones.source_device_id.as_deref()
+        ),
+        chosen(
+            headphones.output_device_name.as_deref(),
+            headphones.output_device_id.as_deref()
+        ),
+        headphones.chain.effects.len(),
+        headphones.gain_db,
+    );
+    if let Some(error) = &state.headphones.error {
+        let _ = writeln!(out, "  Headphones error: {error}");
+    }
 
     if let Some(streams) = &state.streams {
         let rate = streams.sample_rate;
@@ -432,6 +455,11 @@ mod tests {
                 Some("Analogue 1 + 2 (Focusrite USB Audio)"),
                 None,
             )],
+            headphones: crate::audio::HeadphoneState {
+                status: AudioStatus::Stopped,
+                error: None,
+                streams: None,
+            },
         }
     }
 

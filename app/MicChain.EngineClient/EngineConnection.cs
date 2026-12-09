@@ -22,6 +22,7 @@ public sealed class EngineConnection : IAsyncDisposable
     private Task _meterLoop = Task.CompletedTask;
     private MeterReader? _meters;
     private AnalysisReader? _analysis;
+    private AnalysisReader? _headphoneAnalysis;
     private long _nextId;
     private int _disposed;
 
@@ -87,6 +88,11 @@ public sealed class EngineConnection : IAsyncDisposable
                 var analysis = await connection.RequestAsync("analysis.open", EngineJsonContext.Default.MeterDescriptor, handshake.Token).ConfigureAwait(false);
                 connection._analysis = new AnalysisReader(analysis);
             }
+            if (capabilities.Contains("headphones.v1"))
+            {
+                var headphones = await connection.RequestAsync("headphones.analysis", EngineJsonContext.Default.MeterDescriptor, handshake.Token).ConfigureAwait(false);
+                connection._headphoneAnalysis = new AnalysisReader(headphones);
+            }
             return connection;
         }
         catch
@@ -117,6 +123,14 @@ public sealed class EngineConnection : IAsyncDisposable
 
     public Task<AudioState> SetChainAsync(ChainConfig chain, CancellationToken token = default) =>
         RequestAsync("chain.set", EngineJsonContext.Default.AudioState, token,
+            JsonSerializer.SerializeToElement(chain, EngineJsonContext.Default.ChainConfig));
+
+    public Task<AudioState> ConfigureHeadphonesAsync(HeadphoneConfiguration configuration, CancellationToken token = default) =>
+        RequestAsync("headphones.configure", EngineJsonContext.Default.AudioState, token,
+            JsonSerializer.SerializeToElement(configuration, EngineJsonContext.Default.HeadphoneConfiguration));
+
+    public Task<AudioState> SetHeadphoneChainAsync(ChainConfig chain, CancellationToken token = default) =>
+        RequestAsync("headphones.setChain", EngineJsonContext.Default.AudioState, token,
             JsonSerializer.SerializeToElement(chain, EngineJsonContext.Default.ChainConfig));
 
     public Task<PresetList> ListPresetsAsync(CancellationToken token = default) =>
@@ -256,6 +270,7 @@ public sealed class EngineConnection : IAsyncDisposable
     /// Cheap enough to call every display frame from the UI thread.
     /// </summary>
     public bool TryReadAnalysis(AnalysisSnapshot into) => _disposed == 0 && _analysis is { } reader && reader.Read(into);
+    public bool TryReadHeadphoneAnalysis(AnalysisSnapshot into) => _disposed == 0 && _headphoneAnalysis is { } reader && reader.Read(into);
 
     private async Task PollMetersAsync()
     {
@@ -457,6 +472,7 @@ public sealed class EngineConnection : IAsyncDisposable
         await _meterLoop.ConfigureAwait(false);
         _meters?.Dispose();
         _analysis?.Dispose();
+        _headphoneAnalysis?.Dispose();
         _closing.Dispose();
         _writeLock.Dispose();
     }

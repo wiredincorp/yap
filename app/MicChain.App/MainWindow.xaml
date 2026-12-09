@@ -72,7 +72,7 @@
     <!-- Narrow windows: one view at a time, chosen with a segmented control. -->
     <Border x:Name="MixerTabs" Padding="2" CornerRadius="8" Margin="0,0,0,12" MaxWidth="480" Background="{ThemeResource SegmentTrackBrush}" Visibility="Collapsed" AutomationProperties.Name="Mixer views">
      <Grid ColumnSpacing="2">
-      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition x:Name="RoutingTabColumn" Width="*"/></Grid.ColumnDefinitions>
       <RadioButton x:Name="EffectsTab" Content="Effects" GroupName="MixerView" IsChecked="True" Style="{StaticResource SegmentStyle}" Checked="OnMixerTabChanged"/>
       <RadioButton x:Name="EditorTab" Grid.Column="1" Content="Editor" GroupName="MixerView" Style="{StaticResource SegmentStyle}" Checked="OnMixerTabChanged"/>
       <RadioButton x:Name="RoutingTab" Grid.Column="2" Content="Routing" GroupName="MixerView" Style="{StaticResource SegmentStyle}" Checked="OnMixerTabChanged"/>
@@ -93,6 +93,7 @@
     <!-- The other mixer pages, chosen from the switcher in the Effects heading (MainWindow.Pages.cs). -->
     <ContentControl x:Name="SoundboardHost" Grid.Row="2" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
     <ContentControl x:Name="AppAudioHost" Grid.Row="2" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
+    <ContentControl x:Name="HeadphoneHost" Grid.Row="2" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
     <!-- Routing (narrow windows): devices and levels, monitoring, the audio engine and what the stream is doing, like a DAW's audio settings. -->
     <ScrollViewer x:Name="RoutingPage" Grid.Row="2" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
      <StackPanel x:Name="RoutingViewCard" Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Top" Padding="0,0,0,16">
