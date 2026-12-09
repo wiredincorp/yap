@@ -18,3 +18,4 @@ pub mod pacing;
 pub mod passthrough;
 pub mod pcm;
 pub mod resample;
+pub mod windows_output;

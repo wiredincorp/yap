@@ -401,6 +401,8 @@ impl Controller {
                 self.reconcile_headphones().await;
             }
         }
+        // Puts Windows' output back if the engine stopped without doing so.
+        self.sync_windows_output().await;
 
         loop {
             let retry_at = self.lifecycle.retry_at;
@@ -1160,11 +1162,12 @@ impl Controller {
             .as_ref()
             .map(|running| running.info().render.device_id.as_str());
         let now = Instant::now();
-        let endpoint = match self.lifecycle.monitor_action(
+        let endpoint = match self.lifecycle.monitor_action_through(
             &self.settings,
             self.defaults.as_ref(),
             main_render,
             attached,
+            self.headphones.monitor_redirect(),
             now,
         ) {
             MonitorAction::Stop => {
