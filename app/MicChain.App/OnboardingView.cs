@@ -254,14 +254,7 @@ public sealed class OnboardingView : Grid
     private const int MotionMs = 200;
 
     /// <summary>Windows' "Animation effects" setting; off means every move lands at once.</summary>
-    private static bool AnimationsOn
-    {
-        get
-        {
-            try { return new Windows.UI.ViewManagement.UISettings().AnimationsEnabled; }
-            catch (System.Runtime.InteropServices.COMException) { return true; }
-        }
-    }
+    private static bool AnimationsOn => Motion.Enabled;
 
     /// <summary>Fades an element in while it moves the last few pixels into place, on the decelerate curve.</summary>
     private static void Enter(UIElement element, float distance, int milliseconds, bool horizontal = false)

@@ -16,6 +16,12 @@ internal static class UiTestSession
     /// </summary>
     public static string? CableEndpointsFile => Id is not null
         && Environment.GetEnvironmentVariable("YAP_UI_TEST_CABLE_ENDPOINTS") is { Length: > 0 } path ? path : null;
+    /// <summary>
+    /// Opt-in for a test session: YAP_UI_TEST_ANIMATIONS=0 turns yap's own
+    /// motion off, as Windows' "Animation effects" setting does, so that path
+    /// can be checked without changing the setting. Ignored outside a test session.
+    /// </summary>
+    public static bool AnimationsOff => Id is not null && Environment.GetEnvironmentVariable("YAP_UI_TEST_ANIMATIONS") == "0";
     /// <summary>Notices that depend on the machine show normally, or in a test session that injected what they depend on.</summary>
     public static bool ShowsMachineNotices => Id is null || CableEndpointsFile is not null;
     public static string InstanceKey => Id is null ? "MicChain" : $"MicChain.UiTest.{Id}";
