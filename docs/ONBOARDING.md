@@ -79,8 +79,8 @@ and says where each thing lives afterwards.
   `CableSetupCard` instance is moved into the guide while this step shows,
   and back afterwards). It finds an installed cable, offers the one-click
   *Use …* route, names the microphone to pick in other apps, and runs its own
-  checks.
-- No cable: the card's *Get a virtual cable* opens its setup options (Steam,
+  checks. Its buttons wrap onto a second line in narrow windows (`FlowPanel`).
+- No cable: the card's *Set up a cable* opens its setup options (Steam,
   VB-CABLE). "You can do this later from Settings › Audio."
 - The card's *Choose input* fix goes back to step 2 instead of the mixer.
 

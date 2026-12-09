@@ -58,7 +58,6 @@ public sealed class OnboardingView : Grid
         // A stray click outside the card must not throw away the guide; Skip and Esc do that.
         Children.Add(_scrim);
 
-        AutomationProperties.SetName(_title, "Step title");
         AutomationProperties.SetHeadingLevel(_title, AutomationHeadingLevel.Level1);
         AutomationProperties.SetAutomationId(_title, "SetupGuideTitle");
         AutomationProperties.SetAutomationId(_progress, "SetupGuideProgress");
@@ -120,6 +119,7 @@ public sealed class OnboardingView : Grid
         AutomationProperties.SetName(_card, "Setup guide");
         AutomationProperties.SetAutomationId(_card, "SetupGuide");
         _card.KeyDown += OnCardKey;
+        _card.ActualThemeChanged += (_, _) => ShowDots();
         Children.Add(_card);
         // Window shortcuts (Ctrl+K, Ctrl+1–4, Ctrl+,) would change what is behind the guide.
         ProcessKeyboardAccelerators += (_, e) =>
@@ -180,6 +180,9 @@ public sealed class OnboardingView : Grid
         _restoreFocus = null;
     }
 
+    /// <summary>Moves focus to the forward button, for a control that hides itself while focused.</summary>
+    public void FocusNext(FocusState how) { if (IsOpen) { _next.Focus(how); } }
+
     public void Go(int index) => Go(index, entering: false);
 
     private void Go(int index, bool entering)
@@ -212,8 +215,16 @@ public sealed class OnboardingView : Grid
 
     private void ShowDots()
     {
-        var current = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
-        var other = (Brush)Application.Current.Resources["TextFillColorDisabledBrush"];
+        // Brushes looked up in code follow the app's theme, not the window's: pick from
+        // the card's own theme (and the system's colours in high contrast).
+        Windows.UI.Color ink;
+        bool contrast;
+        try { contrast = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast; }
+        catch (System.Runtime.InteropServices.COMException) { contrast = false; }
+        if (contrast) { ink = new Windows.UI.ViewManagement.UISettings().GetColorValue(Windows.UI.ViewManagement.UIColorType.Foreground); }
+        else { ink = _card.ActualTheme == ElementTheme.Light ? Windows.UI.Color.FromArgb(255, 0, 0, 0) : Windows.UI.Color.FromArgb(255, 255, 255, 255); }
+        var current = new SolidColorBrush(Windows.UI.Color.FromArgb(contrast ? (byte)255 : (byte)0xE4, ink.R, ink.G, ink.B));
+        var other = new SolidColorBrush(Windows.UI.Color.FromArgb(contrast ? (byte)0x99 : (byte)0x5C, ink.R, ink.G, ink.B));
         for (var i = 0; i < _dots.Children.Count; i++)
         {
             var dot = (Rectangle)_dots.Children[i];

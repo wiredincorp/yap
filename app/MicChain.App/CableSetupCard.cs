@@ -114,7 +114,8 @@ public sealed class CableSetupCard : UserControl
         var again = new Button { Content = "Recheck" };
         AutomationProperties.SetName(again, "Check again");
         again.Click += async (_, _) => { ShowResult(string.Empty); await RefreshAsync(); };
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        // Wraps rather than cutting off a button in a narrow window or the setup guide.
+        var actions = new FlowPanel();
         actions.Children.Add(_primary);
         actions.Children.Add(_hearingButton);
         actions.Children.Add(again);

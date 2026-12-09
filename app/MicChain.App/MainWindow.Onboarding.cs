@@ -381,8 +381,11 @@ public sealed partial class MainWindow
         }
         _guideStartedAudio = true;
         _guideLastVoice = DateTime.UtcNow;
+        // The button hides once audio runs; focus must not fall to Skip, where Enter would end the guide.
+        var focus = _guideTest.FocusState;
         await StartAudioAsync();
         RefreshSetupGuide();
+        if (focus != FocusState.Unfocused) { _guide.FocusNext(focus); }
     }
 
     /// <summary>The footer's monitor toggle; turning it on starts the mic test if audio is stopped.</summary>
@@ -446,6 +449,9 @@ public sealed partial class MainWindow
             _guideNoMic.Visibility = noMic ? Visibility.Visible : Visibility.Collapsed;
             var running = _state?.Settings.Enabled == true;
             _guideTest.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
+            // Without the button the note starts at the left edge.
+            Grid.SetColumn(_guideTestNote, running ? 0 : 1);
+            Grid.SetColumnSpan(_guideTestNote, running ? 2 : 1);
             _guideTest.IsEnabled = ready && !noMic;
             _guideTestNote.Text = !connected ? "The mic test needs the audio engine."
                 : !running ? (OutputIsCable ? "Starts yap. Your voice goes to the virtual cable." : "yap starts with its output muted, so your voice won't play from your speakers.")
