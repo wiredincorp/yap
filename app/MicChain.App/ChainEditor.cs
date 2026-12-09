@@ -219,8 +219,19 @@ public sealed class ChainEditor : UserControl
 
     public ChainEditor() : this(headphones: false) { }
 
+    /// <summary>
+    /// The pane's subtitle for a built-in effect. On the headphone chain it
+    /// names the chain, so the narrow Editor view (which hides the list and
+    /// its heading) still says which chain is being edited.
+    /// </summary>
+    private readonly string _builtInLabel;
+    /// <summary>The headphone chain's status card sits in the sidebar slot and stays in the narrow List view.</summary>
+    private readonly bool _slotInList;
+
     internal ChainEditor(bool headphones)
     {
+        _builtInLabel = headphones ? "Headphone chain" : "Built-in effect";
+        _slotInList = headphones;
         _browser = new EffectBrowser(builtInsOnly: headphones);
         HorizontalContentAlignment = HorizontalAlignment.Stretch; VerticalContentAlignment = VerticalAlignment.Stretch;
         BuildListPanel(headphones);
@@ -374,7 +385,7 @@ public sealed class ChainEditor : UserControl
         SetVisible(_listCard, _view is ChainView.Split or ChainView.List);
         SetVisible(_pane, _view is ChainView.Split or ChainView.Editor);
         SetVisible(_splitter, split);
-        SetVisible(SidebarPresets, split);
+        SetVisible(SidebarPresets, split || (_slotInList && _view == ChainView.List));
         // Input and output moved to the window's footer; the sidebar's footer
         // shows only if something is placed in it.
         SetVisible(_sidebarFooter, split && SidebarFooter.Children.Count > 0);
@@ -543,7 +554,7 @@ public sealed class ChainEditor : UserControl
         {
             if (_paneSubtitle is { } subtitle && !model.IsPlugin)
             {
-                var next = $"Built-in effect · {Summary(model.Value)}";
+                var next = $"{_builtInLabel} · {Summary(model.Value)}";
                 if (subtitle.Text != next) { subtitle.Text = next; }
             }
             else
@@ -901,7 +912,7 @@ public sealed class ChainEditor : UserControl
         titles.Children.Add(TextStyles.Text(EffectName(model.Value), TextStyles.Subtitle));
         var subtitle = model.IsPlugin
             ? $"{PluginLibrary.Format(model.Value.Plugin!.ClassId)} plugin · {model.Value.Plugin!.Vendor}" + (_pluginStatus.TryGetValue(model.Value.Plugin.Id, out var s) && s.LatencySamples > 0 && _activeSampleRate is { } rate ? $" · {s.LatencySamples * 1000.0 / rate:0.#} ms latency" : "")
-            : $"Built-in effect · {Summary(model.Value)}";
+            : $"{_builtInLabel} · {Summary(model.Value)}";
         var subtitleBlock = TextStyles.Text(subtitle, TextStyles.SecondaryCaption);
         _paneSubtitle = subtitleBlock;
         titles.Children.Add(subtitleBlock);

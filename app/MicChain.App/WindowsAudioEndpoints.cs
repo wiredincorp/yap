@@ -83,6 +83,19 @@ internal static class WindowsAudioEndpoints
             Run($"keep your default {(restore.Flow == Render ? "playback" : "recording")} device",
                 () => ((IPolicyConfig)new PolicyConfigClient()).SetDefaultEndpoint(restore.Id, restore.Role))));
 
+    /// <summary>
+    /// Moves every Windows default playback role that plays to <paramref name="from"/>
+    /// to <paramref name="to"/>: the Headphones card's fix for Windows playing
+    /// into a cable nobody hears. The user can move it back in Sound settings.
+    /// </summary>
+    public static string? MovePlayback(string from, string to, string name)
+    {
+        var defaults = Defaults();
+        return CableRouting.JoinProblems(Enumerable.Range(0, 3)
+            .Where(role => defaults.TryGetValue((Render, role), out var id) && string.Equals(id, from, StringComparison.OrdinalIgnoreCase))
+            .Select(role => Run($"play Windows sound on {name}", () => ((IPolicyConfig)new PolicyConfigClient()).SetDefaultEndpoint(to, role))));
+    }
+
     /// <summary>Sets the level at which sound passes through unchanged, and unmutes.</summary>
     public static string? ResetLevel(CableEndpoint endpoint) => Run($"reset the level of {endpoint.Name}", () =>
     {

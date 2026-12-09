@@ -87,6 +87,11 @@ public sealed class EffectBrowser : UserControl
         {
             _scan.Visibility = Visibility.Collapsed;
             _search.PlaceholderText = "Search effects";
+            // Said plainly rather than leaving the user to wonder where their plugins went.
+            var note = TextStyles.Text("Plugins work on your mic chain only. The headphone chain uses yap's built-in effects.", TextStyles.SecondaryCaption, wrap: true);
+            note.Margin = new(8, 0, 8, 4);
+            AutomationProperties.SetAutomationId(note, "HeadphonePluginNote");
+            root.Children.Add(note); Grid.SetRow(note, 3); Grid.SetColumnSpan(note, 2);
         }
         else { PluginShelf.Changed += (_, _) => QueueRender(); }
         SetPlugins([]);

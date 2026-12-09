@@ -59,10 +59,7 @@ public sealed partial class MainWindow : IMixerHost
 
     private void SetUpHeadphones()
     {
-        var view = new HeadphoneView(ShowPage, configuration => _ = RunCommandAsync(async engine =>
-        {
-            ShowState(await engine.ConfigureHeadphonesAsync(configuration, _lifetime.Token), false);
-        }));
+        var view = new HeadphoneView(ShowPage, ConfigureHeadphones, action => _ = RunHeadphoneActionAsync(action));
         _headphoneView = view;
         HeadphoneHost.Content = view;
         var editor = view.Editor;
@@ -81,13 +78,49 @@ public sealed partial class MainWindow : IMixerHost
         ApplyAppearance();
     }
 
+    private void ConfigureHeadphones(HeadphoneConfiguration configuration) => _ = RunCommandAsync(async engine =>
+    {
+        ShowState(await engine.ConfigureHeadphonesAsync(configuration, _lifetime.Token), false);
+    });
+
+    /// <summary>The Headphones card's fix for what stands between the user and hearing the chain.</summary>
+    private async Task RunHeadphoneActionAsync(HeadphoneAction action)
+    {
+        if (_state?.Settings.Headphones is not { SourceDeviceId: { } source, OutputDeviceId: { } output } settings) { return; }
+        switch (action)
+        {
+            case HeadphoneAction.RouteWindows:
+                await RunCommandAsync(async engine =>
+                {
+                    var current = new HeadphoneConfiguration(settings.Enabled, source, output, settings.GainDb);
+                    // The engine moves Windows once per start; switching the option off and on moves it again.
+                    if (settings.RouteWindowsOutput) { await engine.ConfigureHeadphonesAsync(current with { RouteWindowsOutput = false }, _lifetime.Token); }
+                    ShowState(await engine.ConfigureHeadphonesAsync(current with { RouteWindowsOutput = true }, _lifetime.Token), false);
+                });
+                break;
+            case HeadphoneAction.PlayOnHeadphones:
+                var name = _devices.Devices.FirstOrDefault(d => d.Id == output)?.Name ?? settings.OutputDeviceName ?? "your headphones";
+                var problem = UiTestSession.Active
+                    ? "This test session does not change Windows sound settings."
+                    : await Task.Run(() => WindowsAudioEndpoints.MovePlayback(source, output, name));
+                ShowChainMessage(problem ?? $"Windows plays on {name} again.");
+                break;
+        }
+    }
+
     /// <summary>Ctrl+K: the pages, the soundboard's sounds and stopping them.</summary>
     private void AddPageCommands(List<Command> commands)
     {
         foreach (var page in Enum.GetValues<MixerPage>())
         {
             commands.Add(new(MixerPages.Title(page), "Go to", MixerPages.Glyph(page), () => ShowPage(page),
-                $"Ctrl+{(int)page + 1}", page == MixerPage.AppAudio ? "apps routing stream music game spotify browser" : "page sounds pads"));
+                $"Ctrl+{(int)page + 1}", page switch
+                {
+                    MixerPage.AppAudio => "apps routing stream music game spotify browser",
+                    MixerPage.Headphones => "headphone eq listen hear music output chain",
+                    MixerPage.Effects => "microphone voice effects chain",
+                    _ => "page sounds pads",
+                }));
         }
         if (_soundboardView is not { } soundboard) { return; }
         foreach (var clip in soundboard.Clips)

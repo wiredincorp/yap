@@ -1520,7 +1520,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
         AppAudioHost.Visibility = page == MixerPage.AppAudio ? Visibility.Visible : Visibility.Collapsed;
         var headphones = page == MixerPage.Headphones;
         HeadphoneHost.Visibility = headphones ? Visibility.Visible : Visibility.Collapsed;
-        Footer.Visibility = headphones && SettingsSurface.Visibility != Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        // The footer stays on every page: whether audio runs, its levels and
+        // the virtual mic matter while the headphone chain is edited too.
         RoutingTab.Visibility = headphones ? Visibility.Collapsed : Visibility.Visible;
         RoutingTabColumn.Width = headphones ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
         UpdateFooterPresets();
@@ -1847,9 +1848,9 @@ public sealed partial class MainWindow : Window, IPluginBridge
         items.Add(new MenuFlyoutItem { Text = statusText, IsEnabled = false });
         items.Add(new MenuFlyoutSeparator());
 
-        // Start and stop sit beside the status they change; the footer's
-        // transport is hidden on the Headphones page and can be hidden by the user.
-        if (connected)
+        // Start and stop live in the footer. They are offered here only when
+        // the user hid the footer's transport, so each action has one home.
+        if (connected && HiddenFromFooter(FooterLayout.Transport))
         {
             var running = _state?.Settings.Enabled == true;
             var toggleAudio = new MenuFlyoutItem
@@ -1860,17 +1861,17 @@ public sealed partial class MainWindow : Window, IPluginBridge
             };
             toggleAudio.Click += (_, _) => OnPlayClicked(this, new RoutedEventArgs());
             items.Add(toggleAudio);
+            items.Add(new MenuFlyoutSeparator());
         }
-        else
+        else if (!connected)
         {
             var reconnect = new MenuFlyoutItem { Text = "Reconnect engine", Icon = new FontIcon { Glyph = "\uE72C" } };
             reconnect.Click += async (_, _) => await ConnectAsync();
             items.Add(reconnect);
+            items.Add(new MenuFlyoutSeparator());
         }
 
-        items.Add(new MenuFlyoutSeparator());
-
-        var presetsSub = new MenuFlyoutSubItem { Text = _page == MixerPage.Headphones ? "Microphone presets" : "Presets", Icon = new FontIcon { Glyph = "\uE8F1" }, IsEnabled = connected };
+        var presetsSub = new MenuFlyoutSubItem { Text = _page == MixerPage.Headphones ? "Mic presets" : "Presets", Icon = new FontIcon { Glyph = "\uE8F1" }, IsEnabled = connected };
         AddPresetItems(presetsSub.Items, "AppMenuPreset");
         items.Add(presetsSub);
 
