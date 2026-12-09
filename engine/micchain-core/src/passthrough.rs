@@ -3006,7 +3006,7 @@ impl RenderCycle {
             consumed = self.resampler.process(input, stereo) as u32;
             chunk.commit(consumed as usize * ENGINE_CHANNELS);
             if let Some(meter) = self.cable.as_mut().and_then(|cable| cable.meter.as_mut()) {
-                meter.push(stereo, captured);
+                meter.push(stereo, captured, shared.muted.load(Ordering::Relaxed));
             }
         }
         self.read += u64::from(consumed);
@@ -3804,6 +3804,28 @@ mod tests {
             &[0.6, 0.6, 0.4, 0.4, 0.2, 0.2, 0.0, 0.0],
         );
         assert_eq!(replay.wake(Wake::Endpoint, 0), [0.0; 8]);
+    }
+
+    /// The cable check compares what yap plays with what arrives on the
+    /// cable's recording side. Muted, nothing arrives, so the meter must not
+    /// be handed the sound either, or every check counts it as missed.
+    #[test]
+    fn a_muted_output_hands_the_cable_meter_silence() {
+        let mut replay = RenderReplay::small(true);
+        let (meter, mut reader) = cable_meter::meter_feed(1_000);
+        replay.cycle.cable = Some(CableRender { meter: Some(meter) });
+        replay.shared.muted.store(true, Ordering::Relaxed);
+        replay.capture(TAPS as u32 + 16);
+        replay.wake(Wake::Endpoint, 0);
+        replay.wake(Wake::Endpoint, 0);
+        let muted = reader.drain();
+        assert!(!muted.is_empty(), "the meter was handed the output");
+        assert!(muted.iter().all(|&sample| sample == 0.0), "{muted:?}");
+
+        replay.shared.muted.store(false, Ordering::Relaxed);
+        replay.capture(8);
+        replay.wake(Wake::Endpoint, 0);
+        assert_eq!(reader.drain(), [1.0; 4], "unmuted, it gets the sound");
     }
 
     #[test]
