@@ -47,17 +47,8 @@ public sealed partial class MainWindow
             var settings = _state?.Settings;
             var streams = _state?.Streams;
 
-            // Input channel: all, or one of the device's channels.
-            var configured = settings?.CaptureChannel;
-            var channels = Math.Max(streams?.Capture.Channels ?? 2, (configured ?? 0) + 1);
-            if (RoutingChannel.Items.Count != channels + 1)
-            {
-                var items = new List<string> { "All channels" };
-                for (var i = 1; i <= channels; i++) { items.Add($"Channel {i}"); }
-                RoutingChannel.ItemsSource = items;
-            }
-            var channelIndex = configured is { } c ? c + 1 : 0;
-            if (RoutingChannel.SelectedIndex != channelIndex) { RoutingChannel.SelectedIndex = channelIndex; }
+            // Input channels: the same choices as Settings › Audio (MainWindow.Channels.cs).
+            if (RoutingChannel.SelectedIndex != InputChannelsChoice.SelectedIndex) { RoutingChannel.SelectedIndex = InputChannelsChoice.SelectedIndex; }
 
             // Sliders being dragged keep the user's value until it is applied.
             var applying = _routingApply?.IsEnabled == true;
@@ -170,7 +161,7 @@ public sealed partial class MainWindow
     private void OnRoutingChannelChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_syncingRouting || RoutingChannel.SelectedIndex < 0) { return; }
-        Mirror(() => CaptureChannel.Value = RoutingChannel.SelectedIndex);
+        Mirror(() => InputChannelsChoice.SelectedIndex = RoutingChannel.SelectedIndex);
         ApplyRoutingNow();
     }
 

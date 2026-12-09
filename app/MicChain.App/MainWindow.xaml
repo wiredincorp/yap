@@ -143,8 +143,8 @@
         <Grid ColumnSpacing="12" RowSpacing="10">
          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-         <TextBlock Text="Input channel" Style="{StaticResource SecondaryCaptionTextStyle}" VerticalAlignment="Center"/>
-         <ComboBox x:Name="RoutingChannel" Grid.Column="1" Grid.ColumnSpan="2" Height="32" HorizontalAlignment="Stretch" SelectionChanged="OnRoutingChannelChanged" AutomationProperties.Name="Input channel" ToolTipService.ToolTip="Record every input channel, or only one (a single mic on a multi-input interface)"/>
+         <TextBlock Text="Input channels" Style="{StaticResource SecondaryCaptionTextStyle}" VerticalAlignment="Center"/>
+         <ComboBox x:Name="RoutingChannel" Grid.Column="1" Grid.ColumnSpan="2" Height="32" HorizontalAlignment="Stretch" SelectionChanged="OnRoutingChannelChanged" AutomationProperties.Name="Input channels"/>
          <TextBlock Grid.Row="1" Text="Output level" Style="{StaticResource SecondaryCaptionTextStyle}" VerticalAlignment="Center"/>
          <Slider x:Name="RoutingGain" Grid.Row="1" Grid.Column="1" Minimum="-60" Maximum="24" StepFrequency="0.5" SmallChange="0.5" LargeChange="3" IsThumbToolTipEnabled="False" VerticalAlignment="Center" ValueChanged="OnRoutingGainChanged" DoubleTapped="OnRoutingGainReset" AutomationProperties.Name="Output level in decibels" ToolTipService.ToolTip="Gain after the effects. Double-click for 0 dB."/>
          <TextBlock x:Name="RoutingGainText" Grid.Row="1" Grid.Column="2" Width="56" TextAlignment="Right" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" Text="0.0 dB"/>
@@ -335,8 +335,8 @@
          <ComboBox x:Name="MonitorDevice" MinWidth="240" MaxWidth="360" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="OnAudioSettingChanged" AutomationProperties.Name="Monitor device"/>
         </local:SettingRow>
         <Border Style="{StaticResource SettingsDividerStyle}"/>
-        <local:SettingRow Title="Input channel" Description="0 records every channel; 1 or more records only that one.">
-         <NumberBox x:Name="CaptureChannel" Width="140" Minimum="0" Maximum="65536" Value="0" SpinButtonPlacementMode="Inline" ValueChanged="OnAudioNumberChanged" AutomationProperties.Name="Input channel"/>
+        <local:SettingRow Title="Input channels" Description="Which inputs are your microphone. Mono puts one input in both ears.">
+         <ComboBox x:Name="InputChannelsChoice" MinWidth="200" SelectionChanged="OnAudioSettingChanged" AutomationProperties.Name="Input channels"/>
         </local:SettingRow>
         <Border Style="{StaticResource SettingsDividerStyle}"/>
         <local:SettingRow Title="Output gain" Description="In dB, after the effects.">

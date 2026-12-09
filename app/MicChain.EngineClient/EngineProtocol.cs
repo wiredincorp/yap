@@ -74,6 +74,22 @@ public enum CableDelay
     [JsonStringEnumMemberName("measure")] Measure,
 }
 
+/// <summary>
+/// Which of the input device's channels the microphone path takes, before the effects.
+/// Engines with "audio.inputChannels.v1" have it; on a device with one channel every mode
+/// sounds the same.
+/// </summary>
+public enum InputChannels
+{
+    /// <summary>One input on both sides: <see cref="AudioSettings.CaptureChannel"/>, or the first.</summary>
+    [JsonStringEnumMemberName("mono")] Mono,
+    /// <summary>The first two inputs averaged, on both sides.</summary>
+    [JsonStringEnumMemberName("mix")] Mix,
+    /// <summary>The first two inputs as they are, left and right.</summary>
+    [JsonStringEnumMemberName("stereo")] Stereo,
+}
+
+/// <param name="CaptureChannel">The 0-based input <see cref="InputChannels.Mono"/> takes; null for the first.</param>
 /// <param name="LowLatency">
 /// The engine options (<paramref name="LowLatency"/> to <paramref name="CableDelay"/>) are the
 /// stored Custom ones; under <see cref="EnginePreset.Auto"/> the engine runs its own.
@@ -83,7 +99,8 @@ public sealed record AudioSettings(bool Enabled, string? CaptureDeviceId, string
     bool ExclusiveCapture = false, bool ExclusiveRender = false, bool Asio = true,
     EnginePreset? EnginePreset = null, float MarginMs = 1, CableDelay CableDelay = CableDelay.Estimate,
     string? CaptureDeviceName = null, string? RenderDeviceName = null, string? MonitorDeviceName = null,
-    string? AsioDriver = null, bool AsioLongBuffer = false, HeadphoneSettings? Headphones = null);
+    string? AsioDriver = null, bool AsioLongBuffer = false, HeadphoneSettings? Headphones = null,
+    InputChannels InputChannels = InputChannels.Mono);
 
 public sealed record HeadphoneSettings(bool Enabled, string? SourceDeviceId, string? OutputDeviceId,
     string? SourceDeviceName, string? OutputDeviceName, float GainDb, ChainConfig Chain);
@@ -103,7 +120,9 @@ public sealed record DeviceFallback(string Role, string? SavedName, bool Ambiguo
 /// A complete configuration. Null device IDs follow the Windows defaults.
 /// The engine options are left as they are unless they are set. Send
 /// <paramref name="EnginePreset"/>, <paramref name="MarginMs"/> and <paramref name="CableDelay"/>
-/// only to engines with "audio.engine.v1".
+/// only to engines with "audio.engine.v1", and <paramref name="InputChannels"/> only to engines
+/// with "audio.inputChannels.v1". Without <paramref name="InputChannels"/>, a changed
+/// <paramref name="CaptureChannel"/> means that input alone, and null every input.
 /// </summary>
 public sealed record AudioConfiguration(string? CaptureDeviceId, string? RenderDeviceId,
     int? CaptureChannel, float GainDb, bool Muted, bool LowLatency, bool MonitorEnabled = false, string? MonitorDeviceId = null,
@@ -114,7 +133,8 @@ public sealed record AudioConfiguration(string? CaptureDeviceId, string? RenderD
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] float? MarginMs = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CableDelay? CableDelay = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AsioDriver = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AsioLongBuffer = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AsioLongBuffer = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] InputChannels? InputChannels = null);
 
 /// <param name="Exclusive">yap has the endpoint to itself, without the Windows mixer.</param>
 /// <param name="AsioDriver">The ASIO driver the input runs on, if any.</param>

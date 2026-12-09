@@ -154,7 +154,7 @@ function Check-BuiltIns {
      }
      $ids=switch($tab){
       'AppearanceTab'{@('ThemeChoice','TintPresetChoice','ScaleChoice','EditorChoice')}
-      'AudioTab'{@('CaptureChannel','GainDb','MonitorDevice','RefreshDevicesButton')}
+      'AudioTab'{@('InputChannelsChoice','GainDb','MonitorDevice','RefreshDevicesButton')}
       'PluginsTab'{@('ScanPluginsButton','PluginPaths')}
       'AboutButton'{@('CreatorName','AboutVersion')}
      }

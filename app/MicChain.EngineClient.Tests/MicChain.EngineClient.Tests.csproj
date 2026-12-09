@@ -23,6 +23,7 @@
   <ItemGroup><Compile Include="..\MicChain.App\CableSetup.cs" Link="CableSetup.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\AppUpdate.cs" Link="AppUpdate.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\CableRouting.cs" Link="CableRouting.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="..\MicChain.App\InputChannelChoices.cs" Link="InputChannelChoices.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\ChainDraft.cs" Link="ChainDraft.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\PluginPresentation.cs" Link="PluginPresentation.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\AudioNotices.cs" Link="AudioNotices.cs"/></ItemGroup>

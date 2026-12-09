@@ -134,8 +134,13 @@ public sealed class EngineIntegrationTests
         var state = await engine.ConfigureAudioAsync(configuration);
         Assert.Equal("missing-mic", state.Settings.CaptureDeviceId);
         Assert.Equal(1, state.Settings.CaptureChannel);
+        Assert.Equal(InputChannels.Mono, state.Settings.InputChannels);
         Assert.Equal(-9, state.Settings.GainDb);
         Assert.True(state.Settings.Muted);
+        Assert.Contains("audio.inputChannels.v1", engine.Info.Capabilities ?? []);
+        state = await engine.ConfigureAudioAsync(configuration with { InputChannels = InputChannels.Mix });
+        Assert.Equal(InputChannels.Mix, state.Settings.InputChannels);
+        Assert.Equal(1, state.Settings.CaptureChannel);
 
         var error = await Assert.ThrowsAsync<EngineException>(() =>
             engine.ConfigureAudioAsync(configuration with { GainDb = 999 }));

@@ -46,7 +46,7 @@ try {
     Show-PageControl 'PluginsScroll' { Find-Name 'Add Example effect to chain' }
     Assert-WithinWindow @() 'compact plugin results' -Names @('Add Example effect to chain')
     Select-Element (Get-Id 'AudioTab')
-    foreach ($id in 'CaptureChannel','GainDb','RefreshDevicesButton') {
+    foreach ($id in 'InputChannelsChoice','GainDb','RefreshDevicesButton') {
         Show-PageControl 'AudioScroll' { Find-Id $id }
         Assert-WithinWindow @($id) 'compact Audio'
     }
