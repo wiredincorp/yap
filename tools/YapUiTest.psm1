@@ -244,8 +244,8 @@ function Switch-YapSettings {
     #>
     $back = Find-Id 'SettingsButton'
     if ($back -and -not $back.Current.BoundingRectangle.IsEmpty) { Invoke-Element $back; return }
-    Invoke-Element (Get-Id 'LogoMenuButton')
-    Invoke-MenuItem 'Settings'
+    # The yap menu is light-dismiss and can close as it opens; reopen it until Settings shows.
+    Invoke-YapRowAction 'yap menu' 'Settings'
     $null = Wait-Until { $b = Find-Id 'SettingsButton'; $b -and -not $b.Current.BoundingRectangle.IsEmpty } 'Settings to open' 10
 }
 

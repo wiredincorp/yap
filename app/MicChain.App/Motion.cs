@@ -47,6 +47,7 @@ internal static class Motion
     {
         get
         {
+            if (UiTestSession.AnimationsOff) { return false; }
             try { return (_settings ??= new UISettings()).AnimationsEnabled; }
             catch (System.Runtime.InteropServices.COMException) { return true; }
         }
@@ -89,9 +90,9 @@ internal static class Motion
     }
 
     /// <summary>
-    /// Fades an element to <paramref name="opacity"/> from wherever it is now,
-    /// including partway through another fade. Also sets its XAML opacity, so
-    /// the value reads back correctly. A zero duration sets it at once.
+    /// Fades an element to <paramref name="opacity"/> from its current XAML
+    /// opacity (where the previous fade was headed). Also sets its XAML
+    /// opacity, so the value reads back correctly. A zero duration sets it at once.
     /// </summary>
     public static void FadeTo(UIElement element, double opacity, TimeSpan? duration = null, TimeSpan delay = default)
     {
@@ -104,7 +105,9 @@ internal static class Motion
             element.StartAnimation(Scalar("Opacity", (float)opacity, (float)opacity, TimeSpan.FromMilliseconds(1), default, Standard));
             return;
         }
-        element.StartAnimation(Scalar("Opacity", null, (float)opacity, duration ?? Fast, delay, opacity > current ? Decelerate : Standard));
+        // Start from the old value explicitly: with no first key frame the
+        // animation starts from the opacity just set, and snaps there at once.
+        element.StartAnimation(Scalar("Opacity", (float)current, (float)opacity, duration ?? Fast, delay, opacity > current ? Decelerate : Standard));
     }
 
     /// <summary>

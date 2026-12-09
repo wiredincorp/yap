@@ -1334,6 +1334,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
     private readonly record struct LayoutMode(bool Tabs, bool WrapFooter, bool SplitBottom, bool ShowMetadata, bool ShowCounters,
         bool CompactTransport, bool CompactPlugins, bool StackPresetActions, bool SideBySideMeters);
     private LayoutMode? _layoutMode;
+    /// <summary>The Settings tabs' own padding, kept so narrow windows can tighten it and wide ones restore it.</summary>
+    private Thickness? _settingsTabPadding;
     private double _creatorFontSize = -1;
 
     /// <summary>
@@ -1467,6 +1469,10 @@ public sealed partial class MainWindow : Window, IPluginBridge
         PresetActions.Orientation = mode.StackPresetActions ? Orientation.Vertical : Orientation.Horizontal;
         // Centred section bar, unless it needs the whole row.
         SettingsTabs.HorizontalAlignment = mode.CompactPlugins ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
+        // Narrow windows: tighter tabs, so all four sections fit without scrolling About out of view.
+        SettingsTabs.Margin = mode.CompactPlugins ? new Thickness(4, 0, 4, 4) : new Thickness(16, 0, 16, 4);
+        var padding = _settingsTabPadding ??= AppearanceTab.Padding;
+        foreach (var tab in SettingsTabs.Items) { tab.Padding = mode.CompactPlugins ? padding with { Left = 6, Right = 6 } : padding; }
     }
 
     /// <summary>Controls that can sit in the title bar; everything else there drags the window.</summary>

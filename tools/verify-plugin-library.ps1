@@ -42,8 +42,10 @@ try {
     if (Find-Name 'Add plugin Space 5.1') { throw 'A surround build is offered in Add effect' }
     Write-Host 'PASS Add effect starts with favorites and leaves out hidden and surround plugins'
 } catch {
-    $null = Save-YapCapture 'bench/tmp/plugin-library-failure.png'
-    throw
+    $failure = $_
+    try { $null = Save-YapCapture 'bench/tmp/plugin-library-failure.png' }
+    catch { Write-Warning "No failure capture: $($_.Exception.Message)" }
+    throw $failure
 } finally {
     Stop-YapApp
 }

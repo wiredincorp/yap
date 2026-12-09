@@ -51,7 +51,8 @@ try {
     $null = Get-Name 'Parametric EQ band shape'
     if ($null -ne (Get-Bands 2)) { throw 'Opening a legacy EQ rewrote it' }
     Invoke-Element (Get-Name 'Add Parametric EQ band')
-    $null = Wait-Until { $b = @(Get-Bands 2); if ($b.Count -eq 2 -and $b[0].gainDb -eq -24) { $true } } 'legacy EQ converted to two bands'
+    # Its -50 dB gain is clamped to the band range, EqLimits.MaxGainDb (30 dB).
+    $null = Wait-Until { $b = @(Get-Bands 2); if ($b.Count -eq 2 -and $b[0].gainDb -eq -30) { $true } } 'legacy EQ converted to two bands'
     Write-Host 'PASS legacy single-band EQ converts to bands on first edit'
     $null = Save-YapCapture (Join-Path $OutDir 'legacy-converted.png')
 

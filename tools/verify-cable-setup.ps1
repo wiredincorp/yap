@@ -20,9 +20,10 @@
     opens the card, and it disappears once yap's Output is set to the cable.
     That session never starts audio.
 
-    Then, against two stand-in cables: the switcher beside Output marks the
-    cable in use and switches to the other in one click, the card's "Other
-    cables" list does the same, and "Stop sending to other apps" returns the
+    Then, against two stand-in cables: the virtual microphone menu (the
+    footer's status button; the Routing view's pill in narrow windows) marks
+    the cable in use and switches to the other in one click, the card's "Other
+    cables" list does the same, and the menu's "Off" returns the
     Output to the device used before the cable. Routing starts audio on the
     stand-in device, which does not exist, so nothing is played; the script
     stops it again each time.
@@ -135,13 +136,20 @@ function Find-CableMenuItem([string]$Name) {
         [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem))
     $Desktop.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
 }
-function Open-CableMenu([string[]]$Expect = @('Other apps hear yap through')) {
+function Get-CableMenuButton {
+    # Narrow windows: the virtual mic pill in the Routing view. Wide windows:
+    # the footer's status button. Both open the same virtual microphone menu.
+    $pill = Find-Id 'CableSwitch'
+    if ($pill -and -not $pill.Current.BoundingRectangle.IsEmpty) { return $pill }
+    Get-Id 'StreamStatus'
+}
+function Open-CableMenu([string[]]$Expect = @('Virtual microphone off')) {
     # A light-dismiss menu on the off-screen test window can close as it opens
     # when another desktop window activates; opening it again is harmless.
     # The button toggles the menu, so it is pressed only while the menu is closed.
     for ($attempt = 0; $attempt -lt 5; $attempt++) {
-        if (-not (Find-CableMenuItem 'Other apps hear yap through')) {
-            try { Invoke-Element (Get-Id 'CableSwitch') } catch [System.Management.Automation.MethodInvocationException] { Invoke-Pump 600; continue }
+        if (-not (Find-CableMenuItem 'Virtual microphone off')) {
+            try { Invoke-Element (Get-CableMenuButton) } catch [System.Management.Automation.MethodInvocationException] { Invoke-Pump 600; continue }
         }
         $deadline = [DateTime]::UtcNow.AddSeconds(3)
         while ([DateTime]::UtcNow -lt $deadline) {
@@ -188,8 +196,7 @@ ConvertTo-Json @(
 try {
     Start-YapApp -Environment @{YAP_UI_TEST_CABLE_ENDPOINTS=$standIn}
     Set-YapWindowSize 1180 760
-    $null = Wait-Until { (Get-Id 'CableSwitch').Current.Name -like '*yap Test Virtual Cable A*' } 'the switcher to name cable A' 20
-    Assert-WithinWindow @('CableSwitch','RenderDevice') '1180x760 mixer switcher'
+    Assert-WithinWindow @('StreamStatus','RenderDevice') '1180x760 mixer switcher'
     Open-CableMenu @('yap Test Virtual Cable A', 'yap Test Virtual Cable B')
     if (-not (Test-Checked (Get-CableMenuItem 'yap Test Virtual Cable A'))) { throw 'The switcher does not mark the cable in use' }
     if (Test-Checked (Get-CableMenuItem 'yap Test Virtual Cable B')) { throw 'The switcher marks a cable that is not in use' }
@@ -197,12 +204,12 @@ try {
     Invoke-CableMenuItem 'yap Test Virtual Cable B'
     Wait-Output $cableB 'cable B'
     if ((State).settings.muted) { throw 'Switching cables left yap muted' }
-    $null = Wait-Until { (Get-Id 'CableSwitch').Current.Name -like '*yap Test Virtual Cable B*' } 'the switcher to name cable B' 10
     Pass 'The mixer''s switcher marks the cable in use, and one click switches yap to another cable, unmuted'
     Set-YapWindowSize 420 700
-    # A 420 px window shows routing in its own Routing view.
+    # A 420 px window shows routing in its own Routing view, with the virtual mic pill.
     Show-YapView 'Routing'
     Assert-WithinWindow @('CableSwitch','RenderDevice') '420x700 mixer switcher'
+    $null = Wait-Until { (Get-Id 'CableSwitch').Current.Name -like '*yap Test Virtual Cable B*' } 'the pill to name cable B' 10
     $null = Save-YapCapture (Join-Path $OutDir 'switch-narrow.png')
     Show-YapView 'Effects'
     Set-YapWindowSize 1180 760
@@ -232,15 +239,17 @@ try {
 
     # From a real output: the switcher remembers it, and Stop goes back there.
     $null = Send-YapRequest 'audio.configure' @{ renderDeviceId = $headphones }
-    $null = Wait-Until { (Get-Id 'CableSwitch').Current.Name -like '*not in use*' } 'the switcher to say no cable is in use' 10
+    $null = Wait-Until { (State).settings.renderDeviceId -eq $headphones } 'yap''s Output to be the headphones' 10
+    Invoke-Pump 500
     Open-CableMenu
+    if (-not (Test-Checked (Get-CableMenuItem 'Virtual microphone off'))) { throw 'The switcher does not say that no cable is in use' }
     Invoke-CableMenuItem 'yap Test Virtual Cable B'
     Wait-Output $cableB 'cable B'
     if ((Get-YapPreferences).OutputBeforeCable -ne $headphones) { throw "The output before the cable was not remembered: '$((Get-YapPreferences).OutputBeforeCable)'" }
     Open-CableMenu
-    Invoke-CableMenuItem 'Stop sending to other apps'
+    Invoke-CableMenuItem 'Virtual microphone off'
     Wait-Output $headphones 'the previous output'
-    Pass 'Stop sending to other apps returns yap''s Output to the device it used before the cable'
+    Pass 'Turning the virtual microphone off returns yap''s Output to the device it used before the cable'
 } finally { Stop-YapApp }
 
 if ($NoticeOnly) {

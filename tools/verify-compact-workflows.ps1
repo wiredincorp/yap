@@ -114,8 +114,12 @@ try {
     Assert-WithinWindow @('CaptureDevice','RenderDevice','PresetChoice') 'return to compact routing'
     Write-Host 'PASS Presets save, export, import, and load in compact Routing'
 } catch {
-    $null = Save-YapCapture 'bench/tmp/compact-workflows-failure.png'
-    throw
+    # Report the real failure even when the window cannot be captured (for
+    # example after the app exited); a capture error must not replace it.
+    $failure = $_
+    try { $null = Save-YapCapture 'bench/tmp/compact-workflows-failure.png' }
+    catch { Write-Warning "No failure capture: $($_.Exception.Message)" }
+    throw $failure
 } finally {
     Stop-YapApp
 }
