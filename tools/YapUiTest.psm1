@@ -117,8 +117,8 @@ function Start-YapApp {
     # The native window exists before Root.Loaded restores its saved dimensions.
     # Wait for the connected transport before sampling its final startup size.
     $null = Wait-Until {
-        $startButton = Find-Name 'Start'; $stopButton = Find-Name 'Stop'
-        ($startButton -and $startButton.Current.IsEnabled) -or ($stopButton -and $stopButton.Current.IsEnabled)
+        $playButton = Find-Id 'PlayButton'
+        $playButton -and $playButton.Current.IsEnabled
     } 'the app to connect and finish loading' 30
     $script:S.EnginePid = [uint32](Send-YapRequest 'engine.hello').result.pid
     Invoke-Pump 600

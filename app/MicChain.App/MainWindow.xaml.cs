@@ -123,8 +123,6 @@ public sealed partial class MainWindow : Window, IPluginBridge
         CableCard.ChooseInput = OpenInputPicker;
         CableCard.CheckHearing = CheckCableHearingAsync;
         CableCard.StatusChanged += (_, _) => { UpdateCableHint(); UpdateCableSwitch(); };
-        CableSwitchMenu.Opening += (_, _) => { EffectsEditor.SetOverlayOpen(true); BuildCableMenu(); };
-        CableSwitchMenu.Closed += OnCableMenuClosed;
         CableHint.Closed += (_, e) =>
         {
             if (e.Reason == InfoBarCloseReason.CloseButton) { _preferences = _preferences with { CableHintDismissed = true }; SavePreferences(); }
@@ -148,21 +146,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         }
         AppMenuFlyout.Opening += (_, _) => { EffectsEditor.SetOverlayOpen(true); BuildAppMenu(); };
         AppMenuFlyout.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false);
-        StreamQuickMenu.Opening += (_, _) =>
-        {
-            EffectsEditor.SetOverlayOpen(true);
-            StreamQuickMenu.Items.Clear();
-            AddCableItems(StreamQuickMenu);
-            StreamQuickMenu.Items.Add(new MenuFlyoutSeparator());
-            BuildQuickBarMenu(StreamQuickMenu, clear: false);
-        };
-        StreamQuickMenu.Closed += OnCableMenuClosed;
-        FooterContextMenu.Opening += (_, _) => { EffectsEditor.SetOverlayOpen(true); BuildQuickBarMenu(FooterContextMenu); };
-        FooterContextMenu.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false);
-        MonitorQuickMenu.Opening += (_, _) => { EffectsEditor.SetOverlayOpen(true); BuildMonitorMenu(MonitorQuickMenu); };
-        MonitorQuickMenu.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false);
-        MonitorContextMenu.Opening += (_, _) => { EffectsEditor.SetOverlayOpen(true); BuildMonitorMenu(MonitorContextMenu); };
-        MonitorContextMenu.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false);
+        SetUpFooter();
         try
         {
             _systemUi.ColorValuesChanged += (_, _) => DispatcherQueue.TryEnqueue(() => { if (!_closed) { ApplyAppearance(); } });
@@ -202,16 +186,19 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
     private void SetTransportEnabled(bool enabled)
     {
-        MonitorButton.IsEnabled = MonitorMenuButton.IsEnabled = MuteButton.IsEnabled = enabled;
-        StartButton.IsEnabled = enabled && !(_state?.Settings.Enabled ?? false);
-        StopButton.IsEnabled = enabled && (_state?.Settings.Enabled ?? false);
+        MonitorButton.IsEnabled = MonitorMenuButton.IsEnabled = MuteButton.IsEnabled = PlayButton.IsEnabled = enabled;
+        UpdateTransport();
     }
+
+    /// <summary>The input and output pickers: in the Routing view's part, or each in its own footer cell.</summary>
+    private void SetAudioControlsEnabled(bool enabled) =>
+        AudioControls.IsEnabled = InputPart.IsEnabled = OutputPart.IsEnabled = enabled;
 
     private async Task ConnectAsync()
     {
         if (_busy || _closed) { return; }
         _busy = true;
-        AudioControls.IsEnabled = false;
+        SetAudioControlsEnabled(false);
         SetChainEnabled(false);
         SetTransportEnabled(false);
         try
@@ -262,7 +249,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     {
         if (_busy || _engine is not { } engine || _closed) { return; }
         _busy = true;
-        AudioControls.IsEnabled = false;
+        SetAudioControlsEnabled(false);
         SetChainEnabled(false);
         SetTransportEnabled(false);
         try
@@ -288,7 +275,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         var connected = _engine is not null && !_closed;
         // Compact routing lives under the mixer surface, which is disabled
         // while the preset panel is open. Use the connection state directly.
-        AudioControls.IsEnabled = connected;
+        SetAudioControlsEnabled(connected);
         SetRoutingEnabled(connected);
         SetChainEnabled(connected);
         SetTransportEnabled(connected);
@@ -439,67 +426,6 @@ public sealed partial class MainWindow : Window, IPluginBridge
                 ring.Stroke = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"];
             }
         }
-    }
-
-    /// <summary>
-    /// Every cable Windows has, turned on or off, one click from the mixer.
-    /// Choosing one does what the card's "Use this cable" does.
-    /// </summary>
-    private void BuildCableMenu()
-    {
-        CableSwitchMenu.Items.Clear();
-        AddCableItems(CableSwitchMenu);
-    }
-
-    /// <summary>The virtual mic's cables, stop and settings, at the end of a menu.</summary>
-    private void AddCableItems(MenuFlyout menu)
-    {
-        var items = menu.Items;
-        void AfterMenuCloses(Func<Task> action)
-        {
-            _afterCableMenuCloses = action;
-            menu.Hide();
-        }
-        var render = CurrentRenderId;
-        var cables = CableCard.Cables;
-        var inUse = CableSetup.InUse(cables, render);
-        var ready = _engine is not null && !CableCard.Busy;
-        if (cables.Count == 0)
-        {
-            items.Add(new MenuFlyoutItem { Text = CableCard.Status is null ? "Looking for virtual cables…" : "No virtual cable is installed", IsEnabled = false });
-        }
-        else
-        {
-            items.Add(new MenuFlyoutItem { Text = "Other apps hear yap through", IsEnabled = false });
-            foreach (var cable in cables)
-            {
-                var item = new RadioMenuFlyoutItem
-                {
-                    Text = cable.Enabled ? cable.Name : $"{cable.Name} (turned off)",
-                    GroupName = "VirtualCable",
-                    IsChecked = cable == inUse,
-                    IsEnabled = ready,
-                };
-                ToolTipService.SetToolTip(item, CableSetup.Describe(cable, render));
-                item.Click += (_, _) => AfterMenuCloses(() => SwitchCableAsync(cable));
-                items.Add(item);
-            }
-        }
-        items.Add(new MenuFlyoutSeparator());
-        if (inUse is not null)
-        {
-            var back = new MenuFlyoutItem { Text = $"Stop: send to {DeviceName(_cableRouting.OutputAfterCable)}", IsEnabled = ready, Icon = new FontIcon { Glyph = "" } };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(back, "Stop sending to other apps");
-            back.Click += (_, _) => AfterMenuCloses(StopCableAsync);
-            items.Add(back);
-        }
-        var setup = new MenuFlyoutItem { Text = cables.Count == 0 ? "Set up a virtual microphone…" : "Virtual microphone settings…", Icon = new FontIcon { Glyph = "" } };
-        setup.Click += (_, _) => AfterMenuCloses(() =>
-        {
-            ShowCableSettings();
-            return Task.CompletedTask;
-        });
-        items.Add(setup);
     }
 
     private async Task SwitchCableAsync(Cable cable)
@@ -751,16 +677,9 @@ public sealed partial class MainWindow : Window, IPluginBridge
         AudioProblemBar.IsOpen = problem is not null;
         AudioProblemBar.Severity = problem?.IsError == true ? InfoBarSeverity.Error : InfoBarSeverity.Warning;
         UpdateNotices();
-        StartButton.IsEnabled = !_busy && !state.Settings.Enabled;
-        StopButton.IsEnabled = !_busy && state.Settings.Enabled;
+        UpdateTransport();
         if (state.Streams is { } streams)
         {
-            var captureMs = streams.Capture.PeriodFrames * 1000.0 / streams.SampleRate;
-            var renderMs = streams.Render.PeriodFrames * 1000.0 / streams.SampleRate;
-            var periods = Math.Abs(captureMs - renderMs) < 0.05 ? $"{captureMs:0.#} ms periods" : $"{captureMs:0.#}/{renderMs:0.#} ms periods";
-            _streamRate = $"{streams.SampleRate / 1000.0:0.#} kHz";
-            _streamDetail = $"{streams.Capture.DeviceName} → {streams.Render.DeviceName}\n{_streamRate} · {periods}" +
-                (streams.Capture.NativeFormat && streams.Render.NativeFormat ? "" : " · converted");
             ShowStreamStatus();
             var fullNotes = AudioNotices.StreamNotes(streams);
             AsioStatus.Text = AudioNotices.CompactStreamStatus(streams);
@@ -772,8 +691,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
         {
             AsioStatusPill.Visibility = Visibility.Collapsed;
             ShowAsioActions(state);
-            _streamRate = _engine is null ? "Disconnected" : "Audio stopped";
-            _streamDetail = _streamLatency = string.Empty;
+            _latencyMs = null;
+            _dropouts = null;
             ShowStreamStatus();
             _input.Reset();
             _output.Reset();
@@ -801,6 +720,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         }
         finally { _showingState = false; }
         UpdateEngineControls();
+        ShowStreamStatus();
     }
 
     private static void SelectDevice(Microsoft.UI.Xaml.Controls.ComboBox combo, string? id, string? savedName)
@@ -994,25 +914,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
         var plugins = _state.Streams is { SampleRate: > 0 } streams ? _state.PluginLatencySamples * 1000.0 / streams.SampleRate : 0;
         var total = meters.LatencyMs + plugins;
         ShowRoutingMeters(meters, total, plugins);
-        var latency = $"≈{total:0} ms";
-        var counters = $"≈{total:0.0} ms from the input reaching Windows to the output playing it"
-            + (plugins > 0 ? $", including {plugins:0.0} ms the plugins add" : "")
-            + $".\n{meters.Underruns} output underruns · {meters.CaptureGlitches} capture gaps · {meters.DroppedFrames} dropped frames";
-        if (latency != _streamLatency || counters != _streamCounters) { _streamLatency = latency; _streamCounters = counters; ShowStreamStatus(); }
+        ShowStreamMeters(meters, total, plugins);
     });
-
-    private string _streamRate = "Disconnected", _streamDetail = string.Empty, _streamLatency = string.Empty, _streamCounters = string.Empty;
-
-    /// <summary>
-    /// The footer's status button: the virtual mic on the first line, the
-    /// stream's rate and delay under it, and the full numbers in its tooltip.
-    /// </summary>
-    private void ShowStreamStatus()
-    {
-        StreamDetails.Text = _streamLatency.Length > 0 && _state?.Status == AudioStatus.Running ? $"{_streamRate} · {_streamLatency}" : _streamRate;
-        var tip = string.Join("\n", new[] { CableStatusText(), _streamDetail, _state?.Status == AudioStatus.Running ? _streamCounters : string.Empty }.Where(line => line.Length > 0));
-        ToolTipService.SetToolTip(StreamStatusButton, tip + "\nClick to switch the cable, devices, monitor and engine.");
-    }
 
     /// <summary>
     /// Makes the window larger by up to this many physical pixels, so a docked
@@ -1033,7 +936,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     {
         if (_closed || !ReferenceEquals(sender, _engine)) { return; }
         await DisconnectAsync();
-        AudioControls.IsEnabled = false;
+        SetAudioControlsEnabled(false);
         SetRoutingEnabled(false);
         SetChainEnabled(false);
         SetTransportEnabled(false);
@@ -1461,19 +1364,24 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
     /// <summary>
     /// Sizes the footer's input and output pickers to what the row leaves after
-    /// the transport, the stream status and a usable width of meters.
+    /// the user's other footer parts and a usable width of meters.
     /// </summary>
     private void FitFooterDevices(double width, bool status)
     {
-        // Transport: three 36 px buttons and the monitor with its chevron (56), 8 px apart.
-        // Pickers: their icons are inside them; 16 px between the two.
-        // Status: its content and 20 px of padding.
+        // Transport: two 36 px toggles and the monitor with its chevron (56), 8 px apart.
+        // Status: its content and 20 px of padding. Parts sit 16 px apart.
         // The meters get at least 320 px before the pickers grow past 140.
-        const double padding = 32, gap = 16, transport = 188, meters = 320;
-        var statusWidth = (status ? StatusFullWidth : StatusCompactWidth) + 20;
-        const double pickerChrome = 16;
-        var free = width - padding - transport - statusWidth - 3 * gap - pickerChrome - meters;
-        var each = Math.Round(Math.Clamp(free / 2, 140, 240));
+        var visible = FooterLayout.Visible(_preferences.FooterOrder, _preferences.FooterHidden, tabs: false);
+        var pickers = visible.Count(id => id is FooterLayout.Input or FooterLayout.Output);
+        if (pickers == 0) { return; }
+        const double padding = 32, gap = 16;
+        var transport = visible.Contains(FooterLayout.Transport) ? 144 : 0;
+        var statusWidth = visible.Contains(FooterLayout.Status) ? (status ? StatusFullWidth : StatusCompactWidth) + 20 : 0;
+        var meters = visible.Contains(FooterLayout.Meters) ? 320 : 0;
+        // Without meters, a spacer column takes the room: one more gap.
+        var gaps = (visible.Count - (meters > 0 ? 1 : 0)) * gap;
+        var free = width - padding - transport - statusWidth - gaps - meters;
+        var each = Math.Round(Math.Clamp(free / pickers, 140, 240));
         if (each == _deviceWidth) { return; }
         _deviceWidth = each;
         CaptureDevice.Width = RenderDevice.Width = each;
@@ -1493,7 +1401,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
     /// open that row steps aside, so the effect list keeps its room.
     /// </summary>
     private void UpdateFooterPresets() => FooterPresets.Visibility =
-        MixerTabs.Visibility == Visibility.Visible && _page != MixerPage.Headphones && !EffectsEditor.IsBrowserOpen ? Visibility.Visible : Visibility.Collapsed;
+        MixerTabs.Visibility == Visibility.Visible && _page != MixerPage.Headphones && !EffectsEditor.IsBrowserOpen
+        && !FooterLayout.Hidden(_preferences.FooterHidden).Contains(FooterLayout.Presets) ? Visibility.Visible : Visibility.Collapsed;
 
     private void ApplyLayoutMode(LayoutMode mode)
     {
@@ -1501,51 +1410,24 @@ public sealed partial class MainWindow : Window, IPluginBridge
         // the effects sidebar. Tabbed (narrow) windows move input and output to
         // the Routing view and presets to the footer.
         var tabs = mode.Tabs;
-        // Index 1: under the Routing view's "Input and output" heading.
-        Place(AudioControls, tabs ? RoutingPageBody : FooterDevices, tabs ? 1 : 0);
+        // The pickers stack in the Routing view; in the footer each has its own cell.
+        Place(InputPart, tabs ? RoutingGrid : FooterInput, 0);
+        Place(OutputPart, tabs ? RoutingGrid : FooterOutput, tabs ? 1 : 0);
+        Grid.SetRow(OutputPart, tabs ? 1 : 0);
         Place(PresetHeader, tabs ? FooterPresets : EffectsEditor.SidebarPresets, 0);
-        FooterDevices.Visibility = tabs ? Visibility.Collapsed : Visibility.Visible;
         MixerTabs.Visibility = tabs ? Visibility.Visible : Visibility.Collapsed;
         UpdateFooterPresets();
-        // The pickers stack in the Routing view and sit side by side in the footer.
-        if (RoutingGrid.ColumnDefinitions.Count == 0)
-        {
-            RoutingGrid.ColumnDefinitions.Add(new ColumnDefinition());
-            RoutingGrid.ColumnDefinitions.Add(new ColumnDefinition());
-        }
-        RoutingGrid.ColumnDefinitions[0].Width = tabs ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
-        RoutingGrid.ColumnDefinitions[1].Width = tabs ? new GridLength(0) : GridLength.Auto;
-        RoutingGrid.ColumnSpacing = tabs ? 0 : 16;
-        RoutingGrid.RowSpacing = tabs ? 12 : 0;
-        Grid.SetRow(OutputPicker, tabs ? 1 : 0);
-        Grid.SetColumn(OutputPicker, tabs ? 0 : 1);
         if (tabs) { CaptureDevice.ClearValue(FrameworkElement.WidthProperty); RenderDevice.ClearValue(FrameworkElement.WidthProperty); }
         _deviceWidth = -1;
         UpdateMixerView();
         QueueTitleBarRegions();
 
-        // Footer. Wide windows: one row of meters, input and output, stream
-        // status (when there is room) and transport icons. Tabbed windows: slim
-        // meters, side by side when they fit, then presets and transport; the
-        // stream details are in the Routing view's Stream card there.
-        Grid.SetRow(MeterPanel, 0); Grid.SetColumn(MeterPanel, 0); Grid.SetColumnSpan(MeterPanel, tabs ? 4 : 1);
-        if (mode.SplitBottom)
-        {
-            Grid.SetRow(FooterPresets, 1); Grid.SetColumn(FooterPresets, 0); Grid.SetColumnSpan(FooterPresets, 4);
-            Grid.SetRow(Transport, 2); Grid.SetColumn(Transport, 0); Grid.SetColumnSpan(Transport, 4);
-            Transport.HorizontalAlignment = HorizontalAlignment.Right;
-        }
-        else if (tabs)
-        {
-            Grid.SetRow(FooterPresets, 1); Grid.SetColumn(FooterPresets, 0); Grid.SetColumnSpan(FooterPresets, 3);
-            Grid.SetRow(Transport, 1); Grid.SetColumn(Transport, 3); Grid.SetColumnSpan(Transport, 1);
-            Transport.HorizontalAlignment = HorizontalAlignment.Right;
-        }
-        else
-        {
-            Grid.SetRow(Transport, 0); Grid.SetColumn(Transport, 3); Grid.SetColumnSpan(Transport, 1);
-            Transport.HorizontalAlignment = HorizontalAlignment.Right;
-        }
+        // Footer. Wide windows: one row of meters, input, output, stream
+        // status and transport icons. Tabbed windows: slim meters, side by side
+        // when they fit, then presets and transport; the stream details are in
+        // the Routing view's Stream card there. The user's order and hidden
+        // parts apply to both (ApplyFooterLayout).
+        ApplyFooterLayout();
         Footer.Padding = tabs ? new Thickness(12, 8, 12, 8) : new Thickness(16, 10, 16, 10);
         Footer.ColumnSpacing = tabs ? 8 : 16;
         Footer.RowSpacing = tabs ? 8 : 0;
@@ -1558,7 +1440,6 @@ public sealed partial class MainWindow : Window, IPluginBridge
         Grid.SetColumn(OutputMeterHost, sideBySide ? 1 : 0);
         // Wide windows: the status button carries the virtual mic, narrower when
         // the row is short of room. Tabbed windows: the pill in the Routing view.
-        StreamStatusButton.Visibility = tabs ? Visibility.Collapsed : Visibility.Visible;
         CableSwitch.Visibility = tabs ? Visibility.Visible : Visibility.Collapsed;
         Details.Width = mode.ShowMetadata ? StatusFullWidth : StatusCompactWidth;
         MonitorMenuButton.Visibility = tabs ? Visibility.Collapsed : Visibility.Visible;
@@ -1619,7 +1500,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     private void Place(FrameworkElement element, Panel target, int index)
     {
         if (target.Children.Contains(element)) { return; }
-        foreach (var panel in new Panel[] { RoutingPageBody, EffectsEditor.SidebarPresets, FooterDevices, FooterPresets })
+        foreach (var panel in new Panel[] { RoutingPageBody, EffectsEditor.SidebarPresets, FooterPresets, RoutingGrid, FooterInput, FooterOutput })
         {
             if (panel != target) { panel.Children.Remove(element); }
         }
@@ -1882,13 +1763,26 @@ public sealed partial class MainWindow : Window, IPluginBridge
         }
         return bundles.Order(StringComparer.OrdinalIgnoreCase).ToArray();
     }
-    private async void OnStartClicked(object sender, RoutedEventArgs e) => await RunCommandAsync(async engine =>
+    private async void OnStartClicked(object sender, RoutedEventArgs e) => await RunTransportAsync("Starting audio…", async engine =>
     {
         await engine.ConfigureAudioAsync(Configuration(), _lifetime.Token);
         ShowState(await engine.StartAudioAsync(_lifetime.Token), true);
     });
-    private async void OnStopClicked(object sender, RoutedEventArgs e) => await RunCommandAsync(async engine =>
+    private async void OnStopClicked(object sender, RoutedEventArgs e) => await RunTransportAsync("Stopping audio…", async engine =>
         ShowState(await engine.StopAudioAsync(_lifetime.Token), true));
+
+    /// <summary>A start or stop, which the play button names while it is under way.</summary>
+    private async Task RunTransportAsync(string doing, Func<EngineConnection, Task> command)
+    {
+        if (_busy) { return; }
+        _pendingTransport = doing;
+        try { await RunCommandAsync(command); }
+        finally
+        {
+            _pendingTransport = null;
+            UpdateTransport();
+        }
+    }
     private async void OnApplyClicked(object sender, RoutedEventArgs e) => await RunCommandAsync(async engine =>
         ShowState(await engine.ConfigureAudioAsync(Configuration(), _lifetime.Token), true));
     private async Task ApplyMuteAsync()
@@ -1951,29 +1845,18 @@ public sealed partial class MainWindow : Window, IPluginBridge
         items.Add(new MenuFlyoutItem { Text = statusText, IsEnabled = false });
         items.Add(new MenuFlyoutSeparator());
 
+        // Start and stop sit beside the status they change; the footer's
+        // transport is hidden on the Headphones page and can be hidden by the user.
         if (connected)
         {
+            var running = _state?.Settings.Enabled == true;
             var toggleAudio = new MenuFlyoutItem
             {
-                Text = _state?.Settings.Enabled == true ? "Stop microphone" : "Start microphone",
-                Icon = new FontIcon { Glyph = _state?.Settings.Enabled == true ? "\uE71A" : "\uE768" },
+                Text = running ? "Stop audio" : "Start audio",
+                Icon = new FontIcon { Glyph = running ? "\uE71A" : "\uE768" },
                 IsEnabled = !_busy,
             };
-            toggleAudio.Click += async (_, _) =>
-            {
-                if (_state?.Settings.Enabled == true)
-                {
-                    await RunCommandAsync(async engine => ShowState(await engine.StopAudioAsync(_lifetime.Token), true));
-                }
-                else
-                {
-                    await RunCommandAsync(async engine =>
-                    {
-                        await engine.ConfigureAudioAsync(Configuration(), _lifetime.Token);
-                        ShowState(await engine.StartAudioAsync(_lifetime.Token), true);
-                    });
-                }
-            };
+            toggleAudio.Click += (_, _) => OnPlayClicked(this, new RoutedEventArgs());
             items.Add(toggleAudio);
         }
         else
@@ -1982,8 +1865,6 @@ public sealed partial class MainWindow : Window, IPluginBridge
             reconnect.Click += async (_, _) => await ConnectAsync();
             items.Add(reconnect);
         }
-
-        AddPlaybackToggleItems(AppMenuFlyout, connected);
 
         items.Add(new MenuFlyoutSeparator());
 
@@ -1999,10 +1880,6 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
         items.Add(new MenuFlyoutSeparator());
 
-        var refresh = new MenuFlyoutItem { Text = "Refresh devices", Icon = new FontIcon { Glyph = "\uE72C" }, IsEnabled = connected && !_busy };
-        refresh.Click += (_, _) => OnRefreshClicked(this, new RoutedEventArgs());
-        items.Add(refresh);
-
         var diag = new MenuFlyoutItem { Text = "Copy diagnostics", Icon = new FontIcon { Glyph = "\uE8C8" } };
         diag.Click += (_, _) => OnCopyDiagnosticsClicked(this, new RoutedEventArgs());
         items.Add(diag);
@@ -2013,132 +1890,12 @@ public sealed partial class MainWindow : Window, IPluginBridge
         items.Add(quit);
     }
 
-    /// <summary>
-    /// Monitor, mute and bypass as plain items: an icon, and "On" at the right
-    /// edge while on. Toggle items would make the menu reserve a checkmark
-    /// column for every item, pushing all the icons and text inward.
-    /// </summary>
-    private void AddPlaybackToggleItems(MenuFlyout menu, bool connected)
-    {
-        MenuFlyoutItem Switch(string text, string glyph, bool on, bool enabled, Action<bool> toggle)
-        {
-            var item = new MenuFlyoutItem
-            {
-                Text = text, Icon = new FontIcon { Glyph = glyph }, IsEnabled = enabled,
-                KeyboardAcceleratorTextOverride = on ? "On" : string.Empty,
-            };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(item, on ? "On" : "Off");
-            item.Click += (_, _) => toggle(!on);
-            menu.Items.Add(item);
-            return item;
-        }
-        Switch("Monitor", "\uE7F6", MonitorButton.IsChecked == true, connected && !_busy,
-            on => { MonitorButton.IsChecked = on; OnMonitorClicked(this, new RoutedEventArgs()); });
-        Switch("Mute output", "\uE74F", MuteButton.IsChecked == true, connected && !_busy,
-            async on => { MuteButton.IsChecked = on; await ApplyMuteAsync(); });
-        Switch(_page == MixerPage.Headphones ? "Bypass headphone effects" : "Bypass all effects", "\uE7E8",
-            ActiveChainEditor.ChainBypassed, connected && ActiveChainEditor.IsEnabled,
-            on => ActiveChainEditor.ChainBypassed = on);
-    }
-
-    private void BuildMonitorMenu(MenuFlyout menu)
-    {
-        menu.Items.Clear();
-        var connected = _engine is not null;
-        var monitorToggle = new ToggleMenuFlyoutItem
-        {
-            Text = "Monitor enabled",
-            IsChecked = MonitorButton.IsChecked == true,
-            IsEnabled = connected && !_busy,
-        };
-        monitorToggle.Click += (_, _) => { MonitorButton.IsChecked = monitorToggle.IsChecked; OnMonitorClicked(this, new RoutedEventArgs()); };
-        menu.Items.Add(monitorToggle);
-        menu.Items.Add(new MenuFlyoutSeparator());
-
-        if (MonitorDevice.ItemsSource is IEnumerable<DeviceChoice> devices)
-        {
-            var selectedId = MonitorDevice.SelectedValue as string;
-            foreach (var choice in devices)
-            {
-                var id = choice.Id;
-                var item = new RadioMenuFlyoutItem
-                {
-                    Text = choice.Name,
-                    GroupName = "MonitorDeviceMenu",
-                    IsChecked = id == selectedId,
-                    IsEnabled = connected && !_busy,
-                };
-                item.Click += async (_, _) => await SelectComboChoiceAsync(MonitorDevice, id);
-                menu.Items.Add(item);
-            }
-        }
-    }
-
     private async void OnCableMenuClosed(object? sender, object e)
     {
         EffectsEditor.SetOverlayOpen(false);
         var action = _afterCableMenuCloses;
         _afterCableMenuCloses = null;
         if (action is not null && !_closed) { await action(); }
-    }
-
-    private void BuildQuickBarMenu(MenuFlyout menu, bool clear = true)
-    {
-        if (clear) { menu.Items.Clear(); }
-        var connected = _engine is not null;
-
-        AddDeviceSubmenu(menu, "Input device", CaptureDevice, "QuickInput", "\uE720", connected && !_busy);
-        AddDeviceSubmenu(menu, "Output device", RenderDevice, "QuickOutput", "\uE7F5", connected && !_busy);
-        AddDeviceSubmenu(menu, "Monitor device", MonitorDevice, "QuickMonitor", "\uE7F6", connected && !_busy);
-
-        if (SupportsEngineOptions(_engine))
-        {
-            var engineSub = new MenuFlyoutSubItem { Text = "Audio engine", Icon = new FontIcon { Glyph = "\uE9E9" }, IsEnabled = connected && !_busy };
-            var isCustom = SelectedEnginePreset() == EnginePreset.Custom;
-            var autoItem = new RadioMenuFlyoutItem { Text = "Auto (recommended)", GroupName = "QuickEngine", IsChecked = !isCustom };
-            autoItem.Click += async (_, _) => await SetEnginePresetAsync(EnginePreset.Auto);
-            var customItem = new RadioMenuFlyoutItem { Text = "Custom", GroupName = "QuickEngine", IsChecked = isCustom };
-            customItem.Click += async (_, _) => await SetEnginePresetAsync(EnginePreset.Custom);
-            engineSub.Items.Add(autoItem);
-            engineSub.Items.Add(customItem);
-            menu.Items.Add(engineSub);
-        }
-
-        menu.Items.Add(new MenuFlyoutSeparator());
-        AddPlaybackToggleItems(menu, connected);
-        menu.Items.Add(new MenuFlyoutSeparator());
-
-        if (_state is not null && AudioNotices.AsioPanelDriver(_state.Streams, _state.Settings) is { } asioDriver)
-        {
-            var asioPanel = new MenuFlyoutItem { Text = $"Open {asioDriver} panel", Icon = new FontIcon { Glyph = "\uE9E9" }, IsEnabled = connected };
-            asioPanel.Click += (_, _) => OnAsioPanelClicked(this, new RoutedEventArgs());
-            menu.Items.Add(asioPanel);
-        }
-
-        var refresh = new MenuFlyoutItem { Text = "Refresh devices", Icon = new FontIcon { Glyph = "\uE72C" }, IsEnabled = connected && !_busy };
-        refresh.Click += (_, _) => OnRefreshClicked(this, new RoutedEventArgs());
-        menu.Items.Add(refresh);
-
-        var audioSettings = new MenuFlyoutItem { Text = "Audio settings…", Icon = new FontIcon { Glyph = "\uE713" } };
-        audioSettings.Click += (_, _) => ShowSettingsTab(AudioTab);
-        menu.Items.Add(audioSettings);
-    }
-
-    private void AddDeviceSubmenu(MenuFlyout menu, string title, Microsoft.UI.Xaml.Controls.ComboBox source, string groupName, string glyph, bool enabled)
-    {
-        var sub = new MenuFlyoutSubItem { Text = title, Icon = new FontIcon { Glyph = glyph }, IsEnabled = enabled };
-        if (source.ItemsSource is IEnumerable<DeviceChoice> devices)
-        {
-            var selectedId = source.SelectedValue as string;
-            foreach (var choice in devices)
-            {
-                var id = choice.Id;
-                var item = new RadioMenuFlyoutItem { Text = choice.Name, GroupName = groupName, IsChecked = id == selectedId };
-                item.Click += async (_, _) => await SelectComboChoiceAsync(source, id);
-                sub.Items.Add(item);
-            }
-        }
-        menu.Items.Add(sub);
     }
 
     private async Task SelectComboChoiceAsync(Microsoft.UI.Xaml.Controls.ComboBox combo, string? id)

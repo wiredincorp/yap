@@ -32,6 +32,13 @@ public sealed record UiPreferences
     public bool AutoUpdate { get; set; } = true;
     /// <summary>The preset last loaded or saved; built-in ones start with "built-in:".</summary>
     public string? Preset { get; set; }
+    /// <summary>
+    /// The footer's parts in the user's order (<see cref="FooterLayout"/> ids);
+    /// null for the default. Unknown ids are ignored and missing ones keep their default place.
+    /// </summary>
+    public string[]? FooterOrder { get; set; }
+    /// <summary>Footer parts the user hid (<see cref="FooterLayout"/> ids); null when none are.</summary>
+    public string[]? FooterHidden { get; set; }
 
     public static string FilePath => Path.Combine(
         Environment.GetEnvironmentVariable("APPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MicChain", "ui.json");
