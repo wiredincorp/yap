@@ -45,6 +45,10 @@ public sealed class PluginLibraryView : UserControl
         AutomationProperties.SetName(_filter, "Show plugins");
         AutomationProperties.SetAutomationId(_filter, "PluginLibraryFilter");
         AutomationProperties.SetAutomationId(_list, "PluginLibrary");
+        // No built-in item transitions: the rows come in with a stagger when the
+        // list is shown, searched or filtered (Render), and a favorite or hide
+        // redraws in place without the whole list animating again.
+        _list.ItemContainerTransitions = new Microsoft.UI.Xaml.Media.Animation.TransitionCollection();
         _filter.SelectedIndex = 0;
         var root = new StackPanel { Spacing = 12 };
 
@@ -78,9 +82,9 @@ public sealed class PluginLibraryView : UserControl
         Content = root;
 
         // A pause in typing redraws once, rather than a few hundred rows per key.
-        _searchDelay.Tick += (_, _) => { _searchDelay.Stop(); Render(); };
+        _searchDelay.Tick += (_, _) => { _searchDelay.Stop(); Render(animate: true); };
         _search.TextChanged += (_, _) => { _searchDelay.Stop(); _searchDelay.Start(); };
-        _filter.SelectionChanged += (_, _) => Render();
+        _filter.SelectionChanged += (_, _) => Render(animate: true);
         PluginShelf.Changed += (_, _) => QueueRender();
         SizeChanged += (_, e) =>
         {
@@ -187,7 +191,10 @@ public sealed class PluginLibraryView : UserControl
 
     private const double ActionsWidth = 124;
 
-    private void Render()
+    /// <summary>The rows come in again, one after another from the top, as the library is shown.</summary>
+    public void PlayEntrance() => Motion.Stagger(_list.Items.OfType<UIElement>().Take(Motion.StaggerLimit * 2));
+
+    private void Render(bool animate = false)
     {
         var shelf = PluginShelf.State;
         var words = PluginLibrary.Words(_search.Text);
@@ -219,6 +226,7 @@ public sealed class PluginLibraryView : UserControl
 
         _list.Items.Clear();
         foreach (var group in matches.Take(RowLimit)) { _list.Items.Add(Row(group, shelf)); }
+        if (animate) { PlayEntrance(); }
     }
 
     private string Extras(PluginShelfState shelf)

@@ -42,6 +42,9 @@ public sealed class CommandPalette : Grid
     private IReadOnlyList<Command> _shown = [];
     private string? _renderedQuery;
     private FrameworkElement? _restoreFocus;
+    private bool _open;
+    /// <summary>Whether <see cref="OpenChanged"/> last said open: it says closed only once the card has faded out.</summary>
+    private bool _covering;
 
     public CommandPalette()
     {
@@ -54,6 +57,8 @@ public sealed class CommandPalette : Grid
         _search.KeyDown += OnSearchKey;
         _results.ItemClick += (_, e) => Run(_shown.ElementAtOrDefault(_results.Items.IndexOf(e.ClickedItem)));
         AutomationProperties.SetName(_results, "Results");
+        // Results follow typing at once; an animation per keystroke would only lag behind it.
+        _results.ItemContainerTransitions = new Microsoft.UI.Xaml.Media.Animation.TransitionCollection();
         _empty.Margin = new(12, 12, 12, 12);
 
         var hint = TextStyles.Text("↑↓ to move · Enter to run · Esc to close", TextStyles.TertiaryCaption);
@@ -72,6 +77,8 @@ public sealed class CommandPalette : Grid
         };
         Children.Add(_card);
         SizeChanged += (_, e) => FitResults(e.NewSize.Height);
+        // The card grows from its top edge, where it hangs from.
+        _card.SizeChanged += (_, e) => _card.CenterPoint = new((float)(e.NewSize.Width / 2), 0, 0);
     }
 
     /// <summary>Caps the results at <see cref="ResultsHeight"/> or less on a short window; they scroll beyond that.</summary>
@@ -81,7 +88,7 @@ public sealed class CommandPalette : Grid
         _results.MaxHeight = Math.Clamp(room, MinResultsHeight, ResultsHeight);
     }
 
-    public bool IsOpen => Visibility == Visibility.Visible;
+    public bool IsOpen => _open;
 
     /// <summary>The dialog card's fill, kept the same as yap's other dialogs.</summary>
     public Brush? CardBackground { get => _card.Background; set => _card.Background = value; }
@@ -97,7 +104,15 @@ public sealed class CommandPalette : Grid
         _restoreFocus ??= FocusManager.GetFocusedElement(XamlRoot) as FrameworkElement;
         _search.Text = string.Empty;
         Render();
-        if (!IsOpen) { Visibility = Visibility.Visible; OpenChanged?.Invoke(this, true); }
+        if (!_open)
+        {
+            _open = true;
+            Visibility = Visibility.Visible;
+            IsHitTestVisible = true;
+            Motion.Enter(_scrim, dy: 0, duration: Motion.Fast);
+            Motion.Enter(_card, dy: -Motion.Rise, fromScale: 0.98f);
+            if (!_covering) { _covering = true; OpenChanged?.Invoke(this, true); }
+        }
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
             if (IsOpen) { _search.Focus(FocusState.Programmatic); }
@@ -106,11 +121,19 @@ public sealed class CommandPalette : Grid
 
     public void Close(bool restoreFocus = true)
     {
-        if (!IsOpen) { return; }
-        Visibility = Visibility.Collapsed;
+        if (!_open) { return; }
+        _open = false;
         _commands = _shown = [];
-        _results.Items.Clear();
-        OpenChanged?.Invoke(this, false);
+        // Clicks reach the window straight away; the card fades on top of it.
+        IsHitTestVisible = false;
+        Motion.Exit(_scrim, null);
+        Motion.Exit(_card, () =>
+        {
+            if (_open) { return; }
+            Visibility = Visibility.Collapsed;
+            _results.Items.Clear();
+            if (_covering) { _covering = false; OpenChanged?.Invoke(this, false); }
+        }, dy: -Motion.Rise / 2);
         if (restoreFocus) { _restoreFocus?.Focus(FocusState.Programmatic); }
         _restoreFocus = null;
     }

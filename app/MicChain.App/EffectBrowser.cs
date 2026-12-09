@@ -78,7 +78,8 @@ public sealed class EffectBrowser : UserControl
         root.Children.Add(_empty); Grid.SetRow(_empty, 2); Grid.SetColumnSpan(_empty, 2);
         root.Children.Add(_scan); Grid.SetRow(_scan, 3); Grid.SetColumnSpan(_scan, 2);
         Content = root;
-        _search.TextChanged += (_, _) => Render();
+        // Reset renders at once; the TextChanged that follows it has nothing new to show.
+        _search.TextChanged += (_, _) => { if (_search.Text != _renderedQuery) { Render(); } };
         _search.KeyDown += OnSearchKey;
         _scan.Click += (_, _) => ScanRequested?.Invoke(this, EventArgs.Empty);
         _builtIns = BuiltIns.Select(b => new Choice(Label(b.Kind), b.Description, "Built-in", b.Glyph, () => Default(b.Kind), null)).ToList();
@@ -107,6 +108,7 @@ public sealed class EffectBrowser : UserControl
     }
 
     private bool _renderQueued;
+    private string? _renderedQuery;
 
     /// <summary>One redraw for changes made together, such as a scan's new list and its "new" marks.</summary>
     private void QueueRender()
@@ -128,11 +130,20 @@ public sealed class EffectBrowser : UserControl
         : _plugins.Count == 0 ? "No plugins yet · scan in Settings"
         : "Rescan plugins in Settings";
 
-    /// <summary>Clears the search and focuses it, ready for typing.</summary>
+    /// <summary>Clears the search, ready for typing.</summary>
     public void Reset()
     {
+        if (_search.Text.Length == 0 && _renderedQuery == string.Empty) { return; }
         _search.Text = string.Empty;
+        Render();
     }
+
+    /// <summary>
+    /// As the browser opens, its first rows come in one after another from the
+    /// top; the rest are below the fold and are simply there.
+    /// </summary>
+    public void PlayEntrance() =>
+        Motion.Stagger(_list.Children.Take(Motion.StaggerLimit * 2));
 
     public void FocusSearch()
     {
@@ -177,6 +188,7 @@ public sealed class EffectBrowser : UserControl
 
     private void Render()
     {
+        _renderedQuery = _search.Text;
         var shelf = PluginShelf.State;
         var words = PluginLibrary.Words(_search.Text);
         var plugins = _plugins.Where(g => !shelf.IsHidden(g.Key)).ToList();

@@ -785,13 +785,13 @@ public sealed partial class MainWindow : Window, IPluginBridge
     private void ShowChainMessage(string text)
     {
         _messageTimer?.Stop();
-        if (string.IsNullOrEmpty(text)) { TitleMessage.Opacity = 0; return; }
+        if (string.IsNullOrEmpty(text)) { Motion.FadeTo(TitleMessage, 0, Motion.Fast); return; }
         ChainMessage.Text = text;
-        TitleMessage.Opacity = 1;
+        Motion.FadeTo(TitleMessage, 1, Motion.Fast);
         if (_messageTimer is null)
         {
             _messageTimer = new DispatcherTimer();
-            _messageTimer.Tick += (_, _) => { _messageTimer.Stop(); TitleMessage.Opacity = 0; };
+            _messageTimer.Tick += (_, _) => { _messageTimer.Stop(); Motion.FadeTo(TitleMessage, 0, Motion.Medium); };
         }
         _messageTimer.Interval = TimeSpan.FromSeconds(Math.Clamp(3 + text.Length * 0.06, 4, 10));
         _messageTimer.Start();
@@ -1070,6 +1070,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         if (_activePreset is { Starter: false } active) { ManagedPreset.SelectedItem = active.Name; }
         ShowPresetResult(string.Empty);
         PresetOverlay.Visibility = Visibility.Visible;
+        RevealPresets();
         MainSurface.IsEnabled = false;
         UpdateMixerView();
         PresetPanel.ChangeView(null, 0, null, disableAnimation: true);
@@ -1199,6 +1200,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         SettingsButton.Visibility = settings ? Visibility.Visible : Visibility.Collapsed;
         QueueTitleBarRegions();
         UpdateMixerView();
+        Reveal(settings ? SettingsSurface : MixerSurface);
     }
 
     private void OnSettingsTabChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs e)
@@ -1210,6 +1212,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         AboutScroll.Visibility = selected == AboutButton ? Visibility.Visible : Visibility.Collapsed;
         if (selected == PluginsTab) { _ = RefreshPluginCompatibilityAsync(); }
         if (_preferencesReady) { AdaptLayout(); }
+        RevealSettingsSection(selected);
     }
 
     private void OnAppearanceChanged(object sender, SelectionChangedEventArgs e)
@@ -1558,7 +1561,10 @@ public sealed partial class MainWindow : Window, IPluginBridge
     {
         // The narrow layout's tabs are views of the effects page.
         if (_page != MixerPage.Headphones) { _page = MixerPage.Effects; }
-        if (_preferencesReady) { UpdateMixerView(); }
+        if (!_preferencesReady) { return; }
+        var wasRouting = RoutingPage.Visibility == Visibility.Visible;
+        UpdateMixerView();
+        RevealMixerTab(wasRouting);
     }
 
     /// <summary>In the narrow layout, shows one mixer view.</summary>
