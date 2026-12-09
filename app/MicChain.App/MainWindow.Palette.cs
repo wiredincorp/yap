@@ -26,7 +26,7 @@ public sealed partial class MainWindow
     private void TogglePalette()
     {
         if (_palette.IsOpen) { _palette.Close(); return; }
-        if (_closed) { return; }
+        if (_closed || _guide.IsOpen) { return; }
         _palette.Open(PaletteCommands());
     }
 
@@ -159,6 +159,8 @@ public sealed partial class MainWindow
             var choice = theme;
             commands.Add(new($"{choice} theme", "Appearance", "", () => ThemeChoice.SelectedItem = choice, Keywords: "theme mode"));
         }
+        commands.Add(new("Show setup guide", "Help", "\uE897", ShowSetupGuide,
+            "Pick your mic, set up the virtual mic and choose a starting sound", "onboarding welcome start tour help first run wizard"));
         commands.Add(new("About yap", "Settings", "", () => ShowSettingsTab(AboutButton), Keywords: "version"));
         commands.Add(new("Customize footer…", "Appearance", "\uE70F", OpenFooterCustomizer, "Reorder, show or hide the meters, pickers, status and buttons", "footer bar layout arrange hide show order"));
         if (ready) { commands.Add(new("Refresh devices", "Audio", "", () => OnRefreshClicked(this, new RoutedEventArgs()), Keywords: "reload rescan devices")); }

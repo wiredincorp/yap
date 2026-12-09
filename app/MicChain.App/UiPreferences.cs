@@ -39,6 +39,12 @@ public sealed record UiPreferences
     public string[]? FooterOrder { get; set; }
     /// <summary>Footer parts the user hid (<see cref="FooterLayout"/> ids); null when none are.</summary>
     public string[]? FooterHidden { get; set; }
+    /// <summary>
+    /// Whether the setup guide has opened. False only on a fresh install, until it
+    /// opens (see <see cref="Load(string, bool)"/>); a ui.json from before the guide
+    /// has no value and loads as true, so existing users are not sent through it.
+    /// </summary>
+    public bool? SetupGuideSeen { get; set; }
 
     public static string FilePath => Path.Combine(
         Environment.GetEnvironmentVariable("APPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MicChain", "ui.json");
@@ -47,14 +53,23 @@ public sealed record UiPreferences
     /// Whether this session can show Acrylic. The Gradient background is gone:
     /// a ui.json that chose it moves to Acrylic, or to Solid without Acrylic.
     /// </param>
-    public static UiPreferences Load(bool acrylicSupported)
+    public static UiPreferences Load(bool acrylicSupported) => Load(FilePath, acrylicSupported);
+
+    /// <summary>
+    /// Reads <paramref name="path"/>. No file at all is a fresh install: every yap
+    /// writes ui.json when its window closes, so anyone who has used it has one. The
+    /// engine's settings.json is no sign of use, as the engine starts (and may write
+    /// it) before the window. An unreadable file keeps the defaults without the guide.
+    /// </summary>
+    public static UiPreferences Load(string path, bool acrylicSupported)
     {
         try
         {
-            var value = JsonSerializer.Deserialize(File.ReadAllText(FilePath), UiJsonContext.Default.UiPreferences) ?? new();
+            var value = JsonSerializer.Deserialize(File.ReadAllText(path), UiJsonContext.Default.UiPreferences) ?? new();
             return Normalize(value, acrylicSupported);
         }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return new(); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return new() { SetupGuideSeen = false }; }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return new() { SetupGuideSeen = true }; }
     }
 
     /// <summary>
@@ -77,7 +92,9 @@ public sealed record UiPreferences
         PluginPaths = value.PluginPaths ?? string.Empty,
         Width = Math.Clamp(value.Width, 360, 2400),
         Height = Math.Clamp(value.Height, 320, 1600),
-        ChainWidth = Math.Clamp(value.ChainWidth is 0 ? 340 : value.ChainWidth, 240, 1600)
+        ChainWidth = Math.Clamp(value.ChainWidth is 0 ? 340 : value.ChainWidth, 240, 1600),
+        // Missing: written before the guide existed, by someone already using yap.
+        SetupGuideSeen = value.SetupGuideSeen ?? true,
     };
 
     public static bool TryNormalizeTint(string? input, out string normalized)
@@ -92,12 +109,14 @@ public sealed record UiPreferences
         return false;
     }
 
-    public void Save()
+    public void Save() => Save(FilePath);
+
+    public void Save(string path)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-        var temporary = FilePath + ".tmp";
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temporary = path + ".tmp";
         File.WriteAllText(temporary, JsonSerializer.Serialize(this, UiJsonContext.Default.UiPreferences));
-        File.Move(temporary, FilePath, true);
+        File.Move(temporary, path, true);
     }
 }
 

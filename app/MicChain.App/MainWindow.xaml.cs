@@ -58,7 +58,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
         var escape = new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = Windows.System.VirtualKey.Escape };
         escape.Invoked += (_, e) =>
         {
-            if (_palette.IsOpen) { _palette.Close(); e.Handled = true; }
+            if (_guide.IsOpen) { _guide.Close(); e.Handled = true; }
+            else if (_palette.IsOpen) { _palette.Close(); e.Handled = true; }
             else if (PresetOverlay.Visibility == Visibility.Visible) { ClosePresets(restoreFocus: true); e.Handled = true; }
             else if (ActiveChainEditor.CloseBrowser()) { e.Handled = true; }
             else if (SettingsSurface.Visibility == Visibility.Visible) { OnSettingsClicked(this, new RoutedEventArgs()); LogoMenuButton.Focus(FocusState.Keyboard); e.Handled = true; }
@@ -67,6 +68,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         Root.KeyboardAccelerators.Add(escape);
         SetUpPalette();
         SetUpPages();
+        SetUpSetupGuide();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         // Tall caption buttons match the 48 px toolbar that shares their row.
@@ -279,6 +281,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         SetRoutingEnabled(connected);
         SetChainEnabled(connected);
         SetTransportEnabled(connected);
+        QueueSetupGuideRefresh();
     }
 
     /// <summary>An edit that waited for another command, or arrived during the last chain reply, goes next.</summary>
@@ -311,6 +314,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         ReconnectButton.Visibility = _engine is null || timeout ? Visibility.Visible : Visibility.Collapsed;
         EngineError.Visibility = Visibility.Visible;
         EngineError.IsOpen = true;
+        QueueSetupGuideRefresh();
     }
 
     /// <summary>The notice area takes space only while something is shown.</summary>
@@ -636,6 +640,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     private void ShowDevices(DeviceList list)
     {
         _devices = list;
+        QueueSetupGuideRefresh();
         _headphoneView?.ShowDevices(list);
         _fillingDevices = true;
         try
@@ -665,6 +670,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     private void ShowState(AudioState state, bool updateControls)
     {
         _state = state;
+        QueueSetupGuideRefresh();
         UpdateCableAudio();
         EffectsEditor.ActiveSampleRate = state.Streams?.SampleRate;
         _chain.Observe(state);
@@ -911,6 +917,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     {
         if (_closed || !ReferenceEquals(sender, _engine) || !meters.Running || _state?.Status != AudioStatus.Running) { return; }
         _input.Push(20 * Math.Log10(Math.Max(meters.InputPeak, 1e-7)));
+        PushSetupGuideMeter(meters.InputPeak);
         _output.Push(20 * Math.Log10(Math.Max(meters.OutputPeak, 1e-7)));
         // The measured delay leaves out the plugins' own, which they report.
         var plugins = _state.Streams is { SampleRate: > 0 } streams ? _state.PluginLatencySamples * 1000.0 / streams.SampleRate : 0;
@@ -992,6 +999,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             : preset.Starter ? $"Built-in preset: {preset.Name}. Load another, or save it as your own." : $"Preset: {preset.Name}. Load another.");
         var stored = preset is null ? null : preset.Starter ? BuiltInPresetPrefix + preset.Name : preset.Name;
         if (_preferences.Preset != stored) { _preferences = _preferences with { Preset = stored }; SavePreferences(); }
+        QueueSetupGuideRefresh();
     }
 
     private void OnPresetChoiceOpening(object? sender, object e)
@@ -1164,7 +1172,10 @@ public sealed partial class MainWindow : Window, IPluginBridge
         await ApplyMuteAsync();
     }
 
-    private async void OnMonitorClicked(object sender, RoutedEventArgs e)
+    private async void OnMonitorClicked(object sender, RoutedEventArgs e) => await ApplyMonitorAsync();
+
+    /// <summary>Sends the monitor button's state with the engine's other settings unchanged.</summary>
+    private async Task ApplyMonitorAsync()
     {
         await RunCommandAsync(async engine =>
         {
@@ -1294,6 +1305,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
         PresetDialogCard.Background = new SolidColorBrush(highContrast ? contrastBackground : WindowAppearance.DialogColor(_preferences, light));
         _palette.CardBackground = PresetDialogCard.Background;
         _palette.ScrimBackground = PresetScrim.Background;
+        _guide.CardBackground = PresetDialogCard.Background;
+        _guide.ScrimBackground = PresetScrim.Background;
         var accent = highContrast ? _systemUi.GetColorValue(Windows.UI.ViewManagement.UIColorType.Foreground) : Windows.UI.Color.FromArgb(255,166,255,0);
         var onAccent = highContrast ? contrastBackground : Microsoft.UI.Colors.Black;
         foreach (var key in new[] {"CheckBoxCheckBackgroundFillChecked","CheckBoxCheckBackgroundFillCheckedPointerOver","CheckBoxCheckBackgroundStrokeChecked","ToggleButtonBackgroundChecked","ToggleButtonBackgroundCheckedPointerOver","ProgressBarForeground"})
@@ -1765,12 +1778,14 @@ public sealed partial class MainWindow : Window, IPluginBridge
         }
         return bundles.Order(StringComparer.OrdinalIgnoreCase).ToArray();
     }
-    private async void OnStartClicked(object sender, RoutedEventArgs e) => await RunTransportAsync("Starting audio…", async engine =>
+    private async void OnStartClicked(object sender, RoutedEventArgs e) => await StartAudioAsync();
+    private async void OnStopClicked(object sender, RoutedEventArgs e) => await StopAudioAsync();
+    private Task StartAudioAsync() => RunTransportAsync("Starting audio…", async engine =>
     {
         await engine.ConfigureAudioAsync(Configuration(), _lifetime.Token);
         ShowState(await engine.StartAudioAsync(_lifetime.Token), true);
     });
-    private async void OnStopClicked(object sender, RoutedEventArgs e) => await RunTransportAsync("Stopping audio…", async engine =>
+    private Task StopAudioAsync() => RunTransportAsync("Stopping audio…", async engine =>
         ShowState(await engine.StopAudioAsync(_lifetime.Token), true));
 
     /// <summary>A start or stop, which the play button names while it is under way.</summary>
@@ -1878,6 +1893,10 @@ public sealed partial class MainWindow : Window, IPluginBridge
         var settings = new MenuFlyoutItem { Text = "Settings", Icon = new FontIcon { Glyph = "\uE713" }, KeyboardAcceleratorTextOverride = "Ctrl+," };
         settings.Click += (_, _) => { if (SettingsSurface.Visibility != Visibility.Visible) { OnSettingsClicked(this, new RoutedEventArgs()); } };
         items.Add(settings);
+        var guide = new MenuFlyoutItem { Text = "Setup guide", Icon = new FontIcon { Glyph = "\uE897" } };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(guide, "SetupGuideMenuItem");
+        guide.Click += (_, _) => ShowSetupGuide();
+        items.Add(guide);
         items.Add(UpdateMenuItem());
 
         items.Add(new MenuFlyoutSeparator());
@@ -1952,6 +1971,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _closed = true;
         _tintSaveTimer.Stop();
         _updateTimer.Stop();
+        _guideQuietTimer.Stop();
         QueueUpdateOnExit();
         if (Root.XamlRoot is { } xr)
         {
