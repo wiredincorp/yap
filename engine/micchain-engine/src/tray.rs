@@ -364,7 +364,7 @@ pub fn menu(status: &TrayStatus) -> Vec<MenuEntry> {
     );
     if status.headphone_route_chosen || headphones_on {
         entries.push(toggle(
-            "Headphone processing",
+            "Headphone EQ",
             Glyph::Headphones,
             headphones_on,
             known,

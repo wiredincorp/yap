@@ -316,6 +316,16 @@ docs/                      This document
   with two inputs, "as it is" puts it in the left ear only. Settings files
   from before this field get the same default; a saved `captureChannel`
   still selects that input.
+- The headphone path captures a spare virtual cable by loopback, runs the
+  headphone chain (built-in effects only) and plays on the headphones. With
+  `headphones.routeWindowsOutput`, the engine makes the cable the Windows
+  default output (both the default and the communications role, through
+  IPolicyConfig) once each time the path starts, and puts every role still on
+  the cable back when the path stops, fails or the engine exits. Where each
+  role played before is saved (`windowsOutputMoved`), so a crash is undone at
+  the next start. While the path runs, a monitor that would play on the
+  headphones (chosen, or as the Windows default) plays to the cable instead,
+  so the user hears their voice through the headphone chain, a few ms later.
 - The engine publishes `audio.state` on changes and `audio.meters` at 20 Hz
   while running. Meter fields: captureFrames, renderFrames, captureGlitches,
   droppedFrames, underruns, underrunFrames, bufferedFrames, inputPeak,

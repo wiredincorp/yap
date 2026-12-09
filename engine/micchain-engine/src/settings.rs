@@ -160,6 +160,23 @@ pub struct HeadphoneSettings {
     pub gain_db: f32,
     /// Built-in effects only; plugins stay on the microphone chain.
     pub chain: ChainConfig,
+    /// Make the source the Windows default output while the path runs, so
+    /// everything apps play goes through it. Off in files from before it
+    /// existed: those users routed Windows themselves.
+    pub route_windows_output: bool,
+    /// Where Windows played before yap moved its output to the source; set
+    /// while it is moved, and saved so a crash can still put it back.
+    pub windows_output_moved: Option<MovedWindowsOutput>,
+}
+
+/// Windows' default playback devices before yap made `source` the default.
+/// A role that is `None` was not moved (or had no default).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MovedWindowsOutput {
+    pub source: String,
+    pub everything: Option<String>,
+    pub communications: Option<String>,
 }
 
 impl Default for HeadphoneSettings {
@@ -172,6 +189,8 @@ impl Default for HeadphoneSettings {
             output_device_name: None,
             gain_db: 0.0,
             chain: ChainConfig::default(),
+            route_windows_output: false,
+            windows_output_moved: None,
         }
     }
 }
@@ -186,6 +205,7 @@ pub struct HeadphoneSettingsPatch {
     #[serde(deserialize_with = "present")]
     pub output_device_id: Option<Option<String>>,
     pub gain_db: Option<f32>,
+    pub route_windows_output: Option<bool>,
 }
 
 impl HeadphoneSettings {
@@ -217,6 +237,9 @@ impl HeadphoneSettings {
         }
         if let Some(gain_db) = patch.gain_db {
             self.gain_db = gain_db;
+        }
+        if let Some(route) = patch.route_windows_output {
+            self.route_windows_output = route;
         }
         Ok(
             if self.enabled != before.enabled
@@ -719,6 +742,25 @@ mod tests {
         );
         assert!(serde_json::from_str::<HeadphoneSettingsPatch>(r#"{"chain": {}}"#).is_err());
         assert_eq!(headphones.gain_db, -6.0);
+        // Moving the Windows output does not reopen the path; null leaves it.
+        assert_eq!(
+            headphones
+                .apply(headphone_patch(r#"{"routeWindowsOutput": true}"#))
+                .unwrap(),
+            PatchEffect::Levels
+        );
+        assert_eq!(
+            headphones
+                .apply(headphone_patch(r#"{"routeWindowsOutput": null}"#))
+                .unwrap(),
+            PatchEffect::Nothing
+        );
+        assert!(headphones.route_windows_output);
+        // A patch can never claim the output was moved.
+        assert!(
+            serde_json::from_str::<HeadphoneSettingsPatch>(r#"{"windowsOutputMoved": null}"#)
+                .is_err()
+        );
     }
 
     #[test]

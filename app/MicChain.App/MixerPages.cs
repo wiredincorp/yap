@@ -26,7 +26,8 @@ internal static class MixerPages
         MixerPage.Soundboard => "Soundboard",
         MixerPage.AppAudio => "App audio",
         MixerPage.Headphones => "Headphones",
-        _ => "Effects",
+        // Named for what it changes, beside Headphones: the two effect chains.
+        _ => "Mic",
     };
 
     public static string Glyph(MixerPage page) => page switch
@@ -34,15 +35,15 @@ internal static class MixerPages
         MixerPage.Soundboard => "",
         MixerPage.AppAudio => "",
         MixerPage.Headphones => "\uE7F6",
-        _ => "",
+        _ => "\uE720",
     };
 
     private static string Description(MixerPage page) => page switch
     {
         MixerPage.Soundboard => "Play sounds into your mic",
         MixerPage.AppAudio => "Send apps' sound into your mic",
-        MixerPage.Headphones => "EQ and effects for your headphones",
-        _ => "Your mic's effect chain",
+        MixerPage.Headphones => "Effects on everything you hear",
+        _ => "Effects on your voice",
     };
 
     /// <summary>
@@ -53,6 +54,9 @@ internal static class MixerPages
     {
         var title = TextStyles.Text(Title(page), TextStyles.Subtitle);
         title.VerticalAlignment = VerticalAlignment.Center;
+        // The page's icon in the accent colour says at a glance which chain is
+        // being edited (Mic or Headphones), even before the title is read.
+        var icon = new FontIcon { Glyph = Glyph(page), FontSize = 18, VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 2, 0, 0), Style = TextStyles.Get("EffectIconStyle") };
         var chevron = new FontIcon { Glyph = "", FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 4, 0, 0), Style = TextStyles.Get("TertiaryIconStyle") };
         var button = new Button
         {
@@ -61,7 +65,7 @@ internal static class MixerPages
             // The text lines up with the content under it; the hover fill reaches past it.
             Margin = new(-8, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { title, chevron } },
+            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { icon, title, chevron } },
         };
         AutomationProperties.SetName(button, $"{Title(page)}. Switch page");
         AutomationProperties.SetAutomationId(button, "MixerPageSwitcher");

@@ -102,10 +102,18 @@ public sealed record AudioSettings(bool Enabled, string? CaptureDeviceId, string
     string? AsioDriver = null, bool AsioLongBuffer = false, HeadphoneSettings? Headphones = null,
     InputChannels InputChannels = InputChannels.Mono);
 
+/// <param name="RouteWindowsOutput">The engine makes the source the Windows default output while the path runs.</param>
+/// <param name="WindowsOutputMoved">Set while the engine has moved the Windows output to the source.</param>
 public sealed record HeadphoneSettings(bool Enabled, string? SourceDeviceId, string? OutputDeviceId,
-    string? SourceDeviceName, string? OutputDeviceName, float GainDb, ChainConfig Chain);
+    string? SourceDeviceName, string? OutputDeviceName, float GainDb, ChainConfig Chain,
+    bool RouteWindowsOutput = false, MovedWindowsOutput? WindowsOutputMoved = null);
 
-public sealed record HeadphoneConfiguration(bool Enabled, string? SourceDeviceId, string? OutputDeviceId, float GainDb);
+/// <summary>Where Windows played before the engine moved its output to <paramref name="Source"/>.</summary>
+public sealed record MovedWindowsOutput(string Source, string? Everything, string? Communications);
+
+/// <param name="RouteWindowsOutput">Null leaves the setting as it is (older engines do not know it).</param>
+public sealed record HeadphoneConfiguration(bool Enabled, string? SourceDeviceId, string? OutputDeviceId, float GainDb,
+    bool? RouteWindowsOutput = null);
 
 public sealed record HeadphoneState(AudioStatus Status, string? Error, PassthroughInfo? Streams);
 

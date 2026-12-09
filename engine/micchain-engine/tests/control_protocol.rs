@@ -268,7 +268,8 @@ async fn audio_starts_out_stopped_with_default_settings() {
             "headphones": {
                 "enabled": false, "sourceDeviceId": null, "sourceDeviceName": null,
                 "outputDeviceId": null, "outputDeviceName": null, "gainDb": 0.0,
-                "chain": { "bypassed": false, "effects": [] }
+                "chain": { "bypassed": false, "effects": [] },
+                "routeWindowsOutput": false, "windowsOutputMoved": null
             },
             "captureDeviceName": null,
             "renderDeviceName": null,
