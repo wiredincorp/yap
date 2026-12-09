@@ -51,6 +51,10 @@ public sealed partial class MainWindow : Window, IPluginBridge
         { Key = (Windows.System.VirtualKey)0xBC /* VK_OEM_COMMA */, Modifiers = Windows.System.VirtualKeyModifiers.Control };
         settingsShortcut.Invoked += (_, e) => { OnSettingsClicked(this, new RoutedEventArgs()); e.Handled = true; };
         Root.KeyboardAccelerators.Add(settingsShortcut);
+        // Window-wide shortcuts live on Root, which is the whole window. WinUI
+        // would show Root's first accelerator ("Ctrl+,") as a tooltip wherever
+        // the pointer rests; the yap menu's Settings item already shows it.
+        Root.KeyboardAcceleratorPlacementMode = Microsoft.UI.Xaml.Input.KeyboardAcceleratorPlacementMode.Hidden;
         var escape = new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = Windows.System.VirtualKey.Escape };
         escape.Invoked += (_, e) =>
         {
