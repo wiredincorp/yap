@@ -1378,13 +1378,11 @@ public sealed partial class MainWindow : Window, IPluginBridge
         TintPresetChoice.IsEnabled = TintHex.IsEnabled = TintStrength.IsEnabled = _preferences.Background != "Solid" && !highContrast;
         ApplyTintButton.IsEnabled = TintHex.IsEnabled && UiPreferences.TryNormalizeTint(TintHex.Text,out _);
         TintStrengthText.Text = $"{_preferences.TintStrength}%";
-        Footer.Background = new SolidColorBrush(highContrast ? contrastBackground : light ? Windows.UI.Color.FromArgb(160, 237, 238, 232) : Windows.UI.Color.FromArgb(130, 30, 32, 30));
+        Footer.Background = new SolidColorBrush(highContrast ? contrastBackground : WindowAppearance.FooterLayer(light));
         PresetScrim.Background = new SolidColorBrush(highContrast
             ? Windows.UI.Color.FromArgb(200, contrastBackground.R, contrastBackground.G, contrastBackground.B)
             : light ? Windows.UI.Color.FromArgb(76, 0, 0, 0) : Windows.UI.Color.FromArgb(128, 0, 0, 0));
-        PresetDialogCard.Background = new SolidColorBrush(highContrast
-            ? contrastBackground
-            : light ? Windows.UI.Color.FromArgb(248, 248, 248, 244) : Windows.UI.Color.FromArgb(245, 28, 30, 28));
+        PresetDialogCard.Background = new SolidColorBrush(highContrast ? contrastBackground : WindowAppearance.DialogColor(_preferences, light));
         _palette.CardBackground = PresetDialogCard.Background;
         _palette.ScrimBackground = PresetScrim.Background;
         var accent = highContrast ? _systemUi.GetColorValue(Windows.UI.ViewManagement.UIColorType.Foreground) : Windows.UI.Color.FromArgb(255,166,255,0);

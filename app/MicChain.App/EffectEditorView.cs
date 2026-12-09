@@ -1408,15 +1408,17 @@ internal sealed class EffectEditorView : UserControl
     private void UpdateThemeBrushes()
     {
         var dark = ActualTheme != ElementTheme.Light;
+        // Pure black or white at low alpha: the panels shade the window's
+        // tint without adding a hue of their own.
         _plotFrame.Background = new SolidColorBrush(_highContrast
             ? (dark ? Color.FromArgb(255, 0, 0, 0) : Color.FromArgb(255, 255, 255, 255))
-            : dark ? Color.FromArgb(92, 12, 14, 12) : Color.FromArgb(140, 255, 255, 255));
+            : dark ? Color.FromArgb(80, 0, 0, 0) : Color.FromArgb(110, 255, 255, 255));
         _plotFrame.BorderBrush = new SolidColorBrush(_highContrast
             ? (dark ? Colors.White : Colors.Black)
             : dark ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(24, 0, 0, 0));
         _knobDeck.Background = new SolidColorBrush(_highContrast
             ? (dark ? Color.FromArgb(255, 0, 0, 0) : Color.FromArgb(255, 255, 255, 255))
-            : dark ? Color.FromArgb(64, 12, 14, 12) : Color.FromArgb(110, 255, 255, 255));
+            : dark ? Color.FromArgb(56, 0, 0, 0) : Color.FromArgb(84, 255, 255, 255));
         _knobDeck.BorderBrush = new SolidColorBrush(_highContrast
             ? (dark ? Colors.White : Colors.Black)
             : dark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(22, 0, 0, 0));

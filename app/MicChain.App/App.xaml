@@ -22,7 +22,7 @@
                     <SolidColorBrush x:Key="EffectIconBrush" Color="#A6FF00"/>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Light">
-                    <SolidColorBrush x:Key="GlassFillBrush" Color="#80FFFFFF"/>
+                    <SolidColorBrush x:Key="GlassFillBrush" Color="#66FFFFFF"/>
                     <SolidColorBrush x:Key="GlassStrokeBrush" Color="#16000000"/>
                     <SolidColorBrush x:Key="SegmentTrackBrush" Color="#0F000000"/>
                     <SolidColorBrush x:Key="SegmentSelectedBrush" Color="#FFFFFFFF"/>
