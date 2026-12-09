@@ -10,10 +10,18 @@ use micchain_engine::server::{Server, ServerConfig};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
-use tokio::sync::oneshot;
+use tokio::sync::{Mutex, oneshot};
 use tokio::task::JoinHandle;
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a reply may take: the app's own deadline for every request.
+/// Opening devices takes this long at worst. An ASIO driver another app holds
+/// (the Audient EVO8's, while yap runs) takes 5 to 12 seconds to refuse.
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Tests that open the machine's audio devices take turns. They share its
+/// interface, and in one process its ASIO driver too, so one test's start or
+/// stop would delay another's replies or stop its streams.
+static AUDIO_DEVICES: Mutex<()> = Mutex::const_new(());
 
 fn unique_pipe_name() -> String {
     static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -329,6 +337,7 @@ async fn the_engine_preset_is_advertised_and_custom_options_are_kept() {
 
 #[tokio::test]
 async fn input_channels_switch_without_reopening_the_input_and_are_saved() {
+    let _devices = AUDIO_DEVICES.lock().await;
     let folder =
         std::env::temp_dir().join(format!("micchain-input-channels-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
@@ -357,8 +366,8 @@ async fn input_channels_switch_without_reopening_the_input_and_are_saved() {
         eprintln!("audio did not start, so only the settings are checked: {started}");
     }
 
-    // Other tests share the interface and can take it meanwhile; the stream
-    // is only compared while it keeps running.
+    // Other apps can take the interface meanwhile; the stream is only
+    // compared while it keeps running.
     let mut running = started["result"]["status"] == "running";
     let mut id = 4;
     for (params, mode, channel) in [
@@ -519,6 +528,7 @@ async fn the_headphone_path_has_its_own_chain_and_explains_what_it_needs() {
 /// On a machine without audio devices the engine must report that instead.
 #[tokio::test]
 async fn audio_start_streams_or_explains_why_it_cannot() {
+    let _devices = AUDIO_DEVICES.lock().await;
     let server = RunningServer::start(false);
     let mut client = Client::connect(&server.pipe_name).await;
     client
@@ -543,15 +553,20 @@ async fn audio_start_streams_or_explains_why_it_cannot() {
                 .await;
             let name = descriptor["result"]["name"].as_str().unwrap();
             let first = read_meters(name);
-            let later = loop {
-                tokio::time::sleep(Duration::from_millis(60)).await;
-                let meters = read_meters(name);
-                if meters["captureFrames"].as_u64() > first["captureFrames"].as_u64()
-                    && meters["renderFrames"].as_u64() > Some(0)
-                {
-                    break meters;
+            let flowing = async {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    let meters = read_meters(name);
+                    if meters["captureFrames"].as_u64() > first["captureFrames"].as_u64()
+                        && meters["renderFrames"].as_u64() > Some(0)
+                    {
+                        break meters;
+                    }
                 }
             };
+            let later = tokio::time::timeout(TIMEOUT, flowing)
+                .await
+                .unwrap_or_else(|_| panic!("audio never flowed: {first}"));
             assert!(later["latencyMs"].as_f64().unwrap() > 0.0);
             assert_eq!(later["outputPeak"], 0.0, "muted output must be silent");
         }
@@ -575,6 +590,7 @@ async fn audio_start_streams_or_explains_why_it_cannot() {
 /// the state says so.
 #[tokio::test]
 async fn a_saved_input_is_found_by_name_or_falls_back_with_a_notice() {
+    let _devices = AUDIO_DEVICES.lock().await;
     let folder = std::env::temp_dir().join(format!("micchain-reconnect-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
@@ -679,6 +695,7 @@ async fn a_saved_input_is_found_by_name_or_falls_back_with_a_notice() {
 
 #[tokio::test]
 async fn diagnostics_describe_the_running_path_as_text() {
+    let _devices = AUDIO_DEVICES.lock().await;
     let server = RunningServer::start(false);
     let mut client = Client::connect(&server.pipe_name).await;
     client
@@ -718,6 +735,7 @@ Devices"
 /// the other end hears anything and the counts stay at zero.
 #[tokio::test]
 async fn the_cable_check_listens_to_the_recording_side_without_judging_silence() {
+    let _devices = AUDIO_DEVICES.lock().await;
     let server = RunningServer::start(false);
     let mut client = Client::connect(&server.pipe_name).await;
     let refused = client
@@ -839,6 +857,7 @@ async fn engine_shutdown_replies_before_the_engine_stops() {
 
 #[tokio::test]
 async fn an_idle_engine_stays_up_while_audio_is_enabled() {
+    let _devices = AUDIO_DEVICES.lock().await;
     let server = RunningServer::start(true);
     let mut client = Client::connect(&server.pipe_name).await;
     client
@@ -906,6 +925,7 @@ async fn a_vst3_plugin_runs_in_the_live_chain_and_takes_parameter_edits() {
         eprintln!("YAP_VST3_FIXTURE not set; skipping");
         return;
     };
+    let _devices = AUDIO_DEVICES.lock().await;
     let server = RunningServer::start(false);
     let mut client = Client::connect(&server.pipe_name).await;
     client
@@ -1042,6 +1062,7 @@ async fn a_latent_plugin_reports_its_latency_once_audio_runs() {
         return;
     };
     let (path, class) = spec.split_once('|').expect("PATH|CLASSID");
+    let _devices = AUDIO_DEVICES.lock().await;
     let plugin = json!({ "kind": "plugin", "plugin": {
         "path": path, "classId": class, "name": "Latent", "vendor": "Vendor"
     } });
