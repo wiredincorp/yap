@@ -55,7 +55,9 @@ use crate::cable_meter::{self, MeterFeed, MeterReader};
 use crate::chain::{ChainConfig, ChainProcessor, ChainUpdate, MAX_EFFECTS, Retired};
 use crate::com::{CoTaskMem, ComApartment, describe, endpoint_id, friendly_name};
 use crate::devices::read_mix_format;
-use crate::dsp::{ENGINE_CHANNELS, OutputLimiter, from_stereo, to_stereo};
+use crate::dsp::{
+    ENGINE_CHANNELS, InputChannels, OutputLimiter, from_stereo, planar_to_stereo, to_stereo,
+};
 use crate::mix::Seat;
 use crate::pacing::Pacing;
 use crate::pcm::SampleFormat;
@@ -85,9 +87,9 @@ pub struct PassthroughConfig {
     pub loopback: bool,
     /// Render endpoint ID, or `None` for the default playback device.
     pub render_device: Option<String>,
-    /// Take this capture channel alone (0-based) and send it to both sides,
-    /// or `None` to use the device's channels as they are.
-    pub capture_channel: Option<u16>,
+    /// Which capture channels the path takes, before the effects. Can be
+    /// changed while running with [`Passthrough::set_input_channels`].
+    pub input_channels: InputChannels,
     /// Ask for the smallest shared-mode period each driver offers.
     pub low_latency: bool,
     /// Take the input device for yap alone, at its smallest period. Other apps
@@ -293,6 +295,8 @@ struct Shared {
     failed: AtomicBool,
     gain_bits: AtomicU32,
     muted: AtomicBool,
+    /// The capture side's [`InputChannels`], as [`InputChannels::to_bits`].
+    input_channels: AtomicU32,
 
     capture_frames: AtomicU64,
     render_frames: AtomicU64,
@@ -330,6 +334,7 @@ impl Shared {
             failed: AtomicBool::new(false),
             gain_bits: AtomicU32::new(gain.to_bits()),
             muted: AtomicBool::new(muted),
+            input_channels: AtomicU32::new(InputChannels::Stereo.to_bits()),
             capture_frames: AtomicU64::new(0),
             render_frames: AtomicU64::new(0),
             capture_glitches: AtomicU64::new(0),
@@ -350,6 +355,11 @@ impl Shared {
             input_peak_bits: AtomicU32::new(0),
             output_peak_bits: AtomicU32::new(0),
         }
+    }
+
+    /// Read by the capture side once per buffer; the switch is a word store.
+    fn input_channels(&self) -> InputChannels {
+        InputChannels::from_bits(self.input_channels.load(Ordering::Relaxed))
     }
 
     fn note_peak(slot: &AtomicU32, peak: f32) {
@@ -489,6 +499,9 @@ impl Passthrough {
             ));
         }
         let shared = Arc::new(Shared::new(config.gain, config.muted));
+        shared
+            .input_channels
+            .store(config.input_channels.to_bits(), Ordering::Relaxed);
         let on_failure: Arc<dyn Fn(AudioError) + Send + Sync> = Arc::new(on_failure);
 
         // Capture opens first: its sample rate is the rate of the whole path.
@@ -498,7 +511,7 @@ impl Passthrough {
             let shared = Arc::clone(&shared);
             let on_failure = Arc::clone(&on_failure);
             let device = config.capture_device.clone();
-            let channel = config.capture_channel;
+            let channels = config.input_channels;
             let mode = OpenMode {
                 low_latency: config.low_latency,
                 exclusive: config.exclusive_capture && !config.loopback,
@@ -512,7 +525,7 @@ impl Passthrough {
             spawn_stream_thread("micchain-capture", move || {
                 capture_thread(
                     device,
-                    channel,
+                    channels,
                     mode,
                     asio,
                     shared,
@@ -829,6 +842,15 @@ impl Passthrough {
 
     pub fn set_muted(&self, muted: bool) {
         self.shared.muted.store(muted, Ordering::Relaxed);
+    }
+
+    /// Changes which capture channels the path takes, from the next capture
+    /// buffer, without reopening anything. A channel the input stream does
+    /// not have falls back to its first; see [`InputChannels`].
+    pub fn set_input_channels(&self, channels: InputChannels) {
+        self.shared
+            .input_channels
+            .store(channels.to_bits(), Ordering::Relaxed);
     }
 
     /// `true` once a stream has died; the path will not recover by itself.
@@ -1815,7 +1837,7 @@ struct AsioChoice {
 #[allow(clippy::too_many_arguments)]
 fn capture_thread(
     device_id: Option<String>,
-    channel: Option<u16>,
+    channels: InputChannels,
     mode: OpenMode,
     asio: AsioChoice,
     shared: Arc<Shared>,
@@ -1832,7 +1854,7 @@ fn capture_thread(
                 let name = route.entry.name.clone();
                 match asio_capture(
                     route,
-                    channel,
+                    channels,
                     asio.long_buffer,
                     &shared,
                     &ready,
@@ -1907,7 +1929,6 @@ fn capture_thread(
     let result = run_capture(
         &stream,
         &service,
-        channel,
         &shared,
         start,
         keep_alive.as_ref(),
@@ -1925,7 +1946,6 @@ fn capture_thread(
 fn run_capture(
     stream: &OpenStream,
     service: &IAudioCaptureClient,
-    channel: Option<u16>,
     shared: &Shared,
     start: CaptureStart,
     keep_alive: Option<&KeepAlive>,
@@ -1948,7 +1968,6 @@ fn run_capture(
     let in_channels = usize::from(stream.info.channels);
     let format = stream.format;
     let frame_bytes = in_channels * format.bytes();
-    let select = channel.map(usize::from);
     let scratch_frames = scratch.len() / ENGINE_CHANNELS;
     let lost = |e: windows::core::Error| AudioError::windows("the input device was lost", &e);
 
@@ -1997,6 +2016,7 @@ fn run_capture(
                 first_packet = false;
 
                 let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null();
+                let mode = shared.input_channels();
                 let total = frames as usize;
                 let mut done = 0usize;
                 while done < total {
@@ -2012,12 +2032,12 @@ fn run_capture(
                             // Common WASAPI shared-mode path: read directly into stereo in 1 pass.
                             let input =
                                 std::slice::from_raw_parts(ptr.cast::<f32>(), chunk * in_channels);
-                            to_stereo(input, in_channels, select, stereo)
+                            to_stereo(input, in_channels, mode, stereo)
                         } else {
                             let bytes = std::slice::from_raw_parts(ptr, chunk * frame_bytes);
                             let input = &mut device_samples[..chunk * in_channels];
                             format.read(bytes, input);
-                            to_stereo(input, in_channels, select, stereo)
+                            to_stereo(input, in_channels, mode, stereo)
                         };
                         Shared::note_peak(&shared.input_peak_bits, peak);
                     }
@@ -2189,14 +2209,15 @@ fn long_buffer_refusal(
 }
 
 /// The 0-based driver inputs to record: the endpoint's channels from the
-/// input its label names, or the one `channel` of them. A driver chosen by
-/// name serves whatever it has, so it may give fewer channels, starting at
-/// its first input when the label names none it has.
+/// input its label names, and on to the one `channels` takes alone if that is
+/// further. All of them are opened, so the channel mode can change while the
+/// stream runs. A driver chosen by name serves whatever it has, so it may give
+/// fewer channels, starting at its first input when the label names none it has.
 fn asio_inputs(
     endpoint_name: &str,
     inputs: &[asio::ChannelEntry],
     endpoint_channels: usize,
-    channel: Option<u16>,
+    channels: InputChannels,
     chosen: bool,
 ) -> Result<Vec<i32>, String> {
     let available = inputs.len();
@@ -2207,12 +2228,17 @@ fn asio_inputs(
     if chosen && first >= available {
         first = 0;
     }
-    let wanted: Vec<usize> = match channel {
-        Some(channel) => vec![first + usize::from(channel)],
-        None if chosen => (first..(first + endpoint_channels.max(1)).min(available)).collect(),
-        None => (first..first + endpoint_channels).collect(),
+    let needed = match channels {
+        InputChannels::Single(channel) => usize::from(channel) + 1,
+        InputChannels::Mix | InputChannels::Stereo => 1,
     };
-    if wanted.is_empty() || wanted.iter().any(|&input| input >= available) {
+    let count = endpoint_channels.max(needed);
+    let wanted: Vec<usize> = if chosen {
+        (first..(first + count).min(available)).collect()
+    } else {
+        (first..first + count).collect()
+    };
+    if wanted.len() < needed || wanted.iter().any(|&input| input >= available) {
         return Err(if chosen {
             format!("the ASIO driver has only {available} inputs")
         } else {
@@ -2234,7 +2260,7 @@ impl asio::Process for Idle {
 /// the stream is announced, failures go to `on_failure` like any other.
 fn asio_capture(
     route: AsioRoute,
-    channel: Option<u16>,
+    channels: InputChannels,
     long_buffer: bool,
     shared: &Arc<Shared>,
     ready: &mpsc::Sender<Result<StreamInfo, AudioError>>,
@@ -2259,7 +2285,7 @@ fn asio_capture(
         &route.endpoint_name,
         &info.inputs,
         route.channels,
-        channel,
+        channels,
         route.chosen,
     )?;
     let config = asio::StreamConfig {
@@ -2484,7 +2510,6 @@ impl asio::Process for AsioCapture {
                 self.processor.retire(Retired::Other(old));
             }
         }
-        let channels = inputs.len();
         let frames = inputs
             .first()
             .map_or(0, |input| input.len())
@@ -2493,27 +2518,7 @@ impl asio::Process for AsioCapture {
             return;
         }
         let stereo = &mut self.stereo[..frames * ENGINE_CHANNELS];
-        let mut peak = 0.0f32;
-        if channels == 1 {
-            for (&s, dst) in inputs[0][..frames]
-                .iter()
-                .zip(stereo.as_chunks_mut::<2>().0.iter_mut())
-            {
-                dst[0] = s;
-                dst[1] = s;
-                peak = peak.max(s.abs());
-            }
-        } else {
-            for ((&l, &r), dst) in inputs[0][..frames]
-                .iter()
-                .zip(&inputs[1][..frames])
-                .zip(stereo.as_chunks_mut::<2>().0.iter_mut())
-            {
-                dst[0] = l;
-                dst[1] = r;
-                peak = peak.max(l.abs()).max(r.abs());
-            }
-        }
+        let peak = planar_to_stereo(inputs, frames, self.shared.input_channels(), stereo);
         Shared::note_peak(&self.shared.input_peak_bits, peak);
         if self.processor.can_update()
             && let Ok(update) = self.updates.pop()
@@ -3437,23 +3442,71 @@ mod tests {
         let one = named(&["Mic In"]);
         // A stereo USB microphone through a generic driver with one input.
         assert_eq!(
-            asio_inputs("Microphone (Yeti Stereo Microphone)", &one, 2, None, true),
+            asio_inputs(
+                "Microphone (Yeti Stereo Microphone)",
+                &one,
+                2,
+                InputChannels::Stereo,
+                true
+            ),
             Ok(vec![0])
         );
         // The device's own driver must have every channel the endpoint has.
-        assert!(asio_inputs("Microphone (Yeti Stereo Microphone)", &one, 2, None, false).is_err());
+        assert!(
+            asio_inputs(
+                "Microphone (Yeti Stereo Microphone)",
+                &one,
+                2,
+                InputChannels::Stereo,
+                false
+            )
+            .is_err()
+        );
         let two = named(&["In 1", "In 2"]);
         // A label naming an input the chosen driver lacks starts at its first.
         assert_eq!(
-            asio_inputs("Mic | Line 3/4 (Audient EVO8)", &two, 2, None, true),
+            asio_inputs(
+                "Mic | Line 3/4 (Audient EVO8)",
+                &two,
+                2,
+                InputChannels::Stereo,
+                true
+            ),
             Ok(vec![0, 1])
         );
-        assert_eq!(
-            asio_inputs("Microphone (Realtek(R) Audio)", &two, 2, Some(1), true),
-            Ok(vec![1])
+        // Every channel opens, so the mode can change live.
+        for channels in [
+            InputChannels::Single(1),
+            InputChannels::Mix,
+            InputChannels::Single(0),
+        ] {
+            assert_eq!(
+                asio_inputs("Microphone (Realtek(R) Audio)", &two, 2, channels, true),
+                Ok(vec![0, 1])
+            );
+        }
+        assert!(
+            asio_inputs(
+                "Microphone (Realtek(R) Audio)",
+                &two,
+                2,
+                InputChannels::Single(2),
+                true
+            )
+            .is_err()
         );
-        assert!(asio_inputs("Microphone (Realtek(R) Audio)", &two, 2, Some(2), true).is_err());
-        assert!(asio_inputs("Microphone", &[], 2, None, true).is_err());
+        // The Yeti's second channel is not on the generic driver: Windows serves it.
+        assert!(
+            asio_inputs(
+                "Microphone (Yeti Stereo Microphone)",
+                &one,
+                2,
+                InputChannels::Single(1),
+                true
+            )
+            .is_err()
+        );
+        assert!(asio_inputs("Microphone", &[], 2, InputChannels::Stereo, true).is_err());
     }
 
     #[test]

@@ -2,7 +2,7 @@ use micchain_core::analysis::analysis;
 use micchain_core::chain::{
     ChainConfig, ChainProcessor, EffectConfig, EffectKind, EqBand, EqShape,
 };
-use micchain_core::dsp::{from_stereo, to_stereo};
+use micchain_core::dsp::{InputChannels, from_stereo, to_stereo};
 use micchain_core::pcm::SampleFormat;
 use micchain_core::resample::{DriftResampler, TAPS};
 use std::hint::black_box;
@@ -311,7 +311,7 @@ fn main() {
         black_box(to_stereo(
             black_box(&loud_src),
             2,
-            None,
+            InputChannels::Stereo,
             black_box(&mut out_stereo),
         ));
     });

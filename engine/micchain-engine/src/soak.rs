@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use micchain_core::cable::CableDelay;
+use micchain_core::dsp::InputChannels;
 use micchain_core::passthrough::{
     MonitorStats, Passthrough, PassthroughConfig, PassthroughInfo, PassthroughStats, RenderTrace,
     StreamInfo,
@@ -47,7 +48,7 @@ pub struct SoakOptions {
     pub cable_delay: CableDelay,
     pub capture_device: Option<String>,
     pub render_device: Option<String>,
-    pub capture_channel: Option<u16>,
+    pub input_channels: InputChannels,
     pub trace_render: bool,
     /// Attach the monitor tap: `Some(None)` uses the default playback device.
     /// It plays at zero gain unless `audible` is set.
@@ -116,7 +117,7 @@ pub fn run(options: &SoakOptions) -> Result<SoakReport, String> {
             capture_device: options.capture_device.clone(),
             render_device: options.render_device.clone(),
             loopback: false,
-            capture_channel: options.capture_channel,
+            input_channels: options.input_channels,
             low_latency: options.low_latency,
             exclusive_capture: options.exclusive_capture,
             exclusive_render: options.exclusive_render,
