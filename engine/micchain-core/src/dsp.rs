@@ -6,56 +6,166 @@
 /// The engine's internal layout between capture and render: interleaved stereo.
 pub const ENGINE_CHANNELS: usize = 2;
 
-/// Maps interleaved input frames to interleaved stereo and returns the peak
-/// absolute sample written.
+/// Which capture channels become the engine's stereo pair. Chosen on the
+/// capture side, before the effect chain, so everything after it (the chain,
+/// the main output, the monitor) hears the same thing.
 ///
-/// * `select = Some(c)` takes input channel `c` alone and sends it to both
-///   sides. This is the right mode for a microphone plugged into one input of
-///   a multi-input interface. An out-of-range `c` falls back to channel 0.
-/// * `select = None` copies a mono input to both sides, and takes the first
-///   two channels of anything wider.
+/// A device with one channel sounds the same in every mode: that channel on
+/// both sides. On a device with more than two channels, `Mix` and `Stereo`
+/// use the first two and leave the rest out; `Single` reaches any of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputChannels {
+    /// One channel (0-based) alone, on both sides: a microphone plugged into
+    /// one input of a multi-input interface. A channel the device does not
+    /// have falls back to the first.
+    Single(u16),
+    /// The average of the first two channels, on both sides. Averaged rather
+    /// than summed, so two inputs at full scale do not clip.
+    Mix,
+    /// The first two channels as they are.
+    Stereo,
+}
+
+impl InputChannels {
+    /// Packs the mode into one word, for an atomic the audio thread reads.
+    pub const fn to_bits(self) -> u32 {
+        match self {
+            Self::Stereo => 0,
+            Self::Mix => 1,
+            Self::Single(channel) => 2 + channel as u32,
+        }
+    }
+
+    pub const fn from_bits(bits: u32) -> Self {
+        match bits {
+            0 => Self::Stereo,
+            1 => Self::Mix,
+            n => {
+                let channel = n - 2;
+                Self::Single(if channel > u16::MAX as u32 {
+                    u16::MAX
+                } else {
+                    channel as u16
+                })
+            }
+        }
+    }
+
+    /// What to take from a device with `channels` channels.
+    fn pick(self, channels: usize) -> Pick {
+        if channels <= 1 {
+            return Pick::One(0);
+        }
+        match self {
+            Self::Single(channel) if usize::from(channel) < channels => {
+                Pick::One(usize::from(channel))
+            }
+            Self::Single(_) => Pick::One(0),
+            Self::Mix => Pick::Average,
+            Self::Stereo => Pick::Pair,
+        }
+    }
+}
+
+enum Pick {
+    One(usize),
+    Average,
+    Pair,
+}
+
+/// Maps interleaved input frames to interleaved stereo as `mode` says and
+/// returns the peak absolute sample written.
 ///
 /// Processes as many whole frames as fit in both buffers.
-pub fn to_stereo(input: &[f32], in_channels: usize, select: Option<usize>, out: &mut [f32]) -> f32 {
+pub fn to_stereo(input: &[f32], in_channels: usize, mode: InputChannels, out: &mut [f32]) -> f32 {
     if in_channels == 0 {
         return 0.0;
     }
-    let (left_index, right_index) = match select {
-        Some(channel) if channel < in_channels => (channel, channel),
-        Some(_) => (0, 0),
-        None if in_channels == 1 => (0, 0),
-        None => (0, 1),
-    };
-
     let mut peak = 0.0f32;
     let out_pairs = out.as_chunks_mut::<ENGINE_CHANNELS>().0;
-    if in_channels == 2 && left_index == 0 && right_index == 1 {
-        let in_pairs = input.as_chunks::<2>().0;
-        let frames = in_pairs.len().min(out_pairs.len());
-        out_pairs[..frames].copy_from_slice(&in_pairs[..frames]);
-        for &[l, r] in &in_pairs[..frames] {
-            peak = peak.max(l.abs()).max(r.abs());
+    match mode.pick(in_channels) {
+        Pick::Pair if in_channels == 2 => {
+            let in_pairs = input.as_chunks::<2>().0;
+            let frames = in_pairs.len().min(out_pairs.len());
+            out_pairs[..frames].copy_from_slice(&in_pairs[..frames]);
+            for &[l, r] in &in_pairs[..frames] {
+                peak = peak.max(l.abs()).max(r.abs());
+            }
         }
-    } else if in_channels == 1 {
-        for (&sample, stereo) in input.iter().zip(out_pairs.iter_mut()) {
-            stereo[0] = sample;
-            stereo[1] = sample;
-            peak = peak.max(sample.abs());
+        Pick::Pair => {
+            for (frame, stereo) in input.chunks_exact(in_channels).zip(out_pairs.iter_mut()) {
+                let (left, right) = (frame[0], frame[1]);
+                *stereo = [left, right];
+                peak = peak.max(left.abs()).max(right.abs());
+            }
         }
-    } else if left_index == right_index {
-        for (frame, stereo) in input.chunks_exact(in_channels).zip(out_pairs.iter_mut()) {
-            let sample = frame[left_index];
-            stereo[0] = sample;
-            stereo[1] = sample;
-            peak = peak.max(sample.abs());
+        Pick::One(_) if in_channels == 1 => {
+            for (&sample, stereo) in input.iter().zip(out_pairs.iter_mut()) {
+                *stereo = [sample, sample];
+                peak = peak.max(sample.abs());
+            }
         }
-    } else {
-        for (frame, stereo) in input.chunks_exact(in_channels).zip(out_pairs.iter_mut()) {
-            let left = frame[left_index];
-            let right = frame[right_index];
-            stereo[0] = left;
-            stereo[1] = right;
-            peak = peak.max(left.abs()).max(right.abs());
+        Pick::One(channel) => {
+            for (frame, stereo) in input.chunks_exact(in_channels).zip(out_pairs.iter_mut()) {
+                let sample = frame[channel];
+                *stereo = [sample, sample];
+                peak = peak.max(sample.abs());
+            }
+        }
+        Pick::Average => {
+            for (frame, stereo) in input.chunks_exact(in_channels).zip(out_pairs.iter_mut()) {
+                let sample = (frame[0] + frame[1]) * 0.5;
+                *stereo = [sample, sample];
+                peak = peak.max(sample.abs());
+            }
+        }
+    }
+    peak
+}
+
+/// [`to_stereo`] for one buffer per channel, as ASIO drivers deliver them.
+/// Writes `frames` frames, or fewer if a buffer is shorter.
+pub fn planar_to_stereo(
+    inputs: &[&[f32]],
+    frames: usize,
+    mode: InputChannels,
+    out: &mut [f32],
+) -> f32 {
+    let Some(first) = inputs.first() else {
+        return 0.0;
+    };
+    let out_pairs = out.as_chunks_mut::<ENGINE_CHANNELS>().0;
+    let frames = inputs
+        .iter()
+        .fold(frames.min(first.len()), |frames, input| {
+            frames.min(input.len())
+        })
+        .min(out_pairs.len());
+    let out_pairs = &mut out_pairs[..frames];
+    let mut peak = 0.0f32;
+    match mode.pick(inputs.len()) {
+        Pick::One(channel) => {
+            for (&sample, stereo) in inputs[channel].iter().zip(out_pairs.iter_mut()) {
+                *stereo = [sample, sample];
+                peak = peak.max(sample.abs());
+            }
+        }
+        Pick::Average => {
+            for ((&left, &right), stereo) in
+                inputs[0].iter().zip(inputs[1]).zip(out_pairs.iter_mut())
+            {
+                let sample = (left + right) * 0.5;
+                *stereo = [sample, sample];
+                peak = peak.max(sample.abs());
+            }
+        }
+        Pick::Pair => {
+            for ((&left, &right), stereo) in
+                inputs[0].iter().zip(inputs[1]).zip(out_pairs.iter_mut())
+            {
+                *stereo = [left, right];
+                peak = peak.max(left.abs()).max(right.abs());
+            }
         }
     }
     peak
@@ -207,22 +317,39 @@ mod tests {
     #[test]
     fn mono_input_goes_to_both_sides() {
         let mut out = [0.0; 4];
-        let peak = to_stereo(&[0.25, -0.5], 1, None, &mut out);
-        assert_eq!(out, [0.25, 0.25, -0.5, -0.5]);
-        assert_eq!(peak, 0.5);
+        for mode in [
+            InputChannels::Stereo,
+            InputChannels::Mix,
+            InputChannels::Single(0),
+            InputChannels::Single(1),
+        ] {
+            let peak = to_stereo(&[0.25, -0.5], 1, mode, &mut out);
+            assert_eq!(out, [0.25, 0.25, -0.5, -0.5], "{mode:?}");
+            assert_eq!(peak, 0.5);
+        }
     }
 
     #[test]
     fn wide_input_keeps_its_first_two_channels() {
         let mut out = [0.0; 4];
-        to_stereo(&[0.1, 0.2, 0.9, 0.3, 0.4, 0.9], 3, None, &mut out);
+        to_stereo(
+            &[0.1, 0.2, 0.9, 0.3, 0.4, 0.9],
+            3,
+            InputChannels::Stereo,
+            &mut out,
+        );
         assert_eq!(out, [0.1, 0.2, 0.3, 0.4]);
     }
 
     #[test]
     fn a_selected_channel_is_sent_to_both_sides() {
         let mut out = [0.0; 4];
-        let peak = to_stereo(&[0.1, 0.7, 0.2, -0.8], 2, Some(1), &mut out);
+        let peak = to_stereo(
+            &[0.1, 0.7, 0.2, -0.8],
+            2,
+            InputChannels::Single(1),
+            &mut out,
+        );
         assert_eq!(out, [0.7, 0.7, -0.8, -0.8]);
         assert_eq!(peak, 0.8);
     }
@@ -230,8 +357,82 @@ mod tests {
     #[test]
     fn an_out_of_range_selection_falls_back_to_the_first_channel() {
         let mut out = [0.0; 2];
-        to_stereo(&[0.3, 0.6], 2, Some(5), &mut out);
+        to_stereo(&[0.3, 0.6], 2, InputChannels::Single(5), &mut out);
         assert_eq!(out, [0.3, 0.3]);
+    }
+
+    #[test]
+    fn a_third_channel_of_a_wide_input_can_be_taken_alone() {
+        let mut out = [0.0; 4];
+        to_stereo(
+            &[0.1, 0.2, 0.9, 0.3, 0.4, -0.7],
+            3,
+            InputChannels::Single(2),
+            &mut out,
+        );
+        assert_eq!(out, [0.9, 0.9, -0.7, -0.7]);
+    }
+
+    #[test]
+    fn a_mix_averages_the_first_two_channels_onto_both_sides_without_clipping() {
+        let mut out = [0.0; 6];
+        let peak = to_stereo(
+            &[1.0, 1.0, 0.5, 0.0, -0.25, 0.75],
+            2,
+            InputChannels::Mix,
+            &mut out,
+        );
+        assert_eq!(out, [1.0, 1.0, 0.25, 0.25, 0.25, 0.25]);
+        assert_eq!(peak, 1.0, "two full-scale inputs stay at full scale");
+
+        let mut wide = [0.0; 2];
+        to_stereo(&[0.2, 0.4, 0.9], 3, InputChannels::Mix, &mut wide);
+        assert!(
+            (wide[0] - 0.3).abs() < 1e-6 && wide[0] == wide[1],
+            "the third channel is left out"
+        );
+    }
+
+    #[test]
+    fn planar_buffers_map_like_interleaved_ones() {
+        let left = [0.1f32, 0.5, -0.4];
+        let right = [0.3f32, -0.5, 0.8];
+        let interleaved = [0.1f32, 0.3, 0.5, -0.5, -0.4, 0.8];
+        for mode in [
+            InputChannels::Stereo,
+            InputChannels::Mix,
+            InputChannels::Single(0),
+            InputChannels::Single(1),
+            InputChannels::Single(7),
+        ] {
+            let mut planar = [9.0f32; 6];
+            let mut packed = [9.0f32; 6];
+            let a = planar_to_stereo(&[&left, &right], 3, mode, &mut planar);
+            let b = to_stereo(&interleaved, 2, mode, &mut packed);
+            assert_eq!(planar, packed, "{mode:?}");
+            assert_eq!(a, b, "{mode:?}");
+        }
+        let mut mono = [0.0f32; 4];
+        planar_to_stereo(&[&left], 2, InputChannels::Mix, &mut mono);
+        assert_eq!(mono, [0.1, 0.1, 0.5, 0.5]);
+        assert_eq!(planar_to_stereo(&[], 2, InputChannels::Mix, &mut mono), 0.0);
+    }
+
+    #[test]
+    fn modes_survive_the_atomic_word() {
+        for mode in [
+            InputChannels::Stereo,
+            InputChannels::Mix,
+            InputChannels::Single(0),
+            InputChannels::Single(1),
+            InputChannels::Single(u16::MAX),
+        ] {
+            assert_eq!(InputChannels::from_bits(mode.to_bits()), mode);
+        }
+        assert_eq!(
+            InputChannels::from_bits(u32::MAX),
+            InputChannels::Single(u16::MAX)
+        );
     }
 
     #[test]
@@ -265,7 +466,7 @@ mod tests {
         assert_eq!(out, [0.5; 4]);
 
         let mut short = [7.0; 6];
-        to_stereo(&[0.1, 0.2], 1, None, &mut short);
+        to_stereo(&[0.1, 0.2], 1, InputChannels::Stereo, &mut short);
         assert_eq!(short, [0.1, 0.1, 0.2, 0.2, 7.0, 7.0]);
     }
 

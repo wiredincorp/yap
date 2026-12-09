@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use micchain_core::chain::ChainConfig;
+use micchain_core::dsp::InputChannels;
 use serde::{Deserialize, Deserializer, Serialize};
 
 pub const GAIN_DB_MIN: f32 = -60.0;
@@ -33,6 +34,25 @@ pub enum CableDelay {
     /// Records the cable's recording side and finds yap's output in it. Only
     /// updates while there is sound.
     Measure,
+}
+
+/// Which of the input device's channels the microphone path takes. Applied
+/// before the effects, so the processed microphone, the virtual cable and the
+/// monitor all hear the result.
+///
+/// The default is `Mono`: a microphone is one channel, and on an interface
+/// with two inputs it arrives on one side only ("my mic is only in my left
+/// ear"). On a device with one channel every mode sounds the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InputChannelMode {
+    /// One input on both sides: the one `captureChannel` names, or the first.
+    #[default]
+    Mono,
+    /// The first two inputs averaged, on both sides.
+    Mix,
+    /// The first two inputs as they are, left and right.
+    Stereo,
 }
 
 /// The options the audio path actually runs with.
@@ -82,8 +102,11 @@ pub struct AudioSettings {
     pub capture_device_name: Option<String>,
     pub render_device_name: Option<String>,
     pub monitor_device_name: Option<String>,
-    /// 0-based capture channel to use alone, or `null` for the device's own layout.
+    /// The 0-based input that `input_channels: mono` takes, or `null` for the
+    /// first. The other modes leave it alone.
     pub capture_channel: Option<u16>,
+    /// Absent in older files, which then get the default: mono.
+    pub input_channels: InputChannelMode,
     pub gain_db: f32,
     pub muted: bool,
     /// Ask each driver for its smallest shared-mode buffer.
@@ -263,6 +286,7 @@ impl Default for AudioSettings {
             render_device_name: None,
             monitor_device_name: None,
             capture_channel: None,
+            input_channels: InputChannelMode::Mono,
             gain_db: 0.0,
             muted: true,
             low_latency: true,
@@ -292,6 +316,7 @@ pub struct AudioSettingsPatch {
     pub render_device_id: Option<Option<String>>,
     #[serde(deserialize_with = "present")]
     pub capture_channel: Option<Option<u16>>,
+    pub input_channels: Option<InputChannelMode>,
     pub gain_db: Option<f32>,
     pub muted: Option<bool>,
     pub low_latency: Option<bool>,
@@ -322,7 +347,8 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatchEffect {
     Nothing,
-    /// Only level settings changed; a running stream can take them live.
+    /// Only level or input channel settings changed; a running stream can
+    /// take them live.
     Levels,
     Monitoring,
     /// A device or stream setting changed; a running stream must be reopened.
@@ -386,6 +412,18 @@ impl AudioSettings {
         if let Some(channel) = patch.capture_channel {
             self.capture_channel = channel;
         }
+        // A client that knows only `captureChannel` (an older app, a script)
+        // meant "this channel alone" by a number and "every channel" by null.
+        // Sending back the stored channel, as the mute button does, changes
+        // nothing.
+        if let Some(mode) = patch.input_channels {
+            self.input_channels = mode;
+        } else if self.capture_channel != before.capture_channel {
+            self.input_channels = match self.capture_channel {
+                Some(_) => InputChannelMode::Mono,
+                None => InputChannelMode::Stereo,
+            };
+        }
         if let Some(low_latency) = patch.low_latency {
             self.low_latency = low_latency;
         }
@@ -434,7 +472,6 @@ impl AudioSettings {
         Ok(
             if self.capture_device_id != before.capture_device_id
                 || self.render_device_id != before.render_device_id
-                || self.capture_channel != before.capture_channel
                 || self.asio_driver != before.asio_driver
                 || self.engine() != options_before
             {
@@ -466,6 +503,15 @@ impl AudioSettings {
                 EnginePreset::Custom
             }
         })
+    }
+
+    /// The capture channels the microphone path takes.
+    pub fn input_channels(&self) -> InputChannels {
+        match self.input_channels {
+            InputChannelMode::Mono => InputChannels::Single(self.capture_channel.unwrap_or(0)),
+            InputChannelMode::Mix => InputChannels::Mix,
+            InputChannelMode::Stereo => InputChannels::Stereo,
+        }
     }
 
     /// The options the audio path runs with.
@@ -764,10 +810,86 @@ mod tests {
                 .unwrap(),
             PatchEffect::Nothing
         );
+        // The input channels switch live, without reopening the input.
         assert_eq!(
             settings.apply(patch(r#"{"captureChannel": 1}"#)).unwrap(),
-            PatchEffect::Streams
+            PatchEffect::Levels
         );
+        assert_eq!(
+            settings
+                .apply(patch(r#"{"inputChannels": "mix"}"#))
+                .unwrap(),
+            PatchEffect::Levels
+        );
+    }
+
+    #[test]
+    fn input_channels_default_to_mono_from_the_first_input() {
+        let settings = AudioSettings::default();
+        assert_eq!(settings.input_channels, InputChannelMode::Mono);
+        assert_eq!(settings.input_channels(), InputChannels::Single(0));
+        // Files from before the setting get the same default, and a saved
+        // channel stays the one taken.
+        let old: AudioSettings = serde_json::from_str(r#"{"captureChannel": null}"#).unwrap();
+        assert_eq!(old.input_channels(), InputChannels::Single(0));
+        let old: AudioSettings = serde_json::from_str(r#"{"captureChannel": 3}"#).unwrap();
+        assert_eq!(old.input_channels(), InputChannels::Single(3));
+    }
+
+    #[test]
+    fn each_input_channel_mode_maps_to_what_the_capture_side_takes() {
+        let mut settings = AudioSettings::default();
+        settings
+            .apply(patch(r#"{"inputChannels": "mono", "captureChannel": 1}"#))
+            .unwrap();
+        assert_eq!(settings.input_channels(), InputChannels::Single(1));
+        settings
+            .apply(patch(r#"{"inputChannels": "mix"}"#))
+            .unwrap();
+        assert_eq!(settings.input_channels(), InputChannels::Mix);
+        assert_eq!(
+            settings.capture_channel,
+            Some(1),
+            "kept for going back to mono"
+        );
+        settings
+            .apply(patch(r#"{"inputChannels": "stereo"}"#))
+            .unwrap();
+        assert_eq!(settings.input_channels(), InputChannels::Stereo);
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["inputChannels"], "stereo");
+        assert!(
+            serde_json::from_str::<AudioSettingsPatch>(r#"{"inputChannels": "left"}"#).is_err()
+        );
+    }
+
+    #[test]
+    fn a_client_that_only_knows_capture_channel_keeps_its_meaning() {
+        let mut settings = AudioSettings::default();
+        settings
+            .apply(patch(r#"{"inputChannels": "mix"}"#))
+            .unwrap();
+        // Sending the stored channel back (as the mute button does) is no change.
+        assert_eq!(
+            settings
+                .apply(patch(r#"{"captureChannel": null, "muted": false}"#))
+                .unwrap(),
+            PatchEffect::Levels
+        );
+        assert_eq!(settings.input_channels, InputChannelMode::Mix);
+        // Picking a channel means that channel alone.
+        settings.apply(patch(r#"{"captureChannel": 1}"#)).unwrap();
+        assert_eq!(settings.input_channels(), InputChannels::Single(1));
+        // Going back to null meant every channel.
+        settings
+            .apply(patch(r#"{"captureChannel": null}"#))
+            .unwrap();
+        assert_eq!(settings.input_channels(), InputChannels::Stereo);
+        // A named mode wins over the inference.
+        settings
+            .apply(patch(r#"{"captureChannel": 0, "inputChannels": "mix"}"#))
+            .unwrap();
+        assert_eq!(settings.input_channels(), InputChannels::Mix);
     }
 
     #[test]

@@ -18,9 +18,9 @@ use micchain_core::cable::CableDelay;
 use micchain_core::chain::ChainConfig;
 use micchain_core::chain::ChainUpdate;
 use micchain_core::devices::{AudioDevice, DataFlow, DeviceService};
-use micchain_core::dsp::db_to_gain;
+use micchain_core::dsp::{InputChannels, db_to_gain};
 use micchain_core::passthrough::{
-    AudioError, CableHearing, Passthrough, PassthroughConfig, PassthroughInfo,
+    AudioError, CableHearing, Passthrough, PassthroughConfig, PassthroughInfo, StreamInfo,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -785,7 +785,13 @@ impl Controller {
                 *old = new.clone();
             }
         }
-        let effect = self.settings.apply(patch)?;
+        let mut effect = self.settings.apply(patch)?;
+        if matches!(effect, PatchEffect::Levels | PatchEffect::Monitoring)
+            && let Some(running) = &self.running
+            && needs_reopen(&running.info().capture, self.settings.input_channels())
+        {
+            effect = PatchEffect::Streams;
+        }
         if matches!(effect, PatchEffect::Streams | PatchEffect::Monitoring) {
             // Note the chosen devices' names now, so they can be found again
             // even if audio is off.
@@ -798,6 +804,7 @@ impl Controller {
                     running.set_gain(db_to_gain(self.settings.gain_db));
                     running.set_muted(self.settings.muted);
                     running.set_monitor_gain(db_to_gain(self.settings.gain_db));
+                    running.set_input_channels(self.settings.input_channels());
                 }
                 self.lifecycle.clear_monitor_error();
                 self.reconcile_monitor().await;
@@ -1031,7 +1038,7 @@ impl Controller {
             capture_device: effective.capture_device_id,
             render_device: effective.render_device_id,
             loopback: false,
-            capture_channel: self.settings.capture_channel,
+            input_channels: self.settings.input_channels(),
             low_latency: options.low_latency,
             exclusive_capture: options.exclusive_capture,
             exclusive_render: options.exclusive_render,
@@ -1219,9 +1226,59 @@ impl Controller {
     }
 }
 
+/// Whether a running input has to be reopened to take `channels`. A Windows
+/// endpoint always has all its channels open, so it switches live. An ASIO
+/// input opens the endpoint's channels, so one beyond them needs a reopen; a
+/// driver without it then falls back to Windows, which has it.
+fn needs_reopen(capture: &StreamInfo, channels: InputChannels) -> bool {
+    capture.asio_driver.is_some()
+        && matches!(channels, InputChannels::Single(channel) if channel >= capture.channels)
+}
+
 fn default_id(devices: &[AudioDevice], flow: DataFlow) -> Option<String> {
     devices
         .iter()
         .find(|device| device.flow == flow && device.is_default)
         .map(|device| device.id.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(channels: u16, asio: bool) -> StreamInfo {
+        StreamInfo {
+            device_id: "{evo8}".into(),
+            device_name: "Mic | Line 1/2 (Audient EVO8)".into(),
+            sample_rate: 48_000,
+            channels,
+            period_frames: 128,
+            buffer_frames: 256,
+            stream_latency_ms: 3.0,
+            native_format: true,
+            exclusive: false,
+            asio_driver: asio.then(|| "Audient USB Audio ASIO Driver".into()),
+            asio_fallback: None,
+            asio_tried: None,
+            exclusive_fallback: None,
+            cable_recording: None,
+        }
+    }
+
+    #[test]
+    fn input_channels_switch_live_unless_asio_lacks_the_channel() {
+        for channels in [
+            InputChannels::Single(0),
+            InputChannels::Single(1),
+            InputChannels::Mix,
+            InputChannels::Stereo,
+        ] {
+            assert!(!needs_reopen(&input(2, true), channels), "{channels:?}");
+            assert!(!needs_reopen(&input(2, false), channels), "{channels:?}");
+        }
+        // ASIO opened two inputs; a third needs the driver opened wider.
+        assert!(needs_reopen(&input(2, true), InputChannels::Single(2)));
+        // A Windows endpoint has every channel it will ever have open.
+        assert!(!needs_reopen(&input(1, false), InputChannels::Single(1)));
+    }
 }

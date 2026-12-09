@@ -9,7 +9,7 @@
 use micchain_core::cable::CableDelay;
 use micchain_core::chain::ChainConfig;
 use micchain_core::devices::DataFlow;
-use micchain_core::dsp::db_to_gain;
+use micchain_core::dsp::{InputChannels, db_to_gain};
 use micchain_core::passthrough::{AudioError, Passthrough, PassthroughConfig, PassthroughInfo};
 use serde::Serialize;
 use tokio::sync::mpsc;
@@ -239,7 +239,8 @@ impl Controller {
             capture_device: Some(source),
             render_device: Some(output),
             loopback: true,
-            capture_channel: None,
+            // Music and games stay stereo; only the microphone is centred.
+            input_channels: InputChannels::Stereo,
             low_latency: options.low_latency,
             exclusive_capture: false,
             exclusive_render: false,

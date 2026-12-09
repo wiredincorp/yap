@@ -12,6 +12,7 @@ use std::time::Duration;
 use micchain_core::cable::CableDelay;
 use micchain_core::chain::{ChainConfig, EffectConfig, EffectKind};
 use micchain_core::devices::{DataFlow, DeviceService};
+use micchain_core::dsp::InputChannels;
 use micchain_core::passthrough::{Passthrough, PassthroughConfig};
 
 fn main() -> ExitCode {
@@ -63,7 +64,7 @@ fn main() -> ExitCode {
         capture_device: Some(source),
         render_device: Some(output),
         loopback: true,
-        capture_channel: None,
+        input_channels: InputChannels::Stereo,
         low_latency: true,
         exclusive_capture: false,
         exclusive_render: false,

@@ -39,6 +39,10 @@ keeps running in the notification area after you close the window.
 - **Monitoring** on a second device (use headphones), a mute for the processed
   output, chain and per-effect bypass, and versioned JSON presets you can save,
   load, import and export.
+- **Input channels**: a mic on one input of an interface with two (or more)
+  inputs is heard in both ears. yap takes **Mono · Input 1** by default; pick
+  another input, **Mono · Both mixed** or **Stereo** from the status menu at
+  the bottom right, under **Input channels**, or in **Settings › Audio**.
 - **Headphone EQ** has its own built-in effect chain. Open **Headphones**
   from the mixer heading or press **Ctrl+4**. In **Routing**, select a spare
   virtual cable's playback endpoint as the source and your headphones as the

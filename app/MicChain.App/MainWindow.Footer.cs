@@ -308,7 +308,7 @@ public sealed partial class MainWindow
     {
         var items = new List<MenuFlyoutItemBase>();
         if (HiddenFromFooter(FooterLayout.Input)) { items.Add(DeviceSubmenu("Input device", CaptureDevice, "QuickInput")); }
-        // Input channels (MainWindow.Channels.cs) add their submenu to this group.
+        AddInputChannelItems(items);
         return items;
     }
 

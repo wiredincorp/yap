@@ -560,16 +560,18 @@ public sealed partial class MainWindow : Window, IPluginBridge
     private AudioConfiguration Configuration()
     {
         var engineOptions = SupportsEngineOptions(_engine);
+        var (captureChannel, inputChannels) = SelectedInputChannels();
         return new(
             CaptureDevice.SelectedValue as string, RenderDevice.SelectedValue as string,
-            double.IsFinite(CaptureChannel.Value) && CaptureChannel.Value >= 1 ? (int)CaptureChannel.Value - 1 : null,
+            captureChannel,
             double.IsFinite(GainDb.Value) ? (float)GainDb.Value : 0, MuteButton.IsChecked == true, LowLatency.IsOn, MonitorButton.IsChecked == true, MonitorDevice.SelectedValue as string,
             ExclusiveCapture.IsOn, ExclusiveRender.IsOn, Asio.IsOn,
             engineOptions ? SelectedEnginePreset() : null,
             engineOptions && double.IsFinite(MarginMs.Value) ? (float)Math.Clamp(MarginMs.Value, 0, 50) : null,
             engineOptions ? (CableDelayChoice.SelectedIndex == 1 ? CableDelay.Measure : CableDelay.Estimate) : null,
             AsioDriver: SupportsAsioChoice(_engine) ? AsioDriverChoice.SelectedValue as string ?? AudioNotices.AutomaticAsio : null,
-            AsioLongBuffer: SupportsAsioChoice(_engine) ? AsioLongBuffer.IsOn : null);
+            AsioLongBuffer: SupportsAsioChoice(_engine) ? AsioLongBuffer.IsOn : null,
+            InputChannels: inputChannels);
     }
 
     /// <summary>Engines with "audio.engine.v1" take a preset, a safety margin and a cable delay mode.</summary>
@@ -704,7 +706,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             SelectDevice(CaptureDevice, state.Settings.CaptureDeviceId, state.Settings.CaptureDeviceName);
             SelectDevice(RenderDevice, state.Settings.RenderDeviceId, state.Settings.RenderDeviceName);
             SelectDevice(MonitorDevice, state.Settings.MonitorDeviceId, state.Settings.MonitorDeviceName);
-            CaptureChannel.Value = state.Settings.CaptureChannel is { } channel ? channel + 1 : 0;
+            ShowInputChannels(state.Settings);
             GainDb.Value = state.Settings.GainDb;
             LowLatency.IsOn = state.Settings.LowLatency;
             ExclusiveCapture.IsOn = state.Settings.ExclusiveCapture;

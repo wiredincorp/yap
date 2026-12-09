@@ -7,6 +7,7 @@
 use std::fmt::Write as _;
 
 use micchain_core::devices::{AudioDevice, DataFlow};
+use micchain_core::dsp::InputChannels;
 use micchain_core::passthrough::{PassthroughStats, StreamInfo};
 use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
@@ -77,14 +78,16 @@ pub fn report(snapshot: &Snapshot) -> String {
     );
     let _ = writeln!(
         out,
-        "  Saved input: {} · channel {}",
+        "  Saved input: {} · {}",
         saved(
             settings.capture_device_name.as_deref(),
             settings.capture_device_id.as_deref()
         ),
-        settings
-            .capture_channel
-            .map_or_else(|| "all".to_owned(), |c| (c + 1).to_string())
+        match settings.input_channels() {
+            InputChannels::Single(channel) => format!("mono from input {}", channel + 1),
+            InputChannels::Mix => "mono, inputs 1 and 2 mixed".to_owned(),
+            InputChannels::Stereo => "stereo".to_owned(),
+        }
     );
     let _ = writeln!(
         out,
@@ -524,7 +527,7 @@ mod tests {
         );
         assert!(
             text.contains(
-                "Saved input: Analogue 1 + 2 (Focusrite USB Audio) [{focusrite}] · channel 1"
+                "Saved input: Analogue 1 + 2 (Focusrite USB Audio) [{focusrite}] · mono from input 1"
             ),
             "{text}"
         );
