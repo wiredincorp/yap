@@ -54,7 +54,6 @@
    </Button>
    <!-- The latest message. It fades after a few seconds; the bar still drags the window. -->
    <Grid x:Name="TitleMessage" Grid.Column="2" ColumnSpacing="8" Margin="12,0,12,0" VerticalAlignment="Center" Opacity="0" IsHitTestVisible="False">
-    <Grid.OpacityTransition><ScalarTransition Duration="0:0:0.25"/></Grid.OpacityTransition>
     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
     <Ellipse Width="4" Height="4" VerticalAlignment="Center" Fill="{ThemeResource TextFillColorTertiaryBrush}"/>
     <TextBlock x:Name="ChainMessage" Grid.Column="1" Style="{StaticResource SecondaryCaptionTextStyle}" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>

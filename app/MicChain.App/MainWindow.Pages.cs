@@ -37,6 +37,8 @@ public sealed partial class MainWindow : IMixerHost
             shortcut.Invoked += (_, e) => { ShowPage(page); e.Handled = true; };
             Root.KeyboardAccelerators.Add(shortcut);
         }
+        // The presets dialog grows from its middle as it opens, like the Ctrl+K card.
+        PresetDialogCard.SizeChanged += (_, e) => PresetDialogCard.CenterPoint = new((float)(e.NewSize.Width / 2), (float)(e.NewSize.Height / 2), 0);
     }
 
     /// <summary>Shows a mixer page, leaving Settings or the preset dialog first.</summary>
@@ -46,12 +48,54 @@ public sealed partial class MainWindow : IMixerHost
         ShowMixer();
         // In the narrow layout the pages replace the Effects tab's view.
         if (MixerTabs.Visibility == Visibility.Visible && RoutingTab.IsChecked == true) { EffectsTab.IsChecked = true; }
+        var previous = _page;
         _page = page;
         UpdateMixerView();
+        if (previous != page) { Reveal(PageHost(page)); }
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
             if (_page == MixerPage.Soundboard) { _soundboardView?.FocusFirst(); }
         });
+    }
+
+    private UIElement PageHost(MixerPage page) => page switch
+    {
+        MixerPage.Soundboard => SoundboardHost,
+        MixerPage.AppAudio => AppAudioHost,
+        _ => ChainControls,
+    };
+
+    /// <summary>
+    /// A page, surface or section that just became visible settles into place:
+    /// it fades up while rising a few pixels. The rise stays inside the window's
+    /// gutter, so nothing is clipped on the way.
+    /// </summary>
+    private static void Reveal(UIElement page) => Motion.Enter(page, dy: Motion.Rise);
+
+    /// <summary>The narrow layout's Routing tab, or back from it to the chain.</summary>
+    private void RevealMixerTab(bool wasRouting)
+    {
+        var routing = RoutingPage.Visibility == Visibility.Visible;
+        if (routing && !wasRouting) { Reveal(RoutingPage); }
+        else if (!routing && wasRouting) { Reveal(ChainControls); }
+    }
+
+    /// <summary>A Settings section coming in; the plugin library's rows follow one after another.</summary>
+    private void RevealSettingsSection(SelectorBarItem? tab)
+    {
+        if (SettingsSurface.Visibility != Visibility.Visible) { return; }
+        UIElement? section = tab == AppearanceTab ? SettingsScroll : tab == AudioTab ? AudioScroll
+            : tab == PluginsTab ? PluginsScroll : tab == AboutButton ? AboutScroll : null;
+        if (section is null) { return; }
+        Reveal(section);
+        if (tab == PluginsTab) { _library.PlayEntrance(); }
+    }
+
+    /// <summary>The presets dialog opening: the dimming fades in and the card drops into place.</summary>
+    private void RevealPresets()
+    {
+        Motion.Enter(PresetScrim, dy: 0, duration: Motion.Fast);
+        Motion.Enter(PresetDialogCard, dy: -Motion.Rise, fromScale: 0.98f);
     }
 
     /// <summary>Ctrl+K: the pages, the soundboard's sounds and stopping them.</summary>
