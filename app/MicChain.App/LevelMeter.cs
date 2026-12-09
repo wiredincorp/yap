@@ -20,7 +20,7 @@ public sealed class LevelMeter : UserControl
     private const double HoldSeconds = 1.5;
     private const double HoldReleaseDbPerSecond = 12;
 
-    private readonly Grid _track = new() { Height = 6, CornerRadius = new(3), VerticalAlignment = VerticalAlignment.Center };
+    private readonly Grid _track = new() { Height = 10, CornerRadius = new(5), VerticalAlignment = VerticalAlignment.Center };
     private readonly Rectangle _fill = new() { HorizontalAlignment = HorizontalAlignment.Left };
     private readonly Rectangle _hold = new() { Width = 2, HorizontalAlignment = HorizontalAlignment.Left, Opacity = 0 };
     private readonly RectangleGeometry _clip = new();
@@ -71,8 +71,9 @@ public sealed class LevelMeter : UserControl
     }
 
     /// <summary>
-    /// A slimmer meter for narrow windows: a short label ("In", "Out"), a
-    /// thinner bar and tighter columns.
+    /// A smaller meter for the footer: a short label ("In", "Out"), a slightly
+    /// thinner bar and tighter columns. The bar stays thick enough to read at a
+    /// glance; two of them still fit the height of one footer control.
     /// </summary>
     public bool Compact
     {
@@ -85,8 +86,8 @@ public sealed class LevelMeter : UserControl
             _root.ColumnSpacing = value ? 8 : 12;
             _root.ColumnDefinitions[0].Width = new(value ? 26 : 44);
             _root.ColumnDefinitions[2].Width = new(value ? 32 : 36);
-            _track.Height = value ? 4 : 6;
-            _track.CornerRadius = new(value ? 2 : 3);
+            _track.Height = value ? 7 : 10;
+            _track.CornerRadius = new(value ? 3.5 : 5);
         }
     }
 

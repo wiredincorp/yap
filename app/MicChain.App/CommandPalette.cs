@@ -20,8 +20,21 @@ public sealed class CommandPalette : Grid
     private readonly ListView _results = new()
     {
         SelectionMode = ListViewSelectionMode.Single, IsItemClickEnabled = true,
-        MaxHeight = 420, Padding = new(0, 4, 0, 4),
+        MaxHeight = ResultsHeight, Padding = new(0, 4, 0, 4),
     };
+    /// <summary>
+    /// About six and a half rows: a short list, with the half row showing that
+    /// it scrolls.
+    /// </summary>
+    private const double ResultsHeight = 312;
+    /// <summary>A result row with a title and a detail line.</summary>
+    private const double RowHeight = 47;
+    /// <summary>Two rows, the least the results shrink to.</summary>
+    private const double MinResultsHeight = 96;
+    /// <summary>The card's search box, hint, padding and spacing around the results.</summary>
+    private const double CardChrome = 96;
+    /// <summary>The share of the window the whole card may take, so it never nearly fills a short window.</summary>
+    private const double MaxCardShare = 0.6;
     private readonly TextBlock _empty = TextStyles.Text("", TextStyles.SecondaryBody, wrap: true);
     private readonly Border _card;
     private readonly Border _scrim = new() { Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x7A, 0, 0, 0)) };
@@ -58,6 +71,14 @@ public sealed class CommandPalette : Grid
             HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top,
         };
         Children.Add(_card);
+        SizeChanged += (_, e) => FitResults(e.NewSize.Height);
+    }
+
+    /// <summary>Caps the results at <see cref="ResultsHeight"/> or less on a short window; they scroll beyond that.</summary>
+    private void FitResults(double height)
+    {
+        var room = height * MaxCardShare - CardChrome;
+        _results.MaxHeight = Math.Clamp(room, MinResultsHeight, ResultsHeight);
     }
 
     public bool IsOpen => Visibility == Visibility.Visible;
@@ -131,8 +152,8 @@ public sealed class CommandPalette : Grid
         {
             case Windows.System.VirtualKey.Down: Move(1); e.Handled = true; break;
             case Windows.System.VirtualKey.Up: Move(-1); e.Handled = true; break;
-            case Windows.System.VirtualKey.PageDown: Move(8); e.Handled = true; break;
-            case Windows.System.VirtualKey.PageUp: Move(-8); e.Handled = true; break;
+            case Windows.System.VirtualKey.PageDown: Move(PageRows); e.Handled = true; break;
+            case Windows.System.VirtualKey.PageUp: Move(-PageRows); e.Handled = true; break;
             case Windows.System.VirtualKey.Enter:
                 // TextChanged comes after the key: a quick "comp⏎" must not run the old first row.
                 if (_renderedQuery != _search.Text) { Render(); }
@@ -140,6 +161,9 @@ public sealed class CommandPalette : Grid
             case Windows.System.VirtualKey.Escape: Close(); e.Handled = true; break;
         }
     }
+
+    /// <summary>Page Up and Page Down move by about the rows that are visible.</summary>
+    private int PageRows => Math.Max(1, (int)(_results.MaxHeight / RowHeight) - 1);
 
     private void Move(int step)
     {
