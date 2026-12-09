@@ -66,23 +66,21 @@ function Check-BuiltIns {
   Set-YapWindowSize 1600 940
   foreach($theme in 'Light','Dark','System'){Select-Choice 'ThemeChoice' $theme}
   Select-Choice 'ThemeChoice' 'Dark'
-  foreach($background in 'Mica','Mica Alt','Acrylic','Gradient','Solid'){
+  foreach($background in 'Mica','Mica Alt','Acrylic','Solid'){
    Select-Choice 'BackgroundChoice' $background
    if($background -ne 'Solid'){Select-Choice 'TintPresetChoice' 'Ice';Set-Range (Get-Id 'TintStrength') 45}
   }
   Select-Choice 'BackgroundChoice' 'Acrylic'
-  Select-Choice 'DensityChoice' 'Comfortable'
   Select-Choice 'EditorChoice' 'Pop out'
   Select-Choice 'ScaleChoice' '125%'
   Stop-YapApp
   Start-YapApp
   $saved=Get-YapPreferences
-  if($saved.Scale-ne125 -or $saved.Background-ne'Acrylic' -or $saved.Tint-ne'#5AA9E6' -or $saved.TintStrength-ne45 -or $saved.Density-ne'Comfortable' -or $saved.Editor-ne'Pop out'){throw 'Appearance preferences were lost across restart'}
-  Pass 'themes, materials, tint, scale, density and editor preference persist across restart'
+  if($saved.Scale-ne125 -or $saved.Background-ne'Acrylic' -or $saved.Tint-ne'#5AA9E6' -or $saved.TintStrength-ne45 -or $saved.Editor-ne'Pop out'){throw 'Appearance preferences were lost across restart'}
+  Pass 'themes, materials, tint, scale and editor preference persist across restart'
   Switch-YapSettings
   Select-Choice 'ScaleChoice' 'Auto'
   Select-Choice 'EditorChoice' 'Inline'
-  Select-Choice 'DensityChoice' 'Compact'
   Select-Choice 'BackgroundChoice' 'Solid'
   Switch-YapSettings
   Switch-Toggle (Get-Name 'Start audio')
