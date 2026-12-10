@@ -53,6 +53,12 @@ and says where each thing lives afterwards.
 - **Input**: the same device list as the footer's Input picker; choosing goes
   through `SelectComboChoiceAsync(CaptureDevice, …)`, like the footer's output menu.
 - **Level meter**: a `LevelMeter` fed by the same meter events as the footer.
+  It shows the speaking-level target band (−18 to −10 dB), like the footer's.
+- **Talk for 5 seconds** (`GainCheckView`, engines with `level.check.v1`),
+  shown once audio runs: the engine measures the input before any effect
+  while you talk, and `GainHint` suggests turning the mic up or down by
+  about N dB, or says the level is good. It only suggests; the user changes
+  the gain on the interface, in Windows, or with a Gain effect.
 - **Mic test**: while audio is stopped, *Start mic test* starts it. If yap's
   output is not a virtual cable (on a new install it is Windows' default
   speakers), the test turns **Mute output** on first, and says so:

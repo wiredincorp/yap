@@ -96,6 +96,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         ShowVersion();
         StartUpdates();
         InputMeterHost.Content = _input;
+        SetUpGainCheck();
         OutputMeterHost.Content = _output;
         PluginLibraryHost.Content = _library;
         var catalog = PluginCatalog.Load();
@@ -634,6 +635,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         EngineCustom.Visibility = auto ? Visibility.Collapsed : Visibility.Visible;
         EngineTuning.Visibility = presets ? Visibility.Visible : Visibility.Collapsed;
         AsioLongBufferRow.Visibility = SupportsAsioChoice(_engine) ? Visibility.Visible : Visibility.Collapsed;
+        UpdateGainCheck();
         SyncRouting();
     }
 

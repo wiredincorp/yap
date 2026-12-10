@@ -57,6 +57,8 @@ keeps running in the notification area after you close the window.
   chain. Your monitor passes through the cable, so it is a few milliseconds
   later while headphone EQ is on.
 - **Meters** with real ballistics: instant attack, steady release, peak hold.
+  The input meter shows a target band for your speaking level; click it and
+  talk for 5 seconds for a suggested mic gain.
 - **A clean, adaptive window.** Routing, presets and Settings share one toolbar
   with the title bar. The effect list sits beside a glass editor pane; drag
   effects to reorder them and drag the divider to resize. On narrow windows yap

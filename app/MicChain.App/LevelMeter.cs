@@ -110,12 +110,19 @@ public sealed class LevelMeter : UserControl
         {
             var visibility = value ? Visibility.Visible : Visibility.Collapsed;
             _band.Visibility = _bandLow.Visibility = _bandHigh.Visibility = visibility;
-            var help = value
-                ? $"The shaded band is where your voice should peak when you talk normally: {GainHint.TargetLowDb:0} to {GainHint.TargetHighDb:0} dB, before any effect."
-                : null;
-            ToolTipService.SetToolTip(this, help);
-            AutomationProperties.SetHelpText(this, help ?? "");
+            TargetHelp = value ? GainHint.BandHelp : null;
             UpdateTrackSize();
+        }
+    }
+
+    /// <summary>The meter's tooltip and help text; <see cref="ShowsTarget"/> sets the band's.</summary>
+    public string? TargetHelp
+    {
+        get => ToolTipService.GetToolTip(this) as string;
+        set
+        {
+            ToolTipService.SetToolTip(this, value);
+            AutomationProperties.SetHelpText(this, value ?? "");
         }
     }
 

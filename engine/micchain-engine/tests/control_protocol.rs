@@ -1156,6 +1156,12 @@ async fn the_level_check_listens_for_five_seconds_while_audio_runs() {
             .contains("not running"),
         "{refused}"
     );
+    // A refused start leaves no check running and no error behind.
+    let still_idle = client
+        .request(json!({ "id": 31, "method": "level.check" }))
+        .await;
+    assert_eq!(still_idle["result"]["measuring"], false, "{still_idle}");
+    assert!(still_idle["result"]["error"].is_null(), "{still_idle}");
     client
         .request(json!({ "id": 4, "method": "audio.configure", "params": {
             "muted": true, "asio": false, "enginePreset": "custom"
@@ -1181,8 +1187,24 @@ async fn the_level_check_listens_for_five_seconds_while_audio_runs() {
     assert_eq!(done["result"]["measuring"], false, "{done}");
     assert_eq!(done["result"]["progress"], 1.0, "{done}");
     assert!(done["result"]["floorDb"].is_number(), "{done}");
-    client
-        .request(json!({ "id": 8, "method": "audio.stop" }))
+    // Stopping audio part way through ends the check and says why.
+    let again = client
+        .request(json!({ "id": 8, "method": "level.check", "params": { "start": true } }))
         .await;
+    assert_eq!(again["result"]["measuring"], true, "{again}");
+    client
+        .request(json!({ "id": 9, "method": "audio.stop" }))
+        .await;
+    let ended = client
+        .request(json!({ "id": 10, "method": "level.check" }))
+        .await;
+    assert_eq!(ended["result"]["measuring"], false, "{ended}");
+    assert!(
+        ended["result"]["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("stopped"),
+        "{ended}"
+    );
     server.stop().await;
 }

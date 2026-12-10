@@ -33,6 +33,7 @@
   <ItemGroup><Compile Include="..\MicChain.App\PluginLibrary.cs" Link="PluginLibrary.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\CompressorGuide.cs" Link="CompressorGuide.cs"/><Compile Include="..\MicChain.App\StarterPresets.cs" Link="StarterPresets.cs"/><Compile Include="..\MicChain.App\CommandSearch.cs" Link="CommandSearch.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\SoundboardStore.cs" Link="SoundboardStore.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="..\MicChain.App\GainHint.cs" Link="GainHint.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\HeadphoneGuide.cs" Link="HeadphoneGuide.cs"/><Compile Include="..\MicChain.App\FooterSummary.cs" Link="FooterSummary.cs"/></ItemGroup>
   <Import Project="..\EngineBinary.targets" />
 

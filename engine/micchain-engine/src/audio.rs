@@ -448,8 +448,13 @@ impl Controller {
                     }
                     Some(Command::CheckLevel(start, reply)) => {
                         let now = Instant::now();
+                        if self.running.is_none() {
+                            // Meter ticks only feed a check while audio runs.
+                            self.level_check
+                                .abandon("Audio stopped before the check finished.");
+                        }
                         let result = if start && self.running.is_none() {
-                            Err("audio is not running".to_owned())
+                            Err("Audio is not running. Start it, then try again.".to_owned())
                         } else {
                             if start {
                                 self.level_check.start(now);

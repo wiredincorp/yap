@@ -1,3 +1,4 @@
+using System.Globalization;
 using MicChain.EngineClient;
 
 namespace MicChain.App;
@@ -30,10 +31,21 @@ public static class GainHint
     public const double ClipDb = -0.5;
 
     /// <summary>Changes smaller than this are not worth making.</summary>
-    public const double SmallestChangeDb = 2;
+    public const int SmallestChangeDb = 2;
+
+    /// <summary>
+    /// The room between words is worth mentioning above this, in dBFS: more gain raises it
+    /// too, and Noise suppression can take it down.
+    /// </summary>
+    public const double NoisyRoomDb = -50;
 
     /// <summary>How long the check listens, for the button and the countdown.</summary>
     public const int CheckSeconds = 5;
+
+    /// <summary>The meter's tooltip: what the band means.</summary>
+    public static string BandHelp =>
+        $"The shaded band is where your voice should peak when you talk normally: {Db(TargetLowDb)} to {Db(TargetHighDb)} dB, "
+        + "before any effect.";
 
     public enum Verdict
     {
@@ -43,7 +55,7 @@ public static class GainHint
         Good,
         /// <summary>Turn the mic's gain up by <see cref="Suggestion.ChangeDb"/>.</summary>
         Raise,
-        /// <summary>Turn the mic's gain down by <see cref="Suggestion.ChangeDb"/>.</summary>
+        /// <summary>Turn the mic's gain down by <see cref="Suggestion.ChangeDb"/> (a negative number).</summary>
         Lower,
         /// <summary>Quiet on average but with loud peaks: gain can't fix that, a compressor can.</summary>
         Uneven,
@@ -62,22 +74,26 @@ public static class GainHint
         {
             return new(Verdict.Failed, 0, "The check didn't finish", $"{error.TrimEnd('.')}. Start audio and try again.", false);
         }
-        if (reading.SpeechPeakDb is not { } speech || reading.LoudestDb is not { } loudest)
+        if (reading.SpeechPeakDb is not { } speechPeak || reading.LoudestDb is not { } loudestPeak)
         {
             return new(Verdict.NoSpeech, 0, "yap didn't hear enough talking",
                 "Check that this is the mic you talk into and that it isn't muted, then try again and keep talking for the whole "
                 + $"{CheckSeconds} seconds.", true);
         }
+        double speech = speechPeak, loudest = loudestPeak;
         var level = $"Your voice peaked around {Db(speech)} dB";
+        var room = Room(reading);
         if (loudest >= ClipDb)
         {
             // Bring the loudest peak back under the ceiling, and never by less than the
             // speaking level would ask for.
-            var down = Whole(Math.Min(LoudestCeilingDb - loudest, TargetDb - speech));
-            down = Math.Min(down, -(int)SmallestChangeDb);
+            var down = Math.Min(Whole(Math.Min(LoudestCeilingDb - loudest, TargetDb - speech)), -SmallestChangeDb);
+            var uneven = speech + down < TargetLowDb
+                ? " Your voice will then sit below the band: add a Compressor to bring it back up evenly."
+                : "";
             return new(Verdict.Lower, down, $"Turn your mic down about {-down} dB",
                 $"{level}, and the loudest part clipped. Clipping happens before yap, so no effect can undo it: "
-                + "turn the gain down on your interface or mic, or lower the mic's level in Windows sound settings.", true);
+                + $"turn the gain down on your interface or mic, or lower the mic's level in Windows sound settings.{uneven}", true);
         }
         // Inside the band is fine as it is, unless the loudest peaks come close to clipping.
         // Outside it, aim for the middle, without pushing the loudest peak past the ceiling.
@@ -90,18 +106,18 @@ public static class GainHint
         {
             return new(Verdict.Uneven, 0, "Quiet, with loud peaks",
                 $"{level}, below the target band, but your loudest sounds already reach {Db(loudest)} dB, so more gain would clip them. "
-                + "Leave the gain as it is and add a Compressor, which evens the level out.", false);
+                + $"Leave the gain as it is and add a Compressor, which evens the level out.{room}", false);
         }
         if (Math.Abs(steps) < SmallestChangeDb)
         {
             return new(Verdict.Good, 0, "Your level is good",
-                $"{level}, inside the target band. Leave the gain as it is.", false);
+                $"{level}, inside the target band. Leave the gain as it is.{room}", false);
         }
         if (steps > 0)
         {
             return new(Verdict.Raise, steps, $"Turn your mic up about {steps} dB",
                 $"{level}, below the target band. Turn the gain up on your interface or mic, or raise the mic's level in Windows sound settings. "
-                + $"If it's already at the top, add a Gain effect of +{steps} dB at the start of your chain instead.", true);
+                + $"If it's already at the top, add a Gain effect of +{steps} dB at the start of your chain instead.{room}", true);
         }
         var why = inBand
             ? $"{level}, inside the target band, but your loudest sounds reach {Db(loudest)} dB, close to clipping."
@@ -114,7 +130,18 @@ public static class GainHint
     public static string Listening(float progress) =>
         $"Keep talking… {Math.Max(1, (int)Math.Ceiling(CheckSeconds * (1 - Math.Clamp(progress, 0, 1))))}";
 
+    /// <summary>
+    /// A note on a loud room, when the check heard gaps between words to measure it in.
+    /// More gain raises the room with the voice.
+    /// </summary>
+    private static string Room(LevelReading reading) =>
+        reading is { FloorDb: { } floor, SpeechPeakDb: { } speech } && floor > NoisyRoomDb && speech - floor >= 10
+            ? $" Between words the room reads {Db(floor)} dB; Noise suppression can take that down."
+            : "";
+
     private static int Whole(double db) => (int)Math.Round(db, MidpointRounding.AwayFromZero);
 
-    private static string Db(double db) => Math.Round(db).ToString("0", System.Globalization.CultureInfo.CurrentCulture).Replace("-", "−");
+    /// <summary>A whole number of dB with a real minus sign, never "−0".</summary>
+    private static string Db(double db) =>
+        (Math.Round(db, MidpointRounding.AwayFromZero) + 0.0).ToString("0", CultureInfo.InvariantCulture).Replace("-", "−");
 }
