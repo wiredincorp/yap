@@ -133,7 +133,10 @@ pub(crate) struct Instance {
     pub(crate) plugin: PluginRef,
     pub(crate) controller: Option<ComPtr<IEditController>>,
     pub(crate) handler: Rc<HandlerShared>,
-    pub(crate) latency: u32,
+    /// The latency the processor reported, in samples. Shared with the
+    /// [`LoadedPlugin`](super::LoadedPlugin) so a change the plugin reports
+    /// while running reaches the engine without a request.
+    pub(crate) latency: Arc<AtomicU32>,
     pub(crate) rate: Option<u32>,
     component: Option<ComPtr<IComponent>>,
     processor: Option<ComPtr<IAudioProcessor>>,
@@ -186,7 +189,7 @@ impl Instance {
             },
             controller: None,
             handler: Rc::clone(&handler),
-            latency: 0,
+            latency: Arc::new(AtomicU32::new(0)),
             rate: None,
             component: None,
             processor: None,
@@ -366,13 +369,30 @@ impl Instance {
         accepted
     }
 
+    /// Reads the processor's latency again after the plugin said it changed
+    /// (`kLatencyChanged`). VST3 allows `getLatencySamples` on the UI thread
+    /// while processing, and yap does not compensate latency, so the audio
+    /// path keeps running; only the reported figure changes. Returns the old
+    /// and new values when they differ.
+    pub(crate) fn reread_latency(&self) -> Option<(u32, u32)> {
+        if !self.processing {
+            // Read when processing is next set up.
+            return None;
+        }
+        let processor = self.processor.as_ref()?;
+        // SAFETY: an SDK call on a live interface on the plugin thread.
+        let latency = unsafe { processor.getLatencySamples() };
+        let old = self.latency.swap(latency, Ordering::AcqRel);
+        (old != latency).then_some((old, latency))
+    }
+
     /// Stops processing so the instance can wait to be reused. No node may
     /// be using it.
     pub(crate) fn park(&mut self) {
         // SAFETY: SDK calls on live interfaces on the plugin thread.
         unsafe { self.deactivate() };
         self.rate = None;
-        self.latency = 0;
+        self.latency.store(0, Ordering::Release);
     }
 
     /// Whether this instance is the same plugin as `plugin`.
@@ -515,7 +535,8 @@ impl Instance {
             self.active = true;
             check_processing(processor.setProcessing(1), "setProcessing(true)")?;
             self.processing = true;
-            self.latency = processor.getLatencySamples();
+            self.latency
+                .store(processor.getLatencySamples(), Ordering::Release);
         }
         self.rate = Some(rate);
         let (producer, consumer) = RingBuffer::new(PARAMETER_QUEUE);

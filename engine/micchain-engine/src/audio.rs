@@ -552,6 +552,11 @@ impl Controller {
                     if self.plugins.host().take_dirty() {
                         self.plugin_state_dirty = true;
                     }
+                    if self.plugins.take_latency_changes() {
+                        // A plugin changed its latency while running (a
+                        // lookahead or quality setting): show the new total.
+                        self.publish_state();
+                    }
                     if self.plugin_state_dirty && self.last_plugin_save.elapsed() >= PLUGIN_SAVE_INTERVAL {
                         self.plugin_state_dirty = false;
                         self.last_plugin_save = Instant::now();
