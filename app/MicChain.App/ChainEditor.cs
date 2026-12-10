@@ -170,6 +170,9 @@ public sealed class ChainEditor : UserControl
         set { _catalog = value; _browser.SetPlugins(value); }
     }
 
+    /// <summary>What the connected engine can run, so Add effect offers only what works.</summary>
+    public void SetEngineCapabilities(IReadOnlyCollection<string>? capabilities) => _browser.SetCapabilities(capabilities);
+
     /// <summary>Plugin files that changed since the last scan, offered for a scan in Add effect.</summary>
     public void SetPendingPluginFiles(int count) => _browser.SetPendingScan(count);
 
@@ -797,6 +800,7 @@ public sealed class ChainEditor : UserControl
         EffectKind.Gate => value.RangeDb > -100
             ? $"Threshold {value.ThresholdDb:0} dB · {value.RangeDb:0} dB range"
             : $"Threshold {value.ThresholdDb:0} dB",
+        EffectKind.NoiseSuppression => value.RangeDb <= -99.5f ? "Full" : $"Up to {-value.RangeDb:0} dB",
         EffectKind.Compressor => value.Mix < 99.5f
             ? $"{value.Ratio:0.#}:1 · {value.ThresholdDb:0} dB · {value.Mix:0}% mix"
             : $"{value.Ratio:0.#}:1 · {value.ThresholdDb:0} dB",

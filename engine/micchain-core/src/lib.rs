@@ -11,6 +11,7 @@ pub mod cable;
 mod cable_meter;
 pub mod chain;
 mod com;
+pub mod denoise;
 pub mod devices;
 pub mod dsp;
 pub mod mix;

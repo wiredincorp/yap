@@ -13,6 +13,7 @@ public sealed class EffectHelpTests
     [InlineData(EffectKind.Gate)]
     [InlineData(EffectKind.Compressor)]
     [InlineData(EffectKind.Limiter)]
+    [InlineData(EffectKind.NoiseSuppression)]
     public void Every_built_in_effect_explains_its_graph_knobs_and_the_app_shortcuts(EffectKind kind)
     {
         Assert.NotEmpty(EffectHelp.Purpose(kind));

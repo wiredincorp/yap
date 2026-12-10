@@ -34,6 +34,7 @@ fn live_processing_and_swaps_do_not_allocate() {
             EffectKind::Equalizer,
             EffectKind::Gate,
             EffectKind::Compressor,
+            EffectKind::NoiseSuppression,
             EffectKind::Limiter,
         ]
         .map(|kind| EffectConfig {
@@ -46,12 +47,23 @@ fn live_processing_and_swaps_do_not_allocate() {
     let mut processor = ChainProcessor::new(prepared.clone(), 48_000);
     // A prepared chain is boxed, so its copies are made here, before tracking.
     let mut swaps: Vec<_> = (0..100).map(|_| prepared.clone()).collect();
+    // Noise, so the suppressor's analysis, filter design and fades all run.
+    let mut state = 0x2545_F491_4F6C_DD1Du64;
+    let noise: Vec<f32> = (0..960 * 100)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 40) as f32 / (1u64 << 24) as f32 * 0.2 - 0.1
+        })
+        .collect();
     let mut block = [0.25; 960];
     let mut resampler = micchain_core::resample::DriftResampler::new();
     let input = [0.25; 1024];
     TRACK.with(|track| track.set(true));
-    for _ in 0..100 {
+    for chunk in noise.as_chunks::<960>().0 {
         processor.replace(swaps.pop().unwrap());
+        block.copy_from_slice(chunk);
         processor.process(&mut block);
         resampler.process(&input, &mut block);
     }

@@ -307,7 +307,7 @@ internal sealed class EffectEditorView : UserControl
     {
         _analysis = snapshot;
         _stageIndex = stageIndex;
-        if (IsLimiter) { RecordLimiter(snapshot, stageIndex); }
+        if (IsLevelHistory) { RecordLevels(snapshot, stageIndex); }
         DrawLive();
     }
 
@@ -459,6 +459,14 @@ internal sealed class EffectEditorView : UserControl
                 DeckHeader(PillRow("Style", LimiterGuide.Styles.Select(style =>
                     (style.Name, (string?)style.Hint, (Func<EffectConfig, EffectConfig>)(v => LimiterGuide.Apply(v, style)),
                      (Func<EffectConfig, bool>)(v => ReferenceEquals(LimiterGuide.Match(v), style)))).ToList(), "Limiter style"));
+                body.Children.Add(_knobDeck);
+                break;
+
+            case EffectKind.NoiseSuppression:
+                AddKnob("Most removed", v => v.RangeDb, -100, 0, 1, -100, false, false, n => n <= -99.5 ? "All" : $"{-n:0} dB", (v, n) => v with { RangeDb = n }, TeOrange);
+                DeckHeader(PillRow("Strength", NoiseGuide.Strengths.Select(strength =>
+                    (strength.Name, (string?)strength.Hint, (Func<EffectConfig, EffectConfig>)(v => v with { RangeDb = strength.RangeDb }),
+                     (Func<EffectConfig, bool>)(v => Math.Abs(v.RangeDb - strength.RangeDb) < 0.5f))).ToList(), "Noise suppression strength"));
                 body.Children.Add(_knobDeck);
                 break;
         }
@@ -673,6 +681,9 @@ internal sealed class EffectEditorView : UserControl
 
     private bool IsEq => _value.Kind == EffectKind.Equalizer;
     private bool IsLimiter => _value.Kind == EffectKind.Limiter;
+    private bool IsDenoise => _value.Kind == EffectKind.NoiseSuppression;
+    /// <summary>The limiter and noise suppression show your level over the last few seconds.</summary>
+    private bool IsLevelHistory => IsLimiter || IsDenoise;
     private bool IsFilter => _value.Kind is EffectKind.HighPass or EffectKind.Equalizer;
     private bool IsFrequencyPlot => IsFilter || _value.Kind == EffectKind.Gain;
 
@@ -1016,6 +1027,7 @@ internal sealed class EffectEditorView : UserControl
         IsEq ? (-_eqRangeDb, _eqRangeDb)
         : IsFrequencyPlot ? (_value.Kind == EffectKind.Gain ? (-60, 24) : (-24, 24))
         : IsLimiter ? (-42, 6)
+        : IsDenoise ? (-90, 0)
         : (-60, 0);
 
     private double XFromNorm(double norm) => PlotLeft + Math.Clamp(norm, 0, 1) * PlotWidth;
@@ -1067,6 +1079,8 @@ internal sealed class EffectEditorView : UserControl
             PressEq(e, point);
             return;
         }
+        // Noise suppression's view only shows what it removes; its knob sets the range.
+        if (IsDenoise) { return; }
         if (!point.Properties.IsLeftButtonPressed) { return; }
         _dragging = _plot.CapturePointer(e.Pointer);
         _lastDragPos = point.Position;
@@ -1625,7 +1639,7 @@ internal sealed class EffectEditorView : UserControl
             }
             : IsFrequencyPlot
                 ? (_value.Kind == EffectKind.Gain ? [-60, -30, 0, 24] : [-24, -12, 0, 12, 24])
-                : IsLimiter ? [-36, -24, -12, 0] : [-60, -40, -20, 0];
+                : IsLimiter ? [-36, -24, -12, 0] : IsDenoise ? [-80, -60, -40, -20, 0] : [-60, -40, -20, 0];
 
         foreach (var db in gridDb)
         {
@@ -1636,12 +1650,14 @@ internal sealed class EffectEditorView : UserControl
         }
 
         string title, description;
-        if (IsLimiter)
+        if (IsLevelHistory)
         {
             AddXLabel($"{LimiterSeconds:0} s ago", PlotLeft + 16, PlotTop + PlotHeight + 5);
             AddXLabel("now", width - PlotRight - 10, PlotTop + PlotHeight + 5);
             title = $"Your level · last {LimiterSeconds:0} seconds";
-            description = LimiterGuide.Describe(_value) + " Orange is what gets held down. Drag the line to set the max level.";
+            description = IsDenoise
+                ? NoiseGuide.Describe(_value)
+                : LimiterGuide.Describe(_value) + " Orange is what gets held down. Drag the line to set the max level.";
         }
         else if (IsFrequencyPlot)
         {
@@ -1744,7 +1760,7 @@ internal sealed class EffectEditorView : UserControl
         _responseCurve.Points = CurvePoints(curve);
         if (!ReferenceEquals(_responseCurve.Stroke, accent)) { _responseCurve.Stroke = accent; }
         _responseCurve.Opacity = _value.Enabled ? (hasDynamic ? 0.65 : 1) : 0.4;
-        SetVisible(_responseCurve, !IsLimiter);
+        SetVisible(_responseCurve, !IsLevelHistory);
         DrawLimiterCeiling(ink);
 
         var name = $"{_label} {(_value.Enabled ? "response" : "bypassed response")}";
@@ -1835,7 +1851,7 @@ internal sealed class EffectEditorView : UserControl
         }
 
         var (hz, db) = PlotValue(pos);
-        var text = IsLimiter ? $"{db:0.#} dB" : IsFrequencyPlot
+        var text = IsLevelHistory ? $"{db:0.#} dB" : IsFrequencyPlot
             ? $"{EffectResponse.FormatFrequency(hz)} ({EffectResponse.NoteName(hz)}) · {FormatSignedDb(db)}"
             : $"In {(-60 + ((pos.X - PlotLeft) / PlotWidth) * 60):0.#} dB · Out {db:0.#} dB";
         SetText(_hoverText, text);
@@ -1861,7 +1877,7 @@ internal sealed class EffectEditorView : UserControl
             _liveDynDot.Visibility = _grTrack.Visibility = _grFill.Visibility = _grLabel.Visibility = Visibility.Collapsed;
             _meterPill.Visibility = Visibility.Collapsed;
             SetVisible(_limDrivenArea, false); SetVisible(_limOutArea, false);
-            ShowLimiterIdle(IsLimiter);
+            ShowLimiterIdle(IsLevelHistory);
             return;
         }
         ShowLimiterIdle(false);
@@ -1878,7 +1894,7 @@ internal sealed class EffectEditorView : UserControl
             _preSpecArea.Visibility = _preSpecLine.Visibility = Visibility.Collapsed;
             _postSpecArea.Visibility = _postSpecLine.Visibility = Visibility.Collapsed;
             _liveEqCurve.Visibility = Visibility.Collapsed;
-            if (IsLimiter) { DrawLiveLimiter(snap); }
+            if (IsLevelHistory) { DrawLiveLevels(snap); }
             else { DrawLiveDynamics(snap); }
         }
     }
@@ -2021,15 +2037,26 @@ internal sealed class EffectEditorView : UserControl
         }
     }
 
-    private void RecordLimiter(AnalysisSnapshot? snap, int stage)
+    private void RecordLevels(AnalysisSnapshot? snap, int stage)
     {
         if (snap is not { Live: true } || stage < 0 || stage >= AnalysisSnapshot.Stages) { _limCount = 0; return; }
         var input = snap.StageInputDb[stage];
-        var driven = _value.Enabled ? input + _value.GainDb : input;
-        // A peak limiter's output never goes over its ceiling.
-        var output = _value.Enabled ? Math.Min(driven, _value.CeilingDb) : driven;
-        _limDriven[_limHead] = Math.Max(driven, -60);
-        _limOut[_limHead] = Math.Max(output, -60);
+        float driven, output;
+        if (IsDenoise)
+        {
+            // What goes in, and what is left once the noise is taken away.
+            driven = input;
+            output = _value.Enabled ? input + snap.StageReductionDb[stage] : input;
+        }
+        else
+        {
+            driven = _value.Enabled ? input + _value.GainDb : input;
+            // A peak limiter's output never goes over its ceiling.
+            output = _value.Enabled ? Math.Min(driven, _value.CeilingDb) : driven;
+        }
+        var (floor, _) = PlotDbRange();
+        _limDriven[_limHead] = (float)Math.Max(driven, floor);
+        _limOut[_limHead] = (float)Math.Max(output, floor);
         _limHead = (_limHead + 1) % LimiterHistory;
         _limCount = Math.Min(_limCount + 1, LimiterHistory);
     }
@@ -2059,11 +2086,11 @@ internal sealed class EffectEditorView : UserControl
         Place(_limIdle, PlotLeft + (PlotWidth - _limIdle.DesiredSize.Width) / 2, PlotTop + PlotHeight * 0.72);
     }
 
-    private void DrawLiveLimiter(AnalysisSnapshot snap)
+    private void DrawLiveLevels(AnalysisSnapshot snap)
     {
         _liveDynDot.Visibility = _grTrack.Visibility = _grFill.Visibility = _grLabel.Visibility = Visibility.Collapsed;
         var reduction = _stageIndex is >= 0 and < AnalysisSnapshot.Stages ? snap.StageReductionDb[_stageIndex] : 0;
-        SetText(_meterText, LimiterGuide.Holding(_value.Enabled ? reduction : 0));
+        SetText(_meterText, IsDenoise ? NoiseGuide.Removing(_value.Enabled, reduction) : LimiterGuide.Holding(_value.Enabled ? reduction : 0));
         _meterPill.Visibility = Visibility.Visible;
         if (_limCount < 2)
         {
@@ -2083,7 +2110,7 @@ internal sealed class EffectEditorView : UserControl
             points.Add(new(right, bottom));
             return points;
         }
-        // Only what the limiter cut: the band from the output up to the level it was driven to.
+        // Only what was taken away: the band from the output up to the level that went in.
         var band = new PointCollection();
         for (var i = 0; i < _limCount; i++) { band.Add(new(first + i * step, YFromDb(_limDriven[At(i)]))); }
         for (var i = _limCount - 1; i >= 0; i--) { band.Add(new(first + i * step, YFromDb(_limOut[At(i)]))); }

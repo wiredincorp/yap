@@ -103,6 +103,7 @@ public sealed partial class MainWindow
         {
             foreach (var (kind, glyph, description) in EffectBrowser.BuiltInEffects)
             {
+                if (!NoiseGuide.Offered(kind, headphones, _engine?.Info.Capabilities)) { continue; }
                 var effect = kind;
                 commands.Add(new(EffectBrowser.Label(kind), "Add effect", glyph, () =>
                 {
