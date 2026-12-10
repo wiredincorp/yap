@@ -19,4 +19,5 @@ pub mod pacing;
 pub mod passthrough;
 pub mod pcm;
 pub mod resample;
+pub mod sound_check;
 pub mod windows_output;

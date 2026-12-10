@@ -335,6 +335,8 @@
          <ComboBox x:Name="MonitorDevice" MinWidth="240" MaxWidth="360" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="OnAudioSettingChanged" AutomationProperties.Name="Monitor device"/>
         </local:SettingRow>
         <Border Style="{StaticResource SettingsDividerStyle}"/>
+        <local:SoundCheckPanel x:Name="SettingsSoundCheck" Margin="16,12,16,12"/>
+        <Border Style="{StaticResource SettingsDividerStyle}"/>
         <local:SettingRow Title="Input channels" Description="Which inputs are your microphone. Mono puts one input in both ears.">
          <ComboBox x:Name="InputChannelsChoice" MinWidth="200" SelectionChanged="OnAudioSettingChanged" AutomationProperties.Name="Input channels"/>
         </local:SettingRow>

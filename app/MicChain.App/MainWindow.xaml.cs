@@ -124,6 +124,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
         CableCard.BindRouting(_cableRouting);
         CableCard.ChooseInput = OpenInputPicker;
         CableCard.CheckHearing = CheckCableHearingAsync;
+        SettingsSoundCheck.Engine = () => _engine;
+        _guideSoundCheck.Engine = () => _engine;
         CableCard.StatusChanged += (_, _) => { UpdateCableHint(); UpdateCableSwitch(); };
         CableHint.Closed += (_, e) =>
         {
@@ -378,6 +380,14 @@ public sealed partial class MainWindow : Window, IPluginBridge
         var input = state.Streams?.Capture.DeviceId ?? state.Settings.CaptureDeviceId ?? _defaultCaptureId;
         CableCard.SetAudio(_engine is not null, CurrentRenderId, state.Status != AudioStatus.Stopped, state.Settings.Muted,
             input, state.Status == AudioStatus.Stopped ? null : state.Error);
+    }
+
+    /// <summary>Tells both sound check panels whether audio runs, which a check needs.</summary>
+    private void UpdateSoundChecks()
+    {
+        var running = _engine is not null && _state?.Status == AudioStatus.Running;
+        SettingsSoundCheck.SetAudio(running);
+        _guideSoundCheck.SetAudio(running);
     }
 
     /// <summary>Back to the mixer with the Input list open.</summary>
@@ -678,6 +688,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _state = state;
         QueueSetupGuideRefresh();
         UpdateCableAudio();
+        UpdateSoundChecks();
         EffectsEditor.ActiveSampleRate = state.Streams?.SampleRate;
         _chain.Observe(state);
         _headphoneChain.Observe(state);
@@ -966,6 +977,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     {
         if (_engine is not { } engine) { return; }
         _engine = null;
+        UpdateSoundChecks();
         _chain.Disconnect();
         _headphoneChain.Disconnect();
         _headphoneView?.ShowState(null, false);

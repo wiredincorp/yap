@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Sound check
+
+- New **Sound check**: yap records 10 seconds of your mic with its effects,
+  then plays it back so you hear yourself as others do. Use it to hear what a
+  preset or noise suppression does. It plays on your monitor output, or on
+  your default speakers or headphones while monitoring is off, and never into
+  the virtual cable. Afterwards it says if your voice was very quiet or
+  reached full scale. Find it in the setup guide's microphone step, in
+  **Settings › Audio**, and as **Sound check** in Ctrl+K.
+
 ### Noise suppression
 
 - New built-in effect: **Noise suppression** removes steady background noise,

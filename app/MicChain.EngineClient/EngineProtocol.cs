@@ -207,6 +207,17 @@ public sealed record PluginCompatibilityList(IReadOnlyList<PluginCompatibility> 
 /// </summary>
 public sealed record CableHearing(bool Checking, ulong Heard, ulong Missed, float? DelayMs, string Recording);
 
+/// <summary>
+/// A sound check: a few seconds of the processed microphone, recorded and then played on the
+/// monitor, or on the Windows default output while monitoring is off. <paramref name="Phase"/> is
+/// idle, recording, waiting (for the monitor to open), playing, done or stopped;
+/// <paramref name="Position"/> is how far recording or playback is, in seconds. Engines with
+/// "soundCheck.v1".
+/// </summary>
+public sealed record SoundCheckState(string Phase, double Seconds, double Position, float? PeakDb, string? Output, string? Error);
+
+internal sealed record SoundCheckStart(double Seconds);
+
 /// <summary>A soundboard sound playing, and how far it is (0 to 1).</summary>
 public sealed record SoundPlaying(string Id, float Progress);
 
@@ -417,6 +428,8 @@ internal sealed record ErrorBody(string Code, string Message);
 [JsonSerializable(typeof(AppAudioRequest))]
 [JsonSerializable(typeof(AsioPanel))]
 [JsonSerializable(typeof(CableHearing))]
+[JsonSerializable(typeof(SoundCheckState))]
+[JsonSerializable(typeof(SoundCheckStart))]
 [JsonSerializable(typeof(PluginParametersChanged))]
 [JsonSerializable(typeof(PluginEditorChanged))]
 [JsonSerializable(typeof(PluginEditorSize))]
