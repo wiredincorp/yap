@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use micchain_core::cable::CableDelay;
 use micchain_core::devices::{DataFlow, DeviceService};
+use micchain_core::dsp::InputChannels;
 use micchain_engine::audio::{AudioHandle, AudioStatus, PresetCommand};
 use micchain_engine::server::{Server, ServerConfig};
-use micchain_engine::settings::AudioSettingsPatch;
+use micchain_engine::settings::{AudioSettingsPatch, HeadphoneSettingsPatch};
 use micchain_engine::soak::{self, SoakOptions};
 use micchain_engine::tray::{Tray, TrayAudio, TrayDevice, TrayEvent, TrayStatus};
 use micchain_engine::{info, log, pipe, settings, warn};
@@ -45,7 +46,9 @@ SOAK OPTIONS:
     --measure-cable      Measure the delay to a virtual cable from its recording side
                          (needs --audible: the cable must carry sound)
     --margin-ms <MS>     Reserve kept beyond the worst case seen (default: 1)
-    --channel <N>        Use capture channel N alone (1-based)
+    --channel <N>        Use capture channel N alone on both sides (1-based)
+    --mix                Use the first two capture channels averaged on both sides
+                         (default: the first two as they are)
     --trace-render       Include bounded render timing samples (diagnostics only)
     --monitor            Also attach the monitor tap on the default playback device
                          (zero gain unless --audible); reports its cost per thread
@@ -133,7 +136,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
                     cable_delay: CableDelay::Estimate,
                     capture_device: None,
                     render_device: None,
-                    capture_channel: None,
+                    input_channels: InputChannels::Stereo,
                     trace_render: false,
                     monitor: None,
                 });
@@ -143,6 +146,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
             | "--capture-device"
             | "--render-device"
             | "--channel"
+            | "--mix"
             | "--trace-render"
             | "--monitor"
             | "--monitor-device"
@@ -181,6 +185,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
                         options.render_device = Some(value("a playback device ID")?)
                     }
                     "--trace-render" => options.trace_render = true,
+                    "--mix" => options.input_channels = InputChannels::Mix,
                     "--monitor" => options.monitor = Some(options.monitor.take().flatten()),
                     "--monitor-device" => {
                         options.monitor = Some(Some(value("a playback device ID")?));
@@ -191,7 +196,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
                             .ok()
                             .filter(|&channel| channel >= 1)
                             .ok_or("--channel requires a channel number starting at 1")?;
-                        options.capture_channel = Some(channel - 1);
+                        options.input_channels = InputChannels::Single(channel - 1);
                     }
                 }
             }
@@ -452,6 +457,15 @@ async fn refresh_tray(
         _ => TrayAudio::Recovering(state.error.clone().unwrap_or_default()),
     };
     next.muted = settings.muted;
+    next.headphones = match state.headphones.status {
+        AudioStatus::Running => TrayAudio::Running,
+        AudioStatus::Stopped => TrayAudio::Stopped,
+        AudioStatus::Recovering => {
+            TrayAudio::Recovering(state.headphones.error.clone().unwrap_or_default())
+        }
+    };
+    next.headphone_route_chosen = settings.headphones.source_device_id.is_some()
+        && settings.headphones.output_device_id.is_some();
     next.monitor = settings.monitor_enabled;
     next.bypassed = settings.chain.bypassed;
     next.effects = settings.chain.effects.len();
@@ -484,6 +498,17 @@ async fn apply_tray_choice(audio: &AudioHandle, exit: &Notify, event: TrayEvent)
         TrayEvent::Exit => exit.notify_one(),
         TrayEvent::SetEnabled(enabled) => {
             audio.set_enabled(enabled).await;
+        }
+        TrayEvent::SetHeadphones(enabled) => {
+            if let Some(Err(error)) = audio
+                .configure_headphones(HeadphoneSettingsPatch {
+                    enabled: Some(enabled),
+                    ..Default::default()
+                })
+                .await
+            {
+                warn!("tray: {error}");
+            }
         }
         TrayEvent::SetMuted(muted) => {
             configure(AudioSettingsPatch {

@@ -95,9 +95,11 @@ impl Server {
         let (events, _) = broadcast::channel(64);
         let meters = crate::meters::MeterMemory::create(&security)?;
         let analysis = crate::meters::AnalysisMemory::create(&security)?;
+        let headphone_analysis = crate::meters::AnalysisMemory::create(&security)?;
         let audio = audio::spawn(AudioControllerConfig {
             meters,
             analysis,
+            headphone_analysis,
             devices: Arc::clone(&devices),
             device_changes: audio_device_changes,
             events: events.clone(),
@@ -407,7 +409,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol": PROTOCOL_VERSION,
                 "pid": std::process::id(),
-                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1"],
+                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1"],
             }),
         ),
         method::ENGINE_SHUTDOWN => {
@@ -419,6 +421,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
         },
         "meters.open" => Outgoing::result(id, json!(shared.audio.meters())),
         "analysis.open" => Outgoing::result(id, json!(shared.audio.analysis())),
+        "headphones.analysis" => Outgoing::result(id, json!(shared.audio.headphone_analysis())),
         "chain.set" => {
             match serde_json::from_value::<micchain_core::chain::ChainConfig>(request.params) {
                 Err(error) => {
@@ -428,6 +431,38 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                     Some(Ok(state)) => Outgoing::result(id, json!(state)),
                     Some(Err(error)) => {
                         Outgoing::error(Some(id), error_code::INVALID_PARAMS, error)
+                    }
+                    None => stopping(),
+                },
+            }
+        }
+        "headphones.setChain" => {
+            match serde_json::from_value::<micchain_core::chain::ChainConfig>(request.params) {
+                Err(error) => {
+                    Outgoing::error(Some(id), error_code::INVALID_PARAMS, error.to_string())
+                }
+                Ok(chain) => match shared.audio.set_headphone_chain(chain).await {
+                    Some(Ok(state)) => Outgoing::result(id, json!(state)),
+                    Some(Err(error)) => {
+                        Outgoing::error(Some(id), error_code::INVALID_PARAMS, error)
+                    }
+                    None => stopping(),
+                },
+            }
+        }
+        "headphones.configure" => {
+            let params = match request.params {
+                Value::Null => json!({}),
+                params => params,
+            };
+            match serde_json::from_value::<crate::settings::HeadphoneSettingsPatch>(params) {
+                Err(error) => {
+                    Outgoing::error(Some(id), error_code::INVALID_PARAMS, error.to_string())
+                }
+                Ok(patch) => match shared.audio.configure_headphones(patch).await {
+                    Some(Ok(state)) => Outgoing::result(id, json!(state)),
+                    Some(Err(message)) => {
+                        Outgoing::error(Some(id), error_code::INVALID_PARAMS, message)
                     }
                     None => stopping(),
                 },

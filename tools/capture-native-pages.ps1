@@ -19,7 +19,7 @@ try {
  Start-YapApp
  $manifest=[ordered]@{capturedUtc=[DateTime]::UtcNow.ToString('o');assemblySha256=(Get-FileHash ([IO.Path]::ChangeExtension([IO.Path]::GetFullPath($AppPath),'.dll'))).Hash;dpi=(Get-ClientSize).Dpi;windowSizes=$Sizes;outputMuted=$true;monitoring=$false;captureMethod='PrintWindow'}
  $null=Wait-Until { $s=(Send-YapRequest 'audio.getState').result; if(@($s.plugins|Where-Object loaded).Count-eq2){$s} } 'plugins' 90
- Invoke-Element (Get-Name 'Start')
+ Switch-Toggle (Get-Name 'Start audio')
  $null=Wait-Until { (Send-YapRequest 'audio.getState').result.status -eq 'running' } 'audio' 20
  foreach($size in $Sizes){
   $w,$h=$size.Split('x')|ForEach-Object{[int]$_}

@@ -46,7 +46,7 @@ try {
     Show-PageControl 'PluginsScroll' { Find-Name 'Add Example effect to chain' }
     Assert-WithinWindow @() 'compact plugin results' -Names @('Add Example effect to chain')
     Select-Element (Get-Id 'AudioTab')
-    foreach ($id in 'CaptureChannel','GainDb','RefreshDevicesButton') {
+    foreach ($id in 'InputChannelsChoice','GainDb','RefreshDevicesButton') {
         Show-PageControl 'AudioScroll' { Find-Id $id }
         Assert-WithinWindow @($id) 'compact Audio'
     }
@@ -61,7 +61,7 @@ try {
     $reconnect = Get-Name 'Reconnect'
     Assert-WithinWindow @() 'engine disconnect in Settings' -Names @('Reconnect')
     Invoke-Element $reconnect
-    $null = Wait-Until { (Find-Id 'StartButton').Current.IsEnabled } 'transport to recover'
+    $null = Wait-Until { (Find-Id 'PlayButton').Current.IsEnabled } 'transport to recover'
     $app.EnginePid = [uint32](Send-YapRequest 'engine.hello').result.pid
     Write-Host 'PASS Settings exposes the engine error and allows reconnection'
 
@@ -114,8 +114,12 @@ try {
     Assert-WithinWindow @('CaptureDevice','RenderDevice','PresetChoice') 'return to compact routing'
     Write-Host 'PASS Presets save, export, import, and load in compact Routing'
 } catch {
-    $null = Save-YapCapture 'bench/tmp/compact-workflows-failure.png'
-    throw
+    # Report the real failure even when the window cannot be captured (for
+    # example after the app exited); a capture error must not replace it.
+    $failure = $_
+    try { $null = Save-YapCapture 'bench/tmp/compact-workflows-failure.png' }
+    catch { Write-Warning "No failure capture: $($_.Exception.Message)" }
+    throw $failure
 } finally {
     Stop-YapApp
 }

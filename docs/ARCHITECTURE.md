@@ -289,7 +289,7 @@ docs/                      This document
   Every audio response returns `{status, error, settings, streams}`.
   `engine.shutdown` replies before shutting the engine down.
 - Configuration fields: `captureDeviceId`, `renderDeviceId` (null follows the
-  Windows default), `captureChannel` (null = layout, otherwise 0-based),
+  Windows default), `inputChannels` and `captureChannel` (below),
   `gainDb` (-60 to +24), `muted`, `lowLatency`, `exclusiveCapture`, `exclusiveRender`,
   `asio`, `marginMs` (0 to 50), `cableDelay` (`estimate` or `measure`) and
   `enginePreset` (`auto` or `custom`; engines with `audio.engine.v1`). Under
@@ -297,6 +297,35 @@ docs/                      This document
   `custom`. Changing an option without naming a preset selects `custom`.
   Absent fields are unchanged; explicit null clears a nullable field.
   Enabled intent is changed only by start/stop.
+- Input channels (engines with `audio.inputChannels.v1`): `inputChannels` is
+  `mono` (the default), `mix` or `stereo`. Mono puts the input `captureChannel`
+  names (0-based; null = the first) on both sides; mix averages the first two
+  inputs onto both sides, so two full-scale inputs do not clip; stereo takes
+  the first two as left and right. The capture side applies it before the
+  effects, so the main output, the virtual cable and the monitor all hear the
+  same. A device with one channel sounds the same in every mode. On a wider
+  device, mix and stereo use the first two channels and mono reaches any of
+  them; a channel the stream does not have falls back to the first. The
+  capture thread reads the mode from an atomic once per buffer, so switching
+  never reopens a WASAPI input. An ASIO input opens all of the endpoint's
+  channels for this, and reopens only for a mono input beyond them. A client
+  that sends `captureChannel` without `inputChannels` keeps its old meaning:
+  a changed number selects mono from that input, a change to null selects
+  stereo. The headphone path is a listening path and stays stereo.
+  Mono is the default because a microphone is one channel: on an interface
+  with two inputs, "as it is" puts it in the left ear only. Settings files
+  from before this field get the same default; a saved `captureChannel`
+  still selects that input.
+- The headphone path captures a spare virtual cable by loopback, runs the
+  headphone chain (built-in effects only) and plays on the headphones. With
+  `headphones.routeWindowsOutput`, the engine makes the cable the Windows
+  default output (both the default and the communications role, through
+  IPolicyConfig) once each time the path starts, and puts every role still on
+  the cable back when the path stops, fails or the engine exits. Where each
+  role played before is saved (`windowsOutputMoved`), so a crash is undone at
+  the next start. While the path runs, a monitor that would play on the
+  headphones (chosen, or as the Windows default) plays to the cable instead,
+  so the user hears their voice through the headphone chain, a few ms later.
 - The engine publishes `audio.state` on changes and `audio.meters` at 20 Hz
   while running. Meter fields: captureFrames, renderFrames, captureGlitches,
   droppedFrames, underruns, underrunFrames, bufferedFrames, inputPeak,

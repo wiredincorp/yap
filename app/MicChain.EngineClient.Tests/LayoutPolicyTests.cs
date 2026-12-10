@@ -44,11 +44,23 @@ public sealed class LayoutPolicyTests
         Assert.False(policy.ShowCounters);Assert.False(policy.ShowMetadata);
     }
     [Fact]
-    public void Ui_preference_roundtrip_preserves_density_theme_and_scale()
+    public void Ui_preference_roundtrip_preserves_theme_background_and_scale()
     {
-        var value=new UiPreferences {Scale=150,Density="Comfortable",Theme="System",Editor="Pop out",Background="Acrylic",Tint="#4A78D0",TintStrength=37};
+        var value=new UiPreferences {Scale=150,Theme="System",Editor="Pop out",Background="Acrylic",Tint="#4A78D0",TintStrength=37};
         var json=System.Text.Json.JsonSerializer.Serialize(value,UiJsonContext.Default.UiPreferences);
         Assert.Equal(value,System.Text.Json.JsonSerializer.Deserialize(json,UiJsonContext.Default.UiPreferences));
+    }
+    [Theory]
+    [InlineData(true,"Acrylic")]
+    [InlineData(false,"Solid")]
+    public void Ui_preferences_move_the_removed_gradient_background_and_ignore_density(bool acrylic,string expected)
+    {
+        // What 1.0.0-alpha.4 could save: a Gradient background and an effect list density.
+        var saved=System.Text.Json.JsonSerializer.Deserialize("""{"Background":"Gradient","Density":"Comfortable","Theme":"Dark"}""",UiJsonContext.Default.UiPreferences)!;
+        var value=UiPreferences.Normalize(saved,acrylic);
+        Assert.Equal(expected,value.Background);
+        Assert.Equal("Dark",value.Theme);
+        Assert.Equal("Mica Alt",UiPreferences.Normalize(saved with {Background="Mica Alt"},acrylic).Background);
     }
     [Fact]
     public void Ui_preferences_from_an_older_version_keep_the_defaults_of_missing_settings()

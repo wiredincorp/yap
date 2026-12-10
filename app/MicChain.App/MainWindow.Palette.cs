@@ -26,7 +26,7 @@ public sealed partial class MainWindow
     private void TogglePalette()
     {
         if (_palette.IsOpen) { _palette.Close(); return; }
-        if (_closed) { return; }
+        if (_closed || _guide.IsOpen) { return; }
         _palette.Open(PaletteCommands());
     }
 
@@ -41,21 +41,24 @@ public sealed partial class MainWindow
     {
         var commands = new List<Command>();
         var ready = _engine is not null && !_busy;
-        var chainReady = ready && ChainControls.IsEnabled;
+        var headphones = _page == MixerPage.Headphones;
+        var editor = ActiveChainEditor;
+        var chainPage = headphones ? MixerPage.Headphones : MixerPage.Effects;
+        var chainReady = ready && ChainControls.IsEnabled && editor.IsEnabled;
 
         // The chain first: with an empty search, the effects you have are one Enter away.
-        var effects = EffectsEditor.EffectList;
+        var effects = editor.EffectList;
         for (var i = 0; i < effects.Count; i++)
         {
             var index = i;
             var (name, summary, glyph) = effects[i];
-            commands.Add(new(name, "In chain", glyph, () => { ShowPage(MixerPage.Effects); ShowMixerTab(EditorTab); EffectsEditor.SelectEffect(index); },
+            commands.Add(new(name, "In chain", glyph, () => { ShowPage(chainPage); ShowMixerTab(EditorTab); editor.SelectEffect(index); },
                 summary, "effect edit open jump"));
         }
 
         // Plugins you added lately come next, most recent first; the rest wait further down.
         var shelf = PluginShelf.State;
-        var groups = chainReady
+        var groups = chainReady && !headphones
             ? PluginLibrary.Group(EffectsEditor.AvailablePlugins).Where(g => !g.Surround && !shelf.IsHidden(g.Key)).ToList()
             : [];
         var recentKeys = shelf.Recent.ToList();
@@ -65,8 +68,12 @@ public sealed partial class MainWindow
         if (ready)
         {
             var running = _state?.Settings.Enabled ?? false;
-            if (!running && StartButton.IsEnabled) { commands.Add(new("Start audio", "Audio", "", () => OnStartClicked(this, new RoutedEventArgs()), Keywords: "play run on")); }
-            if (running && StopButton.IsEnabled) { commands.Add(new("Stop audio", "Audio", "", () => OnStopClicked(this, new RoutedEventArgs()), Keywords: "off pause")); }
+            if (PlayButton.IsEnabled)
+            {
+                commands.Add(running
+                    ? new("Stop audio", "Audio", "", () => OnStopClicked(this, new RoutedEventArgs()), Keywords: "off pause")
+                    : new("Start audio", "Audio", "", () => OnStartClicked(this, new RoutedEventArgs()), Keywords: "play run on"));
+            }
             if (MuteButton.IsEnabled)
             {
                 var muted = MuteButton.IsChecked == true;
@@ -90,6 +97,29 @@ public sealed partial class MainWindow
         // The pages, then the soundboard's sounds: playing one is a search away.
         AddPageCommands(commands);
 
+        if (!headphones) { AddPresetCommands(commands); }
+
+        if (chainReady)
+        {
+            foreach (var (kind, glyph, description) in EffectBrowser.BuiltInEffects)
+            {
+                var effect = kind;
+                commands.Add(new(EffectBrowser.Label(kind), "Add effect", glyph, () =>
+                {
+                    ShowPage(chainPage);
+                    editor.Add(EffectBrowser.Default(effect));
+                    ShowMixerTab(EditorTab);
+                }, description, "add new built-in"));
+            }
+            foreach (var group in groups.Except(recentGroups)) { commands.Add(PluginCommand(group, "Add plugin")); }
+        }
+
+        AddSettingsCommands(commands, ready);
+        return commands;
+    }
+
+    private void AddPresetCommands(List<Command> commands)
+    {
         foreach (var name in _presetNames)
         {
             var preset = name;
@@ -104,21 +134,10 @@ public sealed partial class MainWindow
         commands.Add(new("Save current chain as a preset…", "Preset", "", () => OpenPresets(focusName: true), Keywords: "preset store"));
         commands.Add(new("Manage presets…", "Preset", "", () => OpenPresets(focusName: false), Keywords: "preset import export delete"));
 
-        if (chainReady)
-        {
-            foreach (var (kind, glyph, description) in EffectBrowser.BuiltInEffects)
-            {
-                var effect = kind;
-                commands.Add(new(EffectBrowser.Label(kind), "Add effect", glyph, () =>
-                {
-                    ShowMixer();
-                    EffectsEditor.Add(EffectBrowser.Default(effect));
-                    ShowMixerTab(EditorTab);
-                }, description, "add new built-in"));
-            }
-            foreach (var group in groups.Except(recentGroups)) { commands.Add(PluginCommand(group, "Add plugin")); }
-        }
+    }
 
+    private void AddSettingsCommands(List<Command> commands, bool ready)
+    {
         if (ready && AudioControls.IsEnabled)
         {
             AddDevices(commands, CaptureDevice, "Input", "", "microphone mic record");
@@ -134,15 +153,17 @@ public sealed partial class MainWindow
             "Look for new VST3 and VST2 plugins", "vst vst2 vst3 find refresh"));
         commands.Add(new("Plugin library", "Settings", "", () => ShowSettingsTab(PluginsTab), "Favorites, hidden plugins and plugin folders", "vst folders"));
         commands.Add(new("Audio settings", "Settings", "", () => ShowSettingsTab(AudioTab), "Engine, buffer, sample rate and ASIO", "latency asio buffer"));
-        commands.Add(new("Appearance", "Settings", "", () => ShowSettingsTab(AppearanceTab), "Theme, background, tint, size and density", "theme color dark light"));
+        commands.Add(new("Appearance", "Settings", "", () => ShowSettingsTab(AppearanceTab), "Theme, background, tint and size", "theme color dark light mica acrylic"));
         foreach (var theme in new[] { "Dark", "Light", "System" })
         {
             var choice = theme;
             commands.Add(new($"{choice} theme", "Appearance", "", () => ThemeChoice.SelectedItem = choice, Keywords: "theme mode"));
         }
+        commands.Add(new("Show setup guide", "Help", "\uE897", ShowSetupGuide,
+            "Pick your mic, set up the virtual mic and choose a starting sound", "onboarding welcome start tour help first run wizard"));
         commands.Add(new("About yap", "Settings", "", () => ShowSettingsTab(AboutButton), Keywords: "version"));
+        commands.Add(new("Customize footer…", "Appearance", "\uE70F", OpenFooterCustomizer, "Reorder, show or hide the meters, pickers, status and buttons", "footer bar layout arrange hide show order"));
         if (ready) { commands.Add(new("Refresh devices", "Audio", "", () => OnRefreshClicked(this, new RoutedEventArgs()), Keywords: "reload rescan devices")); }
-        return commands;
     }
 
     private Command PluginCommand(PluginGroup group, string section)
@@ -150,7 +171,7 @@ public sealed partial class MainWindow
         var plugin = group.Preferred.Entry;
         return new(group.Name, section, EffectBrowser.PluginIcon, () =>
         {
-            ShowMixer();
+            ShowPage(MixerPage.Effects);
             EffectsEditor.Add(new EffectConfig { Kind = EffectKind.Plugin, Plugin = plugin.ToPluginRef() });
             PluginShelf.Update(state => state.WithUsed(group.Key));
             ShowMixerTab(EditorTab);

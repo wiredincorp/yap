@@ -7,6 +7,7 @@
 use std::fmt::Write as _;
 
 use micchain_core::devices::{AudioDevice, DataFlow};
+use micchain_core::dsp::InputChannels;
 use micchain_core::passthrough::{PassthroughStats, StreamInfo};
 use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
@@ -77,14 +78,16 @@ pub fn report(snapshot: &Snapshot) -> String {
     );
     let _ = writeln!(
         out,
-        "  Saved input: {} · channel {}",
+        "  Saved input: {} · {}",
         saved(
             settings.capture_device_name.as_deref(),
             settings.capture_device_id.as_deref()
         ),
-        settings
-            .capture_channel
-            .map_or_else(|| "all".to_owned(), |c| (c + 1).to_string())
+        match settings.input_channels() {
+            InputChannels::Single(channel) => format!("mono from input {}", channel + 1),
+            InputChannels::Mix => "mono, inputs 1 and 2 mixed".to_owned(),
+            InputChannels::Stereo => "stereo".to_owned(),
+        }
     );
     let _ = writeln!(
         out,
@@ -113,6 +116,29 @@ pub fn report(snapshot: &Snapshot) -> String {
         settings.gain_db,
         yes(settings.muted)
     );
+    let headphones = &settings.headphones;
+    // The headphone path never follows a default device.
+    let chosen = |name: Option<&str>, id: Option<&str>| {
+        id.map_or_else(|| "not chosen".to_owned(), |_| saved(name, id))
+    };
+    let _ = writeln!(
+        out,
+        "  Headphones: {}{} -> {} · {} effects · gain {} dB",
+        if headphones.enabled { "on, " } else { "off, " },
+        chosen(
+            headphones.source_device_name.as_deref(),
+            headphones.source_device_id.as_deref()
+        ),
+        chosen(
+            headphones.output_device_name.as_deref(),
+            headphones.output_device_id.as_deref()
+        ),
+        headphones.chain.effects.len(),
+        headphones.gain_db,
+    );
+    if let Some(error) = &state.headphones.error {
+        let _ = writeln!(out, "  Headphones error: {error}");
+    }
 
     if let Some(streams) = &state.streams {
         let rate = streams.sample_rate;
@@ -432,6 +458,11 @@ mod tests {
                 Some("Analogue 1 + 2 (Focusrite USB Audio)"),
                 None,
             )],
+            headphones: crate::audio::HeadphoneState {
+                status: AudioStatus::Stopped,
+                error: None,
+                streams: None,
+            },
         }
     }
 
@@ -496,7 +527,7 @@ mod tests {
         );
         assert!(
             text.contains(
-                "Saved input: Analogue 1 + 2 (Focusrite USB Audio) [{focusrite}] · channel 1"
+                "Saved input: Analogue 1 + 2 (Focusrite USB Audio) [{focusrite}] · mono from input 1"
             ),
             "{text}"
         );

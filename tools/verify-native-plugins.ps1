@@ -66,26 +66,24 @@ function Check-BuiltIns {
   Set-YapWindowSize 1600 940
   foreach($theme in 'Light','Dark','System'){Select-Choice 'ThemeChoice' $theme}
   Select-Choice 'ThemeChoice' 'Dark'
-  foreach($background in 'Mica','Mica Alt','Acrylic','Gradient','Solid'){
+  foreach($background in 'Mica','Mica Alt','Acrylic','Solid'){
    Select-Choice 'BackgroundChoice' $background
    if($background -ne 'Solid'){Select-Choice 'TintPresetChoice' 'Ice';Set-Range (Get-Id 'TintStrength') 45}
   }
   Select-Choice 'BackgroundChoice' 'Acrylic'
-  Select-Choice 'DensityChoice' 'Comfortable'
   Select-Choice 'EditorChoice' 'Pop out'
   Select-Choice 'ScaleChoice' '125%'
   Stop-YapApp
   Start-YapApp
   $saved=Get-YapPreferences
-  if($saved.Scale-ne125 -or $saved.Background-ne'Acrylic' -or $saved.Tint-ne'#5AA9E6' -or $saved.TintStrength-ne45 -or $saved.Density-ne'Comfortable' -or $saved.Editor-ne'Pop out'){throw 'Appearance preferences were lost across restart'}
-  Pass 'themes, materials, tint, scale, density and editor preference persist across restart'
+  if($saved.Scale-ne125 -or $saved.Background-ne'Acrylic' -or $saved.Tint-ne'#5AA9E6' -or $saved.TintStrength-ne45 -or $saved.Editor-ne'Pop out'){throw 'Appearance preferences were lost across restart'}
+  Pass 'themes, materials, tint, scale and editor preference persist across restart'
   Switch-YapSettings
   Select-Choice 'ScaleChoice' 'Auto'
   Select-Choice 'EditorChoice' 'Inline'
-  Select-Choice 'DensityChoice' 'Compact'
   Select-Choice 'BackgroundChoice' 'Solid'
   Switch-YapSettings
-  Invoke-Element (Get-Name 'Start')
+  Switch-Toggle (Get-Name 'Start audio')
   $null=Wait-Until {(Send-YapRequest 'audio.getState').result.status -eq 'running'} 'muted audio' 20
   Assert-SafeRoute
   $cases=@(
@@ -139,7 +137,7 @@ function Check-BuiltIns {
     # Narrow effective widths (900 px at 125% and 150%) show one mixer view at a time.
     Show-YapView 'Effects'
     Select-Element (Get-Name 'Edit Compressor 5')
-    Assert-WithinWindow @('LogoMenuButton','InputMeter','OutputMeter','MonitorButton','MuteButton','StartButton','StopButton','AddEffect') $context
+    Assert-WithinWindow @('LogoMenuButton','InputMeter','OutputMeter','MonitorButton','MuteButton','PlayButton','AddEffect') $context
     Show-YapView 'Editor'
     Assert-Reachable @('EffectResponsePlot') $context
     Show-YapView 'Routing'
@@ -154,7 +152,7 @@ function Check-BuiltIns {
      }
      $ids=switch($tab){
       'AppearanceTab'{@('ThemeChoice','TintPresetChoice','ScaleChoice','EditorChoice')}
-      'AudioTab'{@('CaptureChannel','GainDb','MonitorDevice','RefreshDevicesButton')}
+      'AudioTab'{@('InputChannelsChoice','GainDb','MonitorDevice','RefreshDevicesButton')}
       'PluginsTab'{@('ScanPluginsButton','PluginPaths')}
       'AboutButton'{@('CreatorName','AboutVersion')}
      }
@@ -169,7 +167,7 @@ function Check-BuiltIns {
    Pass "all pages and transport fit all four target sizes at $scale"
   }
   Assert-SafeRoute
-  Invoke-Element (Get-Name 'Stop')
+  Switch-Toggle (Get-Name 'Stop audio')
   $null=Wait-Until {(Send-YapRequest 'audio.getState').result.status-eq'stopped'} 'Stop'
   Pass 'muted Start/Stop lifecycle'
  } finally {Stop-YapApp}
@@ -192,7 +190,7 @@ try {
  $null=Wait-Until { $s=(Send-YapRequest 'audio.getState').result; if(@($s.plugins|Where-Object loaded).Count-eq2){$s} } 'both plugins to load' 90
  Pass 'plugins loaded after isolated checks'
 
- Invoke-Element (Wait-Until { Find-Name 'Start' } 'the Start button')
+ Switch-Toggle (Wait-Until { Find-Name 'Start audio' } 'the Start button')
  $state=Wait-Until { $s=(Send-YapRequest 'audio.getState').result; if($s.status-eq'running'){$s} } 'audio to run' 20
  Pass 'audio running through plugins' "$($state.streams.capture.deviceName) at $($state.streams.sampleRate) Hz, output muted"
 

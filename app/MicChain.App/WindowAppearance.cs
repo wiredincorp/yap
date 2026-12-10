@@ -16,10 +16,8 @@ internal sealed class WindowAppearance(Window window)
 
     public string Apply(FrameworkElement root, UiPreferences preferences, bool light, bool highContrast, Color contrastBackground)
     {
-        var baseColor = light ? Color.FromArgb(255,247,247,242) : Color.FromArgb(255,25,27,25);
         var tint = ReadColor(preferences.Tint);
         var strength = preferences.TintStrength / 100.0;
-        var fallback = Blend(baseColor, tint, strength * 0.35);
         var kind = preferences.Background;
         var supported = kind switch
         {
@@ -30,17 +28,10 @@ internal sealed class WindowAppearance(Window window)
         if (highContrast || !supported)
         {
             window.SystemBackdrop = null; _material = null; _kind = "Solid";
-            SetBackground(root,
-                highContrast ? new SolidColorBrush(contrastBackground) : kind == "Gradient"
-                    ? new LinearGradientBrush
-                    {
-                        StartPoint = new(0,0), EndPoint = new(1,1),
-                        GradientStops = { new() { Color = fallback, Offset = 0 }, new() { Color = baseColor, Offset = 1 } }
-                    }
-                    : new SolidColorBrush(kind == "Solid" ? baseColor : fallback));
+            SetBackground(root, new SolidColorBrush(highContrast ? contrastBackground : WindowColor(preferences, light)));
             return highContrast ? "Windows high contrast uses a solid background."
                 : kind is "Mica" or "Mica Alt" or "Acrylic" ? $"{kind} is unavailable in this session; using a tinted solid background."
-                : kind == "Solid" ? "Choose a material or Gradient to customize the window tint." : "Gradient tint is applied to the window.";
+                : "Choose Mica, Mica Alt or Acrylic to tint the window.";
         }
         if (_material is null || _kind != kind)
         {
@@ -75,12 +66,76 @@ internal sealed class WindowAppearance(Window window)
         (byte)Math.Round(background.G + (tint.G-background.G)*amount),
         (byte)Math.Round(background.B + (tint.B-background.B)*amount));
 
+    /// <summary>The untinted window colour of each theme.</summary>
+    internal static Color BaseColor(bool light) => light ? Color.FromArgb(255,247,247,242) : Color.FromArgb(255,25,27,25);
+
+    /// <summary>
+    /// The window colour at a tint strength (0..1). Strength mixes the theme's
+    /// base toward the tint's hue and saturation at a fixed lightness, not
+    /// toward the raw tint: 100% is the full, saturated hue while text keeps
+    /// its contrast, and a bright tint such as chartreuse cannot wash a dark
+    /// window out.
+    /// </summary>
+    internal static Color Tinted(Color tint, double strength, bool light) =>
+        Blend(BaseColor(light), DeepTint(tint, light), Math.Clamp(strength, 0, 1));
+
+    /// <summary>The window colour for these preferences; Solid is never tinted.</summary>
+    internal static Color WindowColor(UiPreferences preferences, bool light) => preferences.Background == "Solid"
+        ? BaseColor(light) : Tinted(ReadColor(preferences.Tint), preferences.TintStrength / 100.0, light);
+
+    /// <summary>
+    /// The tint's hue and saturation at the lightness 100% strength reaches:
+    /// 22% in dark theme (under white text) and 87% in light theme (a pastel
+    /// under black text).
+    /// </summary>
+    internal static Color DeepTint(Color tint, bool light)
+    {
+        double r = tint.R / 255.0, g = tint.G / 255.0, b = tint.B / 255.0;
+        double max = Math.Max(r, Math.Max(g, b)), min = Math.Min(r, Math.Min(g, b)), delta = max - min;
+        var lightness = (max + min) / 2;
+        var saturation = delta == 0 ? 0 : delta / (1 - Math.Abs(2 * lightness - 1));
+        var hue = delta == 0 ? 0 : max == r ? (g - b) / delta % 6 : max == g ? (b - r) / delta + 2 : (r - g) / delta + 4;
+        if (hue < 0) { hue += 6; }
+        return FromHsl(hue, Math.Min(saturation, 1), light ? 0.87 : 0.22);
+    }
+
+    /// <param name="hue">In sixths of a turn, 0..6.</param>
+    private static Color FromHsl(double hue, double saturation, double lightness)
+    {
+        var chroma = (1 - Math.Abs(2 * lightness - 1)) * saturation;
+        var x = chroma * (1 - Math.Abs(hue % 2 - 1));
+        var (r, g, b) = hue switch
+        {
+            < 1 => (chroma, x, 0.0), < 2 => (x, chroma, 0.0), < 3 => (0.0, chroma, x),
+            < 4 => (0.0, x, chroma), < 5 => (x, 0.0, chroma), _ => (chroma, 0.0, x),
+        };
+        var m = lightness - chroma / 2;
+        static byte Channel(double value) => (byte)Math.Round(Math.Clamp(value, 0, 1) * 255);
+        return Color.FromArgb(255, Channel(r + m), Channel(g + m), Channel(b + m));
+    }
+
+    /// <summary>
+    /// The footer's layer: a little shade (dark theme) or light (light theme)
+    /// over the window, not a neutral colour of its own, so the tint reads
+    /// through it like everywhere else.
+    /// </summary>
+    internal static Color FooterLayer(bool light) => light ? Color.FromArgb(84,255,255,255) : Color.FromArgb(56,0,0,0);
+
+    /// <summary>
+    /// Dialogs (presets, the command palette): the window colour lifted a
+    /// little and nearly opaque, so they keep the tint while their text never
+    /// competes with what is behind them.
+    /// </summary>
+    internal static Color DialogColor(UiPreferences preferences, bool light)
+    {
+        var lifted = Blend(WindowColor(preferences, light), Microsoft.UI.Colors.White, light ? 0.55 : 0.05);
+        return Color.FromArgb(light ? (byte)248 : (byte)245, lifted.R, lifted.G, lifted.B);
+    }
+
     /// <summary>The engine owns native plugin windows; theme only its editor captions.</summary>
     internal static void ApplyPluginCaptions(uint enginePid, UiPreferences preferences, bool light, bool highContrast)
     {
-        var background = light ? Color.FromArgb(255,247,247,242) : Color.FromArgb(255,25,27,25);
-        if (preferences.Background != "Solid") { background = Blend(background, ReadColor(preferences.Tint), preferences.TintStrength / 100.0 * 0.35); }
-        uint caption = highContrast ? uint.MaxValue : ColorRef(background);
+        uint caption = highContrast ? uint.MaxValue : ColorRef(WindowColor(preferences, light));
         uint text = highContrast ? uint.MaxValue : light ? 0x001B1B19u : 0x00F2F2F2u;
         uint dark = !highContrast && !light ? 1u : 0u;
         EnumWindows((hwnd, _) =>
@@ -163,21 +218,23 @@ internal sealed class TintedBackdrop(string kind) : SystemBackdrop
 
     private void ApplyPalette()
     {
-        var background = _light ? Color.FromArgb(255,247,247,242) : Color.FromArgb(255,25,27,25);
-        var fallback = WindowAppearance.Blend(background,_tint,_strength * 0.35);
-        // Tint the theme's base rather than painting a bright raw RGB color
-        // behind theme text. Strength controls chroma; material opacity retains
-        // the native dark/light recipe and Windows still controls its policy.
-        var materialTint = WindowAppearance.Blend(background,_tint,_strength * (_light ? 0.18 : 0.3));
+        // The material's tint is the solid window's colour, so a window that
+        // falls back (inactive, transparency off) keeps its look. Strength also
+        // raises how much of the material is that colour: at 100% the tint
+        // covers the backdrop evenly instead of letting bright or dark patches
+        // of the desktop through the luminosity layer. Windows still owns the
+        // material's policy (inactive, battery saver, transparency off).
+        var color = WindowAppearance.Tinted(_tint, _strength, _light);
+        var s = (float)Math.Clamp(_strength, 0, 1);
         if (_mica is { } mica)
         {
-            mica.TintColor = materialTint; mica.TintOpacity = _light ? 0.5f : 0.8f;
-            mica.LuminosityOpacity = 1; mica.FallbackColor = fallback;
+            mica.TintColor = color; mica.TintOpacity = _light ? 0.5f + 0.35f * s : 0.8f + 0.15f * s;
+            mica.LuminosityOpacity = 1; mica.FallbackColor = color;
         }
         if (_acrylic is { } acrylic)
         {
-            acrylic.TintColor = materialTint; acrylic.TintOpacity = _light ? 0.8f : 0.96f;
-            acrylic.LuminosityOpacity = _light ? 0.9f : 0.64f; acrylic.FallbackColor = fallback;
+            acrylic.TintColor = color; acrylic.TintOpacity = _light ? 0.8f + 0.15f * s : 0.9f + 0.08f * s;
+            acrylic.LuminosityOpacity = _light ? 0.9f + 0.06f * s : 0.72f + 0.2f * s; acrylic.FallbackColor = color;
         }
     }
 

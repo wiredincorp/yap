@@ -70,7 +70,7 @@ export const SPECS: [string, string][] = [
   ['Plugins', 'VST3 and VST2, sandboxed before joining the chain'],
   ['Routing', 'VB-CABLE, Virtual Audio Cable, Steam'],
   ['Presets', 'Versioned JSON: save, load, import, export'],
-  ['Appearance', 'Light, dark, system · Mica, Acrylic, Gradient · 100–150%'],
+  ['Appearance', 'Light, dark, system · Mica, Acrylic, tint · 100–150%'],
   ['Install', 'Per user, no admin prompt'],
   ['License', 'MIT OR Apache-2.0'],
 ];

@@ -15,7 +15,6 @@ public sealed record UiPreferences
     public string Tint { get; set; } = "#A6FF00";
     public int TintStrength { get; set; } = 20;
     public int Scale { get; set; } // 0 = system default; Windows DPI is always respected.
-    public string Density { get; set; } = "Compact";
     public string Editor { get; set; } = "Inline";
     public string PluginPaths { get; set; } = string.Empty;
     public double Width { get; set; } = 1180;
@@ -33,32 +32,70 @@ public sealed record UiPreferences
     public bool AutoUpdate { get; set; } = true;
     /// <summary>The preset last loaded or saved; built-in ones start with "built-in:".</summary>
     public string? Preset { get; set; }
+    /// <summary>
+    /// The footer's parts in the user's order (<see cref="FooterLayout"/> ids);
+    /// null for the default. Unknown ids are ignored and missing ones keep their default place.
+    /// </summary>
+    public string[]? FooterOrder { get; set; }
+    /// <summary>Footer parts the user hid (<see cref="FooterLayout"/> ids); null when none are.</summary>
+    public string[]? FooterHidden { get; set; }
+    /// <summary>
+    /// Whether the setup guide has opened. False only on a fresh install, until it
+    /// opens (see <see cref="Load(string, bool)"/>); a ui.json from before the guide
+    /// has no value and loads as true, so existing users are not sent through it.
+    /// </summary>
+    public bool? SetupGuideSeen { get; set; }
 
     public static string FilePath => Path.Combine(
         Environment.GetEnvironmentVariable("APPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MicChain", "ui.json");
 
-    public static UiPreferences Load()
+    /// <param name="acrylicSupported">
+    /// Whether this session can show Acrylic. The Gradient background is gone:
+    /// a ui.json that chose it moves to Acrylic, or to Solid without Acrylic.
+    /// </param>
+    public static UiPreferences Load(bool acrylicSupported) => Load(FilePath, acrylicSupported);
+
+    /// <summary>
+    /// Reads <paramref name="path"/>. No file at all is a fresh install: every yap
+    /// writes ui.json when its window closes, so anyone who has used it has one. The
+    /// engine's settings.json is no sign of use, as the engine starts (and may write
+    /// it) before the window. An unreadable file keeps the defaults without the guide.
+    /// </summary>
+    public static UiPreferences Load(string path, bool acrylicSupported)
     {
         try
         {
-            var value = JsonSerializer.Deserialize(File.ReadAllText(FilePath), UiJsonContext.Default.UiPreferences) ?? new();
-            return value with
-            {
-                Scale = value.Scale is 0 or 125 or 150 ? value.Scale : 0,
-                Theme = value.Theme is "Dark" or "Light" or "System" ? value.Theme : "Dark",
-                Background = value.Background is "Solid" or "Mica" or "Mica Alt" or "Acrylic" or "Gradient" ? value.Background : "Solid",
-                Tint = TryNormalizeTint(value.Tint, out var tint) ? tint : "#A6FF00",
-                TintStrength = Math.Clamp(value.TintStrength, 0, 100),
-                Density = value.Density is "Compact" or "Comfortable" ? value.Density : "Compact",
-                Editor = value.Editor is "Inline" or "Pop out" ? value.Editor : "Inline",
-                PluginPaths = value.PluginPaths ?? string.Empty,
-                Width = Math.Clamp(value.Width, 360, 2400),
-                Height = Math.Clamp(value.Height, 320, 1600),
-                ChainWidth = Math.Clamp(value.ChainWidth is 0 ? 340 : value.ChainWidth, 240, 1600)
-            };
+            var value = JsonSerializer.Deserialize(File.ReadAllText(path), UiJsonContext.Default.UiPreferences) ?? new();
+            return Normalize(value, acrylicSupported);
         }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return new(); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return new() { SetupGuideSeen = false }; }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return new() { SetupGuideSeen = true }; }
     }
+
+    /// <summary>
+    /// Keeps a loaded file's values to the ones this version offers. Keys this
+    /// version dropped, such as the old effect list "Density", are ignored.
+    /// </summary>
+    public static UiPreferences Normalize(UiPreferences value, bool acrylicSupported) => value with
+    {
+        Scale = value.Scale is 0 or 125 or 150 ? value.Scale : 0,
+        Theme = value.Theme is "Dark" or "Light" or "System" ? value.Theme : "Dark",
+        Background = value.Background switch
+        {
+            "Solid" or "Mica" or "Mica Alt" or "Acrylic" => value.Background,
+            "Gradient" when acrylicSupported => "Acrylic",
+            _ => "Solid",
+        },
+        Tint = TryNormalizeTint(value.Tint, out var tint) ? tint : "#A6FF00",
+        TintStrength = Math.Clamp(value.TintStrength, 0, 100),
+        Editor = value.Editor is "Inline" or "Pop out" ? value.Editor : "Inline",
+        PluginPaths = value.PluginPaths ?? string.Empty,
+        Width = Math.Clamp(value.Width, 360, 2400),
+        Height = Math.Clamp(value.Height, 320, 1600),
+        ChainWidth = Math.Clamp(value.ChainWidth is 0 ? 340 : value.ChainWidth, 240, 1600),
+        // Missing: written before the guide existed, by someone already using yap.
+        SetupGuideSeen = value.SetupGuideSeen ?? true,
+    };
 
     public static bool TryNormalizeTint(string? input, out string normalized)
     {
@@ -72,12 +109,14 @@ public sealed record UiPreferences
         return false;
     }
 
-    public void Save()
+    public void Save() => Save(FilePath);
+
+    public void Save(string path)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-        var temporary = FilePath + ".tmp";
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temporary = path + ".tmp";
         File.WriteAllText(temporary, JsonSerializer.Serialize(this, UiJsonContext.Default.UiPreferences));
-        File.Move(temporary, FilePath, true);
+        File.Move(temporary, path, true);
     }
 }
 

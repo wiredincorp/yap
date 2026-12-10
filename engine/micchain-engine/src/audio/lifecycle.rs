@@ -62,6 +62,13 @@ fn endpoint_matches(selected: Option<&str>, default: Option<Option<&str>>, actua
     }
 }
 
+/// Plays what would go to `from` on `to` instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Redirect<'a> {
+    pub from: &'a str,
+    pub to: &'a str,
+}
+
 pub(super) struct MonitorStream<'a> {
     pub endpoint: &'a str,
     pub failed: bool,
@@ -127,6 +134,7 @@ impl Lifecycle {
         self.clear_monitor_error();
     }
 
+    #[cfg(test)]
     pub fn monitor_action<'a>(
         &self,
         settings: &'a AudioSettings,
@@ -135,13 +143,33 @@ impl Lifecycle {
         attached: Option<MonitorStream<'_>>,
         now: Instant,
     ) -> MonitorAction<'a> {
+        self.monitor_action_through(settings, defaults, main_render, attached, None, now)
+    }
+
+    /// [`Self::monitor_action`], with the monitor sent to `through.to`
+    /// wherever it would play to `through.from`: while the headphone path
+    /// runs, the monitor goes to its source instead of the headphones, so
+    /// the user hears themselves through the headphone chain too.
+    pub fn monitor_action_through<'a>(
+        &self,
+        settings: &'a AudioSettings,
+        defaults: Option<&'a DefaultEndpoints>,
+        main_render: Option<&str>,
+        attached: Option<MonitorStream<'_>>,
+        through: Option<Redirect<'a>>,
+        now: Instant,
+    ) -> MonitorAction<'a> {
         let Some(main_render) =
             main_render.filter(|_| settings.enabled && settings.monitor_enabled)
         else {
             return MonitorAction::Stop;
         };
-        let selected = settings.monitor_device_id.as_deref();
-        let default = defaults.map(|ids| ids.render.as_deref());
+        let redirect = |id: Option<&'a str>| match through {
+            Some(Redirect { from, to }) if id == Some(from) => Some(to),
+            _ => id,
+        };
+        let selected = redirect(settings.monitor_device_id.as_deref());
+        let default = defaults.map(|ids| redirect(ids.render.as_deref()));
         let wanted = selected.or(default.flatten());
         let unknown_default = selected.is_none() && default.is_none();
         let follows_same_default = unknown_default && settings.render_device_id.is_none();
@@ -285,6 +313,94 @@ mod tests {
         lifecycle.disabled();
         assert!(!lifecycle.retry_due(true, now + RETRY_INTERVAL));
         assert!(lifecycle.error.is_none());
+    }
+
+    #[test]
+    fn the_monitor_goes_through_the_headphone_chain_while_it_runs() {
+        let mut settings = AudioSettings {
+            enabled: true,
+            monitor_enabled: true,
+            render_device_id: Some("mic-cable".into()),
+            monitor_device_id: Some("phones".into()),
+            ..AudioSettings::default()
+        };
+        let lifecycle = Lifecycle::default();
+        let now = Instant::now();
+        let defaults = DefaultEndpoints {
+            capture: None,
+            render: Some("phones".into()),
+        };
+        let through = Some(Redirect {
+            from: "phones",
+            to: "listen-cable",
+        });
+        let action = |settings: &AudioSettings, through: Option<Redirect<'_>>| {
+            format!(
+                "{:?}",
+                lifecycle.monitor_action_through(
+                    settings,
+                    Some(&defaults),
+                    Some("mic-cable"),
+                    None,
+                    through,
+                    now
+                )
+            )
+        };
+        // Chosen headphones, or the Windows default when it is the headphones.
+        assert_eq!(
+            action(&settings, through),
+            format!("{:?}", MonitorAction::Attach(Some("listen-cable")))
+        );
+        assert_eq!(
+            action(&settings, None),
+            format!("{:?}", MonitorAction::Attach(Some("phones")))
+        );
+        settings.monitor_device_id = None;
+        assert_eq!(
+            action(&settings, through),
+            format!("{:?}", MonitorAction::Attach(Some("listen-cable")))
+        );
+        // Another device is left alone.
+        settings.monitor_device_id = Some("speakers".into());
+        assert_eq!(
+            action(&settings, through),
+            format!("{:?}", MonitorAction::Attach(Some("speakers")))
+        );
+        // An attached monitor moves when the headphone path starts.
+        settings.monitor_device_id = Some("phones".into());
+        let mut lifecycle = Lifecycle::default();
+        assert!(lifecycle.monitor_started(&settings, "mic-cable", "phones"));
+        let attached = Some(MonitorStream {
+            endpoint: "phones",
+            failed: false,
+        });
+        assert_eq!(
+            lifecycle.monitor_action_through(
+                &settings,
+                Some(&defaults),
+                Some("mic-cable"),
+                attached,
+                None,
+                now
+            ),
+            MonitorAction::Keep
+        );
+        let attached = Some(MonitorStream {
+            endpoint: "phones",
+            failed: false,
+        });
+        assert_eq!(
+            lifecycle.monitor_action_through(
+                &settings,
+                Some(&defaults),
+                Some("mic-cable"),
+                attached,
+                through,
+                now
+            ),
+            MonitorAction::Attach(Some("listen-cable"))
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
 
@@ -24,6 +25,8 @@ public sealed class ChainEditor : UserControl
     private sealed class Model
     {
         public required EffectConfig Value;
+        /// <summary>The row in the list, kept between renders so only what changed animates.</summary>
+        public Grid? Row;
         public Window? Window;
         public Action? Reflow;
         public WindowAppearance? Appearance;
@@ -75,7 +78,7 @@ public sealed class ChainEditor : UserControl
     private readonly TextBlock _pluginLatency = TextStyles.Text("", TextStyles.SecondaryCaption);
     private readonly StackPanel _empty = new() { Spacing = 4, Margin = new(0, 16, 0, 0), Visibility = Visibility.Collapsed };
     private readonly Button _add = new() { Width = 32, Height = 32 };
-    private readonly EffectBrowser _browser = new();
+    private readonly EffectBrowser _browser;
     private readonly UserControl _editors = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly Border _browserPanel = TextStyles.Card();
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(180) };
@@ -89,7 +92,10 @@ public sealed class ChainEditor : UserControl
     private Dictionary<string, PluginStatus> _pluginStatus = [];
     private bool _supportsPluginRetry;
     private Model? _selected;
-    private bool _showing, _comfortable, _surfaceActive = true, _syncingSelection;
+    /// <summary>The effect the pane last showed: a different one comes in with a short entrance.</summary>
+    private Model? _paneModel;
+    private bool _browserOpen;
+    private bool _showing, _surfaceActive = true, _syncingSelection;
     private int _overlays;
     private double _width = 900;
     private double _listWidth = 340;
@@ -115,7 +121,8 @@ public sealed class ChainEditor : UserControl
     /// <summary>A docked plugin needs this many more physical pixels to show at its own size.</summary>
     public event EventHandler<(int Width, int Height)>? RoomNeeded;
     public event EventHandler? BrowserVisibilityChanged;
-    public bool IsBrowserOpen => _browserPanel.Visibility == Visibility.Visible;
+    /// <summary>Add effect is open (it may still be fading out for a moment after it closes).</summary>
+    public bool IsBrowserOpen => _browserOpen;
 
     /// <summary>Split shows list and editor side by side; List and Editor show one of them (narrow windows).</summary>
     public ChainView View
@@ -124,7 +131,12 @@ public sealed class ChainEditor : UserControl
         set
         {
             if (_view == value) { return; }
+            var previous = _view;
             _view = value; ApplyLayout();
+            // Narrow windows: the editor slides in from the side it opens towards,
+            // and the list from the other. 12 px stays inside the window's gutter.
+            if (previous == ChainView.List && value == ChainView.Editor) { Motion.Enter(_pane, dx: 12, dy: 0); }
+            else if (previous == ChainView.Editor && value == ChainView.List) { Motion.Enter(_listCard, dx: -12, dy: 0); }
             // Rows stay as they are (rebuilding them would drop their automation peers); only the chevron changes.
             foreach (var model in _effects) { if (model.Chevron is { } chevron) { chevron.Visibility = value == ChainView.List ? Visibility.Visible : Visibility.Collapsed; } }
         }
@@ -180,8 +192,6 @@ public sealed class ChainEditor : UserControl
         }
     }
 
-    public bool Comfortable { get => _comfortable; set { if (_comfortable != value) { _comfortable = value; RenderRows(); } } }
-
     /// <summary>Available width in logical pixels; bounds the list width and labels the pane's buttons.</summary>
     public double LogicalWidth
     {
@@ -219,10 +229,24 @@ public sealed class ChainEditor : UserControl
         set { _listWidth = Math.Max(MinListWidth, value); ApplyLayout(); }
     }
 
-    public ChainEditor()
+    public ChainEditor() : this(headphones: false) { }
+
+    /// <summary>
+    /// The pane's subtitle for a built-in effect. On the headphone chain it
+    /// names the chain, so the narrow Editor view (which hides the list and
+    /// its heading) still says which chain is being edited.
+    /// </summary>
+    private readonly string _builtInLabel;
+    /// <summary>The headphone chain's status card sits in the sidebar slot and stays in the narrow List view.</summary>
+    private readonly bool _slotInList;
+
+    internal ChainEditor(bool headphones)
     {
+        _builtInLabel = headphones ? "Headphone chain" : "Built-in effect";
+        _slotInList = headphones;
+        _browser = new EffectBrowser(builtInsOnly: headphones);
         HorizontalContentAlignment = HorizontalAlignment.Stretch; VerticalContentAlignment = VerticalAlignment.Stretch;
-        BuildListPanel();
+        BuildListPanel(headphones);
         BuildPane();
         _splitter.Dragged += (_, delta) => { ListWidth = _listWidth + delta; };
         _splitter.Finished += (_, _) => ListWidthChanged?.Invoke(this, _listWidth);
@@ -239,7 +263,7 @@ public sealed class ChainEditor : UserControl
         ApplyLayout(); RenderRows(); RenderPane();
     }
 
-    private void BuildListPanel()
+    private void BuildListPanel(bool headphones)
     {
         _listPanel.RowDefinitions.Add(new() { Height = GridLength.Auto });
         _listPanel.RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -268,23 +292,10 @@ public sealed class ChainEditor : UserControl
         // A plain plus in the accent colour: the one primary action of the list.
         _add.Content = new FontIcon { Glyph = "\uE710", FontSize = 16, Style = TextStyles.Get("EffectIconStyle") };
         _add.Style = TextStyles.Get("QuietButtonStyle");
-        ToolTipService.SetToolTip(_add, "Add an effect or plugin");
+        ToolTipService.SetToolTip(_add, headphones ? "Add a headphone effect" : "Add an effect or plugin");
         AutomationProperties.SetAutomationId(_add, "AddEffect");
         AutomationProperties.SetName(_add, "Add effect");
-        _add.Click += (_, _) =>
-        {
-            _browser.Reset();
-            _browserPanel.Visibility = Visibility.Visible;
-            // Preserve the inline editor's layout while its native child is hidden.
-            _editors.IsEnabled = false;
-            _editors.Opacity = 0;
-            UpdateSuspension();
-            BrowserVisibilityChanged?.Invoke(this, EventArgs.Empty);
-            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-            {
-                if (IsBrowserOpen) { _browser.FocusSearch(); }
-            });
-        };
+        _add.Click += (_, _) => OpenBrowser();
         header.Children.Add(_add); Grid.SetColumn(_add, 3);
         AutomationProperties.SetAutomationId(_pluginLatency, "PluginChainLatency");
         ToolTipService.SetToolTip(_pluginLatency, "Delay reported by the active plugins");
@@ -327,7 +338,7 @@ public sealed class ChainEditor : UserControl
         _list.ContainerContentChanging += (_, e) => { if (e.Item is Grid row) { AutomationProperties.SetName(e.ItemContainer, AutomationProperties.GetName(row)); } };
         var listArea = new Grid();
         listArea.Children.Add(_list);
-        _empty.Children.Add(TextStyles.Text("Your microphone, without the noise.", TextStyles.BodyStrong, wrap: true));
+        _empty.Children.Add(TextStyles.Text(headphones ? "Add Parametric EQ to shape your headphone sound." : "Your microphone, without the noise.", TextStyles.BodyStrong, wrap: true));
         _empty.Children.Add(TextStyles.Text("Add an effect to start your chain. Drag effects to reorder them.", TextStyles.SecondaryBody, wrap: true));
         listArea.Children.Add(_empty);
         _listPanel.Children.Add(listArea); Grid.SetRow(listArea, 2);
@@ -373,7 +384,7 @@ public sealed class ChainEditor : UserControl
         SetVisible(_listCard, _view is ChainView.Split or ChainView.List);
         SetVisible(_pane, _view is ChainView.Split or ChainView.Editor);
         SetVisible(_splitter, split);
-        SetVisible(SidebarPresets, split);
+        SetVisible(SidebarPresets, split || (_slotInList && _view == ChainView.List));
         // Input and output moved to the window's footer; the sidebar's footer
         // shows only if something is placed in it.
         SetVisible(_sidebarFooter, split && SidebarFooter.Children.Count > 0);
@@ -417,7 +428,7 @@ public sealed class ChainEditor : UserControl
         {
             if (model.More is { } more)
             {
-                more.Opacity = model.Hovered || ReferenceEquals(model, _selected) || more.FocusState != FocusState.Unfocused ? 1 : 0;
+                Motion.FadeTo(more, model.Hovered || ReferenceEquals(model, _selected) || more.FocusState != FocusState.Unfocused ? 1 : 0);
             }
         }
     }
@@ -452,7 +463,7 @@ public sealed class ChainEditor : UserControl
             _bypass.IsChecked = chain.Bypassed;
             _effects.AddRange(chain.Effects.Select(value => new Model { Value = value }));
             _selected = selectedIndex >= 0 && selectedIndex < _effects.Count ? _effects[selectedIndex] : _effects.FirstOrDefault();
-            RenderRows(); RenderPane();
+            RenderRows(replace: true); RenderPane();
         }
         finally { _showing = false; }
     }
@@ -505,14 +516,58 @@ public sealed class ChainEditor : UserControl
         _effects.Remove(model); model.Closing = true; model.Window?.Close();
         if (model.SeparateWindow && model.Value.Plugin is { } plugin) { _ = Plugins?.CloseEditorAsync(plugin.Id); }
         if (ReferenceEquals(_selected, model)) { _selected = _effects.Count == 0 ? null : _effects[Math.Clamp(index, 0, _effects.Count - 1)]; }
+        // The row's focus went with it: hand it to the row that takes its place.
+        var hadFocus = model.Row is { } row && HasFocusWithin(row);
         RenderRows(); RenderPane(); EditChanged();
+        if (hadFocus)
+        {
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (_selected?.Row is { } next && _list.ContainerFromItem(next) is Control container) { container.Focus(FocusState.Programmatic); }
+                else { _add.Focus(FocusState.Programmatic); }
+            });
+        }
+    }
+
+    private bool HasFocusWithin(DependencyObject root)
+    {
+        if (XamlRoot is null) { return false; }
+        for (var element = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject; element is not null; element = VisualTreeHelper.GetParent(element))
+        {
+            if (element == root || (element is ContentControl item && ReferenceEquals(item.Content, root))) { return true; }
+        }
+        return false;
     }
 
     private void Move(Model model, int step)
     {
         var index = _effects.IndexOf(model); var next = index + step;
         if (next < 0 || next >= _effects.Count) { return; }
-        _effects.RemoveAt(index); _effects.Insert(next, model); RenderRows(); EditChanged();
+        // The neighbour is redrawn on the other side of the moved row, which keeps
+        // its container (and keyboard focus). The list's add and delete
+        // transitions would play one after the other, so the swap happens with
+        // them off and both rows then slide from where they were.
+        var neighbour = _effects[next];
+        var movedFrom = RowTop(model.Row); var neighbourFrom = RowTop(neighbour.Row);
+        neighbour.Row = null;
+        _effects.RemoveAt(index); _effects.Insert(next, model);
+        var transitions = _list.ItemContainerTransitions;
+        _list.ItemContainerTransitions = new Microsoft.UI.Xaml.Media.Animation.TransitionCollection();
+        RenderRows();
+        _list.UpdateLayout();
+        _list.ItemContainerTransitions = transitions;
+        SlideRow(model.Row, movedFrom); SlideRow(neighbour.Row, neighbourFrom);
+        EditChanged();
+    }
+
+    /// <summary>Where a row's container sits in the list, or null when it has none.</summary>
+    private double? RowTop(Grid? row) =>
+        row is not null && _list.ContainerFromItem(row) is UIElement container ? container.TransformToVisual(_list).TransformPoint(default).Y : null;
+
+    private void SlideRow(Grid? row, double? from)
+    {
+        if (from is not { } start || RowTop(row) is not { } end || _list.ContainerFromItem(row) is not UIElement container) { return; }
+        Motion.SlideFrom(container, (float)(start - end));
     }
 
     /// <summary>After a drag, the list's order becomes the chain's order.</summary>
@@ -521,6 +576,7 @@ public sealed class ChainEditor : UserControl
         var order = _rows.Select(row => (Model)row.Tag).ToList();
         if (order.SequenceEqual(_effects)) { return; }
         _effects.Clear(); _effects.AddRange(order);
+        // The rows are already where the drag left them; this only renumbers them.
         RenderRows(); EditChanged();
     }
 
@@ -542,7 +598,7 @@ public sealed class ChainEditor : UserControl
         {
             if (_paneSubtitle is { } subtitle && !model.IsPlugin)
             {
-                var next = $"Built-in effect · {Summary(model.Value)}";
+                var next = $"{_builtInLabel} · {Summary(model.Value)}";
                 if (subtitle.Text != next) { subtitle.Text = next; }
             }
             else
@@ -601,12 +657,54 @@ public sealed class ChainEditor : UserControl
     /// <summary>A popup from elsewhere in the window (a dropdown, Presets) opened or closed.</summary>
     public void SetOverlayOpen(bool open) => Overlay(open);
 
+    private void OpenBrowser()
+    {
+        _browser.Reset();
+        _browserOpen = true;
+        _browserPanel.Visibility = Visibility.Visible;
+        _browserPanel.IsHitTestVisible = true;
+        // Preserve the inline editor's layout while its native child is hidden;
+        // the editors fade out under the browser rather than vanishing.
+        _editors.IsEnabled = false;
+        Motion.FadeTo(_editors, 0, Motion.Fast);
+        Motion.Enter(_browserPanel);
+        _browser.PlayEntrance();
+        UpdateSuspension();
+        BrowserVisibilityChanged?.Invoke(this, EventArgs.Empty);
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (IsBrowserOpen) { _browser.FocusSearch(); }
+        });
+    }
+
+    /// <summary>
+    /// Closes Add effect. Closed by the user (<paramref name="restoreFocus"/>),
+    /// it fades away as the editors come back; closed because the view changed,
+    /// it goes at once, so it never fades over another page.
+    /// </summary>
     public bool CloseBrowser(bool restoreFocus = true)
     {
         if (!IsBrowserOpen) { return false; }
-        _browserPanel.Visibility = Visibility.Collapsed;
-        _editors.Opacity = 1;
+        _browserOpen = false;
+        _browserPanel.IsHitTestVisible = false;
         _editors.IsEnabled = true;
+        void Hide()
+        {
+            if (_browserOpen) { return; }
+            _browserPanel.Visibility = Visibility.Collapsed;
+            UpdateSuspension();
+        }
+        if (restoreFocus)
+        {
+            // One after the other: two translucent layers crossfading read as a smear.
+            Motion.Exit(_browserPanel, Hide, dy: Motion.Rise / 2);
+            Motion.FadeTo(_editors, 1, Motion.Medium, delay: Motion.Fast);
+        }
+        else
+        {
+            Motion.FadeTo(_editors, 1, TimeSpan.Zero);
+            Hide();
+        }
         UpdateSuspension();
         BrowserVisibilityChanged?.Invoke(this, EventArgs.Empty);
         if (restoreFocus) { _add.Focus(FocusState.Programmatic); }
@@ -623,7 +721,8 @@ public sealed class ChainEditor : UserControl
     {
         if (_host is { } host)
         {
-            host.Suspended = !_surfaceActive || _overlays > 0 || IsBrowserOpen
+            // Until the browser has finished fading out: the native editor would cover it.
+            host.Suspended = !_surfaceActive || _overlays > 0 || _browserPanel.Visibility == Visibility.Visible
                 || _view is ChainView.List or ChainView.Hidden;
         }
         UpdateAnalysisPolling();
@@ -727,13 +826,40 @@ public sealed class ChainEditor : UserControl
         ToolTipService.SetToolTip(status, error);
     }
 
-    private void RenderRows()
+    /// <summary>
+    /// Brings the list in line with the chain. Rows are kept between renders, so
+    /// the list's own transitions animate only what changed: an added row fades
+    /// in as the rows below make room, a removed one fades out as they close the
+    /// gap, and a moved one slides. <paramref name="replace"/> starts over, for a
+    /// different chain (a preset).
+    /// </summary>
+    private void RenderRows(bool replace = false)
     {
         _syncingSelection = true;
         try
         {
-            _rows.Clear();
-            for (var i = 0; i < _effects.Count; i++) { _rows.Add(Row(_effects[i], i)); }
+            if (replace) { _rows.Clear(); }
+            // Rows of removed effects, and rows set aside to be redrawn, go first.
+            for (var i = _rows.Count - 1; i >= 0; i--)
+            {
+                if (_rows[i].Tag is not Model owner || !ReferenceEquals(owner.Row, _rows[i]) || !_effects.Contains(owner)) { _rows.RemoveAt(i); }
+            }
+            for (var i = 0; i < _effects.Count; i++)
+            {
+                var model = _effects[i];
+                if (i < _rows.Count && ReferenceEquals(_rows[i].Tag, model)) { continue; }
+                if (model.Row is { } existing && _rows.IndexOf(existing) > i)
+                {
+                    // Out of order: the row in the way is redrawn where it belongs.
+                    ((Model)_rows[i].Tag).Row = null;
+                    _rows.RemoveAt(i--);
+                    continue;
+                }
+                model.Row = Row(model);
+                _rows.Insert(i, model.Row);
+            }
+            while (_rows.Count > _effects.Count) { _rows.RemoveAt(_rows.Count - 1); }
+            for (var i = 0; i < _effects.Count; i++) { Relabel(_effects[i], i); }
             _count.Text = _effects.Count == 0 ? string.Empty : $"{_effects.Count}";
             _empty.Visibility = _effects.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             _list.SelectedItem = _rows.FirstOrDefault(row => ReferenceEquals(row.Tag, _selected));
@@ -742,13 +868,26 @@ public sealed class ChainEditor : UserControl
         finally { _syncingSelection = false; }
     }
 
-    private Grid Row(Model model, int index)
+    private static Thickness RowPadding => new(0, 8, 0, 8);
+
+    /// <summary>A row's names carry its position, which changes as effects are added, removed and moved.</summary>
+    private void Relabel(Model model, int index)
+    {
+        if (model.Row is not { } row) { return; }
+        var name = EffectName(model.Value);
+        if (!row.Padding.Equals(RowPadding)) { row.Padding = RowPadding; }
+        AutomationProperties.SetName(row, $"Edit {name} {index + 1}");
+        if (_list.ContainerFromItem(row) is DependencyObject container) { AutomationProperties.SetName(container, $"Edit {name} {index + 1}"); }
+        if (model.Enabled is { } enabled) { AutomationProperties.SetName(enabled, $"Enable {name} {index + 1}"); }
+        if (model.More is { } more) { AutomationProperties.SetName(more, $"Actions for {name} {index + 1}"); }
+    }
+
+    private Grid Row(Model model)
     {
         var name = EffectName(model.Value);
         // Sidebar row: icon, name and summary, then the row's actions, the
         // on/off switch and, in the List view, a chevron that opens the editor.
-        var row = new Grid { Tag = model, ColumnSpacing = 12, Padding = new(0, _comfortable ? 12 : 8, 0, _comfortable ? 12 : 8), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
-        AutomationProperties.SetName(row, $"Edit {name} {index + 1}");
+        var row = new Grid { Tag = model, ColumnSpacing = 12, Padding = RowPadding, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         row.ColumnDefinitions.Add(new() { Width = new(24) });
         row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
@@ -773,7 +912,8 @@ public sealed class ChainEditor : UserControl
         model.Status = status;
         row.Children.Add(status); Grid.SetColumn(status, 2);
 
-        var more = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 16 }, Width = 28, Height = 28, Style = TextStyles.Get("QuietButtonStyle"), VerticalAlignment = VerticalAlignment.Center };
+        // Hidden until hover, selection or focus fades it in (UpdateRowActions).
+        var more = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 16 }, Width = 28, Height = 28, Style = TextStyles.Get("QuietButtonStyle"), VerticalAlignment = VerticalAlignment.Center, Opacity = 0 };
         model.More = more;
         ToolTipService.SetToolTip(more, "More");
         row.PointerEntered += (_, _) => { model.Hovered = true; UpdateRowActions(); };
@@ -787,7 +927,6 @@ public sealed class ChainEditor : UserControl
             IsOn = model.Value.Enabled, OnContent = null, OffContent = null, MinWidth = 0, Width = 40,
             VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right,
         };
-        AutomationProperties.SetName(enabled, $"Enable {name} {index + 1}");
         ToolTipService.SetToolTip(enabled, "On / off");
         enabled.Toggled += (_, _) => { if (enabled.IsOn != model.Value.Enabled) { UpdateEffect(model, model.Value with { Enabled = enabled.IsOn }); } };
         model.Enabled = enabled;
@@ -806,10 +945,17 @@ public sealed class ChainEditor : UserControl
             if (_view != ChainView.List || FromRowControl(e.OriginalSource, row)) { return; }
             _selected = model; _list.SelectedItem = row;
             EditRequested?.Invoke(this, EventArgs.Empty); e.Handled = true;
-        };        AutomationProperties.SetName(more, $"Actions for {name} {index + 1}");
+        };
         var menu = new MenuFlyout();
         Action? afterClose = null;
-        menu.Opening += (_, _) => Overlay(true);
+        void AfterMenuCloses(Action action)
+        {
+            afterClose = action;
+            menu.Hide();
+        }
+        // Filled as it opens: the row outlives moves and pop-outs, so what the
+        // menu offers is read from the chain as it is now.
+        menu.Opening += (_, _) => { Overlay(true); FillRowMenu(menu, model, AfterMenuCloses); };
         menu.Closed += (_, _) =>
         {
             Overlay(false);
@@ -817,38 +963,6 @@ public sealed class ChainEditor : UserControl
             afterClose = null;
             if (_effects.Contains(model)) { action?.Invoke(); }
         };
-        void AfterMenuCloses(Action action)
-        {
-            afterClose = action;
-            menu.Hide();
-        }
-        void Action(string label, string glyph, Action action, bool available = true)
-        {
-            var item = new MenuFlyoutItem { Text = label, Icon = new FontIcon { Glyph = glyph }, IsEnabled = available };
-            // Removing a row also removes the flyout's anchor. Let WinUI
-            // close the flyout and return focus before changing the rows.
-            item.Click += (_, _) => AfterMenuCloses(action);
-            menu.Items.Add(item);
-        }
-        if (model.IsPlugin)
-        {
-            var pluginId = model.Value.Plugin!.Id;
-            var retry = new MenuFlyoutItem { Text = "Retry", Icon = new FontIcon { Glyph = "" } };
-            retry.Click += (_, _) => AfterMenuCloses(() => PluginRetryRequested?.Invoke(this, pluginId));
-            model.Retry = retry;
-            menu.Items.Add(retry);
-            Action("Pop out", "\uE8A7", () => OpenSeparately(model), !model.SeparateWindow);
-            Action("Dock", "\uE737", () => ShowInYap(model), model.SeparateWindow);
-        }
-        else
-        {
-            Action("Pop out", "", () => PopOut(model), model.Window is null);
-            Action("Dock", "", () => Dock(model), model.Window is not null);
-        }
-        menu.Items.Add(new MenuFlyoutSeparator());
-        Action("Move up", "", () => Move(model, -1), index > 0);
-        Action("Move down", "", () => Move(model, 1), index < _effects.Count - 1);
-        Action("Remove", "", () => Remove(model));
         more.Flyout = menu;
         row.Children.Add(more); Grid.SetColumn(more, 3);
         UpdateRowStatus(model);
@@ -861,9 +975,57 @@ public sealed class ChainEditor : UserControl
         return row;
     }
 
+    private void FillRowMenu(MenuFlyout menu, Model model, Action<Action> afterMenuCloses)
+    {
+        menu.Items.Clear();
+        var index = _effects.IndexOf(model);
+        void Action(string label, string glyph, Action action, bool available = true)
+        {
+            var item = new MenuFlyoutItem { Text = label, Icon = new FontIcon { Glyph = glyph }, IsEnabled = available };
+            // Removing a row also removes the flyout's anchor. Let WinUI
+            // close the flyout and return focus before changing the rows.
+            item.Click += (_, _) => afterMenuCloses(action);
+            menu.Items.Add(item);
+        }
+        if (model.IsPlugin)
+        {
+            var pluginId = model.Value.Plugin!.Id;
+            var retry = new MenuFlyoutItem { Text = "Retry", Icon = new FontIcon { Glyph = "" } };
+            retry.Click += (_, _) => afterMenuCloses(() => PluginRetryRequested?.Invoke(this, pluginId));
+            retry.Visibility = CanRetry(pluginId) ? Visibility.Visible : Visibility.Collapsed;
+            model.Retry = retry;
+            menu.Items.Add(retry);
+            Action("Pop out", "\uE8A7", () => OpenSeparately(model), !model.SeparateWindow);
+            Action("Dock", "\uE737", () => ShowInYap(model), model.SeparateWindow);
+        }
+        else
+        {
+            Action("Pop out", "", () => PopOut(model), model.Window is null);
+            Action("Dock", "", () => Dock(model), model.Window is not null);
+        }
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Action("Move up", "", () => Move(model, -1), index > 0);
+        Action("Move down", "", () => Move(model, 1), index >= 0 && index < _effects.Count - 1);
+        Action("Remove", "", () => Remove(model));
+    }
+
     // ---- Pane ------------------------------------------------------------
 
     private void RenderPane()
+    {
+        var changed = !ReferenceEquals(_paneModel, _selected);
+        _paneModel = _selected;
+        RenderPaneContent();
+        // Another effect's editor settles in; a re-render of the same one (a
+        // status change, Parameters) does not move. A docked plugin's own window
+        // cannot follow a XAML animation, so it shows at once.
+        if (changed && _paneBody.Content is not PluginEditorHost && _pane.Child is UIElement content)
+        {
+            Motion.Enter(content, dy: Motion.Rise / 2, duration: Motion.Medium);
+        }
+    }
+
+    private void RenderPaneContent()
     {
         _host = null; _parameters = null;
         foreach (var model in _effects) { if (model.Window is null) { model.Editor = null; } }
@@ -900,7 +1062,7 @@ public sealed class ChainEditor : UserControl
         titles.Children.Add(TextStyles.Text(EffectName(model.Value), TextStyles.Subtitle));
         var subtitle = model.IsPlugin
             ? $"{PluginLibrary.Format(model.Value.Plugin!.ClassId)} plugin · {model.Value.Plugin!.Vendor}" + (_pluginStatus.TryGetValue(model.Value.Plugin.Id, out var s) && s.LatencySamples > 0 && _activeSampleRate is { } rate ? $" · {s.LatencySamples * 1000.0 / rate:0.#} ms latency" : "")
-            : $"Built-in effect · {Summary(model.Value)}";
+            : $"{_builtInLabel} · {Summary(model.Value)}";
         var subtitleBlock = TextStyles.Text(subtitle, TextStyles.SecondaryCaption);
         _paneSubtitle = subtitleBlock;
         titles.Children.Add(subtitleBlock);
@@ -1190,7 +1352,7 @@ public sealed class ChainEditor : UserControl
             Children.Add(line);
             ProtectedCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeWestEast);
             var hovered = false;
-            void UpdateGrip() => line.Opacity = hovered || _start is not null || FocusState != FocusState.Unfocused ? 0.7 : 0;
+            void UpdateGrip() => Motion.FadeTo(line, hovered || _start is not null || FocusState != FocusState.Unfocused ? 0.7 : 0);
             PointerEntered += (_, _) => { hovered = true; UpdateGrip(); };
             PointerExited += (_, _) => { hovered = false; UpdateGrip(); };
             GotFocus += (_, _) => UpdateGrip();

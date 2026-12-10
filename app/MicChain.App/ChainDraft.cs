@@ -15,7 +15,7 @@ namespace MicChain.App;
 /// </list>
 /// Every call happens on the UI thread. <see cref="Replaced"/> tells the editor what to show.
 /// </summary>
-internal sealed class ChainDraft
+internal sealed class ChainDraft(Func<AudioState, ChainConfig?>? selectChain = null)
 {
     private static readonly ChainConfig Empty = new(false, []);
     private long _revision;
@@ -132,5 +132,6 @@ internal sealed class ChainDraft
 
     private static bool Same(ChainConfig a, ChainConfig b) => a.Bypassed == b.Bypassed && a.Effects.SequenceEqual(b.Effects);
 
-    private static ChainConfig ChainOf(AudioState state) => state.Settings.Chain ?? Empty;
+    private ChainConfig ChainOf(AudioState state) =>
+        (selectChain is null ? state.Settings.Chain : selectChain(state)) ?? Empty;
 }

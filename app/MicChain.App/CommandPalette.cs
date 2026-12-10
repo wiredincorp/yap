@@ -20,8 +20,21 @@ public sealed class CommandPalette : Grid
     private readonly ListView _results = new()
     {
         SelectionMode = ListViewSelectionMode.Single, IsItemClickEnabled = true,
-        MaxHeight = 420, Padding = new(0, 4, 0, 4),
+        MaxHeight = ResultsHeight, Padding = new(0, 4, 0, 4),
     };
+    /// <summary>
+    /// About six and a half rows: a short list, with the half row showing that
+    /// it scrolls.
+    /// </summary>
+    private const double ResultsHeight = 312;
+    /// <summary>A result row with a title and a detail line.</summary>
+    private const double RowHeight = 47;
+    /// <summary>Two rows, the least the results shrink to.</summary>
+    private const double MinResultsHeight = 96;
+    /// <summary>The card's search box, hint, padding and spacing around the results.</summary>
+    private const double CardChrome = 96;
+    /// <summary>The share of the window the whole card may take, so it never nearly fills a short window.</summary>
+    private const double MaxCardShare = 0.6;
     private readonly TextBlock _empty = TextStyles.Text("", TextStyles.SecondaryBody, wrap: true);
     private readonly Border _card;
     private readonly Border _scrim = new() { Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x7A, 0, 0, 0)) };
@@ -29,6 +42,9 @@ public sealed class CommandPalette : Grid
     private IReadOnlyList<Command> _shown = [];
     private string? _renderedQuery;
     private FrameworkElement? _restoreFocus;
+    private bool _open;
+    /// <summary>Whether <see cref="OpenChanged"/> last said open: it says closed only once the card has faded out.</summary>
+    private bool _covering;
 
     public CommandPalette()
     {
@@ -41,6 +57,8 @@ public sealed class CommandPalette : Grid
         _search.KeyDown += OnSearchKey;
         _results.ItemClick += (_, e) => Run(_shown.ElementAtOrDefault(_results.Items.IndexOf(e.ClickedItem)));
         AutomationProperties.SetName(_results, "Results");
+        // Results follow typing at once; an animation per keystroke would only lag behind it.
+        _results.ItemContainerTransitions = new Microsoft.UI.Xaml.Media.Animation.TransitionCollection();
         _empty.Margin = new(12, 12, 12, 12);
 
         var hint = TextStyles.Text("↑↓ to move · Enter to run · Esc to close", TextStyles.TertiaryCaption);
@@ -58,9 +76,19 @@ public sealed class CommandPalette : Grid
             HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top,
         };
         Children.Add(_card);
+        SizeChanged += (_, e) => FitResults(e.NewSize.Height);
+        // The card grows from its top edge, where it hangs from.
+        _card.SizeChanged += (_, e) => _card.CenterPoint = new((float)(e.NewSize.Width / 2), 0, 0);
     }
 
-    public bool IsOpen => Visibility == Visibility.Visible;
+    /// <summary>Caps the results at <see cref="ResultsHeight"/> or less on a short window; they scroll beyond that.</summary>
+    private void FitResults(double height)
+    {
+        var room = height * MaxCardShare - CardChrome;
+        _results.MaxHeight = Math.Clamp(room, MinResultsHeight, ResultsHeight);
+    }
+
+    public bool IsOpen => _open;
 
     /// <summary>The dialog card's fill, kept the same as yap's other dialogs.</summary>
     public Brush? CardBackground { get => _card.Background; set => _card.Background = value; }
@@ -76,7 +104,15 @@ public sealed class CommandPalette : Grid
         _restoreFocus ??= FocusManager.GetFocusedElement(XamlRoot) as FrameworkElement;
         _search.Text = string.Empty;
         Render();
-        if (!IsOpen) { Visibility = Visibility.Visible; OpenChanged?.Invoke(this, true); }
+        if (!_open)
+        {
+            _open = true;
+            Visibility = Visibility.Visible;
+            IsHitTestVisible = true;
+            Motion.Enter(_scrim, dy: 0, duration: Motion.Fast);
+            Motion.Enter(_card, dy: -Motion.Rise, fromScale: 0.98f);
+            if (!_covering) { _covering = true; OpenChanged?.Invoke(this, true); }
+        }
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
             if (IsOpen) { _search.Focus(FocusState.Programmatic); }
@@ -85,11 +121,19 @@ public sealed class CommandPalette : Grid
 
     public void Close(bool restoreFocus = true)
     {
-        if (!IsOpen) { return; }
-        Visibility = Visibility.Collapsed;
+        if (!_open) { return; }
+        _open = false;
         _commands = _shown = [];
-        _results.Items.Clear();
-        OpenChanged?.Invoke(this, false);
+        // Clicks reach the window straight away; the card fades on top of it.
+        IsHitTestVisible = false;
+        Motion.Exit(_scrim, null);
+        Motion.Exit(_card, () =>
+        {
+            if (_open) { return; }
+            Visibility = Visibility.Collapsed;
+            _results.Items.Clear();
+            if (_covering) { _covering = false; OpenChanged?.Invoke(this, false); }
+        }, dy: -Motion.Rise / 2);
         if (restoreFocus) { _restoreFocus?.Focus(FocusState.Programmatic); }
         _restoreFocus = null;
     }
@@ -131,8 +175,8 @@ public sealed class CommandPalette : Grid
         {
             case Windows.System.VirtualKey.Down: Move(1); e.Handled = true; break;
             case Windows.System.VirtualKey.Up: Move(-1); e.Handled = true; break;
-            case Windows.System.VirtualKey.PageDown: Move(8); e.Handled = true; break;
-            case Windows.System.VirtualKey.PageUp: Move(-8); e.Handled = true; break;
+            case Windows.System.VirtualKey.PageDown: Move(PageRows); e.Handled = true; break;
+            case Windows.System.VirtualKey.PageUp: Move(-PageRows); e.Handled = true; break;
             case Windows.System.VirtualKey.Enter:
                 // TextChanged comes after the key: a quick "comp⏎" must not run the old first row.
                 if (_renderedQuery != _search.Text) { Render(); }
@@ -140,6 +184,9 @@ public sealed class CommandPalette : Grid
             case Windows.System.VirtualKey.Escape: Close(); e.Handled = true; break;
         }
     }
+
+    /// <summary>Page Up and Page Down move by about the rows that are visible.</summary>
+    private int PageRows => Math.Max(1, (int)(_results.MaxHeight / RowHeight) - 1);
 
     private void Move(int step)
     {

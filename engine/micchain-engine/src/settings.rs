@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use micchain_core::chain::ChainConfig;
+use micchain_core::dsp::InputChannels;
 use serde::{Deserialize, Deserializer, Serialize};
 
 pub const GAIN_DB_MIN: f32 = -60.0;
@@ -33,6 +34,25 @@ pub enum CableDelay {
     /// Records the cable's recording side and finds yap's output in it. Only
     /// updates while there is sound.
     Measure,
+}
+
+/// Which of the input device's channels the microphone path takes. Applied
+/// before the effects, so the processed microphone, the virtual cable and the
+/// monitor all hear the result.
+///
+/// The default is `Mono`: a microphone is one channel, and on an interface
+/// with two inputs it arrives on one side only ("my mic is only in my left
+/// ear"). On a device with one channel every mode sounds the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InputChannelMode {
+    /// One input on both sides: the one `captureChannel` names, or the first.
+    #[default]
+    Mono,
+    /// The first two inputs averaged, on both sides.
+    Mix,
+    /// The first two inputs as they are, left and right.
+    Stereo,
 }
 
 /// The options the audio path actually runs with.
@@ -82,8 +102,11 @@ pub struct AudioSettings {
     pub capture_device_name: Option<String>,
     pub render_device_name: Option<String>,
     pub monitor_device_name: Option<String>,
-    /// 0-based capture channel to use alone, or `null` for the device's own layout.
+    /// The 0-based input that `input_channels: mono` takes, or `null` for the
+    /// first. The other modes leave it alone.
     pub capture_channel: Option<u16>,
+    /// Absent in older files, which then get the default: mono.
+    pub input_channels: InputChannelMode,
     pub gain_db: f32,
     pub muted: bool,
     /// Ask each driver for its smallest shared-mode buffer.
@@ -113,6 +136,166 @@ pub struct AudioSettings {
     /// Audio kept beyond the worst moment the devices have shown, in ms.
     pub margin_ms: f32,
     pub cable_delay: CableDelay,
+    /// The headphone path: what the user hears, through its own chain.
+    pub headphones: HeadphoneSettings,
+}
+
+/// A second, independent path for listening: yap captures what Windows plays
+/// to `source` (a device apps play to, usually a virtual cable set as the
+/// Windows default output), runs it through its own chain and plays it on
+/// `output`, the user's headphones. It runs whether or not the microphone
+/// path does.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HeadphoneSettings {
+    pub enabled: bool,
+    /// Playback endpoint captured by loopback. Never a default: following the
+    /// default output would capture the headphones themselves.
+    pub source_device_id: Option<String>,
+    pub source_device_name: Option<String>,
+    /// Playback endpoint the processed sound goes to.
+    pub output_device_id: Option<String>,
+    pub output_device_name: Option<String>,
+    /// Output volume after the chain.
+    pub gain_db: f32,
+    /// Built-in effects only; plugins stay on the microphone chain.
+    pub chain: ChainConfig,
+    /// Make the source the Windows default output while the path runs, so
+    /// everything apps play goes through it. Off in files from before it
+    /// existed: those users routed Windows themselves.
+    pub route_windows_output: bool,
+    /// Where Windows played before yap moved its output to the source; set
+    /// while it is moved, and saved so a crash can still put it back.
+    pub windows_output_moved: Option<MovedWindowsOutput>,
+}
+
+/// Windows' default playback devices before yap made `source` the default.
+/// A role that is `None` was not moved (or had no default).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MovedWindowsOutput {
+    pub source: String,
+    pub everything: Option<String>,
+    pub communications: Option<String>,
+}
+
+impl Default for HeadphoneSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            source_device_id: None,
+            source_device_name: None,
+            output_device_id: None,
+            output_device_name: None,
+            gain_db: 0.0,
+            chain: ChainConfig::default(),
+            route_windows_output: false,
+            windows_output_moved: None,
+        }
+    }
+}
+
+/// A partial update of [`HeadphoneSettings`]; absent fields are left alone.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct HeadphoneSettingsPatch {
+    pub enabled: Option<bool>,
+    #[serde(deserialize_with = "present")]
+    pub source_device_id: Option<Option<String>>,
+    #[serde(deserialize_with = "present")]
+    pub output_device_id: Option<Option<String>>,
+    pub gain_db: Option<f32>,
+    pub route_windows_output: Option<bool>,
+}
+
+impl HeadphoneSettings {
+    /// Applies `patch`. `Levels` means a running path takes it live;
+    /// `Streams` means it must be reopened.
+    pub fn apply(&mut self, patch: HeadphoneSettingsPatch) -> Result<PatchEffect, String> {
+        if let Some(gain_db) = patch.gain_db
+            && !(GAIN_DB_MIN..=GAIN_DB_MAX).contains(&gain_db)
+        {
+            return Err(format!(
+                "gainDb must be between {GAIN_DB_MIN} and {GAIN_DB_MAX}"
+            ));
+        }
+        let before = self.clone();
+        if let Some(enabled) = patch.enabled {
+            self.enabled = enabled;
+        }
+        if let Some(id) = patch.source_device_id {
+            self.source_device_id = id.filter(|id| !id.is_empty());
+            if self.source_device_id != before.source_device_id {
+                self.source_device_name = None;
+            }
+        }
+        if let Some(id) = patch.output_device_id {
+            self.output_device_id = id.filter(|id| !id.is_empty());
+            if self.output_device_id != before.output_device_id {
+                self.output_device_name = None;
+            }
+        }
+        if let Some(gain_db) = patch.gain_db {
+            self.gain_db = gain_db;
+        }
+        if let Some(route) = patch.route_windows_output {
+            self.route_windows_output = route;
+        }
+        Ok(
+            if self.enabled != before.enabled
+                || self.source_device_id != before.source_device_id
+                || self.output_device_id != before.output_device_id
+            {
+                PatchEffect::Streams
+            } else if *self != before {
+                PatchEffect::Levels
+            } else {
+                PatchEffect::Nothing
+            },
+        )
+    }
+
+    /// Checks a chain for the headphones: valid, and built-in effects only.
+    pub fn check_chain(chain: &ChainConfig) -> Result<(), String> {
+        chain.validate()?;
+        if chain
+            .effects
+            .iter()
+            .any(|effect| effect.kind == micchain_core::chain::EffectKind::Plugin)
+        {
+            return Err("plugins can only be used on the microphone chain".to_owned());
+        }
+        Ok(())
+    }
+
+    /// Why the path cannot run with these devices, or `None` when it can.
+    pub fn device_problem(&self, microphone_output: Option<&str>) -> Option<String> {
+        let (Some(source), Some(output)) = (&self.source_device_id, &self.output_device_id) else {
+            return Some("Choose what to listen to and your headphones".to_owned());
+        };
+        if source == output {
+            return Some(
+                "The source and the headphones must be different devices, or the sound would loop"
+                    .to_owned(),
+            );
+        }
+        if microphone_output == Some(source.as_str()) {
+            return Some(
+                "The source is the device yap plays your microphone to; choose another".to_owned(),
+            );
+        }
+        None
+    }
+
+    fn sanitize(&mut self) {
+        if Self::check_chain(&self.chain).is_err() {
+            self.chain = ChainConfig::default();
+        }
+        if !self.gain_db.is_finite() {
+            self.gain_db = 0.0;
+        }
+        self.gain_db = self.gain_db.clamp(GAIN_DB_MIN, GAIN_DB_MAX);
+    }
 }
 
 impl Default for AudioSettings {
@@ -126,6 +309,7 @@ impl Default for AudioSettings {
             render_device_name: None,
             monitor_device_name: None,
             capture_channel: None,
+            input_channels: InputChannelMode::Mono,
             gain_db: 0.0,
             muted: true,
             low_latency: true,
@@ -139,6 +323,7 @@ impl Default for AudioSettings {
             engine_preset: Some(EnginePreset::Auto),
             margin_ms: EngineOptions::AUTO.margin_ms,
             cable_delay: CableDelay::Estimate,
+            headphones: HeadphoneSettings::default(),
         }
     }
 }
@@ -154,6 +339,7 @@ pub struct AudioSettingsPatch {
     pub render_device_id: Option<Option<String>>,
     #[serde(deserialize_with = "present")]
     pub capture_channel: Option<Option<u16>>,
+    pub input_channels: Option<InputChannelMode>,
     pub gain_db: Option<f32>,
     pub muted: Option<bool>,
     pub low_latency: Option<bool>,
@@ -184,7 +370,8 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatchEffect {
     Nothing,
-    /// Only level settings changed; a running stream can take them live.
+    /// Only level or input channel settings changed; a running stream can
+    /// take them live.
     Levels,
     Monitoring,
     /// A device or stream setting changed; a running stream must be reopened.
@@ -248,6 +435,18 @@ impl AudioSettings {
         if let Some(channel) = patch.capture_channel {
             self.capture_channel = channel;
         }
+        // A client that knows only `captureChannel` (an older app, a script)
+        // meant "this channel alone" by a number and "every channel" by null.
+        // Sending back the stored channel, as the mute button does, changes
+        // nothing.
+        if let Some(mode) = patch.input_channels {
+            self.input_channels = mode;
+        } else if self.capture_channel != before.capture_channel {
+            self.input_channels = match self.capture_channel {
+                Some(_) => InputChannelMode::Mono,
+                None => InputChannelMode::Stereo,
+            };
+        }
         if let Some(low_latency) = patch.low_latency {
             self.low_latency = low_latency;
         }
@@ -296,7 +495,6 @@ impl AudioSettings {
         Ok(
             if self.capture_device_id != before.capture_device_id
                 || self.render_device_id != before.render_device_id
-                || self.capture_channel != before.capture_channel
                 || self.asio_driver != before.asio_driver
                 || self.engine() != options_before
             {
@@ -328,6 +526,15 @@ impl AudioSettings {
                 EnginePreset::Custom
             }
         })
+    }
+
+    /// The capture channels the microphone path takes.
+    pub fn input_channels(&self) -> InputChannels {
+        match self.input_channels {
+            InputChannelMode::Mono => InputChannels::Single(self.capture_channel.unwrap_or(0)),
+            InputChannelMode::Mix => InputChannels::Mix,
+            InputChannelMode::Stereo => InputChannels::Stereo,
+        }
     }
 
     /// The options the audio path runs with.
@@ -404,6 +611,7 @@ impl AudioSettings {
             self.gain_db = 0.0;
         }
         self.gain_db = self.gain_db.clamp(GAIN_DB_MIN, GAIN_DB_MAX);
+        self.headphones.sanitize();
     }
 }
 
@@ -489,6 +697,129 @@ mod tests {
         folder.join("settings.json")
     }
 
+    fn headphone_patch(json: &str) -> HeadphoneSettingsPatch {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn headphone_devices_reopen_the_path_and_volume_does_not() {
+        let mut headphones = HeadphoneSettings {
+            source_device_name: Some("CABLE Input".into()),
+            ..HeadphoneSettings::default()
+        };
+        assert_eq!(
+            headphones
+                .apply(headphone_patch(
+                    r#"{"sourceDeviceId": "cable", "outputDeviceId": "phones"}"#
+                ))
+                .unwrap(),
+            PatchEffect::Streams
+        );
+        // A name belongs to the ID it was seen with.
+        assert_eq!(headphones.source_device_name, None);
+        assert_eq!(
+            headphones
+                .apply(headphone_patch(r#"{"gainDb": -6}"#))
+                .unwrap(),
+            PatchEffect::Levels
+        );
+        assert_eq!(
+            headphones
+                .apply(headphone_patch(r#"{"enabled": true}"#))
+                .unwrap(),
+            PatchEffect::Streams
+        );
+        assert_eq!(
+            headphones
+                .apply(headphone_patch(r#"{"enabled": true}"#))
+                .unwrap(),
+            PatchEffect::Nothing
+        );
+        assert!(
+            headphones
+                .apply(headphone_patch(r#"{"gainDb": 99}"#))
+                .is_err()
+        );
+        assert!(serde_json::from_str::<HeadphoneSettingsPatch>(r#"{"chain": {}}"#).is_err());
+        assert_eq!(headphones.gain_db, -6.0);
+        // Moving the Windows output does not reopen the path; null leaves it.
+        assert_eq!(
+            headphones
+                .apply(headphone_patch(r#"{"routeWindowsOutput": true}"#))
+                .unwrap(),
+            PatchEffect::Levels
+        );
+        assert_eq!(
+            headphones
+                .apply(headphone_patch(r#"{"routeWindowsOutput": null}"#))
+                .unwrap(),
+            PatchEffect::Nothing
+        );
+        assert!(headphones.route_windows_output);
+        // A patch can never claim the output was moved.
+        assert!(
+            serde_json::from_str::<HeadphoneSettingsPatch>(r#"{"windowsOutputMoved": null}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn the_headphone_path_never_loops_back_into_itself() {
+        let mut headphones = HeadphoneSettings::default();
+        assert!(headphones.device_problem(None).is_some());
+        headphones.source_device_id = Some("phones".into());
+        headphones.output_device_id = Some("phones".into());
+        assert!(headphones.device_problem(None).unwrap().contains("loop"));
+        headphones.source_device_id = Some("cable".into());
+        assert_eq!(headphones.device_problem(None), None);
+        // The microphone already plays to that cable.
+        assert!(headphones.device_problem(Some("cable")).is_some());
+        assert_eq!(headphones.device_problem(Some("other")), None);
+    }
+
+    #[test]
+    fn the_headphone_chain_takes_built_in_effects_only() {
+        use micchain_core::chain::{EffectConfig, EffectKind, PluginRef};
+        let mut chain = ChainConfig {
+            bypassed: false,
+            effects: vec![EffectConfig {
+                kind: EffectKind::Equalizer,
+                gain_db: -4.0,
+                frequency_hz: 3000.0,
+                ..EffectConfig::default()
+            }],
+        };
+        assert_eq!(HeadphoneSettings::check_chain(&chain), Ok(()));
+        chain.effects.push(EffectConfig {
+            kind: EffectKind::Plugin,
+            plugin: Some(PluginRef {
+                path: "C:/x.vst3".into(),
+                class_id: "0".repeat(32),
+                ..PluginRef::default()
+            }),
+            ..EffectConfig::default()
+        });
+        // A valid chain for the microphone, but not for the headphones.
+        assert_eq!(chain.validate(), Ok(()));
+        assert!(HeadphoneSettings::check_chain(&chain).is_err());
+    }
+
+    #[test]
+    fn settings_from_before_headphones_load_with_them_off() {
+        let path = temp_file("before-headphones");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"{"version": 1, "audio": {"enabled": true, "gainDb": -3}}"#,
+        )
+        .unwrap();
+        let (settings, problem) = load(&path);
+        assert_eq!(problem, None);
+        assert!(settings.enabled);
+        assert_eq!(settings.headphones, HeadphoneSettings::default());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
     #[test]
     fn an_absent_field_is_left_alone_and_null_resets_it() {
         let mut settings = AudioSettings {
@@ -521,10 +852,86 @@ mod tests {
                 .unwrap(),
             PatchEffect::Nothing
         );
+        // The input channels switch live, without reopening the input.
         assert_eq!(
             settings.apply(patch(r#"{"captureChannel": 1}"#)).unwrap(),
-            PatchEffect::Streams
+            PatchEffect::Levels
         );
+        assert_eq!(
+            settings
+                .apply(patch(r#"{"inputChannels": "mix"}"#))
+                .unwrap(),
+            PatchEffect::Levels
+        );
+    }
+
+    #[test]
+    fn input_channels_default_to_mono_from_the_first_input() {
+        let settings = AudioSettings::default();
+        assert_eq!(settings.input_channels, InputChannelMode::Mono);
+        assert_eq!(settings.input_channels(), InputChannels::Single(0));
+        // Files from before the setting get the same default, and a saved
+        // channel stays the one taken.
+        let old: AudioSettings = serde_json::from_str(r#"{"captureChannel": null}"#).unwrap();
+        assert_eq!(old.input_channels(), InputChannels::Single(0));
+        let old: AudioSettings = serde_json::from_str(r#"{"captureChannel": 3}"#).unwrap();
+        assert_eq!(old.input_channels(), InputChannels::Single(3));
+    }
+
+    #[test]
+    fn each_input_channel_mode_maps_to_what_the_capture_side_takes() {
+        let mut settings = AudioSettings::default();
+        settings
+            .apply(patch(r#"{"inputChannels": "mono", "captureChannel": 1}"#))
+            .unwrap();
+        assert_eq!(settings.input_channels(), InputChannels::Single(1));
+        settings
+            .apply(patch(r#"{"inputChannels": "mix"}"#))
+            .unwrap();
+        assert_eq!(settings.input_channels(), InputChannels::Mix);
+        assert_eq!(
+            settings.capture_channel,
+            Some(1),
+            "kept for going back to mono"
+        );
+        settings
+            .apply(patch(r#"{"inputChannels": "stereo"}"#))
+            .unwrap();
+        assert_eq!(settings.input_channels(), InputChannels::Stereo);
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["inputChannels"], "stereo");
+        assert!(
+            serde_json::from_str::<AudioSettingsPatch>(r#"{"inputChannels": "left"}"#).is_err()
+        );
+    }
+
+    #[test]
+    fn a_client_that_only_knows_capture_channel_keeps_its_meaning() {
+        let mut settings = AudioSettings::default();
+        settings
+            .apply(patch(r#"{"inputChannels": "mix"}"#))
+            .unwrap();
+        // Sending the stored channel back (as the mute button does) is no change.
+        assert_eq!(
+            settings
+                .apply(patch(r#"{"captureChannel": null, "muted": false}"#))
+                .unwrap(),
+            PatchEffect::Levels
+        );
+        assert_eq!(settings.input_channels, InputChannelMode::Mix);
+        // Picking a channel means that channel alone.
+        settings.apply(patch(r#"{"captureChannel": 1}"#)).unwrap();
+        assert_eq!(settings.input_channels(), InputChannels::Single(1));
+        // Going back to null meant every channel.
+        settings
+            .apply(patch(r#"{"captureChannel": null}"#))
+            .unwrap();
+        assert_eq!(settings.input_channels(), InputChannels::Stereo);
+        // A named mode wins over the inference.
+        settings
+            .apply(patch(r#"{"captureChannel": 0, "inputChannels": "mix"}"#))
+            .unwrap();
+        assert_eq!(settings.input_channels(), InputChannels::Mix);
     }
 
     #[test]

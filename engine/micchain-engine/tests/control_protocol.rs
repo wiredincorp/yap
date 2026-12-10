@@ -10,10 +10,18 @@ use micchain_engine::server::{Server, ServerConfig};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
-use tokio::sync::oneshot;
+use tokio::sync::{Mutex, oneshot};
 use tokio::task::JoinHandle;
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a reply may take: the app's own deadline for every request.
+/// Opening devices takes this long at worst. An ASIO driver another app holds
+/// (the Audient EVO8's, while yap runs) takes 5 to 12 seconds to refuse.
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Tests that open the machine's audio devices take turns. They share its
+/// interface, and in one process its ASIO driver too, so one test's start or
+/// stop would delay another's replies or stop its streams.
+static AUDIO_DEVICES: Mutex<()> = Mutex::const_new(());
 
 fn unique_pipe_name() -> String {
     static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -265,10 +273,17 @@ async fn audio_starts_out_stopped_with_default_settings() {
             "enabled": false,
             "captureDeviceId": null,
             "renderDeviceId": null,
+            "headphones": {
+                "enabled": false, "sourceDeviceId": null, "sourceDeviceName": null,
+                "outputDeviceId": null, "outputDeviceName": null, "gainDb": 0.0,
+                "chain": { "bypassed": false, "effects": [] },
+                "routeWindowsOutput": false, "windowsOutputMoved": null
+            },
             "captureDeviceName": null,
             "renderDeviceName": null,
             "monitorDeviceName": null,
             "captureChannel": null,
+            "inputChannels": "mono",
             "gainDb": 0.0,
             "muted": true,
             "lowLatency": true,
@@ -321,6 +336,89 @@ async fn the_engine_preset_is_advertised_and_custom_options_are_kept() {
 }
 
 #[tokio::test]
+async fn input_channels_switch_without_reopening_the_input_and_are_saved() {
+    let _devices = AUDIO_DEVICES.lock().await;
+    let folder =
+        std::env::temp_dir().join(format!("micchain-input-channels-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("settings.json");
+    let _ = std::fs::remove_file(&path);
+    let server = RunningServer::start_with(false, Some(path.clone()));
+    let mut client = Client::connect(&server.pipe_name).await;
+    let hello = client
+        .request(json!({ "id": 1, "method": "engine.hello" }))
+        .await;
+    assert!(
+        hello["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("audio.inputChannels.v1")),
+        "{hello}"
+    );
+    client
+        .request(json!({ "id": 2, "method": "audio.configure", "params": { "muted": true } }))
+        .await;
+    let started = client
+        .request(json!({ "id": 3, "method": "audio.start" }))
+        .await;
+    assert_eq!(started["result"]["settings"]["inputChannels"], "mono");
+    if started["result"]["status"] != "running" {
+        eprintln!("audio did not start, so only the settings are checked: {started}");
+    }
+
+    // Other apps can take the interface meanwhile; the stream is only
+    // compared while it keeps running.
+    let mut running = started["result"]["status"] == "running";
+    let mut id = 4;
+    for (params, mode, channel) in [
+        (
+            json!({ "inputChannels": "mono", "captureChannel": 1 }),
+            "mono",
+            json!(1),
+        ),
+        (json!({ "inputChannels": "mix" }), "mix", json!(1)),
+        (json!({ "inputChannels": "stereo" }), "stereo", json!(1)),
+        (
+            json!({ "inputChannels": "mono", "captureChannel": 0 }),
+            "mono",
+            json!(0),
+        ),
+    ] {
+        let reply = client
+            .request(json!({ "id": id, "method": "audio.configure", "params": params }))
+            .await;
+        id += 1;
+        let state = &reply["result"];
+        assert_eq!(state["settings"]["inputChannels"], mode, "{reply}");
+        assert_eq!(state["settings"]["captureChannel"], channel, "{reply}");
+        running &= state["status"] == "running";
+        if running {
+            // Switched live, on the stream it had.
+            assert_eq!(
+                state["streams"]["capture"], started["result"]["streams"]["capture"],
+                "{reply}"
+            );
+        }
+    }
+    let bad = client
+        .request(
+            json!({ "id": id, "method": "audio.configure", "params": { "inputChannels": "left" } }),
+        )
+        .await;
+    assert_eq!(bad["error"]["code"], "invalid_params", "{bad}");
+    client
+        .request(json!({ "id": id + 1, "method": "audio.configure", "params": { "inputChannels": "mix" } }))
+        .await;
+    client
+        .request(json!({ "id": id + 2, "method": "audio.stop" }))
+        .await;
+    server.stop().await;
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["audio"]["inputChannels"], "mix");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[tokio::test]
 async fn audio_configure_applies_partial_updates_and_rejects_bad_ones() {
     let server = RunningServer::start(false);
     let mut client = Client::connect(&server.pipe_name).await;
@@ -359,10 +457,78 @@ async fn audio_configure_applies_partial_updates_and_rejects_bad_ones() {
     server.stop().await;
 }
 
+#[tokio::test]
+async fn the_headphone_path_has_its_own_chain_and_explains_what_it_needs() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+
+    let mic = client
+        .request(json!({ "id": 9, "method": "analysis.open" }))
+        .await;
+    let phones = client
+        .request(json!({ "id": 10, "method": "headphones.analysis" }))
+        .await;
+    assert!(phones["result"]["name"].is_string());
+    assert_ne!(mic["result"]["name"], phones["result"]["name"]);
+
+    let state = client
+        .request(json!({ "id": 1, "method": "audio.getState" }))
+        .await;
+    assert_eq!(state["result"]["headphones"]["status"], "stopped");
+    assert_eq!(state["result"]["settings"]["headphones"]["enabled"], false);
+
+    // Without devices it is wanted but cannot run, and says why.
+    let reply = client
+        .request(json!({ "id": 2, "method": "headphones.configure", "params": { "enabled": true, "gainDb": -3 } }))
+        .await;
+    assert_eq!(reply["result"]["headphones"]["status"], "recovering");
+    assert!(reply["result"]["headphones"]["error"].is_string());
+    assert_eq!(reply["result"]["settings"]["headphones"]["gainDb"], -3.0);
+    // The microphone path is untouched.
+    assert_eq!(reply["result"]["status"], "stopped");
+
+    let looped = client
+        .request(json!({ "id": 3, "method": "headphones.configure", "params": { "sourceDeviceId": "same", "outputDeviceId": "same" } }))
+        .await;
+    let error = looped["result"]["headphones"]["error"].as_str().unwrap();
+    assert!(error.contains("loop"), "{error}");
+
+    let eq = json!({ "bypassed": false, "effects": [{ "kind": "equalizer", "frequencyHz": 3000, "gainDb": -4 }] });
+    let reply = client
+        .request(json!({ "id": 4, "method": "headphones.setChain", "params": eq }))
+        .await;
+    let chain = &reply["result"]["settings"]["headphones"]["chain"];
+    assert_eq!(chain["effects"][0]["kind"], "equalizer");
+    assert_eq!(chain["effects"][0]["gainDb"], -4.0);
+    // The microphone chain is a different chain.
+    assert_eq!(reply["result"]["settings"]["chain"]["effects"], json!([]));
+
+    let plugin = json!({ "bypassed": false, "effects": [{ "kind": "plugin", "plugin": { "path": "C:/x.vst3", "classId": "00000000000000000000000000000000" } }] });
+    let refused = client
+        .request(json!({ "id": 5, "method": "headphones.setChain", "params": plugin }))
+        .await;
+    assert_eq!(refused["error"]["code"], "invalid_params");
+
+    let unknown = client
+        .request(json!({ "id": 6, "method": "headphones.configure", "params": { "volume": 1 } }))
+        .await;
+    assert_eq!(unknown["error"]["code"], "invalid_params");
+
+    let reply = client
+        .request(
+            json!({ "id": 7, "method": "headphones.configure", "params": { "enabled": false } }),
+        )
+        .await;
+    assert_eq!(reply["result"]["headphones"]["status"], "stopped");
+    assert_eq!(reply["result"]["headphones"]["error"], Value::Null);
+    server.stop().await;
+}
+
 /// Opens the machine's real default devices, muted so nothing is audible.
 /// On a machine without audio devices the engine must report that instead.
 #[tokio::test]
 async fn audio_start_streams_or_explains_why_it_cannot() {
+    let _devices = AUDIO_DEVICES.lock().await;
     let server = RunningServer::start(false);
     let mut client = Client::connect(&server.pipe_name).await;
     client
@@ -387,15 +553,20 @@ async fn audio_start_streams_or_explains_why_it_cannot() {
                 .await;
             let name = descriptor["result"]["name"].as_str().unwrap();
             let first = read_meters(name);
-            let later = loop {
-                tokio::time::sleep(Duration::from_millis(60)).await;
-                let meters = read_meters(name);
-                if meters["captureFrames"].as_u64() > first["captureFrames"].as_u64()
-                    && meters["renderFrames"].as_u64() > Some(0)
-                {
-                    break meters;
+            let flowing = async {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    let meters = read_meters(name);
+                    if meters["captureFrames"].as_u64() > first["captureFrames"].as_u64()
+                        && meters["renderFrames"].as_u64() > Some(0)
+                    {
+                        break meters;
+                    }
                 }
             };
+            let later = tokio::time::timeout(TIMEOUT, flowing)
+                .await
+                .unwrap_or_else(|_| panic!("audio never flowed: {first}"));
             assert!(later["latencyMs"].as_f64().unwrap() > 0.0);
             assert_eq!(later["outputPeak"], 0.0, "muted output must be silent");
         }
@@ -419,6 +590,7 @@ async fn audio_start_streams_or_explains_why_it_cannot() {
 /// the state says so.
 #[tokio::test]
 async fn a_saved_input_is_found_by_name_or_falls_back_with_a_notice() {
+    let _devices = AUDIO_DEVICES.lock().await;
     let folder = std::env::temp_dir().join(format!("micchain-reconnect-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
@@ -523,6 +695,7 @@ async fn a_saved_input_is_found_by_name_or_falls_back_with_a_notice() {
 
 #[tokio::test]
 async fn diagnostics_describe_the_running_path_as_text() {
+    let _devices = AUDIO_DEVICES.lock().await;
     let server = RunningServer::start(false);
     let mut client = Client::connect(&server.pipe_name).await;
     client
@@ -562,6 +735,7 @@ Devices"
 /// the other end hears anything and the counts stay at zero.
 #[tokio::test]
 async fn the_cable_check_listens_to_the_recording_side_without_judging_silence() {
+    let _devices = AUDIO_DEVICES.lock().await;
     let server = RunningServer::start(false);
     let mut client = Client::connect(&server.pipe_name).await;
     let refused = client
@@ -683,6 +857,7 @@ async fn engine_shutdown_replies_before_the_engine_stops() {
 
 #[tokio::test]
 async fn an_idle_engine_stays_up_while_audio_is_enabled() {
+    let _devices = AUDIO_DEVICES.lock().await;
     let server = RunningServer::start(true);
     let mut client = Client::connect(&server.pipe_name).await;
     client
@@ -750,6 +925,7 @@ async fn a_vst3_plugin_runs_in_the_live_chain_and_takes_parameter_edits() {
         eprintln!("YAP_VST3_FIXTURE not set; skipping");
         return;
     };
+    let _devices = AUDIO_DEVICES.lock().await;
     let server = RunningServer::start(false);
     let mut client = Client::connect(&server.pipe_name).await;
     client
@@ -886,6 +1062,7 @@ async fn a_latent_plugin_reports_its_latency_once_audio_runs() {
         return;
     };
     let (path, class) = spec.split_once('|').expect("PATH|CLASSID");
+    let _devices = AUDIO_DEVICES.lock().await;
     let plugin = json!({ "kind": "plugin", "plugin": {
         "path": path, "classId": class, "name": "Latent", "vendor": "Vendor"
     } });

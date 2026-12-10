@@ -39,13 +39,28 @@ keeps running in the notification area after you close the window.
 - **Monitoring** on a second device (use headphones), a mute for the processed
   output, chain and per-effect bypass, and versioned JSON presets you can save,
   load, import and export.
+- **Input channels**: a mic on one input of an interface with two (or more)
+  inputs is heard in both ears. yap takes **Mono · Input 1** by default; pick
+  another input, **Mono · Both mixed** or **Stereo** from the status menu at
+  the bottom right, under **Input channels**, or in **Settings › Audio**.
+- **Headphone EQ**: a second effect chain for everything you hear (music,
+  games, calls and your own monitor). Pick **Headphones** from the **Mic**
+  heading or press **Ctrl+4**; Ctrl+1 goes back to your mic. It needs a spare
+  virtual cable (not the one your mic uses): choose **Set up**, pick the cable
+  and your headphones, and keep **Play all Windows sound through it** on. yap
+  then makes the cable the Windows output while headphone EQ is on, and puts
+  your old output back when you turn it off or quit. The card at the top of
+  the chain says whether it is working and offers the fix when it is not.
+  The headphone chain takes yap's built-in effects; plugins stay on the mic
+  chain. Your monitor passes through the cable, so it is a few milliseconds
+  later while headphone EQ is on.
 - **Meters** with real ballistics: instant attack, steady release, peak hold.
 - **A clean, adaptive window.** Routing, presets and Settings share one toolbar
   with the title bar. The effect list sits beside a glass editor pane; drag
   effects to reorder them and drag the divider to resize. On narrow windows yap
   shows **Effects**, **Editor** and **Routing** one at a time. Light, dark or
-  system theme; Solid, Mica, Mica Alt, Acrylic or Gradient backgrounds with a
-  tint; 100–150% interface scale.
+  system theme; Solid, Mica, Mica Alt or Acrylic backgrounds with a tint;
+  100–150% interface scale.
 - **Tray menu** with the essentials, so the window can stay closed: status and
   route at a glance, mute, monitor, bypass, input and output pickers, presets,
   start/stop and exit. It follows the Windows light or dark mode and stays sharp

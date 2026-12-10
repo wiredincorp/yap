@@ -69,7 +69,7 @@ try {
         $null = Save-YapCapture (Join-Path $OutDir "$size-mixer.png")
         # Narrow windows move routing and presets to the Routing view.
         Show-YapView 'Routing'
-        Assert-WithinWindow @('CaptureDevice','RenderDevice','PresetChoice','LogoMenuButton','StartButton','StopButton') $size
+        Assert-WithinWindow @('CaptureDevice','RenderDevice','PresetChoice','LogoMenuButton','PlayButton') $size
         if (Find-Id 'RoutingTab') { $null = Save-YapCapture (Join-Path $OutDir "$size-routing.png") }
         Show-YapView 'Editor'
         if (Find-Id 'EditorTab') {

@@ -53,7 +53,7 @@ public sealed class EffectBrowser : UserControl
     /// <summary>The user wants to scan for plugins.</summary>
     public event EventHandler? ScanRequested;
 
-    public EffectBrowser()
+    public EffectBrowser(bool builtInsOnly = false)
     {
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
@@ -78,12 +78,23 @@ public sealed class EffectBrowser : UserControl
         root.Children.Add(_empty); Grid.SetRow(_empty, 2); Grid.SetColumnSpan(_empty, 2);
         root.Children.Add(_scan); Grid.SetRow(_scan, 3); Grid.SetColumnSpan(_scan, 2);
         Content = root;
-        _search.TextChanged += (_, _) => Render();
+        // Reset renders at once; the TextChanged that follows it has nothing new to show.
+        _search.TextChanged += (_, _) => { if (_search.Text != _renderedQuery) { Render(); } };
         _search.KeyDown += OnSearchKey;
         _scan.Click += (_, _) => ScanRequested?.Invoke(this, EventArgs.Empty);
         _builtIns = BuiltIns.Select(b => new Choice(Label(b.Kind), b.Description, "Built-in", b.Glyph, () => Default(b.Kind), null)).ToList();
         // Favorites, hiding and recent use change from the library too.
-        PluginShelf.Changed += (_, _) => QueueRender();
+        if (builtInsOnly)
+        {
+            _scan.Visibility = Visibility.Collapsed;
+            _search.PlaceholderText = "Search effects";
+            // Said plainly rather than leaving the user to wonder where their plugins went.
+            var note = TextStyles.Text("Plugins work on your mic chain only. The headphone chain uses yap's built-in effects.", TextStyles.SecondaryCaption, wrap: true);
+            note.Margin = new(8, 0, 8, 4);
+            AutomationProperties.SetAutomationId(note, "HeadphonePluginNote");
+            root.Children.Add(note); Grid.SetRow(note, 3); Grid.SetColumnSpan(note, 2);
+        }
+        else { PluginShelf.Changed += (_, _) => QueueRender(); }
         SetPlugins([]);
     }
 
@@ -97,6 +108,7 @@ public sealed class EffectBrowser : UserControl
     }
 
     private bool _renderQueued;
+    private string? _renderedQuery;
 
     /// <summary>One redraw for changes made together, such as a scan's new list and its "new" marks.</summary>
     private void QueueRender()
@@ -118,11 +130,20 @@ public sealed class EffectBrowser : UserControl
         : _plugins.Count == 0 ? "No plugins yet · scan in Settings"
         : "Rescan plugins in Settings";
 
-    /// <summary>Clears the search and focuses it, ready for typing.</summary>
+    /// <summary>Clears the search, ready for typing.</summary>
     public void Reset()
     {
+        if (_search.Text.Length == 0 && _renderedQuery == string.Empty) { return; }
         _search.Text = string.Empty;
+        Render();
     }
+
+    /// <summary>
+    /// As the browser opens, its first rows come in one after another from the
+    /// top; the rest are below the fold and are simply there.
+    /// </summary>
+    public void PlayEntrance() =>
+        Motion.Stagger(_list.Children.Take(Motion.StaggerLimit * 2));
 
     public void FocusSearch()
     {
@@ -167,6 +188,7 @@ public sealed class EffectBrowser : UserControl
 
     private void Render()
     {
+        _renderedQuery = _search.Text;
         var shelf = PluginShelf.State;
         var words = PluginLibrary.Words(_search.Text);
         var plugins = _plugins.Where(g => !shelf.IsHidden(g.Key)).ToList();

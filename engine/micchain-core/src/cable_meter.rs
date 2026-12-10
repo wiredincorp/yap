@@ -85,8 +85,10 @@ pub(crate) fn meter_feed(rate: u32) -> (MeterFeed, MeterReader) {
 
 impl MeterFeed {
     /// Hands over a block of stereo output whose first frame was captured at
-    /// `captured` (seconds), if known.
-    pub(crate) fn push(&mut self, stereo: &[f32], captured: Option<f64>) {
+    /// `captured` (seconds), if known. The meter gets what the cable gets: a
+    /// `muted` block is handed over as silence, so it is never judged. The
+    /// sound itself would be missed on the recording side every time.
+    pub(crate) fn push(&mut self, stereo: &[f32], captured: Option<f64>, muted: bool) {
         let frames = stereo.len() / 2;
         let index = self.pushed;
         self.pushed += frames as u64;
@@ -102,7 +104,11 @@ impl MeterFeed {
             .chain(second.iter_mut())
             .zip(stereo.as_chunks::<2>().0)
         {
-            slot.write(0.5 * (frame[0] + frame[1]));
+            slot.write(if muted {
+                0.0
+            } else {
+                0.5 * (frame[0] + frame[1])
+            });
         }
         // SAFETY: every slot of the chunk was written above.
         unsafe { chunk.commit_all() };
@@ -139,6 +145,16 @@ impl MeterReader {
         }
     }
 }
+#[cfg(test)]
+impl MeterReader {
+    /// Every sample handed over so far.
+    pub(crate) fn drain(&mut self) -> Vec<f32> {
+        let (mut output, mut marks) = (History::new(), VecDeque::new());
+        self.take(&mut output, &mut marks);
+        output.samples.into()
+    }
+}
+
 /// Samples with the index of the first one, trimmed to a length.
 struct History {
     first: u64,
@@ -454,20 +470,28 @@ mod tests {
     fn a_block_the_meter_had_no_room_for_starts_its_history_over() {
         let (mut feed, mut reader) = meter_feed(8);
         let (mut output, mut marks) = (History::new(), VecDeque::new());
-        feed.push(&[1.0; 12], Some(1.0));
+        feed.push(&[1.0; 12], Some(1.0), false);
         // No room: left out whole, but counted.
-        feed.push(&[2.0; 12], Some(2.0));
+        feed.push(&[2.0; 12], Some(2.0), false);
         reader.take(&mut output, &mut marks);
         assert_eq!((output.first, output.end()), (0, 6));
-        feed.push(&[3.0; 4], None);
+        feed.push(&[3.0; 4], None, false);
         reader.take(&mut output, &mut marks);
         assert_eq!((output.first, output.end()), (12, 14));
         assert_eq!(output.samples, [3.0, 3.0]);
         assert!(marks.is_empty());
-        feed.push(&[4.0; 4], Some(4.0));
+        feed.push(&[4.0; 4], Some(4.0), false);
         reader.take(&mut output, &mut marks);
         assert_eq!((output.first, output.end()), (12, 16));
         assert_eq!(marks.iter().map(|m| m.index).collect::<Vec<_>>(), [14]);
+    }
+
+    #[test]
+    fn a_muted_block_reaches_the_meter_as_silence() {
+        let (mut feed, mut reader) = meter_feed(64);
+        feed.push(&[0.5; 8], Some(1.0), true);
+        feed.push(&[0.5; 8], Some(2.0), false);
+        assert_eq!(reader.drain(), [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 0.5]);
     }
 
     /// yap's output and the cable's recording side on one 12 kHz clock:
