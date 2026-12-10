@@ -11,6 +11,10 @@
   seconds, with the noise it takes away in orange. It works on the mic chain
   only. See [docs/NOISE-SUPPRESSION.md](docs/NOISE-SUPPRESSION.md).
 - The **Noisy room** starter preset now uses noise suppression.
+- Adding **Noise suppression** puts it right after the high-pass and before
+  the gate, compressor and limiter, where it works best, instead of at the end
+  of the chain. yap says where it went. Effects already in your chain don't
+  move.
 
 ### Audio
 

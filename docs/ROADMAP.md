@@ -57,8 +57,9 @@ delay. [NOISE-SUPPRESSION.md](NOISE-SUPPRESSION.md) explains how it works.
 **Next steps**, smallest first:
 
 - **Ctrl+K**: turn noise suppression on or off in the mic chain.
-- **Placement**: Add effect puts it after the high-pass and before the
-  compressor, instead of at the end.
+- **Placement**: **built**. Add effect puts it right after the high-pass and
+  before any gate, compressor or limiter (`EffectPlacement` in the app).
+  Existing chains don't move.
 - **Voice-aware gate**: feed RNNoise's voice probability to the gate, so a
   cough or a keyboard doesn't open it.
 - **Inline mode** as a setting: more removal for about 20 ms of delay, for
