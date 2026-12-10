@@ -9,17 +9,30 @@ namespace MicChain.App;
 /// </summary>
 public static class FooterLayout
 {
-    public const string Meters = "meters", Input = "input", Output = "output", Status = "status", Presets = "presets", Transport = "transport";
+    public const string Meters = "meters", Input = "input", Status = "status", Headphones = "headphones", Presets = "presets", Transport = "transport";
 
-    /// <summary>Every part in its default order. Presets show in the footer of narrow windows only.</summary>
-    public static IReadOnlyList<string> Default { get; } = (string[])[Meters, Input, Output, Status, Presets, Transport];
+    /// <summary>
+    /// The output picker's id before it joined the status button. A saved order
+    /// that has it puts the status button in its place.
+    /// </summary>
+    internal const string LegacyOutput = "output";
+
+    /// <summary>
+    /// Every part in its default order. Presets show in the footer of narrow
+    /// windows only; headphone EQ only while it is on or its page is open.
+    /// </summary>
+    public static IReadOnlyList<string> Default { get; } = (string[])[Meters, Input, Status, Headphones, Presets, Transport];
+
+    /// <summary>The parts that can be in the footer whatever page is open: at least one of them stays shown.</summary>
+    private static IReadOnlyList<string> Lasting { get; } = Default.Where(id => id != Headphones).ToList();
 
     /// <summary>A saved order made whole: known parts only, each once, the rest in their default places.</summary>
     public static IReadOnlyList<string> Order(IEnumerable<string>? saved)
     {
         var order = new List<string>();
-        foreach (var id in saved ?? [])
+        foreach (var saving in saved ?? [])
         {
+            var id = saving == LegacyOutput ? Status : saving;
             if (Default.Contains(id) && !order.Contains(id)) { order.Add(id); }
         }
         for (var i = 0; i < Default.Count; i++)
@@ -33,7 +46,7 @@ public static class FooterLayout
     public static IReadOnlyList<string> Hidden(IEnumerable<string>? saved)
     {
         var hidden = (saved ?? []).Where(Default.Contains).Distinct().ToList();
-        return hidden.Count == Default.Count ? [] : hidden;
+        return Lasting.All(hidden.Contains) ? [] : hidden;
     }
 
     /// <summary>What to save: null for the default order or nothing hidden, so a later default still applies.</summary>
@@ -54,39 +67,49 @@ public static class FooterLayout
 
     /// <summary>
     /// The hidden list with <paramref name="id"/> shown or hidden. The last
-    /// part left showing cannot be hidden, so the footer (and its menu, which
-    /// brings parts back) never disappears.
+    /// lasting part left showing cannot be hidden, so the footer (and its
+    /// menu, which brings parts back) never disappears.
     /// </summary>
     public static IReadOnlyList<string> SetShown(IReadOnlyList<string> hidden, string id, bool shown)
     {
         if (!Default.Contains(id)) { return hidden; }
         var next = hidden.Where(h => h != id).ToList();
         if (!shown) { next.Add(id); }
-        return next.Count == Default.Count ? hidden : next;
+        return Lasting.All(next.Contains) ? hidden : next;
     }
 
     /// <summary>Whether hiding <paramref name="id"/> would leave nothing to show.</summary>
     public static bool IsLastShown(IReadOnlyList<string> hidden, string id) =>
-        !hidden.Contains(id) && hidden.Count == Default.Count - 1;
+        Lasting.Contains(id) && !hidden.Contains(id) && Lasting.Count(part => !hidden.Contains(part)) == 1;
 
-    /// <summary>Which parts the footer has in a layout: narrow (tabbed) windows keep devices and status in the Routing view.</summary>
+    /// <summary>
+    /// Which parts the footer has in a layout: narrow (tabbed) windows keep
+    /// devices and status in the Routing view.
+    /// </summary>
     public static bool AppliesTo(string id, bool tabs) => tabs
-        ? id is Meters or Presets or Transport
+        ? id is Meters or Presets or Headphones or Transport
         : id is not Presets;
 
-    /// <summary>The parts to lay out, in order: those of this layout that are not hidden.</summary>
-    public static IReadOnlyList<string> Visible(IEnumerable<string>? order, IEnumerable<string>? hidden, bool tabs)
+    /// <summary>
+    /// The parts to lay out, in order: those of this layout that are not hidden.
+    /// <paramref name="headphones"/> says whether headphone EQ has a place now
+    /// (its page is open, or, in wide windows, it is on). In narrow windows it
+    /// takes the presets' place, which belong to the microphone's chain.
+    /// </summary>
+    public static IReadOnlyList<string> Visible(IEnumerable<string>? order, IEnumerable<string>? hidden, bool tabs, bool headphones = false)
     {
         var hide = Hidden(hidden);
-        return Order(order).Where(id => AppliesTo(id, tabs) && !hide.Contains(id)).ToList();
+        return Order(order).Where(id => AppliesTo(id, tabs) && !hide.Contains(id)
+            && (id != Headphones || headphones)
+            && !(id == Presets && tabs && headphones)).ToList();
     }
 
     public static string Label(string id) => id switch
     {
         Meters => "Level meters",
         Input => "Input device",
-        Output => "Output device",
-        Status => "Virtual mic and stream status",
+        Status => "Output and virtual mic",
+        Headphones => "Headphone EQ",
         Presets => "Presets",
         Transport => "Play, mute and monitor",
         _ => id,
@@ -95,7 +118,8 @@ public static class FooterLayout
     /// <summary>Where a part shows, for parts that are not in every layout's footer.</summary>
     public static string? Where(string id) => id switch
     {
-        Input or Output or Status => "Wide windows",
+        Input or Status => "Wide windows",
+        Headphones => "While it is on, or on the Headphones page",
         Presets => "Narrow windows",
         _ => null,
     };

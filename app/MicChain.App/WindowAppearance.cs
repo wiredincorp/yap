@@ -122,15 +122,32 @@ internal sealed class WindowAppearance(Window window)
     internal static Color FooterLayer(bool light) => light ? Color.FromArgb(84,255,255,255) : Color.FromArgb(56,0,0,0);
 
     /// <summary>
-    /// Dialogs (presets, the command palette): the window colour lifted a
-    /// little and nearly opaque, so they keep the tint while their text never
-    /// competes with what is behind them.
+    /// Dialogs (presets, the command palette, the setup guide): the window
+    /// colour lifted a little and opaque, so they keep the tint while nothing
+    /// behind them reads through their text.
     /// </summary>
     internal static Color DialogColor(UiPreferences preferences, bool light)
     {
         var lifted = Blend(WindowColor(preferences, light), Microsoft.UI.Colors.White, light ? 0.55 : 0.05);
-        return Color.FromArgb(light ? (byte)248 : (byte)245, lifted.R, lifted.G, lifted.B);
+        return Color.FromArgb(255, lifted.R, lifted.G, lifted.B);
     }
+
+    /// <summary>
+    /// Behind dialogs: the window blurs and dims, so only the dialog reads.
+    /// In-app acrylic blurs yap's own content whatever the window's material
+    /// (Mica, Acrylic or solid); with Windows' transparency effects off it
+    /// shows its fallback, the same dimming without the blur. High contrast:
+    /// the system background, mostly opaque.
+    /// </summary>
+    internal static Brush ScrimBrush(bool light, bool highContrast, Color contrastBackground) => highContrast
+        ? new SolidColorBrush(Color.FromArgb(200, contrastBackground.R, contrastBackground.G, contrastBackground.B))
+        : new AcrylicBrush
+        {
+            TintColor = light ? Color.FromArgb(255, 24, 24, 24) : Microsoft.UI.Colors.Black,
+            TintOpacity = light ? 0.28 : 0.5,
+            TintLuminosityOpacity = light ? 0.3 : 0.55,
+            FallbackColor = light ? Color.FromArgb(120, 0, 0, 0) : Color.FromArgb(170, 0, 0, 0),
+        };
 
     /// <summary>The engine owns native plugin windows; theme only its editor captions.</summary>
     internal static void ApplyPluginCaptions(uint enginePid, UiPreferences preferences, bool light, bool highContrast)

@@ -59,9 +59,11 @@ public sealed partial class MainWindow
 
     private void SetUpSetupGuide()
     {
-        // Under the title bar, so the caption buttons and dragging still work; above the palette.
-        Grid.SetRow(_guide, 1);
-        Grid.SetRowSpan(_guide, 3);
+        // The whole window, title bar and footer too, above the palette. The
+        // caption buttons stay on top of it, and the title bar still drags
+        // the window (UpdateTitleBarRegions lets no control through meanwhile).
+        Grid.SetRow(_guide, 0);
+        Grid.SetRowSpan(_guide, 4);
         Root.Children.Add(_guide);
         _guide.StepChanging += OnGuideStepChanging;
         _guide.Closed += async (_, _) => await OnGuideClosedAsync();
@@ -91,6 +93,7 @@ public sealed partial class MainWindow
         EffectsEditor.SetOverlayOpen(true);
         RefreshSetupGuide();
         _guide.Open(_guideSteps);
+        QueueTitleBarRegions();
     }
 
     private OnboardingView.Step[] BuildGuideSteps() =>
@@ -322,6 +325,7 @@ public sealed partial class MainWindow
         MainSurface.IsEnabled = PresetOverlay.Visibility != Visibility.Visible;
         LogoMenuButton.IsEnabled = true;
         EffectsEditor.SetOverlayOpen(false);
+        QueueTitleBarRegions();
         if (FocusManager.GetFocusedElement(Root.XamlRoot) is null) { LogoMenuButton.Focus(FocusState.Programmatic); }
         if (_guideMonitorOn) { await SetGuideMonitorAsync(false); }
         var cleanup = OnboardingFlow.Cleanup(_guideStartedAudio, _guideMuted, OutputIsCable,
