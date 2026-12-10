@@ -12,7 +12,7 @@ using Microsoft.UI.Xaml.Shapes;
 namespace MicChain.App;
 
 /// <summary>
-/// The setup guide's frame: a card over a dimmed window with a step counter,
+/// The setup guide's frame: a card over the whole window, blurred and dimmed, with a step counter,
 /// a title, one line of explanation, the step's own controls, and Skip, Back
 /// and Next. It knows nothing about audio; <c>MainWindow.Onboarding.cs</c>
 /// supplies the steps and reacts as they come and go. See docs/ONBOARDING.md.
@@ -133,7 +133,7 @@ public sealed class OnboardingView : Grid
 
     /// <summary>The dialog card's fill, kept the same as yap's other dialogs.</summary>
     public Brush? CardBackground { get => _card.Background; set => _card.Background = value; }
-    /// <summary>The dimming behind the card, the same as behind yap's other dialogs.</summary>
+    /// <summary>The blur and dimming behind the card, the same as behind yap's other dialogs (<c>WindowAppearance.ScrimBrush</c>).</summary>
     public Brush? ScrimBackground { get => _scrim.Background; set => _scrim.Background = value; }
 
     /// <summary>Shown above every step's controls; null for none.</summary>

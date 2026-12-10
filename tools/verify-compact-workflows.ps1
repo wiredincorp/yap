@@ -114,7 +114,7 @@ try {
     } 'loaded preset with routing levels and mute preserved'
     Reset-PageScroll 'PresetPanel'
     Invoke-Element (Get-Name 'Close presets')
-    Assert-WithinWindow @('CaptureDevice','RenderDevice','PresetChoice') 'return to compact routing'
+    Assert-WithinWindow @('CaptureDevice',(Get-YapOutputId),'PresetChoice') 'return to compact routing'
     Write-Host 'PASS Presets save, export, import, and load in compact Routing'
 } catch {
     # Report the real failure even when the window cannot be captured (for

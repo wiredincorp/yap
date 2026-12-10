@@ -16,9 +16,9 @@ public sealed class FooterLayoutTests
     [Fact]
     public void Unknown_and_repeated_parts_are_dropped_and_missing_ones_return_to_their_place()
     {
-        // A newer version's part, a repeat, and no "presets" (added in a later version, say).
-        var order = FooterLayout.Order(["transport", "mixer-v9", "meters", "input", "output", "status", "transport"]);
-        Assert.Equal(["transport", "meters", "input", "output", "presets", "status"], order);
+        // A newer version's part, a repeat, and no "headphones" or "presets" (added in a later version, say).
+        var order = FooterLayout.Order(["transport", "mixer-v9", "meters", "input", "status", "transport"]);
+        Assert.Equal(["transport", "meters", "input", "headphones", "presets", "status"], order);
         Assert.Equal(["meters"], FooterLayout.Hidden(["meters", "nope", "meters"]));
     }
 
@@ -30,6 +30,29 @@ public sealed class FooterLayoutTests
         Assert.True(FooterLayout.IsLastShown(hidden, "transport"));
         Assert.Equal(hidden, FooterLayout.SetShown(hidden, "transport", shown: false));
         Assert.DoesNotContain("meters", FooterLayout.SetShown(hidden, "meters", shown: true));
+    }
+
+    [Fact]
+    public void Headphone_EQ_comes_and_goes_so_it_never_counts_as_the_last_part_shown()
+    {
+        // Headphone EQ alone is not enough: on most pages it is not there.
+        IReadOnlyList<string> allButHeadphones = FooterLayout.Default.Where(id => id != "headphones").ToList();
+        Assert.Empty(FooterLayout.Hidden(allButHeadphones));
+        IReadOnlyList<string> hidden = FooterLayout.Default.Where(id => id is not ("transport" or "headphones")).ToList();
+        Assert.Equal(hidden, FooterLayout.SetShown(hidden, "transport", shown: false));
+        Assert.False(FooterLayout.IsLastShown(hidden, "headphones"));
+        Assert.Contains("headphones", FooterLayout.SetShown(hidden, "headphones", shown: false));
+    }
+
+    [Fact]
+    public void A_saved_output_picker_hands_its_place_to_the_output_button()
+    {
+        // Saved before the output picker joined the status button.
+        Assert.Equal(["transport", "status", "meters", "headphones", "presets", "input"],
+            FooterLayout.Order(["transport", "output", "meters", "input", "status"]));
+        Assert.Equal(["meters"], FooterLayout.Hidden(["output", "meters"]));
+        // The old default order, with the output picker hidden, is today's default.
+        Assert.True(FooterLayout.IsDefault(["meters", "input", "output", "status", "presets", "transport"], ["output"]));
     }
 
     [Fact]
@@ -46,9 +69,19 @@ public sealed class FooterLayoutTests
     [Fact]
     public void Each_layout_shows_only_its_own_parts()
     {
-        Assert.Equal(["meters", "input", "output", "status", "transport"], FooterLayout.Visible(null, null, tabs: false));
+        Assert.Equal(["meters", "input", "status", "transport"], FooterLayout.Visible(null, null, tabs: false));
         Assert.Equal(["meters", "presets", "transport"], FooterLayout.Visible(null, null, tabs: true));
-        Assert.Equal(["transport", "presets"], FooterLayout.Visible(["transport", "meters", "input", "output", "status", "presets"], ["meters"], tabs: true));
+        Assert.Equal(["transport", "presets"], FooterLayout.Visible(["transport", "meters", "input", "status", "presets"], ["meters"], tabs: true));
+    }
+
+    [Fact]
+    public void Headphone_EQ_shows_only_when_it_applies_and_takes_the_presets_place_in_narrow_windows()
+    {
+        Assert.Equal(["meters", "input", "status", "headphones", "transport"], FooterLayout.Visible(null, null, tabs: false, headphones: true));
+        Assert.Equal(["meters", "headphones", "transport"], FooterLayout.Visible(null, null, tabs: true, headphones: true));
+        // Hidden by the user: it stays hidden, and the presets still give way on its page.
+        Assert.Equal(["meters", "transport"], FooterLayout.Visible(null, ["headphones"], tabs: true, headphones: true));
+        Assert.Equal(["meters", "input", "status", "transport"], FooterLayout.Visible(null, ["headphones"], tabs: false, headphones: true));
     }
 
     [Fact]

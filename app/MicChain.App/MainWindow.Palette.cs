@@ -144,6 +144,28 @@ public sealed partial class MainWindow
             AddDevices(commands, RenderDevice, "Output", "", "speaker headphones play");
         }
 
+        if (ready && !CableCard.Busy && CableCard.Cables.Count > 0)
+        {
+            var inUse = CableSetup.InUse(CableCard.Cables, CurrentRenderId);
+            if (inUse is not null)
+            {
+                commands.Add(new("Turn virtual mic off", "Virtual mic", "", () => _ = StopCableAsync(),
+                    $"Play through {DeviceName(_cableRouting.OutputAfterCable)} instead", "cable stop off output"));
+            }
+            foreach (var cable in CableCard.Cables.Where(c => c != inUse))
+            {
+                var choice = cable;
+                commands.Add(new(choice.Name, "Virtual mic", "", () => _ = SwitchCableAsync(choice),
+                    "Send yap to other apps through this cable", "cable virtual mic route output discord obs"));
+            }
+        }
+        if (ready && _state?.Settings.Headphones is { SourceDeviceId: { } source, OutputDeviceId: { } output } headphones)
+        {
+            commands.Add(new(headphones.Enabled ? "Turn headphone EQ off" : "Turn headphone EQ on", "Headphones", "",
+                () => ConfigureHeadphones(new(!headphones.Enabled, source, output, headphones.GainDb)),
+                FooterHeadphoneGuidance().Route ?? "Headphone EQ", "headphone eq listen music toggle"));
+        }
+
         commands.Add(new("Virtual microphone", "Settings", "", () =>
         {
             ShowSettingsTab(AudioTab);
@@ -162,7 +184,7 @@ public sealed partial class MainWindow
         commands.Add(new("Show setup guide", "Help", "\uE897", ShowSetupGuide,
             "Pick your mic, set up the virtual mic and choose a starting sound", "onboarding welcome start tour help first run wizard"));
         commands.Add(new("About yap", "Settings", "", () => ShowSettingsTab(AboutButton), Keywords: "version"));
-        commands.Add(new("Customize footer…", "Appearance", "\uE70F", OpenFooterCustomizer, "Reorder, show or hide the meters, pickers, status and buttons", "footer bar layout arrange hide show order"));
+        commands.Add(new("Customize footer…", "Appearance", "\uE70F", OpenFooterCustomizer, "Reorder, show or hide the meters, input, output, headphone EQ and buttons", "footer bar layout arrange hide show order"));
         if (ready) { commands.Add(new("Refresh devices", "Audio", "", () => OnRefreshClicked(this, new RoutedEventArgs()), Keywords: "reload rescan devices")); }
     }
 
