@@ -14,7 +14,10 @@ public static class AudioNotices
     /// </summary>
     public static (string Message, bool IsError)? Problem(AudioState state)
     {
-        if (state.Error is { } error) { return (error, true); }
+        if (state.Error is { } error)
+        {
+            return (CableSetup.StuckDevice(error) is { } stuck ? $"{stuck.Name} keeps stopping. {CableSetup.StuckAdvice}." : error, true);
+        }
         if (state.DeviceFallbacks is { Count: > 0 } fallbacks)
         {
             var message = string.Join(" ", fallbacks.Select(f => f.Message));

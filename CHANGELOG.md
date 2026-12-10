@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Audio
+
+- When a microphone or output keeps stopping a few seconds after it starts, yap
+  now names it and says to unplug it and plug it back in, or switch it off and
+  on. Its driver is stuck, and choosing another input doesn't fix that. This
+  works the same for every driver, ASIO or not. yap then retries every 30
+  seconds instead of every few, and starts again as soon as the device is
+  plugged back in.
+
 ### Footer
 
 - The output picker and the virtual mic status are one button. It names
