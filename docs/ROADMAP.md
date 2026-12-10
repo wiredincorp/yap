@@ -1,7 +1,7 @@
 # Roadmap: plan for review
 
-Status: **proposal**. Nothing here is built yet. Scope and order are the
-user's call (see [Open questions](#open-questions)).
+Status: **proposal**, except noise reduction, which is built (section 1).
+Scope and order are the user's call (see [Open questions](#open-questions)).
 
 This plan covers yap's own features. It leaves out vendor hardware controls,
 plugin marketplaces, macOS and a Stream Deck plugin. Already decided:
@@ -38,63 +38,36 @@ plugin marketplaces, macOS and a Stream Deck plugin. Already decided:
 
 ## 1. Noise reduction
 
-**The need**: fans, keyboards, traffic and room hum are the most common
-complaint about a home mic. Today the gate only mutes the pauses, and the
-noise stays under the voice. The only other route is a third-party plugin
-that the user has to find.
+**Built** in PR #9: a built-in **Noise suppression** effect that adds no
+delay. [NOISE-SUPPRESSION.md](NOISE-SUPPRESSION.md) explains how it works.
 
-**Proposal**: add a built-in **Noise reduction** effect, a new
-`EffectKind::Denoise` that sits in the chain like the other built-ins.
+- RNNoise, ported from [`nnnoiseless`](https://github.com/jneem/nnnoiseless)
+  (BSD-3), runs as a sidechain: it measures a copy of the input, and a
+  minimum-phase filter does the cutting on the live audio. Inline RNNoise
+  would add about 20 ms; this adds well under 1 ms. A fast path opens the
+  speech bands on each word's start, before the network catches up.
+- **Light**, **Medium** and **Full** limit how far the noise is turned down,
+  and a knob sets any value between. This replaced the planned wet/dry
+  *Amount*: mixing the original back in brings the noise back with it.
+- It works at every device rate, on the mic chain only. Its pane shows the
+  noise being removed, live. The **Noisy room** preset uses it.
+- The trade for no delay: about 5–10 dB less removal between words than
+  inline RNNoise, and short sounds such as key clicks are turned down less.
 
-- **First engine: RNNoise through
-  [`nnnoiseless`](https://github.com/jneem/nnnoiseless)**, a pure-Rust port.
-  - It builds with the engine as it is: no C toolchain and no model file to
-    ship.
-  - Its licence is permissive (BSD-3 is listed; confirm before adding it).
-  - It is a small recurrent network that is cheap on CPU, and it works on
-    48 kHz mono frames of 10 ms.
-- **Later, a "High quality" mode on
-  [DeepFilterNet](https://github.com/rikorose/deepfilternet)** (MIT or
-  Apache-2.0). Its core is also Rust.
-  - It removes noise better, especially noise that overlaps the voice.
-  - It costs more CPU, needs model files in the install, and has at least
-    about 20 ms of algorithmic latency without lookahead.
-  - Add it only if RNNoise falls short in practice.
+**Next steps**, smallest first:
 
-**Engine work** (`micchain-core`):
-
-- The effect state is made on the control side and swapped in like the other
-  effects. Processing must not allocate or lock. Check this per frame in a
-  test, because the port's internals need confirming.
-- A 480-sample frame buffer adapts the device's block size to RNNoise's
-  frames. This buffer is the effect's added latency: about 10 ms at 48 kHz,
-  to be measured with `bench/latency.ps1`.
-- **At rates other than 48 kHz** (the EVO8 runs at 88.2 kHz), the effect
-  resamples to 48 kHz and back with the existing `resample.rs`. This adds a
-  little latency and cuts the band above 24 kHz, which voice does not need.
-  The effect pane says so.
-- Mono is processed once (the default input mode is mono). Stereo uses two
-  states.
-- The effect reports its latency the same way a plugin does. The chain
-  total, the footer delay and the effect row then include it, with no new UI.
-- RNNoise also returns a voice probability for each frame. A later step can
-  feed it to the gate, which stops it opening on a cough or a keyboard.
-
-**UX**:
-
-- **One control that matters**: *Amount*, from 0 to 100%. It mixes the
-  cleaned signal with the original. Full removal can sound watery, so the
-  default is around 80%.
-- **Where it goes**: added after the high-pass and before the compressor,
-  because a compressor raises the noise floor it would then have to remove.
-  The chain editor places it there when it is added from the menu.
-- **Hear the difference**: the effect's bypass switch works while you talk.
-  The effect pane shows the noise floor before and after, from the meters
-  the engine already has.
-- **Presets**: the starter presets and the setup guide gain a "Noisy room"
-  choice, and Clean voice could include noise reduction at a low amount.
-  Existing chains stay as they are.
-- **Ctrl+K**: "Turn noise reduction on or off" for the selected chain.
+- **Ctrl+K**: turn noise suppression on or off in the mic chain.
+- **Placement**: Add effect puts it after the high-pass and before the
+  compressor, instead of at the end.
+- **Voice-aware gate**: feed RNNoise's voice probability to the gate, so a
+  cough or a keyboard doesn't open it.
+- **Inline mode** as a setting: more removal for about 20 ms of delay, for
+  users who don't monitor themselves. The zero-delay mode stays the default.
+- **DeepFilterNet "High quality"**
+  ([MIT or Apache-2.0](https://github.com/rikorose/deepfilternet)), only if
+  RNNoise falls short in practice. It removes noise that overlaps the voice
+  better, but costs more CPU, needs model files and adds at least about
+  20 ms.
 
 ## 2. Low-latency work
 
@@ -130,7 +103,7 @@ says what it trades.
 
 ## Suggested order
 
-1. **Noise reduction (RNNoise)**: the effect, its UX and the presets.
+1. **Noise reduction**: built (PR #9). Its next steps are in section 1.
 2. **Delay visibility**: L1 and L2, cheap now that plugin latency is live.
 3. **Sound check and gain help** (F1, F2): they pair with noise reduction and
    the setup guide.
@@ -144,12 +117,11 @@ says what it trades.
 
 ## Open questions
 
-1. **Noise reduction engine**: start with RNNoise (light, about 10 ms, good
-   enough for steady noise) and add DeepFilterNet only if needed? Or go
-   straight to DeepFilterNet for quality, accepting the CPU cost, the model
-   files and at least about 20 ms?
-2. **Defaults**: should Clean voice and the setup guide turn noise reduction
-   on for new users? Existing chains don't change either way.
+1. **Noise reduction strength**: is the zero-delay version's removal enough,
+   or is an *Inline* mode (5–10 dB more, about 20 ms more delay) or
+   DeepFilterNet worth adding?
+2. **Defaults**: should Clean voice and the setup guide turn noise
+   suppression on for new users, as Noisy room now does? Existing chains don't change either way.
 3. **Fast monitor**: keep *Full chain* as the default, or default to *Skip
    slow effects* when a plugin adds more than about 10 ms?
 4. **ASIO buffer in yap** (L4): worth having, or leave it to the interface's
