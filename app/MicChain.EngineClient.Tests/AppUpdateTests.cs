@@ -53,6 +53,35 @@ public sealed class AppUpdateTests
         Assert.Equal(Digest["sha256:".Length..], pick?.Sha256);
     }
 
+    // From 1.1.0-a, an alpha is major.minor.0-a. The installed alphas (1.0.0-alpha.2 to .4) must still move to it.
+    [Theory]
+    [InlineData("1.0.0-alpha.2")]
+    [InlineData("1.0.0-alpha.4")]
+    public void Installed_alphas_update_to_the_short_alpha_scheme(string installed)
+    {
+        var releases = Releases(
+            Release("v1.1.0-a", prerelease: true), Release("v1.0.0-alpha.4", prerelease: true), Release("v1.0.0-alpha.3", prerelease: true),
+            Release("v1.0.0-alpha.2", prerelease: true), Release("v1.0.0-alpha.1", prerelease: true));
+        var pick = AppUpdater.Pick(releases, V(installed));
+        Assert.Equal("1.1.0-a", pick?.Version.ToString());
+        Assert.Equal("yap-setup-1.1.0-a-x64-unsigned.exe", pick?.AssetName);
+    }
+
+    [Fact]
+    public void Short_alphas_update_in_order()
+    {
+        Assert.True(V("1.0.0-alpha.4").CompareTo(V("1.1.0-a")) < 0);
+        Assert.True(V("1.1.0-a").CompareTo(V("1.2.0-a")) < 0);
+        Assert.True(V("1.2.0-a").CompareTo(V("1.2.0")) < 0);
+        var releases = Releases(Release("v1.2.0-a", prerelease: true), Release("v1.1.0-a", prerelease: true), Release("v1.0.0-alpha.4", prerelease: true));
+        Assert.Equal("1.2.0-a", AppUpdater.Pick(releases, V("1.1.0-a"))?.Version.ToString());
+        Assert.Null(AppUpdater.Pick(releases, V("1.2.0-a")));
+    }
+
+    // Why the version carries a hyphen: without it the updater can't read the tag and skips the release.
+    [Fact]
+    public void A_suffix_without_a_hyphen_is_refused() => Assert.False(AppVersion.TryParse("1.1.0a", out _));
+
     [Fact]
     public void A_stable_build_never_gets_a_pre_release()
     {
