@@ -56,6 +56,10 @@ keeps running in the notification area after you close the window.
   The headphone chain takes yap's built-in effects; plugins stay on the mic
   chain. Your monitor passes through the cable, so it is a few milliseconds
   later while headphone EQ is on.
+- **Gain lock**: chat apps with automatic gain keep moving your microphone's
+  Windows level. Turn on **Lock the Windows mic level** in **Settings › Audio**
+  and yap puts the level back whenever another app changes it, while yap's
+  microphone is on. Off by default; turn it off to change the level yourself.
 - **Meters** with real ballistics: instant attack, steady release, peak hold.
 - **A clean, adaptive window.** Routing, presets and Settings share one toolbar
   with the title bar. The effect list sits beside a glass editor pane; drag

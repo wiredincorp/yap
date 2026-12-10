@@ -342,6 +342,13 @@
         <local:SettingRow Title="Output gain" Description="In dB, after the effects.">
          <NumberBox x:Name="GainDb" Width="140" Minimum="-60" Maximum="24" Value="0" SpinButtonPlacementMode="Inline" ValueChanged="OnAudioNumberChanged" AutomationProperties.Name="Output gain (dB)"/>
         </local:SettingRow>
+        <StackPanel x:Name="GainLockRow" Visibility="Collapsed">
+         <Border Style="{StaticResource SettingsDividerStyle}"/>
+         <local:SettingRow Title="Lock the Windows mic level" Description="Puts the input's level back when another app, such as a chat app with automatic gain, changes it. To change it yourself, turn this off first.">
+          <ToggleSwitch x:Name="GainLock" Style="{StaticResource RowToggleStyle}" Toggled="OnAudioToggled" AutomationProperties.Name="Lock the Windows microphone level"/>
+         </local:SettingRow>
+         <TextBlock x:Name="GainLockStatus" Visibility="Collapsed" Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="Wrap" Margin="16,0,16,14"/>
+        </StackPanel>
         <Border Style="{StaticResource SettingsDividerStyle}"/>
         <local:SettingRow Title="Devices" Description="Refresh if a device you just plugged in is missing.">
          <Button x:Name="RefreshDevicesButton" Content="Refresh" Click="OnRefreshClicked" AutomationProperties.Name="Refresh devices"/>
