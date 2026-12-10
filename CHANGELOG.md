@@ -1,9 +1,10 @@
 # Changelog
 
-## 1.1.0
+## 1.1.0-a
 
-Versions are now plain numbers. 1.1.0 follows 1.0.0-alpha.4, and installed
-copies of 1.0.0-alpha.2 or later update to it on their own.
+Versions are shorter: `-a` marks an alpha, and each release raises the middle
+number. 1.1.0-a follows 1.0.0-alpha.4, and installed copies of 1.0.0-alpha.2
+or later update to it on their own.
 
 ### Setup guide
 

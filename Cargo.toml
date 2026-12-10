@@ -3,7 +3,7 @@ resolver = "3"
 members = ["engine/micchain-core", "engine/micchain-engine", "engine/vst3-crash-fixture"]
 
 [workspace.package]
-version = "1.1.0"
+version = "1.1.0-a"
 edition = "2024"
 rust-version = "1.88"
 publish = false

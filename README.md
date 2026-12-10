@@ -13,7 +13,7 @@ headphones, or a virtual cable so Discord, OBS and every other app hear the
 processed voice. The window is native WinUI 3; the audio engine is Rust and
 keeps running in the notification area after you close the window.
 
-**Version 1.1.0** · [Website](https://yap-wiredin.vercel.app) · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
+**Version 1.1.0-a** · [Website](https://yap-wiredin.vercel.app) · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
 
 > [!NOTE]
 > yap is in **alpha**. It works day to day, but expect rough edges and changes
@@ -84,7 +84,7 @@ You need **Windows 11 x64**, the
 [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0) and the
 [Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist).
 
-Download `yap-setup-1.1.0-x64-unsigned.exe` from
+Download `yap-setup-1.1.0-a-x64-unsigned.exe` from
 [Releases](https://github.com/wiredincorp/yap/releases) and run it. It installs for your user only, into
 `%LOCALAPPDATA%\Programs\yap`, with no admin prompt, and warns if a runtime is
 missing. The installer is not code-signed, so SmartScreen may ask you to

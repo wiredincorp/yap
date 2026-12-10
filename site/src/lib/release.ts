@@ -85,5 +85,10 @@ const subscribe = (l: () => void) => {
 
 export const useRelease = () => useSyncExternalStore(subscribe, () => current, () => current);
 
-/** "alpha" for 1.0.0-alpha.2, "beta" for 2.0.0-beta.1, nothing for a stable version. */
-export const stageOf = (version: string) => /-([a-z]+)/i.exec(version)?.[1]?.toLowerCase();
+const STAGES: Record<string, string> = { a: 'alpha', b: 'beta' };
+
+/** "alpha" for 1.1.0-a or 1.0.0-alpha.2, "beta" for 2.0.0-beta.1, nothing for a stable version. */
+export const stageOf = (version: string) => {
+  const tag = /-([a-z]+)/i.exec(version)?.[1]?.toLowerCase();
+  return tag && (STAGES[tag] ?? tag);
+};
