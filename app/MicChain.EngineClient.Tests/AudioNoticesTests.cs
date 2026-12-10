@@ -36,6 +36,18 @@ public sealed class AudioNoticesTests
         Assert.Null(AudioNotices.Problem(new AudioState(AudioStatus.Running, null, Settings, null, DeviceFallbacks: [])));
     }
 
+    // The engine's wording (lifecycle.rs) for a device that keeps stopping soon after it starts.
+    [Theory]
+    [InlineData("Mic | Line 1/2 (Audient EVO8)")]
+    [InlineData("Analogue 1 + 2 (Focusrite USB Audio)")]
+    [InlineData("Microphone (USB Audio Device)")]
+    public void A_stuck_device_of_any_driver_says_to_replug_it(string device)
+    {
+        var error = $"the input device '{device}' keeps stopping; unplug it and plug it back in, or switch it off and on";
+        var problem = AudioNotices.Problem(new AudioState(AudioStatus.Running, error, Settings, null));
+        Assert.Equal(($"{device} keeps stopping. Unplug it and plug it back in, or switch it off and on, and yap starts again by itself.", true), problem);
+    }
+
     [Fact]
     public void Stream_notes_say_why_exclusive_mode_was_not_used()
     {
