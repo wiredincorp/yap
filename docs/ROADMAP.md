@@ -50,13 +50,13 @@ delay. [NOISE-SUPPRESSION.md](NOISE-SUPPRESSION.md) explains how it works.
   and a knob sets any value between. This replaced the planned wet/dry
   *Amount*: mixing the original back in brings the noise back with it.
 - It works at every device rate, on the mic chain only. Its pane shows the
-  noise being removed, live. The **Noisy room** preset uses it.
+  noise being removed, live. The **Noisy room** preset uses it. Ctrl+K turns
+  it on or off, or adds it when the chain has none.
 - The trade for no delay: about 5–10 dB less removal between words than
   inline RNNoise, and short sounds such as key clicks are turned down less.
 
 **Next steps**, smallest first:
 
-- **Ctrl+K**: turn noise suppression on or off in the mic chain.
 - **Placement**: Add effect puts it after the high-pass and before the
   compressor, instead of at the end.
 - **Voice-aware gate**: feed RNNoise's voice probability to the gate, so a

@@ -11,6 +11,8 @@
   seconds, with the noise it takes away in orange. It works on the mic chain
   only. See [docs/NOISE-SUPPRESSION.md](docs/NOISE-SUPPRESSION.md).
 - The **Noisy room** starter preset now uses noise suppression.
+- Ctrl+K › **Turn noise suppression on** or **off** switches it in the mic
+  chain. When the chain has none, it adds one at full strength.
 
 ### Audio
 
