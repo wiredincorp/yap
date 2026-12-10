@@ -232,6 +232,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             _engineVersion = engine.Info.Version;
             ShowVersion();
             if (_soundboardView is { } soundboard) { _ = soundboard.EngineConnectedAsync(); }
+        _channelsView?.EngineChanged();
             EngineError.IsOpen = false;
             UpdateNotices();
         }
@@ -647,6 +648,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _devices = list;
         QueueSetupGuideRefresh();
         _headphoneView?.ShowDevices(list);
+        _channelsView?.ShowDevices(list);
         UpdateFooterHeadphones();
         _fillingDevices = true;
         try
@@ -682,6 +684,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _chain.Observe(state);
         _headphoneChain.Observe(state);
         _headphoneView?.ShowState(state, _engine is not null);
+        _channelsView?.ShowState(state);
         UpdateFooterHeadphones();
         EffectsEditor.ShowPluginStatus(state, SupportsPluginRetry(_engine));
         PluginsPaused.IsOpen = state.PluginsSuspended is not null;
@@ -969,6 +972,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _chain.Disconnect();
         _headphoneChain.Disconnect();
         _headphoneView?.ShowState(null, false);
+        _channelsView?.ShowState(null);
+        _channelsView?.EngineChanged();
         UpdateFooterHeadphones();
         _headphoneView?.SetControlsEnabled(false);
         engine.DevicesChanged -= OnDevicesChanged;
@@ -1332,6 +1337,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         }
         StyleEditor(EffectsEditor);
         if (_headphoneView is { } headphones) { StyleEditor(headphones.Editor); }
+        foreach (var editor in _channelsView?.Editors ?? []) { StyleEditor(editor); }
         if (_engine is { } engine) { WindowAppearance.ApplyPluginCaptions(engine.Info.Pid, _preferences, light, highContrast); }
         AdaptLayout();
     }
@@ -1380,6 +1386,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
         EffectsEditor.LogicalWidth = Math.Max(240, width - 2 * gutter);
         if (_headphoneView is { } headphones) { headphones.Editor.LogicalWidth = EffectsEditor.LogicalWidth; }
+        foreach (var editor in _channelsView?.Editors ?? []) { editor.LogicalWidth = EffectsEditor.LogicalWidth; }
         if (!mode.Tabs) { FitFooterDevices(width, mode.ShowMetadata); }
 
         AdaptAbout(width);
@@ -1568,6 +1575,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
         UpdateFooterPresets();
         UpdateNotices();
         if (_appAudioView is { } apps) { apps.Active = page == MixerPage.AppAudio && SettingsSurface.Visibility != Visibility.Visible; }
+        ChannelsHost.Visibility = page == MixerPage.Channels ? Visibility.Visible : Visibility.Collapsed;
+        if (_channelsView is { } channels) { channels.Active = page == MixerPage.Channels && SettingsSurface.Visibility != Visibility.Visible; }
         var effects = page == MixerPage.Effects;
         // The chain area stays visible and hides its own parts: collapsing the whole
         // control drops its list from UI Automation (and screen readers) after later layout changes.
@@ -1580,6 +1589,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             phones.Editor.View = headphones ? view : ChainView.Hidden;
             phones.Editor.IsSurfaceActive = active && headphones;
         }
+        _channelsView?.SetEditorView(page == MixerPage.Channels ? view : ChainView.Hidden, active && page == MixerPage.Channels);
     }
 
     private void OnMixerTabChanged(object sender, RoutedEventArgs e)

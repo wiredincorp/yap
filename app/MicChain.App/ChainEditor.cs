@@ -15,6 +15,12 @@ namespace MicChain.App;
 public enum ChainView { Split, List, Editor, Hidden }
 
 /// <summary>
+/// Which chain an editor edits: the mic's (any effect or plugin), what you hear, or a channel's
+/// (built-in effects only). Noise suppression is offered for a voice: the mic and the second input.
+/// </summary>
+internal enum ChainTarget { Mic, Hear, Channel, Voice }
+
+/// <summary>
 /// The live chain: a reorderable effect list beside a resizable editor pane.
 /// Built-in effects show their graphical editor in the pane; plugins show their
 /// own editor window embedded there. Effect models survive pop-out windows.
@@ -232,7 +238,7 @@ public sealed class ChainEditor : UserControl
         set { _listWidth = Math.Max(MinListWidth, value); ApplyLayout(); }
     }
 
-    public ChainEditor() : this(headphones: false) { }
+    public ChainEditor() : this(ChainTarget.Mic) { }
 
     /// <summary>
     /// The pane's subtitle for a built-in effect. On the headphone chain it
@@ -243,13 +249,20 @@ public sealed class ChainEditor : UserControl
     /// <summary>The headphone chain's status card sits in the sidebar slot and stays in the narrow List view.</summary>
     private readonly bool _slotInList;
 
-    internal ChainEditor(bool headphones)
+    internal ChainEditor(bool headphones) : this(headphones ? ChainTarget.Hear : ChainTarget.Mic) { }
+
+    internal ChainEditor(ChainTarget target)
     {
-        _builtInLabel = headphones ? "Headphone chain" : "Built-in effect";
-        _slotInList = headphones;
-        _browser = new EffectBrowser(builtInsOnly: headphones);
+        _builtInLabel = target switch
+        {
+            ChainTarget.Hear => "Effects on what you hear",
+            ChainTarget.Channel or ChainTarget.Voice => "Channel chain",
+            _ => "Built-in effect",
+        };
+        _slotInList = target != ChainTarget.Mic;
+        _browser = new EffectBrowser(builtInsOnly: target != ChainTarget.Mic, noiseSuppression: target is ChainTarget.Mic or ChainTarget.Voice);
         HorizontalContentAlignment = HorizontalAlignment.Stretch; VerticalContentAlignment = VerticalAlignment.Stretch;
-        BuildListPanel(headphones);
+        BuildListPanel(target);
         BuildPane();
         _splitter.Dragged += (_, delta) => { ListWidth = _listWidth + delta; };
         _splitter.Finished += (_, _) => ListWidthChanged?.Invoke(this, _listWidth);
@@ -266,7 +279,7 @@ public sealed class ChainEditor : UserControl
         ApplyLayout(); RenderRows(); RenderPane();
     }
 
-    private void BuildListPanel(bool headphones)
+    private void BuildListPanel(ChainTarget target)
     {
         _listPanel.RowDefinitions.Add(new() { Height = GridLength.Auto });
         _listPanel.RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -295,7 +308,12 @@ public sealed class ChainEditor : UserControl
         // A plain plus in the accent colour: the one primary action of the list.
         _add.Content = new FontIcon { Glyph = "\uE710", FontSize = 16, Style = TextStyles.Get("EffectIconStyle") };
         _add.Style = TextStyles.Get("QuietButtonStyle");
-        ToolTipService.SetToolTip(_add, headphones ? "Add a headphone effect" : "Add an effect or plugin");
+        ToolTipService.SetToolTip(_add, target switch
+        {
+            ChainTarget.Hear => "Add an effect to what you hear",
+            ChainTarget.Channel or ChainTarget.Voice => "Add an effect to this channel",
+            _ => "Add an effect or plugin",
+        });
         AutomationProperties.SetAutomationId(_add, "AddEffect");
         AutomationProperties.SetName(_add, "Add effect");
         _add.Click += (_, _) => OpenBrowser();
@@ -341,7 +359,12 @@ public sealed class ChainEditor : UserControl
         _list.ContainerContentChanging += (_, e) => { if (e.Item is Grid row) { AutomationProperties.SetName(e.ItemContainer, AutomationProperties.GetName(row)); } };
         var listArea = new Grid();
         listArea.Children.Add(_list);
-        _empty.Children.Add(TextStyles.Text(headphones ? "Add Parametric EQ to shape your headphone sound." : "Your microphone, without the noise.", TextStyles.BodyStrong, wrap: true));
+        _empty.Children.Add(TextStyles.Text(target switch
+        {
+            ChainTarget.Hear => "Add Parametric EQ to shape what you hear.",
+            ChainTarget.Channel or ChainTarget.Voice => "Add an effect to shape this channel.",
+            _ => "Your microphone, without the noise.",
+        }, TextStyles.BodyStrong, wrap: true));
         _empty.Children.Add(TextStyles.Text("Add an effect to start your chain. Drag effects to reorder them.", TextStyles.SecondaryBody, wrap: true));
         listArea.Children.Add(_empty);
         _listPanel.Children.Add(listArea); Grid.SetRow(listArea, 2);
