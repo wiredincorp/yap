@@ -7,10 +7,11 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 namespace MicChain.App;
 
 /// <summary>
-/// The footer: the play/stop, mute and monitor toggles, the stream status
-/// button with its hover card and menu, and the user's arrangement of parts.
-/// Each action has one home here; the menus only hold what the footer itself
-/// does not show.
+/// The footer: the play/stop, mute and monitor toggles, the output button
+/// (where yap sends its sound, the virtual mic and the stream's numbers) with
+/// its hover card and menu, the headphone EQ button while it applies, and the
+/// user's arrangement of parts. Each action has one home here; the menus only
+/// hold what the footer itself does not show.
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -46,6 +47,7 @@ public sealed partial class MainWindow
         Menu(StreamQuickMenu, () => BuildStreamMenu(StreamQuickMenu), afterCable: true);
         Menu(CableSwitchMenu, () => BuildStreamMenu(CableSwitchMenu), afterCable: true);
         Menu(MonitorQuickMenu, BuildMonitorMenu);
+        Menu(HeadphoneQuickMenu, BuildHeadphoneMenu);
         Menu(FooterContextMenu, BuildFooterMenu);
         // The status menu is as wide as its button, at least, so it reads as the button's own.
         StreamQuickMenu.MenuFlyoutPresenterStyle = new Style(typeof(MenuFlyoutPresenter))
@@ -53,6 +55,7 @@ public sealed partial class MainWindow
             Setters = { new Setter(FrameworkElement.MinWidthProperty, StatusFullWidth + 20) },
         };
         UpdateTransport();
+        UpdateFooterHeadphones();
     }
 
     // ---- Transport -------------------------------------------------------
@@ -134,27 +137,31 @@ public sealed partial class MainWindow
             _cardRows[name] = (row, value);
         }
         body.Children.Add(rows);
-        body.Children.Add(TextStyles.Text("Click to choose the virtual mic", TextStyles.TertiaryCaption));
+        body.Children.Add(TextStyles.Text("Click to choose the virtual mic or the output device", TextStyles.TertiaryCaption));
         _statusCard = new ToolTip { Content = body, MaxWidth = 400, Placement = PlacementMode.Top };
         ToolTipService.SetToolTip(StreamStatusButton, _statusCard);
     }
 
     /// <summary>
-    /// The status button's two lines (the virtual mic, then the stream's rate
-    /// and delay) and its hover card.
+    /// The output button's two lines (where yap sends its sound, then whether
+    /// other apps hear it with the stream's rate and delay), its dot and its
+    /// hover card.
     /// </summary>
     private void ShowStreamStatus()
     {
-        var running = _state?.Status == AudioStatus.Running;
-        var streams = _state?.Streams;
-        StreamDetails.Text = _engine is null ? "Engine disconnected"
-            : running && streams is not null ? (_latencyMs is { } ms ? $"{Rate(streams)}  ·  {ms:0} ms" : Rate(streams))
-            : _state?.Status == AudioStatus.Recovering ? "Reconnecting…"
-            : "Audio stopped";
+        var line = FooterSummary.Output(_engine is not null, CableCard.Status,
+            _state?.Streams?.Render.DeviceName ?? ChoiceName(RenderDevice),
+            _state?.Status ?? AudioStatus.Stopped, _state?.Streams?.SampleRate, _latencyMs);
+        if (StatusCableText.Text != line.Title) { StatusCableText.Text = line.Title; }
+        if (StreamDetails.Text != line.Details) { StreamDetails.Text = line.Details; }
+        if (_outputTone != line.Tone) { _outputTone = line.Tone; ShowDot(StatusCableDot, line.Tone); }
+        // The name starts with what the button shows, for speech input.
+        AutomationProperties.SetName(StreamStatusButton, $"{line.Title}: output and virtual microphone");
+        AutomationProperties.SetItemStatus(StreamStatusButton, line.Details);
         UpdateStatusCard();
     }
 
-    private static string Rate(PassthroughInfo streams) => $"{streams.SampleRate / 1000.0:0.#} kHz";
+    private FooterTone? _outputTone;
 
     private void UpdateStatusCard()
     {
@@ -236,10 +243,12 @@ public sealed partial class MainWindow
     // ---- Menus -------------------------------------------------------------
 
     /// <summary>
-    /// The status button's menu (and the Routing view's virtual mic pill on
-    /// narrow windows): one group per job, separated. It holds only what the
-    /// footer does not: the footer's own buttons and pickers are not repeated
-    /// here, unless the user hid them from the footer.
+    /// The output button's menu (and the Routing view's virtual mic pill on
+    /// narrow windows): one group per job, separated. The virtual mic first,
+    /// then, from the footer, the output device; the Routing view has its own
+    /// Output list beside the pill. It holds only what the footer does not:
+    /// the footer's own buttons and pickers are not repeated here, unless the
+    /// user hid them from the footer.
     /// </summary>
     private void BuildStreamMenu(MenuFlyout menu)
     {
@@ -247,8 +256,8 @@ public sealed partial class MainWindow
         List<MenuFlyoutItemBase>[] groups =
         [
             CableMenuGroup(menu),
+            menu == StreamQuickMenu ? OutputMenuGroup() : [],
             InputMenuGroup(),
-            OutputMenuGroup(),
             SettingsMenuGroup(menu),
         ];
         foreach (var group in groups.Where(g => g.Count > 0))
@@ -312,11 +321,32 @@ public sealed partial class MainWindow
         return items;
     }
 
-    /// <summary>The output, when the user hid its picker from a wide window's footer.</summary>
+    /// <summary>
+    /// The output devices yap can play through instead of a virtual cable
+    /// (cables are the virtual mic's choices above). One is checked while
+    /// the virtual mic is off; choosing one while it is on turns it off.
+    /// </summary>
     private List<MenuFlyoutItemBase> OutputMenuGroup()
     {
-        var items = new List<MenuFlyoutItemBase>();
-        if (HiddenFromFooter(FooterLayout.Output)) { items.Add(DeviceSubmenu("Output device", RenderDevice, "QuickOutput")); }
+        var items = new List<MenuFlyoutItemBase> { MenuHeader("Output device") };
+        if (RenderDevice.ItemsSource is not IEnumerable<DeviceChoice> devices) { return []; }
+        var cables = CableCard.Cables;
+        var cable = CableSetup.InUse(cables, CurrentRenderId) ?? CableSetup.InUse(cables, RenderDevice.SelectedValue as string);
+        var selectedId = RenderDevice.SelectedValue as string;
+        var ready = _engine is not null && !_busy;
+        foreach (var choice in FooterSummary.Playback(devices, d => d.Id, cables))
+        {
+            var id = choice.Id;
+            var item = new RadioMenuFlyoutItem { Text = choice.Name, GroupName = "OutputDeviceMenu", IsChecked = cable is null && id == selectedId, IsEnabled = ready };
+            AutomationProperties.SetName(item, $"Output: {choice.Name}");
+            if (cable is not null) { ToolTipService.SetToolTip(item, $"Play through {choice.Name}. Other apps stop hearing yap."); }
+            item.Click += async (_, _) =>
+            {
+                if (cable is null && id == selectedId) { return; }
+                await SelectComboChoiceAsync(RenderDevice, id);
+            };
+            items.Add(item);
+        }
         return items;
     }
 
@@ -381,6 +411,128 @@ public sealed partial class MainWindow
             item.Click += async (_, _) => await SelectComboChoiceAsync(MonitorDevice, id);
             menu.Items.Add(item);
         }
+    }
+
+    // ---- Headphone EQ ------------------------------------------------------
+
+    /// <summary>Whether the footer has headphone EQ now; set as the footer is laid out.</summary>
+    private bool _footerHeadphones;
+
+    /// <summary>
+    /// Headphone EQ has a place in the footer on its page and, in wide
+    /// windows, wherever it is on: what you hear is then part of what yap does.
+    /// </summary>
+    private bool HeadphonesInFooter(bool tabs) =>
+        _state?.Settings.Headphones is { } settings && (_page == MixerPage.Headphones || (!tabs && settings.Enabled));
+
+    private HeadphoneGuidance FooterHeadphoneGuidance() =>
+        HeadphoneGuide.Evaluate(_engine is not null, _state?.Settings.Headphones, _state?.Headphones, _devices);
+
+    /// <summary>The headphone EQ button's lines and dot, and the footer around it when it comes or goes.</summary>
+    private void UpdateFooterHeadphones()
+    {
+        var guidance = FooterHeadphoneGuidance();
+        var line = FooterSummary.Headphones(guidance);
+        if (HeadphoneTitle.Text != line.Title) { HeadphoneTitle.Text = line.Title; }
+        if (HeadphoneRouteText.Text != line.Details) { HeadphoneRouteText.Text = line.Details; }
+        ShowDot(HeadphoneDot, line.Tone);
+        SetTip(HeadphoneStatusButton, guidance.Route is { } route ? $"{route}\n{guidance.Message}" : guidance.Message);
+        AutomationProperties.SetName(HeadphoneStatusButton, line.Title);
+        AutomationProperties.SetItemStatus(HeadphoneStatusButton, line.Details);
+        AutomationProperties.SetHelpText(HeadphoneStatusButton, guidance.Message);
+        if (_layoutMode is { } mode && HeadphonesInFooter(mode.Tabs) != _footerHeadphones)
+        {
+            ApplyFooterLayout();
+            _deviceWidth = -1;
+            AdaptLayout();
+        }
+    }
+
+    /// <summary>
+    /// The headphone EQ button's menu: on or off, the fix the Headphones card
+    /// offers, where the sound comes from and the headphones, and the full
+    /// device form (volume, moving the Windows output) on the page.
+    /// </summary>
+    private void BuildHeadphoneMenu()
+    {
+        var menu = HeadphoneQuickMenu;
+        menu.Items.Clear();
+        var guidance = FooterHeadphoneGuidance();
+        var ready = _engine is not null && !_busy;
+        if (_state?.Settings.Headphones is not { } settings)
+        {
+            menu.Items.Add(new MenuFlyoutItem { Text = guidance.Message, IsEnabled = false });
+            return;
+        }
+        if (settings is { SourceDeviceId: { } source, OutputDeviceId: { } output })
+        {
+            var on = new ToggleMenuFlyoutItem { Text = "Headphone EQ", IsChecked = settings.Enabled, IsEnabled = ready };
+            ToolTipService.SetToolTip(on, settings.Enabled ? "Turn headphone EQ off: your headphones play as usual" : "Run what you hear through the headphone chain");
+            on.Click += (_, _) => ConfigureHeadphones(new(!settings.Enabled, source, output, settings.GainDb));
+            menu.Items.Add(on);
+            if (guidance is { Action: HeadphoneAction.RouteWindows or HeadphoneAction.PlayOnHeadphones, ActionLabel: { } label })
+            {
+                var fix = new MenuFlyoutItem { Text = label, IsEnabled = ready };
+                ToolTipService.SetToolTip(fix, guidance.Message);
+                var action = guidance.Action;
+                fix.Click += (_, _) => _ = RunHeadphoneActionAsync(action);
+                menu.Items.Add(fix);
+            }
+            menu.Items.Add(new MenuFlyoutSeparator());
+            var microphoneOutput = CurrentRenderId;
+            var cables = HeadphoneGuide.Cables(_devices);
+            var renders = _devices.Devices.Where(d => d.Flow == DataFlow.Render).ToList();
+            menu.Items.Add(HeadphoneDevices("Sound from", "HeadphoneSourceMenu", cables, source, settings.SourceDeviceName,
+                id => HeadphoneGuide.Problem(id, output, microphoneOutput),
+                id => new(settings.Enabled, id, output, settings.GainDb)));
+            menu.Items.Add(HeadphoneDevices("Headphones", "HeadphoneOutputMenu", renders.Where(d => !cables.Contains(d)).ToList(), output, settings.OutputDeviceName,
+                id => HeadphoneGuide.Problem(source, id, microphoneOutput),
+                id => new(settings.Enabled, source, id, settings.GainDb)));
+            menu.Items.Add(new MenuFlyoutSeparator());
+        }
+        var setUp = guidance.Stage == HeadphoneStage.NotSetUp;
+        var form = new MenuFlyoutItem { Text = setUp ? "Set up headphone EQ…" : "Devices and volume…", IsEnabled = ready };
+        form.Click += (_, _) => ShowHeadphoneDevices();
+        menu.Items.Add(form);
+        if (_page != MixerPage.Headphones)
+        {
+            var page = new MenuFlyoutItem { Text = "Edit headphone chain", KeyboardAcceleratorTextOverride = "Ctrl+4" };
+            page.Click += (_, _) => ShowPage(MixerPage.Headphones);
+            menu.Items.Add(page);
+        }
+    }
+
+    /// <summary>
+    /// One of headphone EQ's devices as a submenu. A choice that cannot work
+    /// (the same device twice, or the cable your mic plays to) is greyed out
+    /// with the reason.
+    /// </summary>
+    private MenuFlyoutSubItem HeadphoneDevices(string title, string group, IReadOnlyList<AudioDevice> devices, string current, string? savedName,
+        Func<string, string?> problem, Func<string, HeadphoneConfiguration> configuration)
+    {
+        var sub = new MenuFlyoutSubItem { Text = title, IsEnabled = _engine is not null && !_busy };
+        var choices = devices.OrderBy(d => d.Name).Select(d => (d.Id, d.Name)).ToList();
+        if (!choices.Any(c => string.Equals(c.Id, current, StringComparison.OrdinalIgnoreCase)))
+        {
+            choices.Insert(0, (current, AudioNotices.Unavailable(savedName)));
+        }
+        foreach (var (id, name) in choices)
+        {
+            var chosen = string.Equals(id, current, StringComparison.OrdinalIgnoreCase);
+            var why = chosen ? null : problem(id);
+            var item = new RadioMenuFlyoutItem { Text = name, GroupName = group, IsChecked = chosen, IsEnabled = why is null };
+            if (why is not null) { ToolTipService.SetToolTip(item, why); }
+            item.Click += (_, _) => { if (!chosen) { ConfigureHeadphones(configuration(id)); } };
+            sub.Items.Add(item);
+        }
+        return sub;
+    }
+
+    /// <summary>The Headphones page with its device form open.</summary>
+    private void ShowHeadphoneDevices()
+    {
+        ShowPage(MixerPage.Headphones);
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => _headphoneView?.OpenDevices());
     }
 
     /// <summary>The footer's right-click menu: arranging the footer itself.</summary>

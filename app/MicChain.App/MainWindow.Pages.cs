@@ -54,6 +54,7 @@ public sealed partial class MainWindow : IMixerHost
         var previous = _page;
         _page = page;
         UpdateMixerView();
+        UpdateFooterHeadphones();
         if (previous != page) { Reveal(PageHost(page)); }
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {

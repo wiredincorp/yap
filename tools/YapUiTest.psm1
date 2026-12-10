@@ -261,6 +261,16 @@ function Show-YapView([ValidateSet('Effects', 'Editor', 'Routing')][string]$Name
     if (-not $item.Current.IsSelected) { $item.Select(); Invoke-Pump 500 }
 }
 
+function Get-YapOutputId {
+    <#
+    The control that chooses yap's output: the Output list in the Routing view
+    of narrow windows, the footer's output button (with the virtual mic) in
+    wider ones.
+    #>
+    $tab = Find-Id 'RoutingTab'
+    if ($tab -and -not $tab.Current.BoundingRectangle.IsEmpty) { 'RenderDevice' } else { 'StreamStatus' }
+}
+
 function Invoke-MenuItem([string]$Name) {
     $condition = [System.Windows.Automation.AndCondition]::new($script:S.Filter,
         [System.Windows.Automation.PropertyCondition]::new($Uia::NameProperty, $Name),

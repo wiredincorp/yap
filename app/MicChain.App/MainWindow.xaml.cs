@@ -404,31 +404,35 @@ public sealed partial class MainWindow : Window, IPluginBridge
     {
         var status = CableCard.Status;
         var text = CableStatusText();
-        StatusCableText.Text = status switch
-        {
-            { Working: true } => "Virtual mic on",
-            { Stage: CableStage.Routed } => "Check virtual mic",
-            _ => "Virtual mic off",
-        };
         ShowStreamStatus();
         ToolTipService.SetToolTip(CableSwitch, text);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(CableSwitch, text);
-        // The same colours as the audio status dot: running, needs attention;
-        // an empty ring while other apps do not hear yap.
-        Windows.UI.Color? color = status switch
+        ShowDot(CableSwitchDot, status switch
         {
-            { Working: true } => Windows.UI.Color.FromArgb(255, 166, 255, 0),
-            { Stage: CableStage.Routed } => Windows.UI.Color.FromArgb(255, 255, 196, 0),
+            { Working: true } => FooterTone.Good,
+            { Stage: CableStage.Routed } => FooterTone.Caution,
+            _ => FooterTone.Off,
+        });
+    }
+
+    /// <summary>
+    /// A status dot in the audio status colours: running, needs attention,
+    /// broken; an empty ring while off.
+    /// </summary>
+    private static void ShowDot(Microsoft.UI.Xaml.Shapes.Ellipse ring, FooterTone tone)
+    {
+        Windows.UI.Color? color = tone switch
+        {
+            FooterTone.Good => Windows.UI.Color.FromArgb(255, 166, 255, 0),
+            FooterTone.Caution => Windows.UI.Color.FromArgb(255, 255, 196, 0),
+            FooterTone.Problem => Windows.UI.Color.FromArgb(255, 232, 72, 85),
             _ => null,
         };
-        foreach (var ring in new[] { CableSwitchDot, StatusCableDot })
+        if (color is { } dot) { ring.Fill = ring.Stroke = new SolidColorBrush(dot); }
+        else
         {
-            if (color is { } dot) { ring.Fill = ring.Stroke = new SolidColorBrush(dot); }
-            else
-            {
-                ring.Fill = null;
-                ring.Stroke = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"];
-            }
+            ring.Fill = null;
+            ring.Stroke = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"];
         }
     }
 
@@ -642,6 +646,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _devices = list;
         QueueSetupGuideRefresh();
         _headphoneView?.ShowDevices(list);
+        UpdateFooterHeadphones();
         _fillingDevices = true;
         try
         {
@@ -676,6 +681,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _chain.Observe(state);
         _headphoneChain.Observe(state);
         _headphoneView?.ShowState(state, _engine is not null);
+        UpdateFooterHeadphones();
         EffectsEditor.ShowPluginStatus(state, SupportsPluginRetry(_engine));
         PluginsPaused.IsOpen = state.PluginsSuspended is not null;
         PluginsPaused.Message = state.PluginsSuspended ?? string.Empty;
@@ -962,6 +968,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _chain.Disconnect();
         _headphoneChain.Disconnect();
         _headphoneView?.ShowState(null, false);
+        UpdateFooterHeadphones();
         _headphoneView?.SetControlsEnabled(false);
         engine.DevicesChanged -= OnDevicesChanged;
         engine.AudioStateChanged -= OnAudioStateChanged;
@@ -1302,9 +1309,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         ApplyTintButton.IsEnabled = TintHex.IsEnabled && UiPreferences.TryNormalizeTint(TintHex.Text,out _);
         TintStrengthText.Text = $"{_preferences.TintStrength}%";
         Footer.Background = new SolidColorBrush(highContrast ? contrastBackground : WindowAppearance.FooterLayer(light));
-        PresetScrim.Background = new SolidColorBrush(highContrast
-            ? Windows.UI.Color.FromArgb(200, contrastBackground.R, contrastBackground.G, contrastBackground.B)
-            : light ? Windows.UI.Color.FromArgb(76, 0, 0, 0) : Windows.UI.Color.FromArgb(128, 0, 0, 0));
+        PresetScrim.Background = WindowAppearance.ScrimBrush(light, highContrast, contrastBackground);
         PresetDialogCard.Background = new SolidColorBrush(highContrast ? contrastBackground : WindowAppearance.DialogColor(_preferences, light));
         _palette.CardBackground = PresetDialogCard.Background;
         _palette.ScrimBackground = PresetScrim.Background;
@@ -1380,31 +1385,39 @@ public sealed partial class MainWindow : Window, IPluginBridge
     }
 
     private double _deviceWidth = -1;
-    private const double StatusFullWidth = 196, StatusCompactWidth = 148;
+    private const double StatusFullWidth = 236, StatusCompactWidth = 160;
+    private const double HeadphoneFullWidth = 188, HeadphoneCompactWidth = 156;
 
     /// <summary>
-    /// Sizes the footer's input and output pickers to what the row leaves after
-    /// the user's other footer parts and a usable width of meters.
+    /// Sizes the footer's input picker and output button to what the row
+    /// leaves after the user's other footer parts and a usable width of
+    /// meters: the picker gets its first 220 px, then the output button its
+    /// full width, then the picker the rest up to 260.
     /// </summary>
-    private void FitFooterDevices(double width, bool status)
+    private void FitFooterDevices(double width, bool roomy)
     {
         // Transport: two 36 px toggles and the monitor with its chevron (56), 8 px apart.
-        // Status: its content and 20 px of padding. Parts sit 16 px apart.
-        // The meters get at least 320 px before the pickers grow past 140.
-        var visible = FooterLayout.Visible(_preferences.FooterOrder, _preferences.FooterHidden, tabs: false);
-        var pickers = visible.Count(id => id is FooterLayout.Input or FooterLayout.Output);
-        if (pickers == 0) { return; }
+        // Output and headphone EQ: their content and 20 px of padding. Parts sit 16 px apart.
+        // The meters get at least 320 px before the picker grows past 140.
+        var visible = FooterLayout.Visible(_preferences.FooterOrder, _preferences.FooterHidden, tabs: false, _footerHeadphones);
         const double padding = 32, gap = 16;
         var transport = visible.Contains(FooterLayout.Transport) ? 144 : 0;
-        var statusWidth = visible.Contains(FooterLayout.Status) ? (status ? StatusFullWidth : StatusCompactWidth) + 20 : 0;
+        var statusMin = roomy ? StatusFullWidth : StatusCompactWidth;
+        var status = visible.Contains(FooterLayout.Status);
+        var headphoneWidth = visible.Contains(FooterLayout.Headphones) ? (roomy ? HeadphoneFullWidth : HeadphoneCompactWidth) + 20 : 0;
         var meters = visible.Contains(FooterLayout.Meters) ? 320 : 0;
         // Without meters, a spacer column takes the room: one more gap.
         var gaps = (visible.Count - (meters > 0 ? 1 : 0)) * gap;
-        var free = width - padding - transport - statusWidth - gaps - meters;
-        var each = Math.Round(Math.Clamp(free / pickers, 140, 240));
-        if (each == _deviceWidth) { return; }
-        _deviceWidth = each;
-        CaptureDevice.Width = RenderDevice.Width = each;
+        var free = width - padding - transport - (status ? statusMin + 20 : 0) - headphoneWidth - gaps - meters;
+        var input = visible.Contains(FooterLayout.Input) ? Math.Clamp(free, 140, 220) : 0;
+        var statusWidth = status ? Math.Clamp(statusMin + free - input, statusMin, StatusFullWidth) : statusMin;
+        if (input > 0) { input += Math.Clamp(free - input - (statusWidth - statusMin), 0, 40); }
+        input = Math.Round(input);
+        statusWidth = Math.Round(statusWidth);
+        if (input == _deviceWidth && statusWidth == Details.Width) { return; }
+        _deviceWidth = input;
+        if (input > 0) { CaptureDevice.Width = input; }
+        Details.Width = statusWidth;
     }
 
     private void AdaptAbout(double width)
@@ -1430,14 +1443,13 @@ public sealed partial class MainWindow : Window, IPluginBridge
         // the effects sidebar. Tabbed (narrow) windows move input and output to
         // the Routing view and presets to the footer.
         var tabs = mode.Tabs;
-        // The pickers stack in the Routing view; in the footer each has its own cell.
+        // The input stacks over the output in the Routing view, or has its own
+        // cell in the footer; the footer's output button chooses the output there.
         Place(InputPart, tabs ? RoutingGrid : FooterInput, 0);
-        Place(OutputPart, tabs ? RoutingGrid : FooterOutput, tabs ? 1 : 0);
-        Grid.SetRow(OutputPart, tabs ? 1 : 0);
         Place(PresetHeader, tabs ? FooterPresets : EffectsEditor.SidebarPresets, 0);
         MixerTabs.Visibility = tabs ? Visibility.Visible : Visibility.Collapsed;
         UpdateFooterPresets();
-        if (tabs) { CaptureDevice.ClearValue(FrameworkElement.WidthProperty); RenderDevice.ClearValue(FrameworkElement.WidthProperty); }
+        if (tabs) { CaptureDevice.ClearValue(FrameworkElement.WidthProperty); }
         _deviceWidth = -1;
         UpdateMixerView();
         QueueTitleBarRegions();
@@ -1458,10 +1470,15 @@ public sealed partial class MainWindow : Window, IPluginBridge
         MeterPanel.ColumnSpacing = sideBySide ? 16 : 0;
         Grid.SetRow(OutputMeterHost, sideBySide ? 0 : 1);
         Grid.SetColumn(OutputMeterHost, sideBySide ? 1 : 0);
-        // Wide windows: the status button carries the virtual mic, narrower when
+        // Wide windows: the output button carries the virtual mic, narrower when
         // the row is short of room. Tabbed windows: the pill in the Routing view.
         CableSwitch.Visibility = tabs ? Visibility.Visible : Visibility.Collapsed;
+        // (FitFooterDevices widens the output button when the row has room.)
         Details.Width = mode.ShowMetadata ? StatusFullWidth : StatusCompactWidth;
+        // Narrow windows: headphone EQ takes the presets' row, as wide as the row leaves.
+        if (tabs) { HeadphoneDetails.ClearValue(FrameworkElement.WidthProperty); }
+        else { HeadphoneDetails.Width = mode.ShowMetadata ? HeadphoneFullWidth : HeadphoneCompactWidth; }
+        HeadphoneStatusButton.HorizontalAlignment = tabs ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
         MonitorMenuButton.Visibility = tabs ? Visibility.Collapsed : Visibility.Visible;
         Grid.SetRow(PluginScanActions, mode.CompactPlugins ? 1 : 0);
         Grid.SetColumn(PluginScanActions, mode.CompactPlugins ? 0 : 1);
@@ -1496,7 +1513,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
         if (_closed || AppTitleBar.XamlRoot is not { } xr) { return; }
         var rasterization = xr.RasterizationScale;
         var rects = new List<RectInt32>();
-        foreach (var control in TitleBarControls)
+        // While the setup guide covers the window, its title bar only drags it.
+        foreach (var control in _guide.IsOpen ? Array.Empty<FrameworkElement>() : TitleBarControls)
         {
             if (control.ActualWidth <= 0 || control.Visibility != Visibility.Visible || !IsInside(control, AppTitleBar)) { continue; }
             var bounds = control.TransformToVisual(null).TransformBounds(new Windows.Foundation.Rect(0, 0, control.ActualWidth, control.ActualHeight));
@@ -1524,7 +1542,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     private void Place(FrameworkElement element, Panel target, int index)
     {
         if (target.Children.Contains(element)) { return; }
-        foreach (var panel in new Panel[] { RoutingPageBody, EffectsEditor.SidebarPresets, FooterPresets, RoutingGrid, FooterInput, FooterOutput })
+        foreach (var panel in new Panel[] { RoutingPageBody, EffectsEditor.SidebarPresets, FooterPresets, RoutingGrid, FooterInput })
         {
             if (panel != target) { panel.Children.Remove(element); }
         }
