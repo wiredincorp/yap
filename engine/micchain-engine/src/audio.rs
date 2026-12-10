@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::host::{CrashSite, PluginHost};
+use crate::level_check::{LevelCheck, LevelReading};
 use crate::meters::{AnalysisMemory, MeterDescriptor, MeterMemory};
 use crate::plugin_chain::{PluginManager, PluginStatus};
 use crate::presets::PresetStore;
@@ -116,6 +117,8 @@ enum Command {
     Diagnostics(oneshot::Sender<String>),
     /// Listen to the output cable's recording side for a few seconds more.
     CheckCable(oneshot::Sender<Result<CableHearing, String>>),
+    /// Start measuring the input level (true), or say how a check went.
+    CheckLevel(bool, oneshot::Sender<Result<LevelReading, String>>),
     /// Open the control panel of the input's ASIO driver.
     AsioPanel(oneshot::Sender<Result<serde_json::Value, String>>),
     /// A panel shown in this process closed: try its driver again.
@@ -191,6 +194,12 @@ impl AudioHandle {
     /// into. Each call keeps the check going for a few seconds more.
     pub async fn check_cable(&self) -> Option<Result<CableHearing, String>> {
         self.ask(Command::CheckCable).await
+    }
+
+    /// "Talk for 5 seconds": `start` begins measuring the input level; every
+    /// call says how far the check is, or what it found.
+    pub async fn check_level(&self, start: bool) -> Option<Result<LevelReading, String>> {
+        self.ask(|reply| Command::CheckLevel(start, reply)).await
     }
 
     /// Opens the control panel of the ASIO driver the input uses, or tried.
@@ -329,6 +338,7 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
         headphones: HeadphonePath::new(headphone_failures, config.headphone_analysis),
         enabled_tx,
         plugin_state_dirty: false,
+        level_check: LevelCheck::default(),
         own_commands,
     };
     tokio::spawn(controller.run(
@@ -373,6 +383,8 @@ struct Controller {
     headphones: HeadphonePath,
     enabled_tx: watch::Sender<bool>,
     plugin_state_dirty: bool,
+    /// "Talk for 5 seconds", fed from the meter tick.
+    level_check: LevelCheck,
     /// For work that finishes on another thread, such as an ASIO panel.
     /// Weak, so the controller still ends when every handle is gone.
     own_commands: mpsc::WeakSender<Command>,
@@ -431,6 +443,18 @@ impl Controller {
                         let result = match &mut self.running {
                             Some(running) => running.check_cable(CABLE_CHECK_SPAN),
                             None => Err("audio is not running".to_owned()),
+                        };
+                        let _ = reply.send(result);
+                    }
+                    Some(Command::CheckLevel(start, reply)) => {
+                        let now = Instant::now();
+                        let result = if start && self.running.is_none() {
+                            Err("audio is not running".to_owned())
+                        } else {
+                            if start {
+                                self.level_check.start(now);
+                            }
+                            Ok(self.level_check.reading(now))
                         };
                         let _ = reply.send(result);
                     }
@@ -571,7 +595,9 @@ impl Controller {
                     }
                     let Some(running) = &mut self.running else { continue };
                     running.drop_retired();
-                    self.meters.publish(Some(&running.stats()));
+                    let stats = running.stats();
+                    self.level_check.observe(stats.input_peak, Instant::now());
+                    self.meters.publish(Some(&stats));
                     if self.settings.monitor_enabled
                         || running.monitor_info().is_some()
                         || self.lifecycle.monitor_error.is_some()
@@ -1239,6 +1265,8 @@ impl Controller {
     }
 
     async fn stop(&mut self) {
+        self.level_check
+            .abandon("Audio stopped before the check finished.");
         self.stop_monitor();
         self.lifecycle.stopped();
         self.meters.publish(None);

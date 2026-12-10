@@ -182,6 +182,15 @@ public sealed class EngineConnection : IAsyncDisposable
         RequestAsync("cable.check", EngineJsonContext.Default.CableHearing, token);
 
     /// <summary>
+    /// "Talk for 5 seconds": with <paramref name="start"/>, the engine starts measuring the
+    /// microphone's level (audio must run); every call says how far it is, or what it found.
+    /// It only measures and changes nothing. Needs "level.check.v1".
+    /// </summary>
+    public Task<LevelReading> CheckLevelAsync(bool start, CancellationToken token = default) =>
+        RequestAsync("level.check", EngineJsonContext.Default.LevelReading, token,
+            JsonSerializer.SerializeToElement(new LevelCheckRequest(start), EngineJsonContext.Default.LevelCheckRequest));
+
+    /// <summary>
     /// Plays a soundboard sound (a WAV file) into the microphone, between two points in
     /// milliseconds; playing it again restarts it. Needs "soundboard.v1" and running audio.
     /// </summary>

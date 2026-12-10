@@ -207,6 +207,18 @@ public sealed record PluginCompatibilityList(IReadOnlyList<PluginCompatibility> 
 /// </summary>
 public sealed record CableHearing(bool Checking, ulong Heard, ulong Missed, float? DelayMs, string Recording);
 
+/// <summary>
+/// "Talk for 5 seconds": how loud the microphone was while you talked, before any effect.
+/// <paramref name="SpeechPeakDb"/> is the typical peak while talking and
+/// <paramref name="LoudestDb"/> the loudest, both in dBFS; the first is null when too little
+/// talking was heard. <paramref name="Progress"/> runs 0 to 1 while
+/// <paramref name="Measuring"/>. Engines with "level.check.v1".
+/// </summary>
+public sealed record LevelReading(bool Measuring, float Progress, uint VoicedMs, float? SpeechPeakDb,
+    float? LoudestDb, float? FloorDb, string? Error);
+
+internal sealed record LevelCheckRequest(bool Start);
+
 /// <summary>A soundboard sound playing, and how far it is (0 to 1).</summary>
 public sealed record SoundPlaying(string Id, float Progress);
 
@@ -417,6 +429,8 @@ internal sealed record ErrorBody(string Code, string Message);
 [JsonSerializable(typeof(AppAudioRequest))]
 [JsonSerializable(typeof(AsioPanel))]
 [JsonSerializable(typeof(CableHearing))]
+[JsonSerializable(typeof(LevelReading))]
+[JsonSerializable(typeof(LevelCheckRequest))]
 [JsonSerializable(typeof(PluginParametersChanged))]
 [JsonSerializable(typeof(PluginEditorChanged))]
 [JsonSerializable(typeof(PluginEditorSize))]
