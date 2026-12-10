@@ -219,6 +219,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             engine.PluginEditorResized += OnPluginEditorResized;
             engine.Disconnected += OnEngineDisconnected;
             EffectsEditor.Plugins = this;
+            EffectsEditor.SetEngineCapabilities(engine.Info.Capabilities);
             EffectsEditor.ReadAnalysis = snapshot => _engine?.TryReadAnalysis(snapshot) == true;
             if (_headphoneView is { } view) { view.Editor.ReadAnalysis = engine.TryReadHeadphoneAnalysis; }
             ShowDevices(await engine.ListDevicesAsync(_lifetime.Token));

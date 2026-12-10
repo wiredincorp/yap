@@ -1,0 +1,572 @@
+//! Low-latency noise suppression.
+//!
+//! RNNoise decides which frequency bands hold noise, but it works on 10 ms
+//! frames with a 20 ms window: run in line, it delays the voice by 20 ms
+//! (10 ms of frame plus its overlap). yap keeps the voice path free of that:
+//!
+//! - **Analysis** runs on a side copy. The mic is converted to 48 kHz mono
+//!   and RNNoise returns 22 band gains every 10 ms.
+//! - **The voice** goes through a short minimum-phase filter built from those
+//!   gains. A minimum-phase filter puts its energy at the start, so it adds
+//!   well under a millisecond of delay. The filter is rebuilt when the gains
+//!   move and crossfaded in, so changes don't click.
+//! - **Word starts**: RNNoise needs two or three frames to open after a word
+//!   starts, which would clip the first 20-30 ms of every word. A fast path
+//!   looks at the last 5 ms every 2.5 ms and opens a band at once when it
+//!   rises well above the noise RNNoise has seen there, and only when several
+//!   speech bands rise together. A keyboard click is shorter than the fast
+//!   path's reaction, so it is mostly still removed.
+//!
+//! The cost is that the gains follow the noise a few milliseconds late,
+//! which suits steady noise (fans, hum, hiss, traffic) better than sudden
+//! sounds. Everything is allocated in [`Suppressor::new`]; processing does
+//! not allocate, lock or block.
+
+mod rnnoise;
+
+use std::f64::consts::PI;
+use std::sync::Arc;
+
+use realfft::num_complex::Complex32;
+use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
+
+use rnnoise::{Analyzer, FRAME_SIZE, NB_BANDS};
+
+/// Analysis rate RNNoise was trained for.
+const ANALYSIS_RATE: f64 = 48_000.0;
+
+/// The fast path opens a band once its level is this many times the noise
+/// RNNoise has seen there (about 5 dB).
+const FAST_THRESHOLD: f32 = 3.0;
+
+/// ... and only when at least this many speech bands (200 Hz to 4 kHz) do.
+const FAST_MIN_BANDS: usize = 3;
+
+/// How much of a fast-path gain is left after each hop once the band falls
+/// back: about 7 ms to fall by half.
+const FAST_RELEASE: f32 = 0.7;
+
+/// RNNoise gain below which a band is taken to hold only noise.
+const NOISE_ONLY: f32 = 0.25;
+
+/// Coefficients are interpolated in steps of this many frames while a new
+/// filter fades in.
+const COEFF_STEP: usize = 16;
+
+/// Smallest change of any band's gain, in dB, worth a new filter.
+const REDESIGN_DB: f32 = 0.5;
+
+/// Removes steady background noise from a voice with almost no delay.
+#[derive(Clone)]
+pub struct Suppressor {
+    /// Lowest gain any band may reach: the most the effect may take away.
+    floor: f32,
+    /// The floor changed; build a new filter at the next hop.
+    floor_changed: bool,
+    /// Only the filter runs, unchanged; see [`Suppressor::freeze_from`].
+    frozen: bool,
+
+    // Analysis on a 48 kHz side copy.
+    converter: RateConverter,
+    frame: Box<[f32; FRAME_SIZE]>,
+    fill: usize,
+    analyzer: Box<Analyzer>,
+    rnn_gains: [f32; NB_BANDS],
+
+    // Fast path at the device rate.
+    hop: usize,
+    since_hop: usize,
+    recent: Box<[f32]>,
+    recent_pos: usize,
+    window: Box<[f32]>,
+    fast_in: Box<[f32]>,
+    fast_out: Box<[Complex32]>,
+    fast_scratch: Box<[Complex32]>,
+    fast_fft: Arc<dyn RealToComplex<f32>>,
+    bin_hz: f32,
+    noise: [f32; NB_BANDS],
+    hops_seen: u32,
+    fast_gains: [f32; NB_BANDS],
+
+    // The filter on the voice.
+    designer: MinPhase,
+    /// Gains the target filter was built from.
+    designed: [f32; NB_BANDS],
+    taps: usize,
+    coeffs: Box<[f32]>,
+    from: Box<[f32]>,
+    to: Box<[f32]>,
+    fade_pos: usize,
+    fade_len: usize,
+    /// Two copies of the last `taps` inputs per channel, newest first, so
+    /// the convolution reads one contiguous slice.
+    history: [Box<[f32]>; 2],
+    history_pos: usize,
+
+    reduction_db: f32,
+}
+
+impl Suppressor {
+    /// A suppressor for audio at `sample_rate`.
+    pub fn new(sample_rate: u32) -> Box<Self> {
+        let rate = f64::from(sample_rate.max(8_000));
+        // About 5 ms of taps (187 Hz resolution) and 2.5 ms hops, in powers
+        // of two of the 48 kHz sizes. Very high rates keep 1024 taps.
+        let scale = ((rate / ANALYSIS_RATE).round() as usize)
+            .max(1)
+            .next_power_of_two()
+            .min(4);
+        let taps = 256 * scale;
+        let hop = (rate * 0.0025).round() as usize;
+        let mut planner = RealFftPlanner::<f32>::new();
+        let fast_fft = planner.plan_fft_forward(taps);
+        let fast_scratch = fast_fft.make_scratch_vec().into_boxed_slice();
+        let window = (0..taps)
+            .map(|i| (0.5 - 0.5 * (2.0 * PI * i as f64 / taps as f64).cos()) as f32)
+            .collect();
+        let mut coeffs = vec![0.0; taps].into_boxed_slice();
+        coeffs[0] = 1.0;
+        Box::new(Self {
+            floor: 0.0,
+            floor_changed: false,
+            frozen: false,
+            converter: RateConverter::new(rate),
+            frame: Box::new([0.0; FRAME_SIZE]),
+            fill: 0,
+            analyzer: Box::new(Analyzer::new()),
+            rnn_gains: [1.0; NB_BANDS],
+            hop,
+            since_hop: 0,
+            recent: vec![0.0; taps].into_boxed_slice(),
+            recent_pos: 0,
+            window,
+            fast_in: vec![0.0; taps].into_boxed_slice(),
+            fast_out: vec![Complex32::default(); taps / 2 + 1].into_boxed_slice(),
+            fast_scratch,
+            fast_fft,
+            bin_hz: (rate / taps as f64) as f32,
+            noise: [0.0; NB_BANDS],
+            hops_seen: 0,
+            fast_gains: [0.0; NB_BANDS],
+            designer: MinPhase::new(&mut planner, taps * 4, rate as f32),
+            designed: [1.0; NB_BANDS],
+            taps,
+            from: coeffs.clone(),
+            to: coeffs.clone(),
+            coeffs,
+            fade_pos: 0,
+            fade_len: hop,
+            history: [
+                vec![0.0; 2 * taps].into_boxed_slice(),
+                vec![0.0; 2 * taps].into_boxed_slice(),
+            ],
+            history_pos: 0,
+            reduction_db: 0.0,
+        })
+    }
+
+    /// Sets the most the effect may take away, in dB below the input
+    /// (negative); -100 or lower removes everything it can.
+    pub fn set_range_db(&mut self, range_db: f32) {
+        let floor = if range_db <= -100.0 {
+            0.0
+        } else {
+            10f32.powf(range_db.min(0.0) / 20.0)
+        };
+        if floor != self.floor {
+            self.floor = floor;
+            self.floor_changed = true;
+        }
+    }
+
+    /// Takes `live`'s current filter and recent input, and from then on only
+    /// runs that filter. An outgoing chain uses this for the few
+    /// milliseconds it fades out, after its own suppressor moved to the new
+    /// chain, so the noise stays down during the fade. Copies only.
+    pub fn freeze_from(&mut self, live: &Self) {
+        if self.taps != live.taps {
+            return;
+        }
+        self.coeffs.copy_from_slice(&live.coeffs);
+        for (mine, theirs) in self.history.iter_mut().zip(&live.history) {
+            mine.copy_from_slice(theirs);
+        }
+        self.history_pos = live.history_pos;
+        self.reduction_db = live.reduction_db;
+        self.frozen = true;
+    }
+
+    /// How much the speech bands are turned down now, in dB (positive).
+    pub fn reduction_db(&self) -> f32 {
+        self.reduction_db
+    }
+
+    /// Processes planar stereo in place. When both sides are the same, as
+    /// with a mono mic, the filter runs once.
+    pub fn process(&mut self, left: &mut [f64], right: &mut [f64]) {
+        let same = left == right;
+        for index in 0..left.len().min(right.len()) {
+            let mono = if same {
+                left[index] as f32
+            } else {
+                (0.5 * (left[index] + right[index])) as f32
+            };
+            if !self.frozen {
+                self.analyze(mono);
+                self.fast_path(mono);
+                self.advance_fade();
+            }
+
+            let taps = self.taps;
+            self.history_pos = if self.history_pos == 0 {
+                taps - 1
+            } else {
+                self.history_pos - 1
+            };
+            let pos = self.history_pos;
+            let channels = if same { 1 } else { 2 };
+            for channel in 0..channels {
+                let input = if channel == 0 {
+                    left[index]
+                } else {
+                    right[index]
+                } as f32;
+                let history = &mut self.history[channel];
+                history[pos] = input;
+                history[pos + taps] = input;
+                let out = f64::from(dot(&self.coeffs, &history[pos..pos + taps]));
+                if channel == 0 {
+                    left[index] = out;
+                } else {
+                    right[index] = out;
+                }
+            }
+            if same {
+                right[index] = left[index];
+            }
+        }
+    }
+
+    /// Feeds the 48 kHz analysis; every 10 ms RNNoise updates its gains.
+    fn analyze(&mut self, mono: f32) {
+        let mut out = [0.0f32; MAX_CONVERTED];
+        let produced = self.converter.push(mono, &mut out);
+        for &sample in &out[..produced] {
+            // RNNoise expects 16-bit PCM levels.
+            self.frame[self.fill] = sample * 32768.0;
+            self.fill += 1;
+            if self.fill == FRAME_SIZE {
+                self.fill = 0;
+                self.analyzer.analyze(&self.frame, &mut self.rnn_gains);
+            }
+        }
+    }
+
+    /// Every hop: band levels of the last 5 ms, the fast gains, and a new
+    /// filter when the combined gains moved.
+    fn fast_path(&mut self, mono: f32) {
+        let taps = self.taps;
+        self.recent[self.recent_pos] = mono;
+        self.recent_pos = (self.recent_pos + 1) % taps;
+        self.since_hop += 1;
+        if self.since_hop < self.hop {
+            return;
+        }
+        self.since_hop = 0;
+
+        // Oldest first, windowed.
+        for i in 0..taps {
+            let sample = self.recent[(self.recent_pos + i) % taps];
+            self.fast_in[i] = sample * self.window[i];
+        }
+        let _ = self.fast_fft.process_with_scratch(
+            &mut self.fast_in,
+            &mut self.fast_out,
+            &mut self.fast_scratch,
+        );
+        let mut level = [1e-12f32; NB_BANDS];
+        for (bin, value) in self.fast_out.iter().enumerate() {
+            rnnoise::add_to_bands(&mut level, bin as f32 * self.bin_hz, value.norm_sqr());
+        }
+
+        self.hops_seen = self.hops_seen.saturating_add(1);
+        let mut over = [false; NB_BANDS];
+        for band in 0..NB_BANDS {
+            let noise = &mut self.noise[band];
+            if self.hops_seen <= 20 {
+                // Start from the first 50 ms.
+                *noise = if self.hops_seen == 1 {
+                    level[band]
+                } else {
+                    0.9 * *noise + 0.1 * level[band]
+                };
+            } else if self.rnn_gains[band] < NOISE_ONLY {
+                // An unbiased average: tracking dips faster than rises would
+                // put the estimate under the mean, and ordinary swings of the
+                // noise would then look like speech.
+                *noise = 0.95 * *noise + 0.05 * level[band];
+            }
+            over[band] = level[band] > FAST_THRESHOLD * *noise;
+        }
+        let speech_bands = (1..14).filter(|&band| over[band]).count();
+        let voiced = speech_bands >= FAST_MIN_BANDS;
+        let mut gains = [0.0f32; NB_BANDS];
+        for band in 0..NB_BANDS {
+            let fresh = if voiced && over[band] {
+                (1.0 - self.noise[band] / level[band]).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            self.fast_gains[band] = fresh.max(self.fast_gains[band] * FAST_RELEASE);
+            gains[band] = self.rnn_gains[band]
+                .max(self.fast_gains[band])
+                .max(self.floor);
+        }
+
+        let moved = gains
+            .iter()
+            .zip(&self.designed)
+            .any(|(&new, &old)| (db(new) - db(old)).abs() > REDESIGN_DB);
+        if moved || self.floor_changed {
+            self.floor_changed = false;
+            self.designed = gains;
+            self.from.copy_from_slice(&self.coeffs);
+            let floor = self.floor;
+            self.designer
+                .design(|hz| rnnoise::gain_at(&gains, hz).max(floor), &mut self.to);
+            self.fade_pos = 0;
+            self.fade_len = self.hop;
+        }
+        // Speech bands, 200 Hz to 4 kHz.
+        self.reduction_db = -gains[1..14].iter().map(|&g| db(g)).sum::<f32>() / 13.0;
+    }
+
+    fn advance_fade(&mut self) {
+        if self.fade_pos >= self.fade_len {
+            return;
+        }
+        if self.fade_pos.is_multiple_of(COEFF_STEP) {
+            let mix = (self.fade_pos + COEFF_STEP).min(self.fade_len) as f32 / self.fade_len as f32;
+            for ((c, &a), &b) in self.coeffs.iter_mut().zip(&*self.from).zip(&*self.to) {
+                *c = a + (b - a) * mix;
+            }
+        }
+        self.fade_pos += 1;
+    }
+}
+
+fn db(gain: f32) -> f32 {
+    20.0 * gain.max(1e-5).log10()
+}
+
+/// Dot product in eight lanes, which the compiler vectorizes. Both slices
+/// are a multiple of eight long.
+#[inline]
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut lanes = [0.0f32; 8];
+    for (x, y) in a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0) {
+        for lane in 0..8 {
+            lanes[lane] += x[lane] * y[lane];
+        }
+    }
+    lanes.iter().sum()
+}
+
+/// Builds minimum-phase FIR filters from a magnitude response through the
+/// real cepstrum.
+#[derive(Clone)]
+struct MinPhase {
+    size: usize,
+    rate: f32,
+    forward: Arc<dyn RealToComplex<f32>>,
+    inverse: Arc<dyn ComplexToReal<f32>>,
+    real: Box<[f32]>,
+    spectrum: Box<[Complex32]>,
+    scratch: Box<[Complex32]>,
+}
+
+impl MinPhase {
+    fn new(planner: &mut RealFftPlanner<f32>, size: usize, rate: f32) -> Self {
+        let forward = planner.plan_fft_forward(size);
+        let inverse = planner.plan_fft_inverse(size);
+        let scratch_len = forward.get_scratch_len().max(inverse.get_scratch_len());
+        Self {
+            size,
+            rate,
+            forward,
+            inverse,
+            real: vec![0.0; size].into_boxed_slice(),
+            spectrum: vec![Complex32::default(); size / 2 + 1].into_boxed_slice(),
+            scratch: vec![Complex32::default(); scratch_len].into_boxed_slice(),
+        }
+    }
+
+    /// Writes the first `out.len()` taps of the minimum-phase filter whose
+    /// magnitude at each frequency is `magnitude(hz)`, tapered at the end.
+    fn design(&mut self, magnitude: impl Fn(f32) -> f32, out: &mut [f32]) {
+        let n = self.size;
+        let scale = 1.0 / n as f32;
+        for (bin, value) in self.spectrum.iter_mut().enumerate() {
+            let hz = bin as f32 * self.rate / n as f32;
+            *value = Complex32::new(magnitude(hz).max(1e-4).ln(), 0.0);
+        }
+        // Real cepstrum of the log magnitude.
+        let _ = self.inverse.process_with_scratch(
+            &mut self.spectrum,
+            &mut self.real,
+            &mut self.scratch,
+        );
+        // Fold it onto positive quefrencies: the cepstrum of the
+        // minimum-phase filter with the same magnitude.
+        for (index, value) in self.real.iter_mut().enumerate() {
+            let fold = match index {
+                0 => 1.0,
+                i if i == n / 2 => 1.0,
+                i if i < n / 2 => 2.0,
+                _ => 0.0,
+            };
+            *value *= fold * scale;
+        }
+        let _ = self.forward.process_with_scratch(
+            &mut self.real,
+            &mut self.spectrum,
+            &mut self.scratch,
+        );
+        let last = self.spectrum.len() - 1;
+        for (bin, value) in self.spectrum.iter_mut().enumerate() {
+            *value = value.exp();
+            if bin == 0 || bin == last {
+                value.im = 0.0;
+            }
+        }
+        let _ = self.inverse.process_with_scratch(
+            &mut self.spectrum,
+            &mut self.real,
+            &mut self.scratch,
+        );
+        let taps = out.len();
+        let taper = taps / 4;
+        for (index, tap) in out.iter_mut().enumerate() {
+            let mut value = self.real[index] * scale;
+            if index >= taps - taper {
+                let t = (index - (taps - taper)) as f32 / taper as f32;
+                value *= 0.5 * (1.0 + (std::f32::consts::PI * t).cos());
+            }
+            *tap = value;
+        }
+    }
+}
+
+/// Most 48 kHz samples one input sample can produce (8 kHz input gives 6).
+const MAX_CONVERTED: usize = 8;
+
+/// Converts the mic to 48 kHz for analysis only: a low-pass when coming
+/// down from a higher rate, then cubic interpolation. Its delay (well under
+/// a millisecond) only makes the gains a little later.
+#[derive(Clone)]
+struct RateConverter {
+    /// Input samples per output sample; 1 passes audio straight through.
+    step: f64,
+    lowpass: Box<[f32]>,
+    lowpass_history: Box<[f32]>,
+    lowpass_pos: usize,
+    recent: [f32; 4],
+    /// Position of the next output between `recent[1]` and `recent[2]`.
+    position: f64,
+}
+
+impl RateConverter {
+    fn new(rate: f64) -> Self {
+        let step = rate / ANALYSIS_RATE;
+        let lowpass: Box<[f32]> = if step > 1.0 {
+            windowed_sinc(64, 20_000.0 / rate)
+        } else {
+            Box::new([])
+        };
+        let len = lowpass.len();
+        Self {
+            step,
+            lowpass,
+            lowpass_history: vec![0.0; 2 * len].into_boxed_slice(),
+            lowpass_pos: 0,
+            recent: [0.0; 4],
+            position: 1.0,
+        }
+    }
+
+    /// Takes one input sample; writes the 48 kHz samples now due and
+    /// returns how many.
+    fn push(&mut self, sample: f32, out: &mut [f32; MAX_CONVERTED]) -> usize {
+        if self.step == 1.0 {
+            out[0] = sample;
+            return 1;
+        }
+        let filtered = if self.lowpass.is_empty() {
+            sample
+        } else {
+            let len = self.lowpass.len();
+            self.lowpass_pos = if self.lowpass_pos == 0 {
+                len - 1
+            } else {
+                self.lowpass_pos - 1
+            };
+            let pos = self.lowpass_pos;
+            self.lowpass_history[pos] = sample;
+            self.lowpass_history[pos + len] = sample;
+            dot(&self.lowpass, &self.lowpass_history[pos..pos + len])
+        };
+        self.recent = [self.recent[1], self.recent[2], self.recent[3], filtered];
+        self.position -= 1.0;
+        let mut produced = 0;
+        while self.position < 1.0 && produced < MAX_CONVERTED {
+            let t = self.position.max(0.0) as f32;
+            let [y0, y1, y2, y3] = self.recent;
+            // Catmull-Rom between y1 and y2.
+            out[produced] = y1
+                + 0.5
+                    * t
+                    * (y2 - y0
+                        + t * (2.0 * y0 - 5.0 * y1 + 4.0 * y2 - y3
+                            + t * (3.0 * (y1 - y2) + y3 - y0)));
+            produced += 1;
+            self.position += self.step;
+        }
+        produced
+    }
+}
+
+/// A Kaiser-windowed low-pass FIR with `taps` taps (a multiple of eight)
+/// and cutoff `cutoff` in cycles per sample.
+fn windowed_sinc(taps: usize, cutoff: f64) -> Box<[f32]> {
+    let beta = 8.0;
+    let i0 = |x: f64| {
+        let (mut sum, mut term, mut k) = (1.0, 1.0, 1.0);
+        while term > sum * 1e-12 {
+            term *= (x / (2.0 * k)) * (x / (2.0 * k));
+            sum += term;
+            k += 1.0;
+        }
+        sum
+    };
+    let middle = (taps - 1) as f64 / 2.0;
+    let mut coeffs: Vec<f64> = (0..taps)
+        .map(|i| {
+            let x = i as f64 - middle;
+            let sinc = if x == 0.0 {
+                2.0 * cutoff
+            } else {
+                (2.0 * PI * cutoff * x).sin() / (PI * x)
+            };
+            let ratio = x / middle;
+            sinc * i0(beta * (1.0 - ratio * ratio).max(0.0).sqrt()) / i0(beta)
+        })
+        .collect();
+    let sum: f64 = coeffs.iter().sum();
+    for c in &mut coeffs {
+        *c /= sum;
+    }
+    coeffs.into_iter().map(|c| c as f32).collect()
+}
+
+#[cfg(test)]
+mod tests;

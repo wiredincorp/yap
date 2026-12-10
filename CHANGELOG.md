@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Noise suppression
+
+- New built-in effect: **Noise suppression** removes steady background noise,
+  like fans, hum and air conditioning, while you talk and between words. It
+  adds no delay. Pick **Light**, **Medium** or **Full**, or set exactly how far
+  the noise is turned down. Its view shows your level over the last few
+  seconds, with the noise it takes away in orange. It works on the mic chain
+  only. See [docs/NOISE-SUPPRESSION.md](docs/NOISE-SUPPRESSION.md).
+- The **Noisy room** starter preset now uses noise suppression.
+
+### Audio
+
 - When a microphone or output keeps stopping a few seconds after it starts, yap
   now names it and says to unplug it and plug it back in, or switch it off and
   on. Its driver is stuck, and choosing another input doesn't fix that. This

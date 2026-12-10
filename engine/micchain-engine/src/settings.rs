@@ -256,14 +256,23 @@ impl HeadphoneSettings {
     }
 
     /// Checks a chain for the headphones: valid, and built-in effects only.
+    /// Noise suppression is for a voice; on music or a game it would take
+    /// most of the sound away.
     pub fn check_chain(chain: &ChainConfig) -> Result<(), String> {
+        use micchain_core::chain::EffectKind;
         chain.validate()?;
-        if chain
-            .effects
-            .iter()
-            .any(|effect| effect.kind == micchain_core::chain::EffectKind::Plugin)
-        {
-            return Err("plugins can only be used on the microphone chain".to_owned());
+        for effect in &chain.effects {
+            match effect.kind {
+                EffectKind::Plugin => {
+                    return Err("plugins can only be used on the microphone chain".to_owned());
+                }
+                EffectKind::NoiseSuppression => {
+                    return Err(
+                        "noise suppression can only be used on the microphone chain".to_owned()
+                    );
+                }
+                _ => {}
+            }
         }
         Ok(())
     }
@@ -801,6 +810,12 @@ mod tests {
         });
         // A valid chain for the microphone, but not for the headphones.
         assert_eq!(chain.validate(), Ok(()));
+        assert!(HeadphoneSettings::check_chain(&chain).is_err());
+        chain.effects.pop();
+        chain.effects.push(EffectConfig {
+            kind: EffectKind::NoiseSuppression,
+            ..EffectConfig::default()
+        });
         assert!(HeadphoneSettings::check_chain(&chain).is_err());
     }
 

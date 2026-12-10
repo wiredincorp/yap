@@ -187,6 +187,50 @@ fn main() {
         proc_dyn.process(black_box(&mut buf));
     });
 
+    // 2b. Noise suppression on a mono mic (noise plus a tone, so the filter
+    // keeps being rebuilt), at 48 and 96 kHz. 10 ms blocks; at 96 kHz a
+    // block is 960 frames.
+    for rate in [48_000u32, 96_000] {
+        let frames = rate as usize / 100;
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let source: Vec<f32> = (0..frames * 200)
+            .flat_map(|i| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                let noise = (state >> 40) as f32 / (1u64 << 24) as f32 * 0.02 - 0.01;
+                let tone = 0.1
+                    * (i as f32 * 220.0 / rate as f32 * std::f32::consts::TAU).sin()
+                    * if (i / (rate as usize / 4)).is_multiple_of(2) {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                let sample = noise + tone;
+                [sample, sample]
+            })
+            .collect();
+        let cfg_ns = ChainConfig {
+            bypassed: false,
+            effects: vec![EffectConfig {
+                kind: EffectKind::NoiseSuppression,
+                ..Default::default()
+            }],
+        };
+        let mut proc_ns = ChainProcessor::new(cfg_ns.prepare(rate).unwrap(), rate);
+        let mut block = vec![0.0f32; frames * 2];
+        let mut offset = 0;
+        bench(
+            &format!("stage_noise_suppression_10ms_{}k", rate / 1000),
+            2000,
+            || {
+                block.copy_from_slice(&source[offset..offset + frames * 2]);
+                offset = (offset + frames * 2) % source.len();
+                proc_ns.process(black_box(&mut block));
+            },
+        );
+    }
+
     // 3. 8-band static EQ alone
     let cfg_eq = ChainConfig {
         bypassed: false,

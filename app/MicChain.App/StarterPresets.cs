@@ -59,9 +59,10 @@ public static class StarterPresets
                 Eq(Bell(250, -2, 1), Bell(5000, 1.5f, 0.8f), DeEss(6000, -5, -30)),
                 Compressor(Style("Vocal")),
                 Limiter(2, -1.5f, 150))),
-        new("Noisy room", "Keeps fans, keyboards and the room out between words",
+        new("Noisy room", "Removes fans and hum while you talk, and keeps keyboards out between words",
             Chain(
                 HighPass(100, 24),
+                new() { Kind = EffectKind.NoiseSuppression },
                 Gate(-40, -100, 80, 150),
                 Eq(Bell(400, -2, 1), Bell(3000, 2, 1), DeEss(6500, -6, -30)),
                 Compressor(Style("Vocal")),

@@ -1,0 +1,63 @@
+# Noise suppression
+
+The **Noise suppression** effect removes steady background noise (fans, hum,
+air conditioning, computer whine) from the mic chain. It adds no delay: the
+voice comes out at the same moment it went in.
+
+It runs on the mic chain only. The headphone chain doesn't offer it, and an
+older engine without the `chain.noiseSuppression.v1` capability isn't offered
+it either.
+
+## How it works without delay
+
+RNNoise, the usual open-source suppressor, works on 10 ms frames with a 10 ms
+look-ahead, so running it inline adds about 20 ms. yap instead runs it as a
+sidechain: the effect only measures, and a filter that follows its
+measurements does the cutting.
+
+1. A copy of the input is resampled to 48 kHz for analysis. The audio itself
+   stays at the device rate.
+2. RNNoise (`src/denoise/rnnoise/`, a port of nnnoiseless 0.5.2) reads each
+   10 ms of the copy and estimates a gain for each of 22 bands.
+3. The gains become a minimum-phase FIR filter (256 taps at 48 kHz, designed
+   through the real cepstrum). A minimum-phase filter puts its energy at the
+   start, so it adds well under a millisecond of delay, unlike a linear-phase
+   one. Filters crossfade over 2.5 ms, so changes don't click.
+4. The filter runs on the live audio, sample by sample.
+
+RNNoise's gains trail a word's start by 20–30 ms, so on its own this would clip
+the first syllable of each word. A fast path watches the input every 2.5 ms
+through a 5 ms window. When at least three speech bands rise well above the
+noise measured in quiet moments, those bands open at once. RNNoise takes over
+once it catches up.
+
+## Range
+
+`rangeDb` limits how much is taken away. -100 (Full) removes all it can. Light
+(-12 dB) and Medium (-24 dB) leave a little of the room, which sounds more
+natural and hides any watery artefacts. The live readout shows the average cut
+across the speech bands (200 Hz to 4 kHz).
+
+## Real-time safety and edits
+
+Everything is allocated when the chain is prepared. The FFTs use `realfft`
+plans and scratch buffers made up front, so the audio thread never allocates.
+`tests/realtime_chain.rs` checks this.
+
+Like a plugin, the suppressor runs once per block and keeps its state across
+chain edits: the new chain takes over the running state on the audio thread,
+and the outgoing chain fades out on a frozen copy of the filter. Editing the
+chain doesn't restart it or let noise burst through.
+
+## Cost and limits
+
+About 0.8% of one core at 48 kHz, and 1.7% at 96 kHz (`dsp_bench`).
+
+- It removes steady noise. Keyboard clicks and other short sounds are turned
+  down less than with an inline suppressor that can look ahead.
+- RNNoise's model was trained on real rooms. Some synthetic noise, such as
+  pure low rumble mixed with white noise, is turned down by only about 5 dB;
+  a high-pass before it helps.
+- Compared with running RNNoise inline, it removes about 5–10 dB less noise
+  between words (22–23 dB instead of 27–33 dB in our tests), in exchange for
+  adding no delay.

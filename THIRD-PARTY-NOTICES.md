@@ -27,14 +27,26 @@ Linked into the binary:
 | itoa | MIT OR Apache-2.0 |
 | memchr | Unlicense OR MIT |
 | mio | MIT |
+| num-complex, num-integer, num-traits | MIT OR Apache-2.0 |
 | pin-project-lite | Apache-2.0 OR MIT |
+| primal-check | MIT OR Apache-2.0 |
+| realfft | MIT |
 | rtrb | MIT OR Apache-2.0 |
+| rustfft | MIT OR Apache-2.0 |
 | serde, serde_core | MIT OR Apache-2.0 |
 | serde_json | MIT OR Apache-2.0 |
 | socket2 | MIT OR Apache-2.0 |
+| strength_reduce | MIT OR Apache-2.0 |
 | tokio | MIT |
+| transpose | MIT OR Apache-2.0 |
 | windows, windows-core, windows-collections, windows-future, windows-link, windows-numerics, windows-result, windows-strings, windows-sys, windows-threading | MIT OR Apache-2.0 |
 | zmij | MIT |
+
+Copied into the source:
+
+| Code | License |
+|---|---|
+| RNNoise analysis and model weights, from nnnoiseless 0.5.2 (a Rust port of Xiph's RNNoise), in `engine/micchain-core/src/denoise/rnnoise/` | BSD-3-Clause; [text](LICENSES/nnnoiseless-BSD-3-Clause.txt) |
 
 Used only at build time (procedural macros and the build script, not shipped):
 proc-macro2, quote, syn, serde_derive, tokio-macros, windows-implement,

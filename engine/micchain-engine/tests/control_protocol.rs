@@ -355,6 +355,13 @@ async fn input_channels_switch_without_reopening_the_input_and_are_saved() {
             .contains(&json!("audio.inputChannels.v1")),
         "{hello}"
     );
+    assert!(
+        hello["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("chain.noiseSuppression.v1")),
+        "{hello}"
+    );
     client
         .request(json!({ "id": 2, "method": "audio.configure", "params": { "muted": true } }))
         .await;

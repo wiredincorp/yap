@@ -266,7 +266,7 @@ public sealed record AudioMeters(ulong CaptureFrames, ulong RenderFrames, ulong 
     float InputPeak, float OutputPeak, float LatencyMs, ulong ChainUpdates = 0, bool Running = true, ulong Sequence = 0);
 
 [JsonConverter(typeof(EffectKindConverter))]
-public enum EffectKind { Gain, HighPass, Equalizer, Gate, Compressor, Limiter, Plugin }
+public enum EffectKind { Gain, HighPass, Equalizer, Gate, Compressor, Limiter, Plugin, NoiseSuppression }
 
 public sealed record EffectConfig
 {
@@ -286,7 +286,10 @@ public sealed record EffectConfig
     public float KneeDb { get; init; }
     /// <summary>Compressor wet share in percent.</summary>
     public float Mix { get; init; } = 100;
-    /// <summary>Gate attenuation while closed, in dB; -100 closes it fully.</summary>
+    /// <summary>
+    /// Gate attenuation while closed, or the most noise suppression takes away,
+    /// in dB; -100 closes the gate fully or removes all the noise it can.
+    /// </summary>
     public float RangeDb { get; init; } = -100;
     /// <summary>How long the gate stays open after the level falls, in ms.</summary>
     public float HoldMs { get; init; }
@@ -439,7 +442,7 @@ public sealed class EffectKindConverter : JsonConverter<EffectKind>
         {
             EffectKind.Gain => "gain", EffectKind.HighPass => "highPass", EffectKind.Equalizer => "equalizer",
             EffectKind.Gate => "gate", EffectKind.Compressor => "compressor", EffectKind.Limiter => "limiter",
-            EffectKind.Plugin => "plugin",
+            EffectKind.Plugin => "plugin", EffectKind.NoiseSuppression => "noiseSuppression",
             _ => throw new System.Text.Json.JsonException("Unknown effect type.")
         });
 }

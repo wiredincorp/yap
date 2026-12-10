@@ -6,6 +6,7 @@
 //! queue so the audio thread never frees them. The live path performs no
 //! allocation, locking or destruction.
 use crate::analysis::{AnalysisTap, Telemetry};
+use crate::denoise::Suppressor;
 use crate::dsp::db_to_gain;
 use rtrb::Producer;
 use serde::{Deserialize, Serialize};
@@ -102,6 +103,9 @@ pub enum EffectKind {
     Limiter,
     /// A hosted third-party plugin. Its identity is in [`EffectConfig::plugin`].
     Plugin,
+    /// Removes steady background noise with almost no delay; see
+    /// [`crate::denoise`]. `range_db` limits how much it takes away.
+    NoiseSuppression,
 }
 
 /// Filter shape of one parametric EQ band.
@@ -208,7 +212,8 @@ pub struct EffectConfig {
     pub knee_db: f32,
     /// Compressor wet share in percent; below 100 blends in the dry signal.
     pub mix: f32,
-    /// Gate attenuation while closed, in dB; -100 closes it fully.
+    /// Gate attenuation while closed, or the most noise suppression takes
+    /// away, in dB; -100 removes all it can.
     pub range_db: f32,
     /// How long the gate stays open after the level falls, in ms.
     pub hold_ms: f32,
@@ -346,6 +351,7 @@ impl ChainConfig {
         let mut stages = [Stage::Bypass; MAX_EFFECTS];
         let mut filters = Vec::new();
         let mut eqs = Vec::new();
+        let mut denoisers = Vec::new();
         if !self.bypassed {
             let rate = sample_rate as f64;
             for (slot, config) in stages.iter_mut().zip(&self.effects) {
@@ -449,6 +455,16 @@ impl ChainConfig {
                         gain: 1.0,
                         drive: f64::from(db_to_gain(config.gain_db)),
                     },
+                    EffectKind::NoiseSuppression => {
+                        let mut state = Suppressor::new(sample_rate);
+                        state.set_range_db(config.range_db);
+                        let idx = denoisers.len() as u8;
+                        denoisers.push(DenoiseSlot {
+                            range_db: config.range_db,
+                            state,
+                        });
+                        Stage::Denoise(idx)
+                    }
                 };
             }
         }
@@ -456,6 +472,7 @@ impl ChainConfig {
             stages,
             filters: filters.into_boxed_slice(),
             eqs: eqs.into_boxed_slice(),
+            denoisers: denoisers.into_boxed_slice(),
             count: self.effects.len(),
             meters: [StageMeter::default(); MAX_EFFECTS],
         })))
@@ -1056,6 +1073,9 @@ enum Stage {
     Bypass,
     /// Runs the plugin node installed in this slot.
     Plugin(u8),
+    /// Index into `PreparedChainData::denoisers`. Like a plugin, it runs
+    /// once per block and keeps its state across edits.
+    Denoise(u8),
     Gain(f64),
     /// Index into `PreparedChainData::filters`.
     Filter(u8),
@@ -1122,24 +1142,72 @@ struct StageMeter {
 #[derive(Clone)]
 pub struct PreparedChain(Box<PreparedChainData>);
 
+/// A noise suppressor and the range its effect asks for. The state moves to
+/// each new chain on the audio thread (see [`PreparedChain::adopt_denoisers`]),
+/// so an edit never restarts it.
+#[derive(Clone)]
+struct DenoiseSlot {
+    range_db: f32,
+    state: Box<Suppressor>,
+}
+
 #[derive(Clone)]
 struct PreparedChainData {
     stages: [Stage; MAX_EFFECTS],
     filters: Box<[Cascade]>,
     eqs: Box<[Equalizer]>,
+    denoisers: Box<[DenoiseSlot]>,
     count: usize,
     meters: [StageMeter; MAX_EFFECTS],
 }
 
 impl PreparedChain {
-    /// Plugin slot used at each position, so two chains can be compared.
+    /// What runs once at each position (a plugin slot, or `u8::MAX` for a
+    /// noise suppressor), so two chains can be compared.
     fn plugin_layout(&self) -> impl Iterator<Item = Option<u8>> + '_ {
         self.0.stages[..self.0.count]
             .iter()
             .map(|stage| match stage {
                 Stage::Plugin(slot) => Some(*slot),
+                Stage::Denoise(_) => Some(u8::MAX),
                 _ => None,
             })
+    }
+
+    /// Takes over the running noise suppressors of `live`, in order, so an
+    /// edit doesn't restart them. `live` keeps a frozen copy of each filter
+    /// for its fade-out (see [`Suppressor::freeze_from`]). Called on the
+    /// audio thread: it swaps pointers and copies buffers, nothing more. The
+    /// fresh states go back with the retired chain.
+    fn adopt_denoisers(&mut self, live: &mut Self) {
+        for (new, old) in self.0.denoisers.iter_mut().zip(live.0.denoisers.iter_mut()) {
+            std::mem::swap(&mut new.state, &mut old.state);
+            new.state.set_range_db(new.range_db);
+            old.state.freeze_from(&new.state);
+        }
+    }
+
+    /// Runs the noise suppressor at stage `index` on an interleaved block.
+    fn run_denoise(
+        &mut self,
+        index: usize,
+        slot: u8,
+        block: &mut [f32],
+        left: &mut [f64],
+        right: &mut [f64],
+    ) {
+        let data = &mut *self.0;
+        let Some(denoiser) = data.denoisers.get_mut(usize::from(slot)) else {
+            return;
+        };
+        let frames = block.len() / 2;
+        let (left, right) = (&mut left[..frames], &mut right[..frames]);
+        deinterleave_to_f64(block, left, right);
+        let meter = &mut data.meters[index];
+        meter.input = meter.input.max(block_peak(left, right) as f32);
+        denoiser.state.process(left, right);
+        meter.reduction_db = meter.reduction_db.max(denoiser.state.reduction_db());
+        interleave_from_f64(left, right, block);
     }
 
     fn same_plugin_layout(&self, other: &Self) -> bool {
@@ -1219,7 +1287,9 @@ impl PreparedChain {
         for index in range {
             let meter = &mut data.meters[index];
             match &mut data.stages[index] {
-                Stage::Bypass | Stage::Plugin(_) => {
+                // Stages that run once are not part of a segment; an outgoing
+                // chain's passes audio through while it fades.
+                Stage::Bypass | Stage::Plugin(_) | Stage::Denoise(_) => {
                     meter.input = meter.input.max(block_peak(left, right) as f32);
                 }
                 Stage::Gain(gain) => {
@@ -1408,11 +1478,12 @@ impl PreparedChain {
         }
     }
 
-    /// End of the run of built-in stages starting at `start`.
+    /// End of the run of built-in stages starting at `start`: the next stage
+    /// that runs once per block (a plugin or a noise suppressor).
     fn segment_end(&self, start: usize) -> usize {
         self.0.stages[start..self.0.count]
             .iter()
-            .position(|stage| matches!(stage, Stage::Plugin(_)))
+            .position(|stage| matches!(stage, Stage::Plugin(_) | Stage::Denoise(_)))
             .map_or(self.0.count, |offset| start + offset)
     }
 }
@@ -1577,6 +1648,7 @@ impl ChainProcessor {
     }
 
     pub fn apply(&mut self, mut update: ChainUpdate) {
+        update.chain.adopt_denoisers(&mut self.active);
         // With the same topology, an edit to one effect must not restart every
         // filter or dynamics envelope elsewhere in the chain. Copy here, on
         // the audio thread, so the histories include the latest input block.
@@ -1682,10 +1754,24 @@ impl ChainProcessor {
         let fade_count = frames.min(self.remaining as usize);
         let mut start = 0;
         while start < self.active.0.count {
-            if let Stage::Plugin(slot) = self.active.0.stages[start] {
-                run_plugin(&mut self.nodes, slot, block);
-                start += 1;
-                continue;
+            match self.active.0.stages[start] {
+                Stage::Plugin(slot) => {
+                    run_plugin(&mut self.nodes, slot, block);
+                    start += 1;
+                    continue;
+                }
+                Stage::Denoise(slot) => {
+                    self.active.run_denoise(
+                        start,
+                        slot,
+                        block,
+                        &mut self.scratch.left[..],
+                        &mut self.scratch.right[..],
+                    );
+                    start += 1;
+                    continue;
+                }
+                _ => {}
             }
             let end = self.active.segment_end(start);
             let left = &mut self.scratch.left[..frames];
@@ -1733,12 +1819,22 @@ fn run(
     let frames = block.len() / 2;
     let mut start = 0;
     while start < chain.0.count {
-        if let Stage::Plugin(slot) = chain.0.stages[start] {
-            if plugins {
-                run_plugin(nodes, slot, block);
+        match chain.0.stages[start] {
+            Stage::Plugin(slot) => {
+                if plugins {
+                    run_plugin(nodes, slot, block);
+                }
+                start += 1;
+                continue;
             }
-            start += 1;
-            continue;
+            // An outgoing chain runs a frozen copy of the filter its
+            // suppressor had when it moved to the new chain.
+            Stage::Denoise(slot) => {
+                chain.run_denoise(start, slot, block, scratch_left, scratch_right);
+                start += 1;
+                continue;
+            }
+            _ => {}
         }
         let end = chain.segment_end(start);
         let left = &mut scratch_left[..frames];
@@ -1776,6 +1872,102 @@ mod tests {
     }
     fn run(config: &ChainConfig, data: &mut [f32]) {
         ChainProcessor::new(config.prepare(48_000).unwrap(), 48_000).process(data);
+    }
+
+    /// Interleaved stereo pink noise (a fan), the same on both sides.
+    #[allow(clippy::excessive_precision)]
+    fn stereo_noise(frames: usize) -> Vec<f32> {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut b = [0.0f32; 7];
+        let mut out = Vec::with_capacity(frames * 2);
+        for _ in 0..frames {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let w = (state >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0;
+            b[0] = 0.99886 * b[0] + w * 0.0555179;
+            b[1] = 0.99332 * b[1] + w * 0.0750759;
+            b[2] = 0.96900 * b[2] + w * 0.1538520;
+            b[3] = 0.86650 * b[3] + w * 0.3104856;
+            b[4] = 0.55000 * b[4] + w * 0.5329522;
+            b[5] = -0.7616 * b[5] - w * 0.0168980;
+            let pink = b[..6].iter().sum::<f32>() + b[6] + w * 0.5362;
+            b[6] = w * 0.115926;
+            let sample = pink * 0.11 * 0.05;
+            out.extend([sample, sample]);
+        }
+        out
+    }
+
+    fn rms(x: &[f32]) -> f32 {
+        (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn editing_the_chain_keeps_noise_suppression_running() {
+        let config = chain(EffectKind::NoiseSuppression);
+        let prepared = config.prepare(48_000).unwrap();
+        // The same chain twice: one is edited, the other left alone.
+        let mut edited = ChainProcessor::new(prepared.clone(), 48_000);
+        let mut untouched = ChainProcessor::new(prepared, 48_000);
+        let input = stereo_noise(48_000 * 3);
+
+        // A range edit (same layout), then a gain added in front (a new
+        // layout). Each update is a freshly prepared chain; the running
+        // suppressor must carry on, so the two outputs stay the same apart
+        // from the 5 ms fades.
+        let mut range = config.clone();
+        range.effects[0].range_db = -95.0;
+        let mut grown = range.clone();
+        grown.effects.insert(
+            0,
+            EffectConfig {
+                kind: EffectKind::Gain,
+                ..Default::default()
+            },
+        );
+        let mut settled = 0.0;
+        for (index, block) in input.chunks(960).enumerate() {
+            match index {
+                100 => edited.replace(range.prepare(48_000).unwrap()),
+                120 => {
+                    assert!(edited.can_update());
+                    edited.replace(grown.prepare(48_000).unwrap());
+                }
+                _ => {}
+            }
+            let (mut a, mut b) = (block.to_vec(), block.to_vec());
+            edited.process(&mut a);
+            untouched.process(&mut b);
+            if index == 99 {
+                settled = rms(&b);
+                assert!(rms(block) / settled > 5.0, "settled and suppressing");
+            }
+            if index >= 100 {
+                let difference: Vec<f32> = a.iter().zip(&b).map(|(x, y)| x - y).collect();
+                let off = rms(&difference) / settled;
+                assert!(
+                    off < 0.3,
+                    "block {index}: {off:.2} of the noise floor apart"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_chain_can_hold_a_noise_suppressor_in_every_slot() {
+        let config = ChainConfig {
+            bypassed: false,
+            effects: vec![
+                EffectConfig {
+                    kind: EffectKind::NoiseSuppression,
+                    range_db: -24.0,
+                    ..Default::default()
+                };
+                MAX_EFFECTS
+            ],
+        };
+        assert!(config.prepare(48_000).is_ok());
     }
     #[test]
     fn gain_bypass_and_order_are_observable() {
