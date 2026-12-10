@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.2.0-a
+
+This release adds noise suppression, merges the footer's output controls into
+one button and spots audio devices whose driver is stuck. Installed copies of
+1.0.0-alpha.2 or later, including 1.1.0-a, update to it on their own.
+
 ### Noise suppression
 
 - New built-in effect: **Noise suppression** removes steady background noise,
@@ -27,7 +33,8 @@
   where yap sends its sound (the virtual cable, or your speakers or
   headphones), says whether other apps hear you, and shows the rate and
   delay. Its menu chooses the virtual mic or an output device; choosing a
-  device while the virtual mic is on turns it off. Alt+O opens it.
+  device while the virtual mic is on turns it off. Alt+O opens it. If you
+  rearranged the footer, the button takes the old output picker's place.
 - On the Headphones page, and in wide windows whenever headphone EQ is on,
   the footer has a headphone EQ button: on, off or not working, and what it
   plays from and to. Its menu turns it on and off, changes the source cable
