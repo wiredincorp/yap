@@ -182,6 +182,14 @@ public sealed class EngineConnection : IAsyncDisposable
         RequestAsync("cable.check", EngineJsonContext.Default.CableHearing, token);
 
     /// <summary>
+    /// Where the running path's delay comes from: input buffer, pacing margin, each effect,
+    /// output buffer and the output device or cable. Needs "audio.delay.v1" and running audio;
+    /// the engine answers with an error while audio is stopped.
+    /// </summary>
+    public Task<DelayBreakdown> GetDelayAsync(CancellationToken token = default) =>
+        RequestAsync("audio.delay", EngineJsonContext.Default.DelayBreakdown, token);
+
+    /// <summary>
     /// Plays a soundboard sound (a WAV file) into the microphone, between two points in
     /// milliseconds; playing it again restarts it. Needs "soundboard.v1" and running audio.
     /// </summary>

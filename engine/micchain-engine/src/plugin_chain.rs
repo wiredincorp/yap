@@ -489,13 +489,20 @@ impl PluginManager {
         }
     }
 
-    /// Sum of the reported latencies of the loaded plugins in `chain`, in
-    /// samples at the running rate. yap does not compensate it.
+    /// Sum of the reported latencies of the loaded plugins that process in
+    /// `chain`, in samples at the running rate. A plugin turned off, or a
+    /// bypassed chain, is skipped by the audio path and adds nothing. yap
+    /// does not compensate it.
     pub fn chain_latency_samples(&self, chain: &ChainConfig) -> u32 {
-        plugins(chain)
-            .filter_map(|plugin| self.loaded.get(&plugin.id))
-            .map(|loaded| loaded.latency_samples)
+        active_plugins(chain)
+            .filter_map(|plugin| self.latency_samples(&plugin.id))
             .sum()
+    }
+
+    /// The latency instance `id` reports, in samples at the running rate,
+    /// while it is loaded.
+    pub fn latency_samples(&self, id: &str) -> Option<u32> {
+        self.loaded.get(id).map(|loaded| loaded.latency_samples)
     }
 
     /// The running path stopped; its nodes are gone.
@@ -694,6 +701,15 @@ fn plugins(chain: &ChainConfig) -> impl Iterator<Item = &PluginRef> {
         .filter_map(|effect| effect.plugin.as_ref())
 }
 
+/// The plugins the audio path runs: turned on, in a chain that is not bypassed.
+fn active_plugins(chain: &ChainConfig) -> impl Iterator<Item = &PluginRef> {
+    chain
+        .effects
+        .iter()
+        .filter(|effect| !chain.bypassed && effect.enabled && effect.kind == EffectKind::Plugin)
+        .filter_map(|effect| effect.plugin.as_ref())
+}
+
 fn plugins_mut(chain: &mut ChainConfig) -> impl Iterator<Item = &mut PluginRef> {
     chain
         .effects
@@ -813,6 +829,14 @@ mod tests {
         assert_eq!(manager.chain_latency_samples(&chain), 544);
         assert_eq!(manager.statuses(&chain)[1].latency_samples, 480);
         assert!(!manager.take_latency_changes(), "reported once");
+
+        // A plugin turned off, or a bypassed chain, is not run and adds nothing.
+        let mut off = chain.clone();
+        off.effects[1].enabled = false;
+        assert_eq!(manager.chain_latency_samples(&off), 64);
+        assert_eq!(manager.latency_samples("b"), Some(480), "still loaded");
+        off.bypassed = true;
+        assert_eq!(manager.chain_latency_samples(&off), 0);
     }
 
     #[test]

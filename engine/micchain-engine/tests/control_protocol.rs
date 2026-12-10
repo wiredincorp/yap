@@ -115,8 +115,18 @@ impl Client {
     }
 
     /// Sends a request and returns its response, skipping any events that
-    /// arrive in between.
+    /// arrive in between. Audio starts without ASIO: a test engine must not
+    /// open an interface's ASIO driver that a live yap may be streaming on.
     async fn request(&mut self, request: Value) -> Value {
+        if request["method"] == "audio.start" {
+            let reply = Box::pin(self.request(json!({
+                "id": 9_000_000,
+                "method": "audio.configure",
+                "params": { "enginePreset": "custom", "asio": false }
+            })))
+            .await;
+            assert!(reply["error"].is_null(), "{reply}");
+        }
         self.send_line(&request.to_string()).await;
         loop {
             let message = self.read_message().await;
@@ -589,6 +599,72 @@ async fn audio_start_streams_or_explains_why_it_cannot() {
         .await;
     assert_eq!(stopped["result"]["status"], "stopped");
     assert_eq!(stopped["result"]["error"], Value::Null);
+    server.stop().await;
+}
+
+/// `audio.delay` takes the footer's delay apart. Without audio it says so;
+/// with audio the parts add up to the path's delay. Runs without ASIO, muted.
+#[tokio::test]
+async fn the_delay_breakdown_adds_up_to_the_path_delay() {
+    let _devices = AUDIO_DEVICES.lock().await;
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    let hello = client
+        .request(json!({ "id": 1, "method": "engine.hello" }))
+        .await;
+    assert!(
+        hello["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("audio.delay.v1")),
+        "{hello}"
+    );
+    let stopped = client
+        .request(json!({ "id": 2, "method": "audio.delay" }))
+        .await;
+    assert_eq!(stopped["error"]["code"], "invalid_params", "{stopped}");
+
+    client
+        .request(json!({ "id": 3, "method": "audio.configure", "params": {
+            "muted": true, "enginePreset": "custom", "asio": false
+        } }))
+        .await;
+    let started = client
+        .request(json!({ "id": 4, "method": "audio.start" }))
+        .await;
+    if started["result"]["status"] == "running" {
+        let mut delay = Value::Null;
+        for attempt in 0..40 {
+            delay = client
+                .request(json!({ "id": 10 + attempt, "method": "audio.delay" }))
+                .await["result"]
+                .clone();
+            if delay["pathMs"].as_f64().unwrap_or(0.0) > 0.0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let part = |name: &str| {
+            delay[name]
+                .as_f64()
+                .unwrap_or_else(|| panic!("{name}: {delay}"))
+        };
+        assert!(part("pathMs") > 0.0, "{delay}");
+        let parts = part("inputMs") + part("marginMs") + part("outputBufferMs") + part("outputMs");
+        assert!((parts - part("pathMs")).abs() < 0.01, "{delay}");
+        assert!((part("totalMs") - part("pathMs") - part("effectsMs")).abs() < 0.01);
+        assert_eq!(delay["effects"], json!([]), "an empty chain adds nothing");
+        assert_eq!(
+            delay["sampleRate"], started["result"]["streams"]["sampleRate"],
+            "{delay}"
+        );
+        assert!(delay["cable"].is_boolean() && delay["converted"].is_boolean());
+    } else {
+        eprintln!("no audio devices here; only the stopped answer was checked");
+    }
+    client
+        .request(json!({ "id": 5, "method": "audio.stop" }))
+        .await;
     server.stop().await;
 }
 

@@ -513,7 +513,18 @@ impl Client {
         serde_json::from_str(&line).expect("engine sends valid JSON")
     }
 
+    /// Audio starts without ASIO: a test engine must not open an interface's
+    /// ASIO driver that a live yap may be streaming on.
     async fn request(&mut self, request: Value) -> Value {
+        if request["method"] == "audio.start" {
+            let reply = Box::pin(self.request(json!({
+                "id": 9_000_000,
+                "method": "audio.configure",
+                "params": { "enginePreset": "custom", "asio": false }
+            })))
+            .await;
+            assert!(reply["error"].is_null(), "{reply}");
+        }
         self.send_line(&request.to_string()).await;
         loop {
             let message = self.read_message().await;

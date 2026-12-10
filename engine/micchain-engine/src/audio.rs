@@ -33,6 +33,7 @@ use crate::settings::{
 };
 use crate::{info, warn};
 
+pub mod delay;
 mod headphones;
 mod lifecycle;
 use headphones::HeadphonePath;
@@ -116,6 +117,8 @@ enum Command {
     Diagnostics(oneshot::Sender<String>),
     /// Listen to the output cable's recording side for a few seconds more.
     CheckCable(oneshot::Sender<Result<CableHearing, String>>),
+    /// Where the running path's delay comes from.
+    Delay(oneshot::Sender<Result<delay::DelayBreakdown, String>>),
     /// Open the control panel of the input's ASIO driver.
     AsioPanel(oneshot::Sender<Result<serde_json::Value, String>>),
     /// A panel shown in this process closed: try its driver again.
@@ -191,6 +194,12 @@ impl AudioHandle {
     /// into. Each call keeps the check going for a few seconds more.
     pub async fn check_cable(&self) -> Option<Result<CableHearing, String>> {
         self.ask(Command::CheckCable).await
+    }
+
+    /// Where the running path's delay comes from: the input buffer, the
+    /// pacing margin, each effect, the output buffer and the device or cable.
+    pub async fn delay(&self) -> Option<Result<delay::DelayBreakdown, String>> {
+        self.ask(Command::Delay).await
     }
 
     /// Opens the control panel of the ASIO driver the input uses, or tried.
@@ -433,6 +442,9 @@ impl Controller {
                             None => Err("audio is not running".to_owned()),
                         };
                         let _ = reply.send(result);
+                    }
+                    Some(Command::Delay(reply)) => {
+                        let _ = reply.send(self.delay());
                     }
                     Some(Command::AsioPanel(reply)) => {
                         let _ = reply.send(self.asio_panel());
@@ -742,6 +754,16 @@ impl Controller {
             settings,
             streams: self.running.as_ref().map(|running| running.info().clone()),
         }
+    }
+
+    fn delay(&self) -> Result<delay::DelayBreakdown, String> {
+        let running = self.running.as_ref().ok_or("audio is not running")?;
+        Ok(delay::breakdown(
+            running.delay(),
+            running.info(),
+            &self.settings.chain,
+            |id| self.plugins.latency_samples(id),
+        ))
     }
 
     async fn diagnostics(&mut self) -> String {

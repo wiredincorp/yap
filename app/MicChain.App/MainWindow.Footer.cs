@@ -137,7 +137,7 @@ public sealed partial class MainWindow
             _cardRows[name] = (row, value);
         }
         body.Children.Add(rows);
-        body.Children.Add(TextStyles.Text("Click to choose the virtual mic or the output device", TextStyles.TertiaryCaption));
+        body.Children.Add(TextStyles.Text("Click to choose the virtual mic or the output device, or to see where the delay comes from", TextStyles.TertiaryCaption));
         _statusCard = new ToolTip { Content = body, MaxWidth = 400, Placement = PlacementMode.Top };
         ToolTipService.SetToolTip(StreamStatusButton, _statusCard);
     }
@@ -255,6 +255,7 @@ public sealed partial class MainWindow
         menu.Items.Clear();
         List<MenuFlyoutItemBase>[] groups =
         [
+            menu == StreamQuickMenu ? DelayMenuGroup() : [],
             CableMenuGroup(menu),
             menu == StreamQuickMenu ? OutputMenuGroup() : [],
             InputMenuGroup(),
@@ -265,6 +266,83 @@ public sealed partial class MainWindow
             if (menu.Items.Count > 0) { menu.Items.Add(new MenuFlyoutSeparator()); }
             foreach (var item in group) { menu.Items.Add(item); }
         }
+    }
+
+    // ---- Delay breakdown -----------------------------------------------------
+
+    /// <summary>The last breakdown the engine sent, shown at once while a fresh one is asked for.</summary>
+    private DelayBreakdown? _delay;
+    /// <summary>The delay submenu of the open output menu, while there is one.</summary>
+    private MenuFlyoutSubItem? _delayItem;
+
+    private static bool SupportsDelay(EngineConnection? engine) =>
+        engine?.Info.Capabilities?.Contains("audio.delay.v1") == true;
+
+    /// <summary>
+    /// The footer's delay, taken apart: a submenu first in the output button's menu, while
+    /// audio runs on an engine that can say where its delay comes from (DelayList).
+    /// </summary>
+    private List<MenuFlyoutItemBase> DelayMenuGroup()
+    {
+        _delayItem = null;
+        if (!SupportsDelay(_engine) || _state is not { Status: AudioStatus.Running, Streams: { } streams }) { return []; }
+        if (_delay?.SampleRate != streams.SampleRate) { _delay = null; }
+        var item = new MenuFlyoutSubItem { Icon = new FontIcon { Glyph = "" } };
+        ToolTipService.SetToolTip(item, "Where the delay comes from");
+        _delayItem = item;
+        FillDelayItem(item, _delay);
+        _ = RefreshDelayAsync(item);
+        return [item];
+    }
+
+    private void FillDelayItem(MenuFlyoutSubItem item, DelayBreakdown? delay)
+    {
+        item.Items.Clear();
+        if (delay is null)
+        {
+            item.Text = "Delay";
+            item.Items.Add(new MenuFlyoutItem { Text = "Measuring…", IsEnabled = false });
+            AutomationProperties.SetName(item, "Delay: measuring");
+            return;
+        }
+        item.Text = DelayList.Title(delay);
+        AutomationProperties.SetName(item, item.Text);
+        // Enabled, so each part's tooltip shows and the keyboard reaches it; a click only closes the menu.
+        foreach (var row in DelayList.Rows(delay))
+        {
+            item.Items.Add(DelayLine(row.Label, row.Value, row.Tip));
+        }
+        item.Items.Add(new MenuFlyoutSeparator());
+        var estimate = DelayList.IsEstimate(delay);
+        item.Items.Add(DelayLine("Total", DelayList.Total(delay), estimate
+            ? "Part of this is worked out from buffer sizes rather than measured."
+            : "Measured with the devices' own timestamps, plus what the plugins report."));
+        if (DelayList.NotCounted(delay) is { Length: > 0 } left)
+        {
+            item.Items.Add(new MenuFlyoutItem { Text = left, IsEnabled = false, FontSize = 12 });
+        }
+
+        static MenuFlyoutItem DelayLine(string label, string value, string tip)
+        {
+            var line = new MenuFlyoutItem { Text = label, KeyboardAcceleratorTextOverride = value };
+            ToolTipService.SetToolTip(line, tip);
+            AutomationProperties.SetName(line, $"{label}: {value}");
+            AutomationProperties.SetHelpText(line, tip);
+            return line;
+        }
+    }
+
+    /// <summary>Asks the engine for a fresh breakdown and shows it, if the menu that asked is still open.</summary>
+    private async Task RefreshDelayAsync(MenuFlyoutSubItem item)
+    {
+        if (_engine is not { } engine) { return; }
+        try
+        {
+            var delay = await engine.GetDelayAsync(_lifetime.Token);
+            _delay = delay;
+            if (_delayItem == item) { FillDelayItem(item, delay); }
+        }
+        catch (Exception e) when (e is EngineException or IOException or OperationCanceledException or ObjectDisposedException) { }
     }
 
     /// <summary>Hides the menu, then runs the action: cable changes show their result in Settings.</summary>

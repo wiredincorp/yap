@@ -207,6 +207,26 @@ public sealed record PluginCompatibilityList(IReadOnlyList<PluginCompatibility> 
 /// </summary>
 public sealed record CableHearing(bool Checking, ulong Heard, ulong Missed, float? DelayMs, string Recording);
 
+/// <summary>
+/// Where the running path's delay comes from (engines with "audio.delay.v1"). The path's parts,
+/// <paramref name="InputMs"/> + <paramref name="MarginMs"/> + <paramref name="OutputBufferMs"/> +
+/// <paramref name="OutputMs"/>, add up to <paramref name="PathMs"/>, the meters' latency;
+/// <paramref name="TotalMs"/> adds the effects. It leaves out Windows' rate conversion
+/// (<paramref name="Converted"/>) and the receiving app's own buffer.
+/// </summary>
+/// <param name="Measured">PathMs comes from the devices' timestamps, not from buffer sizes.</param>
+/// <param name="InputMs">A capture packet filling up, the driver and the wake-up.</param>
+/// <param name="MarginMs">Kept beyond the worst case the pacing has seen.</param>
+/// <param name="OutputBufferMs">yap's queue and the output's Windows buffer, apart from the margin.</param>
+/// <param name="OutputMs">After the Windows buffer: the device's mixer and driver, or on a cable, the time to its recording side.</param>
+/// <param name="Cable">The output is a virtual cable, so OutputMs is the cable's share.</param>
+/// <param name="CableMeasured">The cable's share was corrected by recording its other side; otherwise it is an estimate.</param>
+public sealed record DelayBreakdown(float TotalMs, int SampleRate, float PathMs, bool Measured, float InputMs, float MarginMs,
+    float OutputBufferMs, float OutputMs, bool Cable, bool CableMeasured, float EffectsMs, IReadOnlyList<EffectDelay> Effects, bool Converted);
+
+/// <summary>One effect's share of the delay: a plugin's reported latency, or noise suppression's none.</summary>
+public sealed record EffectDelay(EffectKind Kind, string Name, float Ms, string? Id = null);
+
 /// <summary>A soundboard sound playing, and how far it is (0 to 1).</summary>
 public sealed record SoundPlaying(string Id, float Progress);
 
@@ -417,6 +437,7 @@ internal sealed record ErrorBody(string Code, string Message);
 [JsonSerializable(typeof(AppAudioRequest))]
 [JsonSerializable(typeof(AsioPanel))]
 [JsonSerializable(typeof(CableHearing))]
+[JsonSerializable(typeof(DelayBreakdown))]
 [JsonSerializable(typeof(PluginParametersChanged))]
 [JsonSerializable(typeof(PluginEditorChanged))]
 [JsonSerializable(typeof(PluginEditorSize))]

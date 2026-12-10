@@ -366,7 +366,12 @@ docs/                      This document
   lasts 200 ms later is skipped with a 5 ms crossfade, and counted.
 - `latencyMs` is that measured delay once timestamps are available, and a
   buffer estimate until then. It leaves out plugin latency (reported apart), the
-  converters, and the receiving app's own buffer.
+  converters, and the receiving app's own buffer. `audio.delay` (M2.md) splits
+  it into the input buffer (a capture packet plus the worst lag seen), the
+  pacing margin, the output buffer, and what comes after the Windows buffer:
+  the output's mixer and driver, or on a virtual cable one cable period
+  (corrected when the cable is measured). It adds each running plugin's
+  reported latency; the app lists the parts under the footer's Delay menu.
 - `exclusiveCapture` and `exclusiveRender` (off by default) take an endpoint for
   yap alone. Drivers advertise periods they do not keep: Steam's cable offers
   3 ms but takes a buffer every 10 ms, and a Focusrite interface flagged gaps at

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using MicChain.App;
 using Xunit;
 
 namespace MicChain.EngineClient.Tests;
@@ -19,6 +20,19 @@ public sealed class EngineIntegrationTests
         Ephemeral = true,
         ExitWhenIdle = true,
     };
+
+    /// <summary>
+    /// Starts audio with ASIO off: a test engine must not open an interface's ASIO driver
+    /// that a live yap may be streaming on. Everything else stays as configured.
+    /// </summary>
+    private static async Task<AudioState> StartWithoutAsioAsync(EngineConnection engine)
+    {
+        var s = (await engine.GetAudioStateAsync()).Settings;
+        var state = await engine.ConfigureAudioAsync(new(s.CaptureDeviceId, s.RenderDeviceId, s.CaptureChannel, s.GainDb, s.Muted,
+            s.LowLatency, s.MonitorEnabled, s.MonitorDeviceId, EnginePreset: EnginePreset.Custom, Asio: false));
+        Assert.False(state.Settings.Asio);
+        return await engine.StartAudioAsync();
+    }
 
     [Fact]
     public async Task Starts_the_engine_and_completes_the_handshake()
@@ -157,7 +171,7 @@ public sealed class EngineIntegrationTests
     {
         await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
         await engine.ConfigureAudioAsync(new("no-such-microphone", null, null, 0, true, true));
-        var state = await engine.StartAudioAsync();
+        var state = await StartWithoutAsioAsync(engine);
         // The saved choice is kept, so the microphone is used again when it comes back.
         Assert.Equal("no-such-microphone", state.Settings.CaptureDeviceId);
         Assert.Contains(state.DeviceFallbacks ?? [], fallback => fallback.Role == "capture");
@@ -175,7 +189,7 @@ public sealed class EngineIntegrationTests
         await using var first = await EngineLauncher.ConnectOrStartAsync(options);
         using var process = Process.GetProcessById((int)first.Info.Pid);
         await first.ConfigureAudioAsync(new(null, null, null, 0, true, true));
-        var state = await first.StartAudioAsync();
+        var state = await StartWithoutAsioAsync(first);
         Assert.True(state.Settings.Enabled);
         await first.DisposeAsync();
         Assert.False(process.HasExited);
@@ -204,6 +218,30 @@ public sealed class EngineIntegrationTests
     }
 
     [Fact]
+    public async Task The_delay_breakdown_adds_up_while_audio_runs_and_is_refused_while_stopped()
+    {
+        await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
+        Assert.Contains("audio.delay.v1", engine.Info.Capabilities ?? []);
+        var stopped = await Assert.ThrowsAsync<EngineException>(() => engine.GetDelayAsync());
+        Assert.Equal("invalid_params", stopped.Code);
+
+        await engine.ConfigureAudioAsync(new(null, null, null, 0, true, true));
+        var state = await StartWithoutAsioAsync(engine);
+        try
+        {
+            if (state.Status != AudioStatus.Running) { Assert.NotNull(state.Error); return; }
+            var delay = await engine.GetDelayAsync();
+            Assert.Equal(state.Streams!.SampleRate, delay.SampleRate);
+            Assert.True(delay.PathMs > 0);
+            Assert.Equal(delay.PathMs, delay.InputMs + delay.MarginMs + delay.OutputBufferMs + delay.OutputMs, 2);
+            Assert.Equal(delay.TotalMs, delay.PathMs + delay.EffectsMs, 2);
+            Assert.Empty(delay.Effects);
+            Assert.NotEmpty(DelayList.Rows(delay));
+        }
+        finally { await engine.StopAudioAsync(); }
+    }
+
+    [Fact]
     public async Task Shutdown_replies_then_exits_a_persistent_engine()
     {
         await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine() with { ExitWhenIdle = false });
@@ -225,7 +263,7 @@ public sealed class EngineIntegrationTests
             await using (var first = await EngineLauncher.ConnectOrStartAsync(options))
             {
                 await first.ConfigureAudioAsync(new("missing-persistence-test-mic", null, 0, -12, true, false));
-                await first.StartAudioAsync();
+                await StartWithoutAsioAsync(first);
                 using var process = Process.GetProcessById((int)first.Info.Pid);
                 await first.ShutdownAsync();
                 Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)));
@@ -291,7 +329,7 @@ public sealed class EngineIntegrationTests
         await engine.SavePresetAsync("voice");
         await engine.SetChainAsync(new(true, chain.Effects));
         await engine.SavePresetAsync("bypass");
-        var state = await engine.StartAudioAsync();
+        var state = await StartWithoutAsioAsync(engine);
         if (state.Status != AudioStatus.Running)
         {
             _output.WriteLine($"Hardware unavailable: {state.Error}");
@@ -331,7 +369,7 @@ public sealed class EngineIntegrationTests
     public async Task Monitor_failure_does_not_unmute_or_restart_the_processed_output()
     {
         await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
-        var state = await engine.StartAudioAsync();
+        var state = await StartWithoutAsioAsync(engine);
         if (state.Status != AudioStatus.Running) { Assert.NotNull(state.Error); await engine.StopAudioAsync(); return; }
         AudioMeters? meter = null;
         engine.AudioMetersChanged += (_, value) => Volatile.Write(ref meter, value);

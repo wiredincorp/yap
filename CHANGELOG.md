@@ -34,6 +34,15 @@
   and the headphones, and opens the full device form. Alt+H opens it.
 - Ctrl+K can turn the virtual mic off, switch cables, and turn headphone EQ
   on or off.
+- **Where the delay comes from**: while audio runs, the output button's menu
+  starts with **Delay**, which lists the input buffer, the pacing margin,
+  each plugin and noise suppression, the output buffer, and the output device
+  or the virtual cable. Hover a line for what it is. Figures worked out from
+  buffer sizes rather than measured say "estimate", and the total says
+  "about". The list also says what the total leaves out: Windows' rate
+  conversion, and the receiving app's own buffer.
+- The footer's delay no longer counts plugins that are turned off, or any
+  plugin while the chain is bypassed: the audio skips them.
 
 ### Setup guide
 
