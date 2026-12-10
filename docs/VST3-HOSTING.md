@@ -200,10 +200,16 @@ cargo test -p micchain-engine --test plugin_quarantine   # builds the crash fixt
   do. A plugin that hangs its UI thread can make yap's window slow to respond
   until the engine is restarted.
 - Plugin latency adds delay to the live signal. The effect pane shows each
-  plugin's reported latency and the mixer shows the chain sum in milliseconds
-  when it has an active sample rate and a nonzero sum. The engine reads
-  latency once each node is prepared and includes the uncompensated sum in
-  `audio.state.pluginLatencySamples`. When a running plugin reports a new
+  plugin's reported latency, a row whose plugin adds more than 2 ms shows
+  "+N ms", and the mixer shows the chain sum in milliseconds when it has an
+  active sample rate and a nonzero sum. The engine reads latency once each
+  node is prepared and includes the uncompensated sum of the plugins that are
+  on in `audio.state.pluginLatencySamples` (a plugin turned off, or a bypassed
+  chain, is skipped in the audio path and counts 0). For a plugin over 2 ms,
+  the pane reads its parameters and, when one is named like a low-latency,
+  lookahead, linear-phase, latency or oversampling setting and is not already
+  at its fast setting, suggests it and says what it trades. VST3 has no
+  standard flag for such a mode, so the name is all yap goes by. When a running plugin reports a new
   latency (`restartComponent(kLatencyChanged)`, or `audioMasterIOChanged` from
   a VST2 plugin), the plugin thread reads it again and the next meter tick
   publishes a new `audio.state`, so the figures follow a lookahead or quality

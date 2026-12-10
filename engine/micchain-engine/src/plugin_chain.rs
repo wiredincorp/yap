@@ -489,10 +489,19 @@ impl PluginManager {
         }
     }
 
-    /// Sum of the reported latencies of the loaded plugins in `chain`, in
-    /// samples at the running rate. yap does not compensate it.
+    /// Sum of the reported latencies of the loaded plugins in `chain` that
+    /// process audio, in samples at the running rate. A plugin that is turned
+    /// off, or a bypassed chain, is skipped in the audio path and adds no
+    /// delay. yap does not compensate it.
     pub fn chain_latency_samples(&self, chain: &ChainConfig) -> u32 {
-        plugins(chain)
+        if chain.bypassed {
+            return 0;
+        }
+        chain
+            .effects
+            .iter()
+            .filter(|effect| effect.kind == EffectKind::Plugin && effect.enabled)
+            .filter_map(|effect| effect.plugin.as_ref())
             .filter_map(|plugin| self.loaded.get(&plugin.id))
             .map(|loaded| loaded.latency_samples)
             .sum()
@@ -813,6 +822,16 @@ mod tests {
         assert_eq!(manager.chain_latency_samples(&chain), 544);
         assert_eq!(manager.statuses(&chain)[1].latency_samples, 480);
         assert!(!manager.take_latency_changes(), "reported once");
+
+        // A plugin that is turned off is skipped in the audio path: it adds
+        // no delay, though its row still knows what it would add.
+        let mut off = chain.clone();
+        off.effects[1].enabled = false;
+        assert_eq!(manager.chain_latency_samples(&off), 64);
+        assert_eq!(manager.statuses(&off)[1].latency_samples, 480);
+        let mut bypassed = chain.clone();
+        bypassed.bypassed = true;
+        assert_eq!(manager.chain_latency_samples(&bypassed), 0);
     }
 
     #[test]

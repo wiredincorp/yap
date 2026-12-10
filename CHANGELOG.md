@@ -12,6 +12,20 @@
   only. See [docs/NOISE-SUPPRESSION.md](docs/NOISE-SUPPRESSION.md).
 - The **Noisy room** starter preset now uses noise suppression.
 
+### Effect delay
+
+- A plugin that adds more than 2 ms of delay now shows it on its row in the
+  chain, for example **+12 ms**. The figure follows the plugin live, so it
+  changes as you change its lookahead or quality. Hover it for the exact
+  delay.
+- When a slow plugin has its own low-latency, zero-lookahead or
+  minimum-phase setting, its pane suggests it, says what it trades, and
+  **Show** opens yap's parameter list at that setting. yap finds it by name,
+  so a plugin that calls it something else gets no suggestion.
+- A plugin that is turned off, or a bypassed chain, no longer counts towards
+  the plugin delay in the footer and the mixer: it is skipped, so it adds
+  none.
+
 ### Audio
 
 - When a microphone or output keeps stopping a few seconds after it starts, yap

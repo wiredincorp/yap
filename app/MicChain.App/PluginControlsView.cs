@@ -158,6 +158,18 @@ public sealed class PluginControlsView : UserControl
 
     public void SetEditorOpen(bool open) { _editorOpen = open; UpdateWindowItem(); }
 
+    /// <summary>
+    /// Opens the list filtered to parameters named <paramref name="title"/>,
+    /// including editor-only ones, with the search box showing so the filter
+    /// can be cleared.
+    /// </summary>
+    public void Find(string title)
+    {
+        _search.Text = title;
+        _showAll.IsChecked = true;
+        if (_parameters.Count > 0) { Render(); }
+    }
+
     public async void SetError(string? error)
     {
         if (_error == error) { return; }
@@ -240,7 +252,7 @@ public sealed class PluginControlsView : UserControl
     {
         _list.Children.Clear(); _rows.Clear();
         var visible = Visible();
-        _search.Visibility = visible.Count > 8 ? Visibility.Visible : Visibility.Collapsed;
+        _search.Visibility = visible.Count > 8 || _search.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         _search.PlaceholderText = $"Search {visible.Count} parameters";
         var query = _search.Text.Trim();
         var changedOnly = _changedFilter.IsChecked == true;

@@ -35,6 +35,8 @@ public sealed class ChainEditor : UserControl
         public ToggleSwitch? Enabled;
         public TextBlock? Summary;
         public FontIcon? Status;
+        /// <summary>"+N ms" when the effect adds more than about 2 ms of delay.</summary>
+        public TextBlock? Delay;
         public Button? More;
         public FrameworkElement? Icon;
         public FontIcon? Chevron;
@@ -90,6 +92,13 @@ public sealed class ChainEditor : UserControl
     private PluginEditorHost? _host;
     private PluginControlsView? _parameters;
     private Dictionary<string, PluginStatus> _pluginStatus = [];
+    /// <summary>The rate the engine's plugin latencies are at; null while it isn't running.</summary>
+    private double? _statusRate;
+    /// <summary>Low-latency hints by plugin ID, for the latency (in samples) they were read at.</summary>
+    private readonly Dictionary<string, (uint Latency, LatencyHint? Hint)> _latencyHints = [];
+    private readonly HashSet<(string Id, uint Latency)> _hintReads = [];
+    /// <summary>A parameter the next parameter list opens filtered to (from a latency hint).</summary>
+    private string? _findParameter;
     private bool _supportsPluginRetry;
     private Model? _selected;
     /// <summary>The effect the pane last showed: a different one comes in with a short entrance.</summary>
@@ -179,7 +188,12 @@ public sealed class ChainEditor : UserControl
     public double? ActiveSampleRate
     {
         get => _activeSampleRate;
-        set { if (_activeSampleRate == value) { return; } _activeSampleRate = value; foreach (var model in _effects) { model.Editor?.SetSampleRate(value); } }
+        set
+        {
+            if (_activeSampleRate == value) { return; }
+            _activeSampleRate = value;
+            foreach (var model in _effects) { model.Editor?.SetSampleRate(value); UpdateRowDelay(model); }
+        }
     }
 
     /// <summary>False while Settings covers the mixer; embedded editors hide.</summary>
@@ -596,6 +610,7 @@ public sealed class ChainEditor : UserControl
             if (summary.Parent is UIElement text) { text.Opacity = value.Enabled ? 1 : 0.55; }
         }
         if (model.Icon is { } icon) { icon.Opacity = value.Enabled ? 1 : 0.45; }
+        UpdateRowDelay(model);
         model.Editor?.Show(value);
         if (ReferenceEquals(model, _selected))
         {
@@ -621,6 +636,7 @@ public sealed class ChainEditor : UserControl
         var retryChanged = _supportsPluginRetry != supportsRetry;
         _supportsPluginRetry = supportsRetry;
         _pluginStatus = (state.Plugins ?? []).ToDictionary(status => status.Id);
+        _statusRate = state.Streams?.SampleRate is > 0 and var rate ? rate : null;
         var latency = PluginPresentation.ChainLatency(state.PluginLatencySamples, state.Streams?.SampleRate);
         _pluginLatency.Text = latency ?? "";
         _pluginLatency.Visibility = latency is null ? Visibility.Collapsed : Visibility.Visible;
@@ -817,9 +833,31 @@ public sealed class ChainEditor : UserControl
         return dyn ? $"{countText} · dynamic" : countText;
     }
 
+    /// <summary>The rate plugin latencies are converted at: the running stream's, else the last one the app saw.</summary>
+    private double? DelayRate => _statusRate ?? _activeSampleRate;
+
+    /// <summary>The plugin's reported delay in samples; 0 for built-in effects, which add well under 2 ms.</summary>
+    private uint LatencySamples(Model model) =>
+        model.IsPlugin && _pluginStatus.GetValueOrDefault(model.Value.Plugin!.Id) is { Loaded: true } status ? status.LatencySamples : 0;
+
+    /// <summary>Shows "+N ms" on a row whose effect adds more than about 2 ms; it follows live latency changes.</summary>
+    private void UpdateRowDelay(Model model)
+    {
+        if (model.Delay is not { } delay) { return; }
+        var samples = LatencySamples(model);
+        var text = PluginPresentation.RowDelay(samples, DelayRate);
+        if (delay.Text != (text ?? "")) { delay.Text = text ?? ""; }
+        delay.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
+        delay.Opacity = model.Value.Enabled ? 1 : 0.55;
+        var tip = text is null ? null : PluginPresentation.RowDelayTip(samples, DelayRate!.Value, model.Value.Enabled);
+        ToolTipService.SetToolTip(delay, tip);
+        AutomationProperties.SetName(delay, tip ?? "");
+    }
+
     private void UpdateRowStatus(Model model)
     {
         if (model.Summary is { } summary) { summary.Text = Summary(model); }
+        UpdateRowDelay(model);
         if (model.Status is not { } status || model.Value.Plugin is not { } plugin) { return; }
         var error = PluginError(plugin.Id);
         if (model.Retry is { } retry)
@@ -914,7 +952,15 @@ public sealed class ChainEditor : UserControl
 
         var status = new FontIcon { Glyph = "\uE7BA", FontSize = 16, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 110, 90)), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
         model.Status = status;
-        row.Children.Add(status); Grid.SetColumn(status, 2);
+        // "+12 ms" beside the name: a lookahead or linear-phase plugin is the
+        // usual hidden delay, so the row that adds it says so.
+        var delay = TextStyles.Text("", TextStyles.SecondaryCaption);
+        delay.VerticalAlignment = VerticalAlignment.Center;
+        delay.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(delay, "EffectDelay");
+        model.Delay = delay;
+        var badges = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Children = { delay, status } };
+        row.Children.Add(badges); Grid.SetColumn(badges, 2);
 
         // Hidden until hover, selection or focus fades it in (UpdateRowActions).
         var more = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 16 }, Width = 28, Height = 28, Style = TextStyles.Get("QuietButtonStyle"), VerticalAlignment = VerticalAlignment.Center, Opacity = 0 };
@@ -1065,11 +1111,12 @@ public sealed class ChainEditor : UserControl
         var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         titles.Children.Add(TextStyles.Text(EffectName(model.Value), TextStyles.Subtitle));
         var subtitle = model.IsPlugin
-            ? $"{PluginLibrary.Format(model.Value.Plugin!.ClassId)} plugin · {model.Value.Plugin!.Vendor}" + (_pluginStatus.TryGetValue(model.Value.Plugin.Id, out var s) && s.LatencySamples > 0 && _activeSampleRate is { } rate ? $" · {s.LatencySamples * 1000.0 / rate:0.#} ms latency" : "")
+            ? $"{PluginLibrary.Format(model.Value.Plugin!.ClassId)} plugin · {model.Value.Plugin!.Vendor}" + (PluginPresentation.DelayMs(LatencySamples(model), DelayRate) is { } ms ? $" · {PluginPresentation.FormatMs(ms)} ms latency" : "")
             : $"{_builtInLabel} · {Summary(model.Value)}";
         var subtitleBlock = TextStyles.Text(subtitle, TextStyles.SecondaryCaption);
         _paneSubtitle = subtitleBlock;
         titles.Children.Add(subtitleBlock);
+        if (model.IsPlugin && LatencyHintBlock(model) is { } hint) { titles.Children.Add(hint); }
         header.Children.Add(titles);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         // Pop out is an icon (its tooltip and name say what it does); Dock keeps
@@ -1105,6 +1152,58 @@ public sealed class ChainEditor : UserControl
         }
         header.Children.Add(actions); Grid.SetColumn(actions, 1);
         _paneHeader.Content = header;
+    }
+
+    /// <summary>
+    /// Under a slow plugin's name: its own low-latency, zero-lookahead or
+    /// minimum-phase setting, when one of its parameters is named like one.
+    /// The parameters are read once per latency value; the header redraws
+    /// when they arrive. yap only suggests: the setting is the plugin's, and
+    /// what it trades is said beside it.
+    /// </summary>
+    private StackPanel? LatencyHintBlock(Model model)
+    {
+        var plugin = model.Value.Plugin!;
+        var samples = LatencySamples(model);
+        if (PluginPresentation.RowDelay(samples, DelayRate) is null) { return null; }
+        if (!_latencyHints.TryGetValue(plugin.Id, out var known) || known.Latency != samples)
+        {
+            _ = ReadLatencyHintAsync(plugin.Id, samples);
+            return null;
+        }
+        if (known.Hint is not { } hint) { return null; }
+        var panel = new StackPanel { Spacing = 2, Margin = new(0, 6, 0, 0), MaxWidth = 640, HorizontalAlignment = HorizontalAlignment.Left };
+        AutomationProperties.SetAutomationId(panel, "PluginLatencyHint");
+        panel.Children.Add(TextStyles.Text($"Its “{hint.Parameter.Title}” setting can cut this delay. {hint.Advice} {hint.Trade}", TextStyles.SecondaryCaption, wrap: true));
+        if (!model.SeparateWindow)
+        {
+            var show = new HyperlinkButton { Content = $"Show “{hint.Parameter.Title}”", Padding = new(0), FontSize = 12 };
+            show.Click += (_, _) => ShowParameter(model, hint.Parameter.Title);
+            panel.Children.Add(show);
+        }
+        return panel;
+    }
+
+    private async Task ReadLatencyHintAsync(string id, uint samples)
+    {
+        if (Plugins is not { } bridge || !_hintReads.Add((id, samples))) { return; }
+        LatencyHint? hint = null;
+        try { hint = PluginPresentation.LowLatencyHint(await bridge.ParametersAsync(id)); }
+        catch (EngineException) { }
+        catch (IOException) { }
+        catch (OperationCanceledException) { return; }
+        finally { _hintReads.Remove((id, samples)); }
+        _latencyHints[id] = (samples, hint);
+        if (_selected is { } selected && selected.Value.Plugin?.Id == id && LatencySamples(selected) == samples) { RenderPaneHeader(); }
+    }
+
+    /// <summary>Opens yap's parameter list at the parameter a hint names.</summary>
+    private void ShowParameter(Model model, string title)
+    {
+        if (!ReferenceEquals(_selected, model)) { return; }
+        model.ShowParameters = true;
+        _findParameter = title;
+        RenderPane();
     }
 
     /// <summary>
@@ -1180,6 +1279,8 @@ public sealed class ChainEditor : UserControl
         if (model.ShowParameters)
         {
             var parameters = new PluginControlsView(plugin, bridge, false, null);
+            if (_findParameter is { } find) { parameters.Find(find); }
+            _findParameter = null;
             _parameters = parameters;
             return PaneScroller(parameters, null);
         }
