@@ -1,5 +1,50 @@
 # Changelog
 
+## 1.1.0-a
+
+Versions are shorter: `-a` marks an alpha, and each release raises the middle
+number. 1.1.0-a follows 1.0.0-alpha.4, and installed copies of 1.0.0-alpha.2
+or later update to it on their own.
+
+### Setup guide
+
+- New installs open a short setup guide: pick your mic, send yap to a virtual
+  cable for other apps, choose a starting preset and decide whether to hear
+  yourself. Every step can be skipped. Reopen it from the yap menu or with
+  Ctrl+K › **Show setup guide**. Copies updated from an alpha don't show it.
+
+### Input channels
+
+- A mic on one input of an interface with two or more inputs is now heard in
+  both ears. yap takes **Mono · Input 1** by default; pick another input,
+  **Mono · Both mixed** or **Stereo** from the status menu under
+  **Input channels**, or in **Settings › Audio**.
+
+### Headphone EQ
+
+- A second effect chain for everything you hear: music, games, calls and your
+  own monitor. Pick **Headphones** from the **Mic** heading or press Ctrl+4.
+  It needs a spare virtual cable, not the one your mic uses. yap makes that
+  cable the Windows output while headphone EQ is on, and puts your old output
+  back when you turn it off or quit. The headphone chain takes yap's built-in
+  effects; plugins stay on the mic chain.
+- The cable meter shows silence while yap is muted.
+
+### Layout
+
+- The footer controls are one transport you can rearrange; the status card
+  stays put.
+- Effects and plugins ease in and out of the chain. Windows' animation
+  setting turns this off.
+- Thicker meters, a shorter command palette, a deeper window tint, and
+  Settings tabs that fit narrow windows.
+
+### Removed
+
+- The **Gradient** background. Copies that used it switch to Acrylic, or to
+  Solid where Acrylic isn't available.
+- The effect list density setting.
+
 ## 1.0.0-alpha.4
 
 ### Soundboard

@@ -108,7 +108,8 @@ from its output folder shows "Updates apply to installed copies" in About.
 
 To ship an update, publish a GitHub release with the installer from
 `build-installer.ps1` attached. The tag is the version, such as
-`v1.0.0-alpha.2`. Mark it as a pre-release when the version carries a suffix.
+`v1.1.0-a`. Mark it as a pre-release when the version carries a suffix.
+A copy whose version has no suffix skips releases marked as pre-releases.
 
 The digest check protects against a damaged or swapped download, but not
 against someone who can publish releases to the repository. Signing the
@@ -142,6 +143,11 @@ If `ISCC.exe` is somewhere else, pass `-IsccPath <path>`. Without Inno Setup,
 - The first public build is **1.0.0-alpha.1**, an unsigned pre-release on
   GitHub Releases. The site's download button points at that release's
   installer.
+- From 1.1.0-a, an alpha is `major.minor.0-a` and each release raises the
+  minor number (1.1.0-a, 1.2.0-a, ...). SemVer needs the hyphen: `1.1.0a`
+  doesn't parse in Cargo, .NET or the updater. 1.1.0-a ranks above
+  1.0.0-alpha.4, so alpha copies update to it. A return to `0.x` would strand
+  every installed copy, because the updater only moves to a higher version.
 
 ## Open decisions (owner)
 
