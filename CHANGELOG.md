@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Channels
+
+- New **Channels** page (Ctrl+5): the soundboard, app audio and a second
+  input are channels, each with a level (0–200 %), a mute, a meter and its
+  own chain of built-in effects. The mic and "what you hear" are linked at
+  the top and bottom of the page.
+- **App groups**: add up to four groups next to the default **App audio**
+  group, rename or remove them, and choose an app's group on the **App
+  audio** page. Removing a group moves its apps back to **App audio**.
+- **Second input**: mix in another mic or instrument through Windows shared
+  mode. It is off by default. Its buffer is **Steady · 40 ms** by default;
+  **Balanced · 25 ms** and **Quick · 15 ms** add less delay but can click
+  when the two devices drift. Noise suppression works on its chain.
+- The soundboard channel's level is the soundboard volume, so existing
+  settings keep their level. Channels are saved in `channels.json`; without
+  it every channel is at 100 % with no effects.
+- The soundboard and the second input are heard in your monitor; app audio
+  goes to the stream only, as before.
+- The **Headphones** page is now **What you hear**, and headphone EQ is
+  described as "effects on what you hear".
+- Design: [docs/adr/0001-mixer-channels.md](docs/adr/0001-mixer-channels.md).
+
 ### Noise suppression
 
 - New built-in effect: **Noise suppression** removes steady background noise,

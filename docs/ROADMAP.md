@@ -23,8 +23,9 @@ plugin marketplaces, macOS and a Stream Deck plugin. Already decided:
   a mic, and optionally to a monitor device. yap's own cable driver (M6,
   `driver/`) builds, but it is unsigned.
 - **App audio** (Ctrl+3): per-app capture through process loopback, mixed into
-  the mic. **Soundboard** (Ctrl+2). **Headphone EQ** (Ctrl+4): a second chain
-  for everything you hear.
+  the mic. **Soundboard** (Ctrl+2). **What you hear** (Ctrl+4): a second
+  chain for everything you hear. **Channels** (Ctrl+5): soundboard, app
+  groups and a second input, each with a level, mute, meter and chain (F6).
 - **Audio engine**:
   - WASAPI shared mode uses `IAudioClient3` periods, and its threads run under
     MMCSS.
@@ -97,7 +98,7 @@ says what it trades.
 | F3 | **Global hotkeys**: mute, push-to-talk, monitor on or off, soundboard pads. | App | Works in games and full-screen apps. This is the alternative to a Stream Deck plugin. |
 | F4 | **Gain lock**: stop other apps changing the Windows mic level. | App | Chat apps with automatic gain fight the chain. |
 | F5 | **Separate monitor and stream mix**: what you hear and what they hear, with separate levels for the mic, app audio and the soundboard. | Engine, app | Music can go to the stream without echoing in your headphones, or the reverse. README lists this as a limitation. |
-| F6 | **Channels**: app groups, the soundboard and a second input, each with a level, mute, meter and optionally its own chain. | Engine, app | Grows from F5. Headphone EQ becomes "effects on what you hear". |
+| F6 | **Channels**: app groups, the soundboard and a second input, each with a level, mute, meter and optionally its own chain. | Engine, app | **Built** ahead of F5, with fixed routing ([ADR 0001](adr/0001-mixer-channels.md)). Headphone EQ is now "effects on what you hear". |
 | F7 | **More mixes** (for example, chat and a recording), each to one or more devices. | Engine, app, a cable per mix until M6 | Only if F5 and F6 aren't enough. |
 | F8 | **Per-app routing**: take an app off the speakers and into a channel. | App (undocumented Windows API) or driver | Today the app is captured by loopback and still plays on its own device. |
 
