@@ -34,8 +34,7 @@ plugin marketplaces, macOS and a Stream Deck plugin. Already decided:
   - The rate follows the device.
   - Pacing between the two clocks runs at the worst measured delay plus 1 ms.
   - Measured latency is shown in the footer, and plugin latency is added on
-    top. Plugin latency updates live when a plugin changes it; see the
-    plugin-latency PR.
+    top. Plugin latency updates live when a plugin changes it (PR #8).
 
 ## 1. Noise reduction
 
