@@ -99,7 +99,7 @@ impl InputBuffer {
 
 /// A second recording device mixed in, such as a second microphone or an
 /// instrument. Windows converts it to stereo at the microphone path's rate.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SecondInput {
     pub enabled: bool,
@@ -108,18 +108,6 @@ pub struct SecondInput {
     pub buffer: InputBuffer,
     #[serde(flatten)]
     pub strip: Strip,
-}
-
-impl Default for SecondInput {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            device_id: None,
-            device_name: None,
-            buffer: InputBuffer::default(),
-            strip: Strip::default(),
-        }
-    }
 }
 
 /// Everything `channels.json` keeps.

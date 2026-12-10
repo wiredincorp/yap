@@ -563,7 +563,10 @@ async fn channels_have_levels_mutes_meters_and_chains_of_their_own() {
 
     for (id, params) in [
         (4, json!({ "id": "apps", "level": 9 })),
-        (5, json!({ "id": "apps", "chain": { "bypassed": false, "effects": [{ "kind": "noiseSuppression" }] } })),
+        (
+            5,
+            json!({ "id": "apps", "chain": { "bypassed": false, "effects": [{ "kind": "noiseSuppression" }] } }),
+        ),
         (6, json!({ "id": "nope" })),
         (7, json!({ "id": "apps", "volume": 1 })),
     ] {
