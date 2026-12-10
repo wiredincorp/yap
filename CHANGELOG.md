@@ -21,6 +21,31 @@
   seconds instead of every few, and starts again as soon as the device is
   plugged back in.
 
+### Footer
+
+- The output picker and the virtual mic status are one button. It names
+  where yap sends its sound (the virtual cable, or your speakers or
+  headphones), says whether other apps hear you, and shows the rate and
+  delay. Its menu chooses the virtual mic or an output device; choosing a
+  device while the virtual mic is on turns it off. Alt+O opens it.
+- On the Headphones page, and in wide windows whenever headphone EQ is on,
+  the footer has a headphone EQ button: on, off or not working, and what it
+  plays from and to. Its menu turns it on and off, changes the source cable
+  and the headphones, and opens the full device form. Alt+H opens it.
+- Ctrl+K can turn the virtual mic off, switch cables, and turn headphone EQ
+  on or off.
+
+### Setup guide
+
+- The guide covers the whole window, title bar and footer too, and blurs
+  what is behind it. Its card and the other dialogs are opaque, so the page
+  underneath no longer shows through in any theme or background.
+
+### Presets
+
+- **Start fresh** is the first built-in preset in the preset menu, Ctrl+K
+  and the setup guide.
+
 ## 1.1.0-a
 
 Versions are shorter: `-a` marks an alpha, and each release raises the middle

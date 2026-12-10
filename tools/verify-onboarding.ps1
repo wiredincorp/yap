@@ -91,7 +91,8 @@ try {
 
             Next
             if ((Title) -ne $titles[3]) { throw "Step 4 is '$(Title)'" }
-            Select-Element (Get-Id 'SetupPreset0')
+            # SetupPreset0 is Start fresh, an empty chain; Clean voice is next.
+            Select-Element (Get-Id 'SetupPreset1')
             $null = Wait-Until { @((State).settings.chain.effects).Count -eq 4 } 'Clean voice to load' 10
             if ((Get-Id 'SetupListen').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne 'Off') { throw 'Hear yourself is on' }
             if ((State).settings.monitorEnabled) { throw 'Monitoring is on' }

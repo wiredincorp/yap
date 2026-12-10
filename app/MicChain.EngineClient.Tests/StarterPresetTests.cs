@@ -69,6 +69,16 @@ public sealed class StarterPresetTests
             eq => Assert.True(eq.Bands!.Count <= EqLimits.MaxBands));
     }
 
+    /// <summary>The preset menu, Ctrl+K and the setup guide all list the presets in this order.</summary>
+    [Fact]
+    public void Start_fresh_comes_first_and_is_an_empty_chain()
+    {
+        var first = StarterPresets.All[0];
+        Assert.Equal("Start fresh", first.Name);
+        Assert.Empty(first.Chain.Effects);
+        Assert.All(StarterPresets.All.Skip(1), starter => Assert.NotEmpty(starter.Chain.Effects));
+    }
+
     /// <summary>The engine checks every value: a built-in preset it refuses would fail to load.</summary>
     [Fact]
     public async Task The_engine_accepts_every_built_in_preset_as_written()

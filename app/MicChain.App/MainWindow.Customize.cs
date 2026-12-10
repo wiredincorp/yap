@@ -25,8 +25,8 @@ public sealed partial class MainWindow
     {
         FooterLayout.Meters => MeterPanel,
         FooterLayout.Input => FooterInput,
-        FooterLayout.Output => FooterOutput,
         FooterLayout.Status => StreamStatusButton,
+        FooterLayout.Headphones => HeadphoneStatusButton,
         FooterLayout.Presets => FooterPresets,
         _ => Transport,
     };
@@ -42,7 +42,8 @@ public sealed partial class MainWindow
     {
         if (_layoutMode is not { } mode) { return; }
         var tabs = mode.Tabs;
-        var visible = FooterLayout.Visible(_preferences.FooterOrder, _preferences.FooterHidden, tabs).ToList();
+        _footerHeadphones = HeadphonesInFooter(tabs);
+        var visible = FooterLayout.Visible(_preferences.FooterOrder, _preferences.FooterHidden, tabs, _footerHeadphones).ToList();
         foreach (var id in FooterLayout.Default.Where(id => id != FooterLayout.Presets))
         {
             FooterPart(id).Visibility = visible.Contains(id) ? Visibility.Visible : Visibility.Collapsed;
@@ -77,7 +78,8 @@ public sealed partial class MainWindow
         var controls = visible.Where(id => id != FooterLayout.Meters).ToList();
         var metersFirst = controls.Count == 0 || visible.IndexOf(FooterLayout.Meters) < visible.IndexOf(controls[0]);
         var together = controls.Count == 2 && !mode.SplitBottom;
-        var presetsFirst = controls.FirstOrDefault() == FooterLayout.Presets;
+        // Presets, or headphone EQ in their place, take the row's room; the transport keeps its own.
+        var presetsFirst = controls.FirstOrDefault() is FooterLayout.Presets or FooterLayout.Headphones;
         columns.Add(new ColumnDefinition { Width = together && !presetsFirst ? GridLength.Auto : star });
         columns.Add(new ColumnDefinition { Width = together && !presetsFirst ? star : GridLength.Auto });
         var row = 0;
@@ -123,7 +125,7 @@ public sealed partial class MainWindow
             actions.Children.Add(done);
             var body = new StackPanel { Spacing = 10, Width = 320 };
             body.Children.Add(TextStyles.Text("Customize footer", TextStyles.BodyStrong));
-            body.Children.Add(TextStyles.Text("Drag to reorder, or use the arrows. Uncheck a part to hide it; the status menu offers hidden device pickers.", TextStyles.SecondaryCaption, wrap: true));
+            body.Children.Add(TextStyles.Text("Drag to reorder, or use the arrows. Uncheck a part to hide it; the output menu offers a hidden input picker.", TextStyles.SecondaryCaption, wrap: true));
             body.Children.Add(_footerRows);
             body.Children.Add(actions);
             _footerCustomizer = new Flyout { Content = body, Placement = FlyoutPlacementMode.TopEdgeAlignedRight };

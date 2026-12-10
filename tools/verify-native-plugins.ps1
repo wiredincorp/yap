@@ -141,7 +141,7 @@ function Check-BuiltIns {
     Show-YapView 'Editor'
     Assert-Reachable @('EffectResponsePlot') $context
     Show-YapView 'Routing'
-    Assert-WithinWindow @('CaptureDevice','RenderDevice','PresetChoice') $context
+    Assert-WithinWindow @('CaptureDevice',(Get-YapOutputId),'PresetChoice') $context
     Show-YapView 'Effects'
     if($scale-eq'Auto'){Capture "$context-mixer.png"}
     Switch-YapSettings

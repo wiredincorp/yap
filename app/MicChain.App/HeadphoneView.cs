@@ -95,6 +95,12 @@ internal sealed class HeadphoneView : UserControl
 
     public void ShowDevices(DeviceList devices) { _devicesList = devices; Render(); }
 
+    /// <summary>Opens the device form, as its Devices button does; for the footer's headphone EQ menu.</summary>
+    public void OpenDevices()
+    {
+        if (_devices.Visibility == Visibility.Visible && _devices.IsEnabled && _devices.XamlRoot is not null) { _devices.Flyout?.ShowAt(_devices); }
+    }
+
     public void ShowState(AudioState? state, bool connected)
     {
         _settings = state?.Settings.Headphones;

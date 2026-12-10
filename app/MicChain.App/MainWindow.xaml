@@ -104,7 +104,7 @@
         <Grid x:Name="RoutingGrid" RowSpacing="12" HorizontalAlignment="Stretch">
          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
          <!-- Each picker's icon sits inside it, left of the device name. -->
-         <!-- Each picker is its own part: they stack here in narrow windows and take their own places in the footer of wide ones (ApplyFooterLayout). -->
+         <!-- Input is its own part: it stacks here in narrow windows and takes its own place in the footer of wide ones (ApplyFooterLayout). Output stays here; the footer's output button chooses it in wide windows. -->
          <local:MovablePart x:Name="InputPart" HorizontalContentAlignment="Stretch" VerticalAlignment="Center">
          <Grid x:Name="InputPicker">
           <ComboBox x:Name="CaptureDevice" Height="36" Padding="36,5,0,7" CornerRadius="8" VerticalAlignment="Center" AccessKey="I" PlaceholderText="Input" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="OnRoutingChanged" AutomationProperties.Name="Input" ToolTipService.ToolTip="Input: your microphone"/>
@@ -116,7 +116,7 @@
           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <ComboBox x:Name="RenderDevice" Height="36" Padding="36,5,0,7" CornerRadius="8" VerticalAlignment="Center" AccessKey="O" PlaceholderText="Output" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="OnRoutingChanged" AutomationProperties.Name="Output" ToolTipService.ToolTip="Output: where the processed sound plays"/>
           <FontIcon Glyph="&#xE7F5;" FontSize="14" Width="16" Margin="12,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-          <!-- Narrow windows (the Routing view): a labelled pill whose dot says whether other apps hear yap. Wide windows have it in the footer's status button. -->
+          <!-- Narrow windows (the Routing view): a labelled pill whose dot says whether other apps hear yap. Wide windows have it in the footer's output button. -->
           <Button x:Name="CableSwitch" Grid.Column="1" Margin="8,0,0,0" Height="36" Padding="10,0,12,0" CornerRadius="8" VerticalAlignment="Center" AccessKey="V" AutomationProperties.AutomationId="CableSwitch" AutomationProperties.Name="Virtual microphone" ToolTipService.ToolTip="Send yap to other apps through a virtual cable">
            <StackPanel Orientation="Horizontal" Spacing="8">
             <Ellipse x:Name="CableSwitchDot" Width="8" Height="8" VerticalAlignment="Center" StrokeThickness="1.5" Stroke="{ThemeResource TextFillColorTertiaryBrush}"/>
@@ -497,8 +497,9 @@
   </Grid>
 
   <!--
-    Footer: one row on wide windows (meters · input · output · stream status ·
-    transport), rows on tabbed ones (meters, then presets and transport).
+    Footer: one row on wide windows (meters · input · output and virtual mic ·
+    headphone EQ when it applies · transport), rows on tabbed ones (meters,
+    then presets, or headphone EQ on its page, and transport).
     ApplyFooterLayout arranges the parts in the user's order and leaves out the
     ones they hid; its right-click menu customizes it.
   -->
@@ -513,25 +514,42 @@
     <ContentControl x:Name="InputMeterHost" HorizontalContentAlignment="Stretch"/>
     <ContentControl x:Name="OutputMeterHost" Grid.Row="1" HorizontalContentAlignment="Stretch"/>
    </Grid>
-   <!-- The input and output pickers on wide windows; the Routing view has them on narrow ones. -->
+   <!-- The input picker on wide windows; the Routing view has it on narrow ones. -->
    <Grid x:Name="FooterInput" Grid.Column="1" VerticalAlignment="Center"/>
-   <Grid x:Name="FooterOutput" Grid.Column="2" VerticalAlignment="Center"/>
    <!--
-     Status: whether other apps hear yap (the virtual mic) over the stream's
-     rate and delay. Its menu chooses the virtual cable; its hover card lists
-     the stream's numbers (MainWindow.Footer.cs).
+     Output: where yap sends its sound (the virtual cable, or a device) over
+     whether other apps hear it and the stream's rate and delay. Its menu
+     chooses the virtual mic or the output device; its hover card lists the
+     stream's numbers (MainWindow.Footer.cs).
    -->
-   <Button x:Name="StreamStatusButton" Grid.Column="3" Height="36" Padding="10,0,10,0" CornerRadius="8" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" AccessKey="S" AutomationProperties.AutomationId="StreamStatus" AutomationProperties.Name="Virtual microphone and audio status">
-    <Grid x:Name="Details" ColumnSpacing="10" Width="196">
+   <Button x:Name="StreamStatusButton" Grid.Column="2" Height="36" Padding="10,0,10,0" CornerRadius="8" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" AccessKey="O" AutomationProperties.AutomationId="StreamStatus" AutomationProperties.Name="Output and virtual microphone">
+    <Grid x:Name="Details" ColumnSpacing="10" Width="236">
      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
      <Ellipse x:Name="StatusCableDot" Width="8" Height="8" VerticalAlignment="Center" StrokeThickness="1.5" Stroke="{ThemeResource TextFillColorTertiaryBrush}"/>
      <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="0">
-      <TextBlock x:Name="StatusCableText" Text="Virtual mic" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+      <TextBlock x:Name="StatusCableText" Text="Output" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
       <TextBlock x:Name="StreamDetails" Style="{StaticResource TertiaryCaptionTextStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
      </StackPanel>
      <FontIcon Grid.Column="2" Glyph="&#xE70E;" FontSize="10" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
     </Grid>
     <Button.Flyout><MenuFlyout x:Name="StreamQuickMenu" Placement="TopEdgeAlignedRight"/></Button.Flyout>
+   </Button>
+   <!--
+     Headphone EQ, while it is on or its page is open: on or off, what it
+     plays from and to, and whether it works. Its menu turns it on and off
+     and chooses its devices (MainWindow.Footer.cs).
+   -->
+   <Button x:Name="HeadphoneStatusButton" Grid.Column="3" Visibility="Collapsed" Height="36" Padding="10,0,10,0" CornerRadius="8" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" AccessKey="H" AutomationProperties.AutomationId="FooterHeadphones" AutomationProperties.Name="Headphone EQ">
+    <Grid x:Name="HeadphoneDetails" ColumnSpacing="10" Width="188">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <Ellipse x:Name="HeadphoneDot" Width="8" Height="8" VerticalAlignment="Center" StrokeThickness="1.5" Stroke="{ThemeResource TextFillColorTertiaryBrush}"/>
+     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="0">
+      <TextBlock x:Name="HeadphoneTitle" Text="Headphone EQ" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+      <TextBlock x:Name="HeadphoneRouteText" Style="{StaticResource TertiaryCaptionTextStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+     </StackPanel>
+     <FontIcon Grid.Column="2" Glyph="&#xE70E;" FontSize="10" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+    </Grid>
+    <Button.Flyout><MenuFlyout x:Name="HeadphoneQuickMenu" Placement="TopEdgeAlignedRight"/></Button.Flyout>
    </Button>
    <Grid x:Name="FooterPresets" Visibility="Collapsed" VerticalAlignment="Center"/>
    <!--

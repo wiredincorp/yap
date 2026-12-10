@@ -38,8 +38,10 @@ public static class StarterPresets
 
     private static ChainConfig Chain(params EffectConfig[] effects) => new(false, effects);
 
+    /// <summary>"Start fresh" first: an empty chain is where every other one begins.</summary>
     public static readonly IReadOnlyList<Starter> All =
     (Starter[])[
+        new("Start fresh", "An empty chain: add effects yourself", Chain()),
         new("Clean voice", "Rumble removed, a little warmth and presence, gentle levelling",
             Chain(
                 HighPass(80, 12),
@@ -74,6 +76,5 @@ public static class StarterPresets
                 Eq(Bell(2500, 3, 0.8f), Shelf(EqShape.HighCut, 12000, 0) with { SlopeDb = 12 }),
                 Compressor(Style("Broadcast")),
                 Limiter(8, -1, 80))),
-        new("Start fresh", "An empty chain: add effects yourself", Chain()),
     ];
 }
