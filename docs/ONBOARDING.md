@@ -14,9 +14,12 @@ and says where each thing lives afterwards.
 ## Where it lives
 
 - An overlay inside the main window (`OnboardingView.cs`, wired in
-  `MainWindow.Onboarding.cs`), under the title bar so the caption buttons and
-  dragging still work. A dimmed scrim covers the mixer, as behind the preset
-  dialog and the Ctrl+K palette. It is not a separate window.
+  `MainWindow.Onboarding.cs`) that covers all of it: title bar, mixer and
+  footer. The scrim blurs and dims what is behind it (in-app acrylic,
+  `WindowAppearance.ScrimBrush`), the same brush as behind the preset dialog
+  and the Ctrl+K palette. The caption buttons stay on top and keep working,
+  and the whole title bar drags the window while the guide is open (its
+  controls stop taking clicks). It is not a separate window.
 - **Reopen:** yap menu › *Setup guide*, or Ctrl+K › *Show setup guide*.
 - **Skip:** *Skip setup* on every step, Esc, or the window's close button.
 
@@ -48,7 +51,7 @@ and says where each thing lives afterwards.
 > Choose the microphone you talk into, then say something. The bar should move.
 
 - **Input**: the same device list as the footer's Input picker; choosing goes
-  through `SelectComboChoiceAsync(CaptureDevice, …)`, like the stream menu.
+  through `SelectComboChoiceAsync(CaptureDevice, …)`, like the footer's output menu.
 - **Level meter**: a `LevelMeter` fed by the same meter events as the footer.
 - **Mic test**: while audio is stopped, *Start mic test* starts it. If yap's
   output is not a virtual cable (on a new install it is Windows' default
@@ -57,7 +60,7 @@ and says where each thing lives afterwards.
   only the output; the meter and the monitor still work.
 - **Which input is your mic on?** shown only for devices with two or more
   channels and engines with input channel modes. The same choices as the
-  stream menu and Settings › Audio (`InputChannelChoices`); the default,
+  footer's output menu and Settings › Audio (`InputChannelChoices`); the default,
   *Mono · Input 1*, is already selected. One line: "Most mics use Input 1. A
   mono choice puts your voice in both ears."
 - Failure states:
@@ -91,7 +94,8 @@ and says where each thing lives afterwards.
 > the Effects page.
 
 - The built-in presets (`StarterPresets.All`), one radio row each with its
-  one-line description. Choosing one runs `LoadStarterAsync`, the preset
+  one-line description, *Start fresh* (an empty chain) first, as in the
+  preset menu and Ctrl+K. Choosing one runs `LoadStarterAsync`, the preset
   menu's code. "Choosing one replaces the effects you have now." is shown when
   the current chain is not empty.
 - **Hear yourself** toggle (the footer's monitor button) with its device
@@ -156,7 +160,11 @@ a closed window mid-guide does not bring it back unasked; the yap menu does.
 
 - Text: the Windows type ramp in `TextStyles` (Subtitle title, Body text,
   captions). Colours: theme brushes; the card and scrim use the dialog
-  colours `ApplyAppearance` computes, so tint and high contrast follow.
+  colours `ApplyAppearance` computes, so tint and high contrast follow. The
+  card is opaque, so nothing behind it reads through its text with any
+  window background (Solid, Mica, Mica Alt, Acrylic). With Windows'
+  transparency effects off the scrim falls back to plain dimming; in high
+  contrast it is the system background, mostly opaque.
 - Size: card up to 560 px wide and 680 px tall with a 16 px window gutter;
   content scrolls inside it. Works down to the 360 px minimum window width
   and at 125 %/150 % interface scale (the window's `ScaleHost`).
