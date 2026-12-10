@@ -183,6 +183,21 @@ impl PluginManager {
         faulted.into_iter().map(|(id, _)| id).collect()
     }
 
+    /// Whether any loaded instance's reported latency changed since the last
+    /// call or refresh. Cheap enough for every meter tick: one atomic load
+    /// per loaded instance.
+    pub fn take_latency_changes(&mut self) -> bool {
+        let mut changed = false;
+        for loaded in self.loaded.values_mut() {
+            let current = loaded.current_latency();
+            if current != loaded.latency_samples {
+                loaded.latency_samples = current;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// IDs of quarantined instances.
     pub fn quarantined(&self) -> impl Iterator<Item = &str> {
         self.quarantined.keys().map(String::as_str)
@@ -705,6 +720,7 @@ fn new_id() -> String {
 mod tests {
     use super::*;
     use micchain_core::chain::EffectConfig;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     fn chain_with(ids: &[&str]) -> ChainConfig {
         ChainConfig {
@@ -764,6 +780,39 @@ mod tests {
         let (events, _) = tokio::sync::broadcast::channel(4);
         let host = PluginHost::start(events).unwrap();
         (PluginManager::new(host, Some(folder.clone()), None), folder)
+    }
+
+    #[test]
+    fn a_latency_change_while_running_reaches_the_chain_total() {
+        let chain = chain_with(&["a", "b"]);
+        let (events, _) = tokio::sync::broadcast::channel(4);
+        let mut manager = PluginManager::new(PluginHost::start(events).unwrap(), None, None);
+        let mut latencies = Vec::new();
+        for (id, samples) in [("a", 64), ("b", 0)] {
+            let latency = Arc::new(AtomicU32::new(samples));
+            latencies.push(Arc::clone(&latency));
+            manager.loaded.insert(
+                id.into(),
+                crate::host::LoadedPlugin {
+                    id: id.into(),
+                    latency_samples: samples,
+                    parameter_count: 0,
+                    has_controller: false,
+                    layout: crate::plugin_probe::MainLayout::STEREO,
+                    fault: Arc::default(),
+                    latency,
+                },
+            );
+        }
+        assert!(!manager.take_latency_changes(), "nothing changed yet");
+        assert_eq!(manager.chain_latency_samples(&chain), 64);
+
+        // "b" turned on a 10 ms lookahead at 48 kHz.
+        latencies[1].store(480, Ordering::Release);
+        assert!(manager.take_latency_changes());
+        assert_eq!(manager.chain_latency_samples(&chain), 544);
+        assert_eq!(manager.statuses(&chain)[1].latency_samples, 480);
+        assert!(!manager.take_latency_changes(), "reported once");
     }
 
     #[test]

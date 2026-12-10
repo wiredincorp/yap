@@ -36,6 +36,13 @@
 - **Start fresh** is the first built-in preset in the preset menu, Ctrl+K
   and the setup guide.
 
+### Plugins
+
+- When a plugin changes its delay while it plays, for example when you switch
+  on its look-ahead or a higher-quality mode, yap's delay readout shows the
+  new delay straight away. Before, it kept the old value until the chain was
+  rebuilt.
+
 ## 1.1.0-a
 
 Versions are shorter: `-a` marks an alpha, and each release raises the middle

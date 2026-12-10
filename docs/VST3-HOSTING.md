@@ -203,7 +203,11 @@ cargo test -p micchain-engine --test plugin_quarantine   # builds the crash fixt
   plugin's reported latency and the mixer shows the chain sum in milliseconds
   when it has an active sample rate and a nonzero sum. The engine reads
   latency once each node is prepared and includes the uncompensated sum in
-  `audio.state.pluginLatencySamples`. Measured values and
+  `audio.state.pluginLatencySamples`. When a running plugin reports a new
+  latency (`restartComponent(kLatencyChanged)`, or `audioMasterIOChanged` from
+  a VST2 plugin), the plugin thread reads it again and the next meter tick
+  publishes a new `audio.state`, so the figures follow a lookahead or quality
+  change within about a tenth of a second without restarting audio. Measured values and
   processing time: `bench/plugin-chain-latency.ps1`.
 - Attribution covers host calls and queued messages dispatched by the host
   to tracked editor windows. A plugin-owned message loop, a synchronous

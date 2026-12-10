@@ -62,6 +62,8 @@ const TICK_MS: u32 = 50;
 #[serde(rename_all = "camelCase")]
 pub struct LoadedPlugin {
     pub id: String,
+    /// What the processor reported when this was last refreshed; see
+    /// [`LoadedPlugin::current_latency`].
     pub latency_samples: u32,
     pub parameter_count: i32,
     pub has_controller: bool,
@@ -71,6 +73,10 @@ pub struct LoadedPlugin {
     /// (the exception code). Written by the audio thread.
     #[serde(skip)]
     pub fault: Arc<AtomicU32>,
+    /// The instance's latency as it reports it now. Written by the plugin
+    /// thread when the plugin says its latency changed.
+    #[serde(skip)]
+    pub latency: Arc<AtomicU32>,
 }
 
 impl LoadedPlugin {
@@ -80,6 +86,11 @@ impl LoadedPlugin {
             0 => None,
             code => Some(code),
         }
+    }
+
+    /// The latency the instance reports now, in samples.
+    pub fn current_latency(&self) -> u32 {
+        self.latency.load(Ordering::Acquire)
     }
 }
 
@@ -622,11 +633,12 @@ impl HostState {
         let instance = &self.instances[&plugin.id];
         Ok(LoadedPlugin {
             id: plugin.id.clone(),
-            latency_samples: instance.latency,
+            latency_samples: instance.latency.load(Ordering::Acquire),
             parameter_count: instance.parameter_count(),
             has_controller: instance.controller.is_some(),
             layout: instance.layout,
             fault: Arc::clone(&instance.fault),
+            latency: Arc::clone(&instance.latency),
         })
     }
 
@@ -806,9 +818,12 @@ impl HostState {
                 .to_line();
                 let _ = self.events.send(line.into());
             }
-            if flags & RestartFlags_::kLatencyChanged != 0 {
+            if flags & RestartFlags_::kLatencyChanged != 0
+                && let Some((old, new)) = instance.reread_latency()
+            {
+                // The audio service sees the new value on its next meter tick.
                 info!(
-                    "plugin '{}' reported a latency change; it applies when audio restarts",
+                    "plugin '{}' latency changed from {old} to {new} samples",
                     instance.plugin.name
                 );
             }
