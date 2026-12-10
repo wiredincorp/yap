@@ -260,6 +260,26 @@ public sealed class CableSetupTests
     }
 
     [Fact]
+    public void A_stuck_device_says_to_replug_it_whatever_its_driver()
+    {
+        var input = CableSetup.Evaluate(Steam(), "play", running: true, muted: false, inputDeviceId: "audient",
+            audioProblem: "the input device 'Mic | Line 1/2 (Audient EVO8)' keeps stopping; unplug it and plug it back in, or switch it off and on");
+        var check = Assert.Single(input.Checks, c => !c.Ok);
+        Assert.Equal("Mic | Line 1/2 (Audient EVO8) keeps stopping, so other apps hear nothing. Unplug it and plug it back in, or switch it off and on, and yap starts again by itself", check.Text);
+        Assert.Equal(CableAction.ChooseInput, check.Fix);
+
+        // A stuck output is the cable itself: choosing another input would not help.
+        var output = CableSetup.Evaluate(Steam(), "play", true, false, "audient",
+            "the output device 'Speakers (Steam Streaming Microphone)' keeps stopping; unplug it and plug it back in, or switch it off and on");
+        var outputCheck = Assert.Single(output.Checks, c => !c.Ok);
+        Assert.StartsWith("Speakers (Steam Streaming Microphone) keeps stopping", outputCheck.Text);
+        Assert.Equal(CableAction.None, outputCheck.Fix);
+
+        Assert.Null(CableSetup.StuckDevice("the input device stopped responding"));
+        Assert.Null(CableSetup.StuckDevice("failed to open 'Mic': gone"));
+    }
+
+    [Fact]
     public void Listening_to_the_cable_it_sends_to_is_reported()
     {
         // With the interface unplugged, Windows default input can be the cable's own microphone.

@@ -40,7 +40,7 @@ pub use headphones::HeadphoneState;
 pub mod reconnect;
 use lifecycle::{
     DefaultEndpoints, Lifecycle, MainAction, MainStreams, MonitorAction, MonitorStream,
-    RETRY_INTERVAL, main_action,
+    RETRY_INTERVAL, main_action, stalled_device,
 };
 use reconnect::{DeviceFallback, Resolution};
 
@@ -478,10 +478,24 @@ impl Controller {
                 Some((generation, error)) = failures.recv() => {
                     if self.lifecycle.accepts_failure(generation) {
                         warn!("audio stopped: {error}");
+                        let error = error.to_string();
+                        let stalled = self.running.as_ref().and_then(|running| {
+                            let streams = running.info();
+                            stalled_device(&error, &streams.capture.device_name, &streams.render.device_name)
+                                .map(|(what, device)| (what, device.to_owned()))
+                        });
                         self.stop().await;
                         // Usually a device was unplugged; the device-change
                         // notification that follows triggers the real retry.
-                        self.lifecycle.failed(error.to_string(), Instant::now());
+                        let was_stuck = self.lifecycle.is_stuck();
+                        self.lifecycle.failed(
+                            error,
+                            stalled.as_ref().map(|(what, device)| (*what, device.as_str())),
+                            Instant::now(),
+                        );
+                        if self.lifecycle.is_stuck() && !was_stuck {
+                            warn!("{}", self.lifecycle.error.as_deref().unwrap_or_default());
+                        }
                         if self.settings.headphones.enabled {
                             self.reconcile_headphones().await;
                         }
@@ -545,6 +559,10 @@ impl Controller {
                         self.plugins.refresh_states(&mut chain).await;
                         self.settings.chain = chain;
                         self.save_settings();
+                    }
+                    if self.running.is_some() && self.lifecycle.healthy(Instant::now()) {
+                        info!("audio has run long enough that its devices work again");
+                        self.publish_state();
                     }
                     let Some(running) = &mut self.running else { continue };
                     running.drop_retired();
@@ -1089,7 +1107,7 @@ impl Controller {
                     streams.render.period_frames
                 );
                 self.running = Some(running);
-                self.lifecycle.started(generation);
+                self.lifecycle.started(generation, Instant::now());
                 self.reconcile_monitor().await;
             }
             Err(error) => {
@@ -1098,7 +1116,7 @@ impl Controller {
                 if self.lifecycle.error.as_deref() != Some(message.as_str()) {
                     warn!("audio could not start: {message}");
                 }
-                self.lifecycle.failed(message, Instant::now());
+                self.lifecycle.failed(message, None, Instant::now());
             }
         }
     }

@@ -4,6 +4,28 @@ use tokio::time::Instant;
 use super::AudioSettings;
 
 pub(super) const RETRY_INTERVAL: Duration = Duration::from_secs(2);
+/// A device that stops responding this many times in a row, each time soon
+/// after it started, is stuck: its driver is wedged, and only unplugging it
+/// or switching it off and on brings it back. Any driver can get there.
+pub(super) const STUCK_AFTER: u32 = 3;
+/// How long a run must last before its device counts as working again.
+pub(super) const STUCK_WINDOW: Duration = Duration::from_secs(20);
+/// Retrying a stuck device every few seconds only churns its driver; a
+/// replug raises a device change, which retries at once.
+pub(super) const STUCK_RETRY_INTERVAL: Duration = Duration::from_secs(30);
+
+/// The device a stall error is about: ("input", capture) or ("output", render).
+pub(super) fn stalled_device<'a>(
+    error: &str,
+    capture: &'a str,
+    render: &'a str,
+) -> Option<(&'static str, &'a str)> {
+    match error {
+        "the input device stopped responding" => Some(("input", capture)),
+        "the output device stopped responding" => Some(("output", render)),
+        _ => None,
+    }
+}
 
 /// A successful observation can report that Windows has no default. A
 /// missing observation means the query failed or has yet to run.
@@ -92,6 +114,11 @@ pub(super) struct Lifecycle {
     monitor_selection: Option<Option<String>>,
     pub monitor_error: Option<String>,
     monitor_retry_at: Option<Instant>,
+    started_at: Option<Instant>,
+    /// Stalls in a row, each within [`STUCK_WINDOW`] of starting.
+    stalls: u32,
+    /// The error names a stuck device, and stays until a run proves it works.
+    stuck: bool,
 }
 
 impl Lifecycle {
@@ -100,20 +127,66 @@ impl Lifecycle {
         self.generation
     }
 
-    pub fn started(&mut self, generation: u64) {
+    pub fn started(&mut self, generation: u64, now: Instant) {
         self.active_generation = Some(generation);
-        self.error = None;
+        self.started_at = Some(now);
         self.retry_at = None;
+        if !self.stuck {
+            self.error = None;
+        }
     }
 
     pub fn accepts_failure(&self, generation: u64) -> bool {
         self.active_generation == Some(generation)
     }
 
-    pub fn failed(&mut self, error: String, now: Instant) {
+    /// `stalled` is the direction and name of the device that stopped
+    /// responding, when that is why audio stopped (see [`stalled_device`]).
+    pub fn failed(&mut self, error: String, stalled: Option<(&str, &str)>, now: Instant) {
+        let soon = self
+            .started_at
+            .take()
+            .is_some_and(|started| now.duration_since(started) < STUCK_WINDOW);
         self.active_generation = None;
-        self.error = Some(error);
-        self.retry_at = Some(now + RETRY_INTERVAL);
+        self.stalls = match stalled {
+            Some(_) if soon => self.stalls + 1,
+            Some(_) => 1,
+            None => 0,
+        };
+        self.stuck = self.stalls >= STUCK_AFTER;
+        match stalled {
+            Some((what, device)) if self.stuck => {
+                self.error = Some(format!(
+                    "the {what} device '{device}' keeps stopping; unplug it and plug it back in, or switch it off and on"
+                ));
+                self.retry_at = Some(now + STUCK_RETRY_INTERVAL);
+            }
+            _ => {
+                self.error = Some(error);
+                self.retry_at = Some(now + RETRY_INTERVAL);
+            }
+        }
+    }
+
+    /// Called while audio runs. Once a run outlasts [`STUCK_WINDOW`], its
+    /// device works again: returns true when that clears a stuck error.
+    pub fn healthy(&mut self, now: Instant) -> bool {
+        if self
+            .started_at
+            .is_none_or(|started| now.duration_since(started) < STUCK_WINDOW)
+        {
+            return false;
+        }
+        self.stalls = 0;
+        if !std::mem::take(&mut self.stuck) {
+            return false;
+        }
+        self.error = None;
+        true
+    }
+
+    pub fn is_stuck(&self) -> bool {
+        self.stuck
     }
 
     pub fn retry_due(&mut self, enabled: bool, now: Instant) -> bool {
@@ -131,6 +204,9 @@ impl Lifecycle {
     pub fn disabled(&mut self) {
         self.error = None;
         self.retry_at = None;
+        self.started_at = None;
+        self.stalls = 0;
+        self.stuck = false;
         self.clear_monitor_error();
     }
 
@@ -288,28 +364,135 @@ mod tests {
         );
     }
 
+    const STALL: &str = "the input device stopped responding";
+    const MIC: Option<(&str, &str)> = Some(("input", "Mic 1/2 (Interface)"));
+
+    /// Starts, then stalls `after` the start, as a wedged driver does.
+    fn stall(lifecycle: &mut Lifecycle, at: Instant, after: Duration) -> Instant {
+        let generation = lifecycle.begin_start();
+        lifecycle.started(generation, at);
+        lifecycle.failed(STALL.into(), MIC, at + after);
+        at + after + RETRY_INTERVAL
+    }
+
+    #[test]
+    fn a_device_that_keeps_stalling_soon_after_starting_is_named_as_stuck() {
+        let mut lifecycle = Lifecycle::default();
+        let mut now = Instant::now();
+        for _ in 1..STUCK_AFTER {
+            now = stall(&mut lifecycle, now, Duration::from_secs(5));
+            assert!(!lifecycle.is_stuck());
+            assert_eq!(lifecycle.error.as_deref(), Some(STALL));
+        }
+        let failed_at = now + Duration::from_secs(5);
+        stall(&mut lifecycle, now, Duration::from_secs(5));
+        assert!(lifecycle.is_stuck());
+        assert_eq!(
+            lifecycle.error.as_deref(),
+            Some(
+                "the input device 'Mic 1/2 (Interface)' keeps stopping; unplug it and plug it back in, or switch it off and on"
+            )
+        );
+        // Retries slow down, and the error stays up while a retry runs.
+        assert_eq!(lifecycle.retry_at, Some(failed_at + STUCK_RETRY_INTERVAL));
+        let generation = lifecycle.begin_start();
+        lifecycle.started(generation, failed_at + STUCK_RETRY_INTERVAL);
+        assert!(lifecycle.error.is_some());
+        assert!(!lifecycle.healthy(failed_at + STUCK_RETRY_INTERVAL + STUCK_WINDOW / 2));
+        // A run that outlasts the window clears it.
+        assert!(lifecycle.healthy(failed_at + STUCK_RETRY_INTERVAL + STUCK_WINDOW));
+        assert!(!lifecycle.is_stuck());
+        assert!(lifecycle.error.is_none());
+        assert!(!lifecycle.healthy(failed_at + STUCK_RETRY_INTERVAL + STUCK_WINDOW * 2));
+    }
+
+    #[test]
+    fn occasional_stalls_and_other_failures_are_not_stuck() {
+        let mut lifecycle = Lifecycle::default();
+        let mut now = Instant::now();
+        // Stalls after long runs start the count again.
+        for _ in 0..STUCK_AFTER * 2 {
+            now = stall(&mut lifecycle, now, STUCK_WINDOW);
+            assert!(!lifecycle.is_stuck());
+        }
+        // Another failure in between, such as the device being unplugged, resets the count.
+        let mut lifecycle = Lifecycle::default();
+        for _ in 1..STUCK_AFTER {
+            now = stall(&mut lifecycle, now, Duration::from_secs(1));
+        }
+        let generation = lifecycle.begin_start();
+        lifecycle.started(generation, now);
+        lifecycle.failed("failed to open 'Mic': gone".into(), None, now);
+        stall(&mut lifecycle, now, Duration::from_secs(1));
+        assert!(!lifecycle.is_stuck());
+        // A healthy run between stalls resets it too.
+        let mut lifecycle = Lifecycle::default();
+        for _ in 1..STUCK_AFTER {
+            now = stall(&mut lifecycle, now, Duration::from_secs(1));
+        }
+        let generation = lifecycle.begin_start();
+        lifecycle.started(generation, now);
+        assert!(!lifecycle.healthy(now + Duration::from_secs(1)));
+        assert!(!lifecycle.healthy(now + STUCK_WINDOW));
+        lifecycle.failed(
+            STALL.into(),
+            MIC,
+            now + STUCK_WINDOW + Duration::from_secs(1),
+        );
+        assert!(!lifecycle.is_stuck());
+    }
+
+    #[test]
+    fn turning_audio_off_forgets_a_stuck_device() {
+        let mut lifecycle = Lifecycle::default();
+        let mut now = Instant::now();
+        for _ in 0..STUCK_AFTER {
+            now = stall(&mut lifecycle, now, Duration::from_secs(1));
+        }
+        assert!(lifecycle.is_stuck());
+        lifecycle.disabled();
+        assert!(!lifecycle.is_stuck());
+        assert!(lifecycle.error.is_none());
+    }
+
+    #[test]
+    fn only_stall_errors_name_a_device() {
+        assert_eq!(
+            stalled_device(STALL, "Mic", "Cable"),
+            Some(("input", "Mic"))
+        );
+        assert_eq!(
+            stalled_device("the output device stopped responding", "Mic", "Cable"),
+            Some(("output", "Cable"))
+        );
+        assert_eq!(
+            stalled_device("failed to open 'Mic': gone", "Mic", "Cable"),
+            None
+        );
+    }
+
     #[test]
     fn main_retry_and_failure_reports_are_scoped_to_the_active_generation() {
         let mut lifecycle = Lifecycle::default();
         let now = Instant::now();
         let first = lifecycle.begin_start();
-        lifecycle.started(first);
+        lifecycle.started(first, now);
         assert!(lifecycle.accepts_failure(first));
 
-        lifecycle.failed("device unplugged".into(), now);
+        lifecycle.failed("device unplugged".into(), None, now);
         assert!(!lifecycle.accepts_failure(first));
         assert!(!lifecycle.retry_due(true, now + RETRY_INTERVAL - Duration::from_millis(1)));
         assert!(lifecycle.retry_due(true, now + RETRY_INTERVAL));
         assert!(!lifecycle.retry_due(true, now + RETRY_INTERVAL));
 
         let second = lifecycle.begin_start();
-        lifecycle.started(second);
+        lifecycle.started(second, now);
         assert!(!lifecycle.accepts_failure(first));
         assert!(lifecycle.accepts_failure(second));
         assert!(lifecycle.error.is_none());
         lifecycle.stopped();
         assert!(!lifecycle.accepts_failure(second));
-        lifecycle.failed("cannot open device".into(), now);
+        lifecycle.failed("cannot open device".into(), None, now);
         lifecycle.disabled();
         assert!(!lifecycle.retry_due(true, now + RETRY_INTERVAL));
         assert!(lifecycle.error.is_none());
@@ -549,7 +732,7 @@ mod tests {
     fn retry_due_while_disabled_consumes_the_deadline() {
         let mut lifecycle = Lifecycle::default();
         let now = Instant::now();
-        lifecycle.failed("device unplugged".into(), now);
+        lifecycle.failed("device unplugged".into(), None, now);
 
         assert!(!lifecycle.retry_due(false, now + RETRY_INTERVAL));
         assert!(lifecycle.retry_at.is_none());

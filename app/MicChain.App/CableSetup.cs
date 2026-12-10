@@ -168,9 +168,14 @@ public static class CableSetup
         {
             !running ? new(false, "Audio is stopped", CableAction.Start, "Start")
             // "Recovering" counts as running, but nothing reaches the cable until the device is back.
-            : audioProblem is not null ? new(false, MissingDevice(audioProblem) is { } device
-                    ? $"{device} is not available, so other apps hear nothing. yap carries on when it is plugged back in, or choose another input"
-                    : $"Audio cannot run ({audioProblem}), so other apps hear nothing", CableAction.ChooseInput, "Choose input")
+            : audioProblem is not null ? (MissingDevice(audioProblem), StuckDevice(audioProblem)) switch
+            {
+                ({ } device, _) => new(false, $"{device} is not available, so other apps hear nothing. yap carries on when it is plugged back in, or choose another input",
+                    CableAction.ChooseInput, "Choose input"),
+                (_, { } stuck) => new(false, $"{stuck.Name} keeps stopping, so other apps hear nothing. {StuckAdvice}",
+                    stuck.IsInput ? CableAction.ChooseInput : CableAction.None, stuck.IsInput ? "Choose input" : null),
+                _ => new(false, $"Audio cannot run ({audioProblem}), so other apps hear nothing", CableAction.ChooseInput, "Choose input"),
+            }
             : new(true, "Audio is running"),
             muted ? new(false, "yap is muted, so other apps hear silence", CableAction.Unmute, "Unmute") : new(true, "yap is unmuted"),
         };
@@ -259,6 +264,25 @@ public static class CableSetup
         const string prefix = "failed to open '";
         var end = audioProblem.StartsWith(prefix, IgnoreCase) ? audioProblem.IndexOf("':", prefix.Length, StringComparison.Ordinal) : -1;
         return end > prefix.Length ? audioProblem[prefix.Length..end] : null;
+    }
+
+    /// <summary>What to do about a stuck device, whatever its driver.</summary>
+    public const string StuckAdvice = "Unplug it and plug it back in, or switch it off and on, and yap starts again by itself";
+
+    /// <summary>
+    /// The device named in the engine's "the input device '&lt;name&gt;' keeps stopping…"
+    /// error: it stopped responding again and again soon after starting, so its
+    /// driver is stuck. Null for other errors.
+    /// </summary>
+    public static (string Name, bool IsInput)? StuckDevice(string audioProblem)
+    {
+        foreach (var (prefix, input) in new[] { ("the input device '", true), ("the output device '", false) })
+        {
+            var end = audioProblem.StartsWith(prefix, StringComparison.Ordinal)
+                ? audioProblem.IndexOf("' keeps stopping", prefix.Length, StringComparison.Ordinal) : -1;
+            if (end > prefix.Length) { return (audioProblem[prefix.Length..end], input); }
+        }
+        return null;
     }
 
     /// <summary>"48 kHz stereo", "44.1 kHz mono".</summary>

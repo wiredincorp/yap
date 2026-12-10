@@ -56,7 +56,10 @@ try {
 
     # Ending only this test session's engine exercises the app's real
     # disconnected state and the recovery action without touching user audio.
+    # Audio stops first: killing an engine that still streams can leave the
+    # interface's driver stuck until it is unplugged (seen with ASIO drivers).
     $app = Get-YapSession
+    $null = Send-YapRequest 'audio.stop'
     Stop-Process -Id $app.EnginePid
     $reconnect = Get-Name 'Reconnect'
     Assert-WithinWindow @() 'engine disconnect in Settings' -Names @('Reconnect')
