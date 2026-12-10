@@ -12,7 +12,7 @@ public static class FooterLayout
     public const string Meters = "meters", Input = "input", Output = "output", Status = "status", Presets = "presets", Transport = "transport";
 
     /// <summary>Every part in its default order. Presets show in the footer of narrow windows only.</summary>
-    public static IReadOnlyList<string> Default { get; } = [Meters, Input, Output, Status, Presets, Transport];
+    public static IReadOnlyList<string> Default { get; } = (string[])[Meters, Input, Output, Status, Presets, Transport];
 
     /// <summary>A saved order made whole: known parts only, each once, the rest in their default places.</summary>
     public static IReadOnlyList<string> Order(IEnumerable<string>? saved)

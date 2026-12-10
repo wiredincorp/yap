@@ -50,7 +50,7 @@ public sealed partial class MainWindow
 
     private async Task ApplyInputChannelsAsync(InputChannelChoice choice)
     {
-        if (_state is not { } state || InputChannelChoices.IndexOf([choice], state.Settings) == 0) { return; }
+        if (_state is not { } state || InputChannelChoices.IndexOf((InputChannelChoice[])[choice], state.Settings) == 0) { return; }
         await RunCommandAsync(async engine =>
             ShowState(await engine.ConfigureAudioAsync(InputChannelChoices.Configuration(state.Settings, choice), _lifetime.Token), true));
     }
