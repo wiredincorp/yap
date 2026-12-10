@@ -57,6 +57,7 @@ struct Shared {
     exit_when_idle: bool,
     sounds: Arc<crate::sounds::Sounds>,
     apps: Arc<crate::sounds::AppAudio>,
+    channels: Arc<crate::channels::Channels>,
 }
 
 pub struct Server {
@@ -123,16 +124,30 @@ impl Server {
                     .and_then(|path| path.parent())
                     .map(|folder| folder.join("app-audio.json")),
             )),
+            channels: Arc::new(crate::channels::Channels::open(
+                config
+                    .settings_path
+                    .as_ref()
+                    .and_then(|path| path.parent())
+                    .map(|folder| folder.join("channels.json")),
+            )),
         });
-        // Routed apps follow the microphone path: their captures start once
-        // audio runs (at its rate) and once the app does, and stop with them.
+        // Routed apps and the second input follow the microphone path: their
+        // captures start once audio runs (at its rate) and once the app or
+        // device is there, and stop with them. Channel chains follow its rate.
         {
             let apps = Arc::clone(&shared.apps);
+            let channels = Arc::clone(&shared.channels);
             tokio::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_millis(1500)).await;
                     let apps = Arc::clone(&apps);
-                    let _ = tokio::task::spawn_blocking(move || apps.reconcile()).await;
+                    let channels = Arc::clone(&channels);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        apps.reconcile();
+                        channels.reconcile();
+                    })
+                    .await;
                 }
             });
         }
@@ -409,7 +424,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol": PROTOCOL_VERSION,
                 "pid": std::process::id(),
-                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1"],
+                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "channels.v1"],
             }),
         ),
         method::ENGINE_SHUTDOWN => {
@@ -504,6 +519,13 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
         }
         "sounds.play" | "sounds.stop" | "sounds.state" | "sounds.volume" | "apps.list"
         | "apps.set" => mixer_request(shared, request.method.as_str(), request.params, id).await,
+        "channels.list"
+        | "channels.levels"
+        | "channels.set"
+        | "channels.addGroup"
+        | "channels.removeGroup" => {
+            channels_request(shared, request.method.as_str(), request.params, id).await
+        }
         "cable.check" => match shared.audio.check_cable().await {
             Some(Ok(hearing)) => Outgoing::result(id, json!(hearing)),
             Some(Err(error)) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, error),
@@ -695,6 +717,8 @@ async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) ->
         number("volume"),
     );
     let enabled = params.get("enabled").and_then(Value::as_bool);
+    let group = text("group");
+    let channels = Arc::clone(&shared.channels);
     let work = tokio::task::spawn_blocking(move || -> Result<Value, String> {
         let state = |sounds: &crate::sounds::Sounds| {
             let bus = micchain_core::mix::Bus::get();
@@ -726,10 +750,77 @@ async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) ->
             "sounds.state" => Ok(state(&sounds)),
             "apps.set" => {
                 let exe = exe.ok_or("expected \"exe\"")?;
-                apps.set(&exe, name, enabled, gain.map(|g| g as f32))?;
+                if let Some(group) = group.as_deref()
+                    && !group.is_empty()
+                    && !channels.has_group(group)
+                {
+                    return Err("there is no such app group".to_owned());
+                }
+                apps.set(&exe, name, enabled, gain.map(|g| g as f32), group)?;
                 Ok(json!({ "apps": apps.list() }))
             }
             _ => Ok(json!({ "apps": apps.list() })),
+        }
+    });
+    match work.await {
+        Ok(Ok(result)) => Outgoing::result(id, result),
+        Ok(Err(message)) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, message),
+        Err(error) => Outgoing::error(Some(id), error_code::DEVICE_ERROR, error.to_string()),
+    }
+}
+
+/// The mixer's channels: the soundboard, app groups and the second input.
+/// Each runs away from the runtime: starting the second input blocks.
+async fn channels_request(shared: &Shared, method: &str, params: Value, id: u64) -> Outgoing {
+    use crate::channels::ChannelPatch;
+    let channels = Arc::clone(&shared.channels);
+    let apps = Arc::clone(&shared.apps);
+    let method = method.to_owned();
+    let work = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let list = |channels: &crate::channels::Channels| {
+            json!({
+                "channels": channels.list(),
+                "running": micchain_core::mix::Bus::get().rate().is_some(),
+            })
+        };
+        let name = || {
+            params
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let group = || params.get("id").and_then(Value::as_str).map(str::to_owned);
+        match method.as_str() {
+            "channels.levels" => {
+                // Only the meters, for polling at display rate.
+                let levels: serde_json::Map<String, Value> = channels
+                    .list()
+                    .into_iter()
+                    .map(|channel| (channel.id, json!(channel.peak)))
+                    .collect();
+                Ok(json!({ "levels": levels }))
+            }
+            "channels.set" => {
+                let patch: ChannelPatch =
+                    serde_json::from_value(params).map_err(|e| e.to_string())?;
+                channels.set(patch)?;
+                channels.reconcile();
+                Ok(list(&channels))
+            }
+            "channels.addGroup" => {
+                let name = name().ok_or("expected \"name\"")?;
+                let id = channels.add_group(&name)?;
+                let mut result = list(&channels);
+                result["id"] = json!(id);
+                Ok(result)
+            }
+            "channels.removeGroup" => {
+                let group = group().ok_or("expected \"id\"")?;
+                channels.remove_group(&group)?;
+                apps.forget_group(&group);
+                Ok(list(&channels))
+            }
+            _ => Ok(list(&channels)),
         }
     });
     match work.await {

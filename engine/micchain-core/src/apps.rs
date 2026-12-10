@@ -1,6 +1,7 @@
 //! Other apps' sound: which apps play audio, and capturing one app's sound
 //! (its child processes included) through Windows' process loopback, which
-//! Windows 10 version 2004 and later have.
+//! Windows 10 version 2004 and later have. Also a second input: another
+//! recording device, captured the same way in shared mode.
 
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,7 +32,7 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::System::Variant::VT_BLOB;
-use windows::core::{Interface, PWSTR, Ref, implement};
+use windows::core::{HSTRING, Interface, PWSTR, Ref, implement};
 
 use crate::com::ComApartment;
 use crate::dsp::ENGINE_CHANNELS;
@@ -202,7 +203,30 @@ fn activate(pid: u32) -> Result<IAudioClient, String> {
         .map_err(|e| e.message().to_string())
 }
 
-/// Records one app's sound into a [`SourceInput`] until dropped.
+/// An audio client for the recording device `id`, in shared mode.
+fn activate_device(id: &str) -> Result<IAudioClient, String> {
+    let failed =
+        |e: windows::core::Error| format!("Windows could not open that input ({})", e.message());
+    // SAFETY: COM calls on a thread in the multithreaded apartment.
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(failed)?;
+        let device = enumerator.GetDevice(&HSTRING::from(id)).map_err(failed)?;
+        device
+            .Activate::<IAudioClient>(CLSCTX_ALL, None)
+            .map_err(failed)
+    }
+}
+
+/// What a capture records.
+enum Target {
+    /// A process and its children, through process loopback.
+    Process(u32),
+    /// A recording device, by endpoint ID.
+    Device(String),
+}
+
+/// Records one app's sound, or a second input, into a [`SourceInput`] until dropped.
 pub struct AppCapture {
     stop: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
@@ -213,16 +237,31 @@ impl AppCapture {
     /// Starts recording process `pid` and its children as stereo at `rate`.
     /// Blocks until the recording runs or has failed.
     pub fn start(pid: u32, rate: u32, input: SourceInput) -> Result<Self, String> {
+        Self::start_target(Target::Process(pid), rate, input)
+    }
+
+    /// Starts recording the input device `id` as stereo at `rate`: Windows
+    /// converts its format, rate and channels (a mono input plays on both
+    /// sides). Blocks until the recording runs or has failed.
+    pub fn start_device(id: &str, rate: u32, input: SourceInput) -> Result<Self, String> {
+        Self::start_target(Target::Device(id.to_owned()), rate, input)
+    }
+
+    fn start_target(target: Target, rate: u32, input: SourceInput) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready) = mpsc::channel();
         let thread = {
             let stop = Arc::clone(&stop);
             let done = Arc::clone(&done);
+            let name = match target {
+                Target::Process(_) => "yap app audio",
+                Target::Device(_) => "yap second input",
+            };
             std::thread::Builder::new()
-                .name("yap app audio".into())
+                .name(name.into())
                 .spawn(move || {
-                    if let Err(error) = record(pid, rate, input, &stop, &ready_tx) {
+                    if let Err(error) = record(target, rate, input, &stop, &ready_tx) {
                         let _ = ready_tx.send(Err(error));
                     }
                     done.store(true, Ordering::Relaxed);
@@ -271,14 +310,17 @@ impl Drop for Event {
 }
 
 fn record(
-    pid: u32,
+    target: Target,
     rate: u32,
     mut input: SourceInput,
     stop: &AtomicBool,
     ready: &mpsc::Sender<Result<(), String>>,
 ) -> Result<(), String> {
     let _apartment = ComApartment::enter()?;
-    let client = activate(pid)?;
+    let (client, loopback, what) = match &target {
+        Target::Process(pid) => (activate(*pid)?, AUDCLNT_STREAMFLAGS_LOOPBACK, "that app"),
+        Target::Device(id) => (activate_device(id)?, 0, "that input"),
+    };
     let format = WAVEFORMATEX {
         wFormatTag: 3, // WAVE_FORMAT_IEEE_FLOAT
         nChannels: ENGINE_CHANNELS as u16,
@@ -291,11 +333,12 @@ fn record(
     let failed = |what: &str, e: windows::core::Error| format!("{what} ({})", e.message());
     // SAFETY: COM calls on the thread that owns the client; the event outlives the stream.
     unsafe {
-        // Process loopback takes any PCM format and converts to it.
+        // Process loopback takes any PCM format and converts to it; a shared
+        // device converts from its mix format with AUTOCONVERTPCM.
         client
             .Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
-                AUDCLNT_STREAMFLAGS_LOOPBACK
+                loopback
                     | AUDCLNT_STREAMFLAGS_EVENTCALLBACK
                     | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
                     | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
@@ -304,7 +347,7 @@ fn record(
                 &format,
                 None,
             )
-            .map_err(|e| failed("could not record that app", e))?;
+            .map_err(|e| failed(&format!("could not record {what}"), e))?;
         let event =
             Event(CreateEventW(None, false, false, None).map_err(|e| failed("no event", e))?);
         client
@@ -315,7 +358,7 @@ fn record(
             .map_err(|e| failed("no capture service", e))?;
         client
             .Start()
-            .map_err(|e| failed("could not start recording that app", e))?;
+            .map_err(|e| failed(&format!("could not start recording {what}"), e))?;
         let _ = ready.send(Ok(()));
         while !stop.load(Ordering::Relaxed) {
             if WaitForSingleObject(event.0, 100) != WAIT_OBJECT_0 {

@@ -531,6 +531,84 @@ async fn the_headphone_path_has_its_own_chain_and_explains_what_it_needs() {
     server.stop().await;
 }
 
+#[tokio::test]
+async fn channels_have_levels_mutes_meters_and_chains_of_their_own() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    let hello = client
+        .request(json!({ "id": 1, "method": "engine.hello" }))
+        .await;
+    let capabilities = hello["result"]["capabilities"].as_array().unwrap();
+    assert!(capabilities.contains(&json!("channels.v1")));
+
+    let reply = client
+        .request(json!({ "id": 2, "method": "channels.list" }))
+        .await;
+    let channels = reply["result"]["channels"].as_array().unwrap();
+    let ids: Vec<&str> = channels.iter().map(|c| c["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["soundboard", "apps", "input2"]);
+    assert_eq!(channels[0]["monitored"], true);
+    assert_eq!(channels[1]["monitored"], false);
+    assert_eq!(channels[2]["enabled"], false);
+    assert_eq!(channels[2]["buffer"], "steady");
+
+    let eq = json!({ "bypassed": false, "effects": [{ "kind": "equalizer", "frequencyHz": 3000, "gainDb": -4 }] });
+    let reply = client
+        .request(json!({ "id": 3, "method": "channels.set", "params": { "id": "apps", "level": 0.5, "muted": true, "chain": eq } }))
+        .await;
+    let apps = &reply["result"]["channels"][1];
+    assert_eq!(apps["level"], 0.5);
+    assert_eq!(apps["muted"], true);
+    assert_eq!(apps["chain"]["effects"][0]["gainDb"], -4.0);
+
+    for (id, params) in [
+        (4, json!({ "id": "apps", "level": 9 })),
+        (5, json!({ "id": "apps", "chain": { "bypassed": false, "effects": [{ "kind": "noiseSuppression" }] } })),
+        (6, json!({ "id": "nope" })),
+        (7, json!({ "id": "apps", "volume": 1 })),
+    ] {
+        let refused = client
+            .request(json!({ "id": id, "method": "channels.set", "params": params }))
+            .await;
+        assert_eq!(refused["error"]["code"], "invalid_params", "{params}");
+    }
+
+    // A group of apps of its own; an app can only join a group that exists.
+    let reply = client
+        .request(json!({ "id": 8, "method": "channels.addGroup", "params": { "name": "Music" } }))
+        .await;
+    let group = reply["result"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(reply["result"]["channels"][2]["name"], "Music");
+    let refused = client
+        .request(json!({ "id": 9, "method": "apps.set", "params": { "exe": "nothing-here.exe", "group": "no-such-group" } }))
+        .await;
+    assert_eq!(refused["error"]["code"], "invalid_params");
+    let levels = client
+        .request(json!({ "id": 10, "method": "channels.levels" }))
+        .await;
+    assert!(levels["result"]["levels"][&group].is_number());
+    let reply = client
+        .request(json!({ "id": 11, "method": "channels.removeGroup", "params": { "id": group } }))
+        .await;
+    assert_eq!(reply["result"]["channels"].as_array().unwrap().len(), 3);
+
+    // The second input says what it needs.
+    let reply = client
+        .request(json!({ "id": 12, "method": "channels.set", "params": { "id": "input2", "enabled": true, "buffer": "quick" } }))
+        .await;
+    let input = &reply["result"]["channels"][2];
+    assert_eq!(input["enabled"], true);
+    assert_eq!(input["bufferMs"], 15);
+    assert!(input["error"].is_string());
+    client
+        .request(json!({ "id": 13, "method": "channels.set", "params": { "id": "input2", "enabled": false } }))
+        .await;
+    client
+        .request(json!({ "id": 14, "method": "channels.set", "params": { "id": "apps", "level": 1, "muted": false, "chain": { "bypassed": false, "effects": [] } } }))
+        .await;
+    server.stop().await;
+}
+
 /// Opens the machine's real default devices, muted so nothing is audible.
 /// On a machine without audio devices the engine must report that instead.
 #[tokio::test]

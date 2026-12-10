@@ -2051,16 +2051,20 @@ fn run_capture(
                     }
                     processor.process(stereo);
                     let timed = stamp.zip(now_100ns());
-                    // The monitor hears the soundboard but not the apps, which
-                    // the user already hears from the apps themselves.
-                    if let Some(seat) = &mut seat {
-                        seat.sounds(stereo);
-                    }
-                    if let Some(tap) = &mut tap {
-                        tap.feed.push(stereo, timed, &tap.shared);
-                    }
-                    if let Some(seat) = &mut seat {
-                        seat.apps(stereo);
+                    // The monitor hears the soundboard and the second input
+                    // but not the apps, which the user already hears from the
+                    // apps themselves.
+                    match &mut seat {
+                        Some(seat) => seat.mix(stereo, |piece, first| {
+                            if let Some(tap) = &mut tap {
+                                tap.feed.push(piece, timed.filter(|_| first), &tap.shared);
+                            }
+                        }),
+                        None => {
+                            if let Some(tap) = &mut tap {
+                                tap.feed.push(stereo, timed, &tap.shared);
+                            }
+                        }
                     }
                     feed.push(stereo, timed, shared);
                     stamp = None;
@@ -2528,11 +2532,12 @@ impl asio::Process for AsioCapture {
         }
         self.processor.process(stereo);
         let timed = now.map(|now| (now.saturating_sub(self.latency_100ns), now));
-        self.seat.sounds(stereo);
-        if let Some(tap) = &mut self.tap {
-            tap.feed.push(stereo, timed, &tap.shared);
-        }
-        self.seat.apps(stereo);
+        let tap = &mut self.tap;
+        self.seat.mix(stereo, |piece, first| {
+            if let Some(tap) = tap {
+                tap.feed.push(piece, timed.filter(|_| first), &tap.shared);
+            }
+        });
         self.feed.push(stereo, timed, &self.shared);
         self.shared
             .capture_frames
