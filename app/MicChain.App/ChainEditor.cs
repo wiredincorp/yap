@@ -496,8 +496,23 @@ public sealed class ChainEditor : UserControl
         _timer.Stop(); _timer.Start();
     }
 
-    /// <summary>Adds an effect to the end of the chain and selects it.</summary>
+    /// <summary>
+    /// Adds an effect and selects it: at the end of the chain, or for noise
+    /// suppression where <see cref="EffectPlacement"/> says it works best.
+    /// </summary>
     public void Add(EffectConfig value) => AddEffect(value);
+
+    /// <summary>The chain's effects in order, as the draft holds them.</summary>
+    public IReadOnlyList<EffectConfig> Effects => _effects.Select(model => model.Value).ToList();
+
+    /// <summary>Turns every effect of <paramref name="kind"/> on or off, as its switch would.</summary>
+    public void SetEnabled(EffectKind kind, bool enabled)
+    {
+        foreach (var model in _effects.Where(m => m.Value.Kind == kind).ToList())
+        {
+            UpdateEffect(model, model.Value with { Enabled = enabled });
+        }
+    }
 
     /// <summary>The chain's effects in order, as search finds them.</summary>
     public IReadOnlyList<(string Name, string Summary, string Glyph)> EffectList =>
@@ -517,7 +532,14 @@ public sealed class ChainEditor : UserControl
     {
         if (_effects.Count >= 16) { Message?.Invoke(this, "A chain holds at most 16 effects."); return; }
         var model = new Model { Value = value };
-        _effects.Add(model); _selected = model; RenderRows(); RenderPane(); EditChanged();
+        var index = EffectPlacement.InsertIndex(_effects.Select(e => e.Value.Kind).ToArray(), value.Kind);
+        _effects.Insert(index, model); _selected = model; RenderRows(); RenderPane(); EditChanged();
+        // Not at the end, where the user would look for it: say where it went.
+        if (index < _effects.Count - 1)
+        {
+            var after = index > 0 ? $"after {EffectName(_effects[index - 1].Value)} and " : string.Empty;
+            Message?.Invoke(this, $"{EffectName(value)} added {after}before {EffectName(_effects[index + 1].Value)}, where it works best. You can move it.");
+        }
     }
 
     private void Remove(Model model)
