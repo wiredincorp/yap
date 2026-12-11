@@ -137,7 +137,7 @@ public static class HotkeyAction
     public const string PadPrefix = "pad:";
 
     /// <summary>The actions that are always there, in the order Settings lists them.</summary>
-    public static readonly IReadOnlyList<string> Fixed = [Mute, PushToTalk, Monitor, StopSounds];
+    public static readonly IReadOnlyList<string> Fixed = (string[])[Mute, PushToTalk, Monitor, StopSounds];
 
     public static string Pad(string soundId) => PadPrefix + soundId;
 
