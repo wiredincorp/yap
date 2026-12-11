@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Delay
+
+- **Where the delay comes from**: click the footer's delay (the output
+  button) and its menu starts with **Delay**, which lists the input buffer,
+  the pacing margin, each plugin and noise suppression, the output buffer, and
+  the output device or the virtual cable. Hover a line for what it is.
+  Figures worked out from buffer sizes rather than measured say "estimate",
+  and the total says "about". The list also says what the total leaves out:
+  Windows' rate conversion, the receiving app's own buffer, and the virtual
+  cable until the delay has been measured.
+
 ## 1.2.0-a
 
 This release adds noise suppression, mixer channels (app groups, the
@@ -114,15 +125,6 @@ of 1.0.0-alpha.2 or later, including 1.1.0-a, update to it on their own.
   and the headphones, and opens the full device form. Alt+H opens it.
 - Ctrl+K can turn the virtual mic off, switch cables, and turn headphone EQ
   on or off.
-- **Where the delay comes from**: while audio runs, the output button's menu
-  starts with **Delay**, which lists the input buffer, the pacing margin,
-  each plugin and noise suppression, the output buffer, and the output device
-  or the virtual cable. Hover a line for what it is. Figures worked out from
-  buffer sizes rather than measured say "estimate", and the total says
-  "about". The list also says what the total leaves out: Windows' rate
-  conversion, and the receiving app's own buffer.
-- The footer's delay no longer counts plugins that are turned off, or any
-  plugin while the chain is bypassed: the audio skips them.
 
 ### Setup guide
 
