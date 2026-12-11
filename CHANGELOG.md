@@ -58,6 +58,15 @@
   on its look-ahead or a higher-quality mode, yap's delay readout shows the
   new delay straight away. Before, it kept the old value until the chain was
   rebuilt.
+- A plugin that delays your mic by more than about 2 ms shows how much, such
+  as **+12 ms**, on its row in the chain, and the figure follows the plugin as
+  it changes. Built-in effects add no delay, so their rows never show one.
+- When such a plugin has its own low-latency mode that yap can find, such as
+  **Zero latency**, **Lookahead** or **Linear phase**, its pane says which
+  setting to change and what it costs. For a switch or a lookahead, one click
+  changes it.
+- A plugin that is switched off, or a bypassed chain, no longer counts towards
+  the plugin delay in the mixer and the footer. It never delayed the audio.
 
 ## 1.1.0-a
 
