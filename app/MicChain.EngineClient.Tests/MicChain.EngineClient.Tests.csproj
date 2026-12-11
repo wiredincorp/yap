@@ -36,7 +36,7 @@
   <ItemGroup><Compile Include="..\MicChain.App\GainHint.cs" Link="GainHint.cs"/><Compile Include="..\MicChain.App\MonitorTapChoice.cs" Link="MonitorTapChoice.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\HeadphoneGuide.cs" Link="HeadphoneGuide.cs"/><Compile Include="..\MicChain.App\FooterSummary.cs" Link="FooterSummary.cs"/><Compile Include="..\MicChain.App\DelayList.cs" Link="DelayList.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\SoundCheckFlow.cs" Link="SoundCheckFlow.cs"/></ItemGroup>
-  <ItemGroup><Compile Include="..\MicChain.App\ChannelStrips.cs" Link="ChannelStrips.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="..\MicChain.App\ChannelStrips.cs" Link="ChannelStrips.cs"/><Compile Include="..\MicChain.App\UserMixes.cs" Link="UserMixes.cs"/><Compile Include="..\MicChain.App\QuietOutput.cs" Link="QuietOutput.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\Hotkeys.cs" Link="Hotkeys.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\AsioBufferAdvice.cs" Link="AsioBufferAdvice.cs"/></ItemGroup>
   <Import Project="..\EngineBinary.targets" />

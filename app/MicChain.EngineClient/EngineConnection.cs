@@ -245,8 +245,24 @@ public sealed class EngineConnection : IAsyncDisposable
     /// or moves it to app group <paramref name="group"/> ("" for the default one; needs "channels.v1").
     /// </summary>
     public async Task<IReadOnlyList<AppAudioInfo>> SetAppAsync(string exe, string? name, bool? enabled, double? gain, CancellationToken token = default, string? group = null) =>
-        (await RequestAsync("apps.set", EngineJsonContext.Default.AppAudioList, token,
-            JsonSerializer.SerializeToElement(new AppAudioRequest(exe, name, enabled, gain, group), EngineJsonContext.Default.AppAudioRequest)).ConfigureAwait(false)).Apps;
+        (await SetAppAudioAsync(exe, name, enabled, gain, token, group).ConfigureAwait(false)).Apps;
+
+    /// <summary>Apps with sound now and apps routed before, with the off-the-speakers setting ("apps.output.v1").</summary>
+    public Task<AppAudioList> GetAppAudioAsync(CancellationToken token = default) =>
+        RequestAsync("apps.list", EngineJsonContext.Default.AppAudioList, token);
+
+    /// <summary>
+    /// Like <see cref="SetAppAsync"/>, and with "apps.output.v1" marks the app to leave the speakers
+    /// while it is captured (<paramref name="offSpeakers"/>).
+    /// </summary>
+    public Task<AppAudioList> SetAppAudioAsync(string exe, string? name, bool? enabled, double? gain, CancellationToken token = default, string? group = null, bool? offSpeakers = null) =>
+        RequestAsync("apps.set", EngineJsonContext.Default.AppAudioList, token,
+            JsonSerializer.SerializeToElement(new AppAudioRequest(exe, name, enabled, gain, group, offSpeakers), EngineJsonContext.Default.AppAudioRequest));
+
+    /// <summary>Turns taking apps off the speakers on or off, or chooses the quiet output. Needs "apps.output.v1".</summary>
+    public Task<AppAudioList> SetAppOutputAsync(AppOutputPatch patch, CancellationToken token = default) =>
+        RequestAsync("apps.setOutput", EngineJsonContext.Default.AppAudioList, token,
+            JsonSerializer.SerializeToElement(patch, EngineJsonContext.Default.AppOutputPatch));
 
     /// <summary>The mixer's channels: the soundboard, app groups and the second input. Needs "channels.v1".</summary>
     public Task<ChannelList> GetChannelsAsync(CancellationToken token = default) =>
@@ -270,6 +286,20 @@ public sealed class EngineConnection : IAsyncDisposable
     public Task<ChannelList> RemoveChannelGroupAsync(string id, CancellationToken token = default) =>
         RequestAsync("channels.removeGroup", EngineJsonContext.Default.ChannelList, token,
             JsonSerializer.SerializeToElement(new ChannelGroupRequest(Id: id), EngineJsonContext.Default.ChannelGroupRequest));
+    /// <summary>Adds a mix of the user's own, with the voice alone in it; the result's <see cref="ChannelList.Id"/> is its ID. Needs "mixes.user.v1".</summary>
+    public Task<ChannelList> AddMixAsync(string name, CancellationToken token = default) =>
+        RequestAsync("mixes.add", EngineJsonContext.Default.ChannelList, token,
+            JsonSerializer.SerializeToElement(new ChannelGroupRequest(Name: name), EngineJsonContext.Default.ChannelGroupRequest));
+
+    /// <summary>Removes one of the user's mixes; its outputs stop. Needs "mixes.user.v1".</summary>
+    public Task<ChannelList> RemoveMixAsync(string id, CancellationToken token = default) =>
+        RequestAsync("mixes.remove", EngineJsonContext.Default.ChannelList, token,
+            JsonSerializer.SerializeToElement(new ChannelGroupRequest(Id: id), EngineJsonContext.Default.ChannelGroupRequest));
+
+    /// <summary>Changes one of the user's mixes: its name, mute, levels or outputs. Needs "mixes.user.v1".</summary>
+    public Task<ChannelList> SetMixAsync(MixPatch patch, CancellationToken token = default) =>
+        RequestAsync("mixes.set", EngineJsonContext.Default.ChannelList, token,
+            JsonSerializer.SerializeToElement(patch, EngineJsonContext.Default.MixPatch));
 
     /// <summary>The ASIO drivers installed, such as ASIO4ALL or an interface's own. Needs "asio.choice.v1".</summary>
     public async Task<IReadOnlyList<string>> GetAsioDriversAsync(CancellationToken token = default) =>

@@ -2,6 +2,7 @@
 //! server that exposes the audio core to the UI and other local clients, and
 //! the controller that keeps the microphone path running.
 
+pub mod app_output;
 pub mod audio;
 pub mod channels;
 pub mod compat;

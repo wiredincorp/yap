@@ -61,10 +61,49 @@ public static class ChannelStrips
         _ => $"{string.Join(", ", names.Take(2))} and {names.Count - 2} more",
     };
 
+    /// <summary>The engine capability that has two mixes: the stream and the monitor.</summary>
+    public const string MixCapability = "mixes.v1";
+
+    /// <summary>The ID that sets the mic's levels in the mixes.</summary>
+    public const string MicId = "mic";
+
+    /// <summary>A mix level (linear, 0 to 1) as its slider's percentage.</summary>
+    public static double MixPercent(float level) => Math.Round(Math.Clamp(float.IsFinite(level) ? level : 0, 0, 1) * 100);
+
+    /// <summary>A mix slider's percentage as a level (linear, 0 to 1).</summary>
+    public static double MixLevel(double percent) => Math.Clamp(double.IsFinite(percent) ? percent : 100, 0, 100) / 100;
+
+    /// <summary>A channel's level in the stream and in the monitor; from an engine without mixes, its fixed routing.</summary>
+    public static (float Stream, float Monitor) Mix(ChannelInfo channel) =>
+        (channel.Stream ?? 1, channel.Monitor ?? (channel.Monitored ? 1 : 0));
+
+    /// <summary>Where a sound goes, from its level in each mix: for status lines.</summary>
+    public static string Where(float stream, float monitor) => (stream > 0, monitor > 0) switch
+    {
+        (true, true) => "your mic and your monitor",
+        (true, false) => "your mic only, not your monitor",
+        (false, true) => "your monitor only, not your mic",
+        _ => "neither your mic nor your monitor",
+    };
+
+    /// <summary>
+    /// What a mix slider changes, for its tooltip: <paramref name="kind"/> is null for the mic.
+    /// An app group's monitor level warns that the apps would play twice.
+    /// </summary>
+    public static string MixTip(ChannelKind? kind, bool monitor) => (kind, monitor) switch
+    {
+        (null, false) => "How loud your voice is in the stream: the mic other apps hear. Double-click for 100%.",
+        (null, true) => "How loud your own voice is in your headphones. At 0% you hear only the channels. Double-click for 100%.",
+        (ChannelKind.Apps, true) => "How much of these apps you hear through yap. Unless they are off your speakers (App audio), you already hear them from the apps themselves, so above 0% they play twice, a little later.",
+        (_, false) => "How much of it the stream hears: the mic other apps use. After its level. Double-click for 100%.",
+        _ => "How much of it you hear in your monitor. After its level. Double-click for 100%.",
+    };
+
     /// <summary>The line under a channel's name.</summary>
     public static string Status(ChannelInfo channel, IReadOnlyList<AppAudioInfo> apps, bool audioRunning)
     {
-        var where = channel.Monitored ? "your mic and your monitor" : "your mic only, not your monitor";
+        var (stream, monitor) = Mix(channel);
+        var where = Where(stream, monitor);
         var text = channel.Kind switch
         {
             ChannelKind.Soundboard => $"Sounds you play go to {where}",
@@ -82,11 +121,14 @@ public static class ChannelStrips
         return channel.Muted ? $"Muted · {text}" : text;
     }
 
-    /// <summary>The Mic strip's line: its effects, or that it is muted.</summary>
-    public static string MicStatus(AudioState? state) =>
-        state is null ? "Engine disconnected"
-            : state.Settings.Muted ? "Muted · unmute from the footer"
-            : $"Effects on your voice · {Effects(state.Settings.Chain ?? new(false, []))}";
+    /// <summary>The Mic strip's line: its effects, or that it is muted; and where it goes when that is unusual.</summary>
+    public static string MicStatus(AudioState? state, MicMix? mix = null)
+    {
+        if (state is null) { return "Engine disconnected"; }
+        if (state.Settings.Muted) { return "Muted · unmute from the footer"; }
+        var effects = $"Effects on your voice · {Effects(state.Settings.Chain ?? new(false, []))}";
+        return mix is { } m && (m.Stream <= 0 || m.Monitor <= 0) ? $"Goes to {Where(m.Stream, m.Monitor)} · {effects}" : effects;
+    }
 
     /// <summary>The What you hear strip's line: on or off, and its effects.</summary>
     public static string HearStatus(AudioState? state) =>

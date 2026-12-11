@@ -77,6 +77,42 @@ public sealed class ChannelStripsTests
     }
 
     [Fact]
+    public void EachMixLevelIsAPercentageAndSaysWhereTheSoundGoes()
+    {
+        Assert.Equal(100, ChannelStrips.MixPercent(1));
+        Assert.Equal(100, ChannelStrips.MixPercent(3));
+        Assert.Equal(0, ChannelStrips.MixPercent(float.NaN));
+        Assert.Equal(0.4, ChannelStrips.MixLevel(40));
+        Assert.Equal(1, ChannelStrips.MixLevel(150));
+        Assert.Equal(1, ChannelStrips.MixLevel(double.NaN));
+
+        // An engine without mixes: the fixed routing, from "monitored".
+        Assert.Equal((1f, 0f), ChannelStrips.Mix(Group("apps")));
+        Assert.Equal((1f, 1f), ChannelStrips.Mix(Input()));
+        // With mixes: the engine's levels.
+        var monitorOnly = Input(running: true) with { Stream = 0, Monitor = 0.5f };
+        Assert.Equal((0f, 0.5f), ChannelStrips.Mix(monitorOnly));
+        Assert.Equal("Mic 2 goes to your monitor only, not your mic", ChannelStrips.Status(monitorOnly, [], true));
+        Assert.Equal("Mic 2 goes to neither your mic nor your monitor", ChannelStrips.Status(monitorOnly with { Monitor = 0 }, [], true));
+        Assert.Equal("your mic only, not your monitor", ChannelStrips.Where(1, 0));
+
+        // An app group's monitor level warns that the apps would play twice.
+        Assert.Contains("twice", ChannelStrips.MixTip(ChannelKind.Apps, monitor: true));
+        Assert.DoesNotContain("twice", ChannelStrips.MixTip(ChannelKind.Soundboard, monitor: true));
+        Assert.Contains("stream", ChannelStrips.MixTip(null, monitor: false));
+    }
+
+    [Fact]
+    public void TheMicSaysWhereItGoesOnlyWhenThatIsUnusual()
+    {
+        var state = JsonSerializer.Deserialize("""{"status":"running","settings":{"muted":false}}""", EngineJsonContext.Default.AudioState);
+        Assert.NotNull(state);
+        Assert.StartsWith("Effects on your voice", ChannelStrips.MicStatus(state));
+        Assert.StartsWith("Effects on your voice", ChannelStrips.MicStatus(state, new MicMix(1, 1)));
+        Assert.StartsWith("Goes to your mic only, not your monitor", ChannelStrips.MicStatus(state, new MicMix(1, 0)));
+    }
+
+    [Fact]
     public void BufferChoicesSayWhatTheyTradeAndSteadyIsTheDefault()
     {
         Assert.Equal([InputBuffer.Quick, InputBuffer.Balanced, InputBuffer.Steady], ChannelStrips.Buffers.Select(b => b.Buffer));
@@ -109,5 +145,20 @@ public sealed class ChannelStripsTests
 
         var patch = JsonSerializer.Serialize(new ChannelPatch("input2", Buffer: InputBuffer.Balanced, Muted: false), EngineJsonContext.Default.ChannelPatch);
         Assert.Equal("""{"id":"input2","muted":false,"buffer":"balanced"}""", patch);
+        // An engine from before the mixes has no levels for them.
+        Assert.Null(list.Channels[0].Stream);
+        Assert.Null(list.Mic);
+
+        const string mixes = """
+            {"channels":[
+              {"id":"apps","kind":"apps","name":"App audio","level":1.0,"muted":false,"chain":{"bypassed":false,"effects":[]},"stream":0.0,"monitor":0.5,"monitored":true,"peak":0}
+            ],"running":false,"mic":{"stream":1.0,"monitor":0.25}}
+            """;
+        list = JsonSerializer.Deserialize(mixes, EngineJsonContext.Default.ChannelList)!;
+        Assert.Equal(0f, list.Channels[0].Stream);
+        Assert.Equal(0.5f, list.Channels[0].Monitor);
+        Assert.Equal(new MicMix(1, 0.25f), list.Mic);
+        patch = JsonSerializer.Serialize(new ChannelPatch("mic", Monitor: 0.5), EngineJsonContext.Default.ChannelPatch);
+        Assert.Equal("""{"id":"mic","monitor":0.5}""", patch);
     }
 }

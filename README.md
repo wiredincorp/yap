@@ -45,6 +45,13 @@ keeps running in the notification area after you close the window.
   Settings › Audio trades effects for delay in your headphones only: the full
   chain, the effects before the first one that adds delay, or your mic alone.
   What others hear never changes.
+- **Where the delay comes from**: click the delay in the footer and its
+  **Delay** list splits it into the input buffer, the pacing margin, each
+  plugin and noise suppression, the output buffer and the virtual cable.
+  Plugins that add more than about 2 ms show it on their row.
+- **ASIO buffer** (Settings › Audio engine): pick **Lowest**, **Balanced**
+  (the interface's own setting, the default) or **Safe**. yap suggests one
+  step up if dropouts keep coming, and never changes it on its own.
 - A mute for the processed output, chain and per-effect bypass, and versioned
   JSON presets you can save, load, import and export.
 - **Sound check** records 10 seconds of your processed mic and plays it back,
@@ -60,9 +67,22 @@ keeps running in the notification area after you close the window.
   in a group from **App audio**. The second input is off until you turn it on
   and pick a device; its buffer is **Steady · 40 ms** by default, and
   **Balanced** (25 ms) or **Quick** (15 ms) cut the delay at more risk of
-  clicks. The soundboard
-  and second input are heard in your monitor; app audio goes to the stream
-  only.
+  clicks.
+- **Two mixes**: what you hear and what the stream hears. On **Channels**,
+  the mic, each app group, the soundboard and the second input have a
+  **Stream** and a **You hear** level, so music can go to the stream without
+  echoing in your headphones, or a sound can play to you alone. By default
+  the stream hears everything and your monitor hears all but app audio, as
+  before.
+- **Your own mixes**: **Add mix** on **Channels** makes up to four more, such
+  as a chat without the music or a recording with everything, each with its
+  own levels, mute and outputs. Each mix needs its own virtual cable, which
+  the other app picks as its mic. Muting yap silences them all.
+- **Take apps off your speakers** (App audio, opt-in): an app in your mic
+  plays to an output you don't listen to while it's captured, so only your
+  listeners hear it (and you, if you turn its channel up in **You hear**).
+  It uses an undocumented Windows setting that a Windows
+  update can break; yap says so if it does, and puts apps back when it stops.
 - **Effects on what you hear** (formerly Headphone EQ): a second effect chain
   for everything you hear (music, games, calls and your own monitor). Pick
   **What you hear** from the **Mic**
@@ -159,8 +179,7 @@ and stay so existing setups carry over.
   cable that is already installed. An unsigned WaveRT driver
   ([driver/](driver/README.md)) is in the repository but is not part of this release.
 - Plugin latency is reported but not compensated.
-- Monitoring plays the main output's mix (from earlier in the chain if you
-  choose); separate monitor and stream mixes are not built yet.
+
 - The installer and binaries are not code-signed.
 
 ## Build from source

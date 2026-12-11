@@ -326,14 +326,38 @@ internal sealed record SoundVolumeRequest(double Volume);
 /// <paramref name="Enabled"/>, its sound goes into the microphone whenever it runs and
 /// audio does; <paramref name="Capturing"/> says it does now. <paramref name="Path"/> is the
 /// executable, for its icon, when the engine has seen it. Engines with "apps.audio.v1".
+/// With "apps.output.v1", <paramref name="OffSpeakers"/> says the user marked it to leave the
+/// speakers while it is captured, <paramref name="SpeakersOff"/> that it plays to the quiet
+/// output now, and <paramref name="OutputError"/> why its output couldn't be changed.
 /// </summary>
 public sealed record AppAudioInfo(string Exe, string Name, bool Running, bool Active, bool Enabled, float Gain,
-    bool Capturing, string? Error, float Level, string? Path = null, string? Group = null);
+    bool Capturing, string? Error, float Level, string? Path = null, string? Group = null,
+    bool OffSpeakers = false, bool SpeakersOff = false, string? OutputError = null);
 
-public sealed record AppAudioList(IReadOnlyList<AppAudioInfo> Apps);
+/// <summary>The apps, and with "apps.output.v1" the setting that takes them off the speakers.</summary>
+public sealed record AppAudioList(IReadOnlyList<AppAudioInfo> Apps, AppOutputState? Output = null);
+
+/// <summary>
+/// Taking apps off the speakers (engines with "apps.output.v1"): while <paramref name="Enabled"/>,
+/// each app marked off the speakers is sent to the quiet output (<paramref name="DeviceId"/>, a
+/// device nobody listens to) while it is captured, so it is heard only through its channel. It
+/// uses Windows' undocumented per-app output setting: <paramref name="Available"/> turns false,
+/// with <paramref name="Error"/>, when Windows no longer offers it. <paramref name="Problem"/> says
+/// why nothing moves while it is on (no device, a missing one, or one that is heard).
+/// <paramref name="Moved"/> lists the apps off the speakers now.
+/// </summary>
+public sealed record AppOutputState(bool Enabled, string? DeviceId, string? DeviceName, bool Available,
+    string? Problem, string? Error, IReadOnlyList<string> Moved);
 
 internal sealed record AppAudioRequest(string Exe, string? Name, bool? Enabled, double? Gain,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Group = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Group = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? OffSpeakers = null);
+
+/// <summary>A change to <see cref="AppOutputState"/>; null fields stay. An empty device clears it.</summary>
+public sealed record AppOutputPatch(
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Enabled = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeviceId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeviceName = null);
 
 /// <summary>What a channel of the mixer carries. Engines with "channels.v1".</summary>
 public enum ChannelKind
@@ -361,18 +385,61 @@ public enum InputBuffer
 /// (linear, 0 to 4), a mute, its own chain of built-in effects and its peak since the last look.
 /// <paramref name="Monitored"/> channels are heard on the monitor too. The second input also has
 /// its on switch, device, buffer, whether it records now and why not. Engines with "channels.v1".
+/// Engines with "mixes.v1" also give its level in the stream and in the monitor (0 to 1, after
+/// its own level): <paramref name="Stream"/> and <paramref name="Monitor"/>.
 /// </summary>
 public sealed record ChannelInfo(string Id, ChannelKind Kind, string Name, float Level, bool Muted, ChainConfig Chain,
     bool Monitored, float Peak, bool? Enabled = null, string? DeviceId = null, string? DeviceName = null,
-    InputBuffer? Buffer = null, int? BufferMs = null, bool? Running = null, string? Error = null);
+    InputBuffer? Buffer = null, int? BufferMs = null, bool? Running = null, string? Error = null,
+    float? Stream = null, float? Monitor = null);
 
-/// <summary>The channels, whether audio runs, and the ID of a group just added.</summary>
-public sealed record ChannelList(IReadOnlyList<ChannelInfo> Channels, bool Running, string? Id = null);
+/// <summary>The mic's level in the stream and in the monitor, 0 to 1. Engines with "mixes.v1".</summary>
+public sealed record MicMix(float Stream, float Monitor);
+
+/// <summary>
+/// The channels, whether audio runs, the ID of a group or mix just added, (engines with
+/// "mixes.v1") the mic's level in each mix, and (engines with "mixes.user.v1") the user's own mixes.
+/// </summary>
+public sealed record ChannelList(IReadOnlyList<ChannelInfo> Channels, bool Running, string? Id = null, MicMix? Mic = null,
+    IReadOnlyList<UserMixInfo>? Mixes = null);
+
+/// <summary>
+/// One of the user's own mixes, besides the stream and the monitor (engines with "mixes.user.v1"):
+/// the mic's level in it and each channel's by channel ID (0 to 1; a channel not listed is not in
+/// it), whether it is muted, and the outputs it plays on.
+/// </summary>
+public sealed record UserMixInfo(string Id, string Name, bool Muted, float Mic,
+    IReadOnlyDictionary<string, float> Levels, IReadOnlyList<MixOutputInfo> Outputs);
+
+/// <summary>
+/// An output of a user's mix: whether it plays now, why not, its measured delay, and for a virtual
+/// cable the endpoint ID of the recording device apps pick to hear the mix.
+/// </summary>
+public sealed record MixOutputInfo(string DeviceId, string? DeviceName, bool Running, string? Error = null,
+    float? LatencyMs = null, string? RecordingId = null);
+
+/// <summary>A device a user's mix plays on, by ID, with its name for when it is missing.</summary>
+public sealed record MixDevice(string DeviceId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeviceName = null);
+
+/// <summary>
+/// A change to one of the user's mixes; null fields are left alone. <paramref name="Levels"/>
+/// changes only the channels it names; <paramref name="Outputs"/> replaces the list.
+/// </summary>
+public sealed record MixPatch(string Id,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Muted = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Mic = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<string, double>? Levels = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<MixDevice>? Outputs = null);
 
 /// <summary>Each channel's peak since the last look, by ID: for meters.</summary>
 public sealed record ChannelLevels(IReadOnlyDictionary<string, float> Levels);
 
-/// <summary>A change to one channel; null fields are left alone.</summary>
+/// <summary>
+/// A change to one channel; null fields are left alone. <paramref name="Stream"/> and
+/// <paramref name="Monitor"/> (0 to 1) need "mixes.v1"; the ID "mic" takes only those two.
+/// </summary>
 public sealed record ChannelPatch(string Id,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Level = null,
@@ -381,7 +448,9 @@ public sealed record ChannelPatch(string Id,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Enabled = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeviceId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeviceName = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] InputBuffer? Buffer = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] InputBuffer? Buffer = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Stream = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Monitor = null);
 
 internal sealed record ChannelGroupRequest(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Id = null,
@@ -593,10 +662,12 @@ internal sealed record ErrorBody(string Code, string Message);
 [JsonSerializable(typeof(SoundVolumeRequest))]
 [JsonSerializable(typeof(AppAudioList))]
 [JsonSerializable(typeof(AppAudioRequest))]
+[JsonSerializable(typeof(AppOutputPatch))]
 [JsonSerializable(typeof(ChannelList))]
 [JsonSerializable(typeof(ChannelLevels))]
 [JsonSerializable(typeof(ChannelPatch))]
 [JsonSerializable(typeof(ChannelGroupRequest))]
+[JsonSerializable(typeof(MixPatch))]
 [JsonSerializable(typeof(AsioPanel))]
 [JsonSerializable(typeof(CableHearing))]
 [JsonSerializable(typeof(DelayBreakdown))]

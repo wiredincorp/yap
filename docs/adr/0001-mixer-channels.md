@@ -1,6 +1,8 @@
 # ADR 0001: Mixer channels
 
-Status: accepted (roadmap F6). Date: 2026-12-10.
+Status: accepted (roadmap F6). Date: 2026-12-10. The fixed routing below is
+superseded by [ADR 0002](0002-monitor-and-stream-mix.md) (F5): a level per
+channel in each mix, whose defaults are this routing.
 
 ## Context
 

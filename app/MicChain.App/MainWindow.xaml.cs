@@ -722,6 +722,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         QueueSetupGuideRefresh();
         _headphoneView?.ShowDevices(list);
         _channelsView?.ShowDevices(list);
+        _appAudioView?.ShowDevices(list);
         UpdateFooterHeadphones();
         _fillingDevices = true;
         try
@@ -760,6 +761,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _headphoneChain.Observe(state);
         _headphoneView?.ShowState(state, _engine is not null);
         _channelsView?.ShowState(state);
+        _appAudioView?.ShowState(state);
         UpdateFooterHeadphones();
         EffectsEditor.ShowPluginStatus(state, SupportsPluginRetry(_engine));
         PluginsPaused.IsOpen = state.PluginsSuspended is not null;
@@ -1055,6 +1057,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _headphoneChain.Disconnect();
         _headphoneView?.ShowState(null, false);
         _channelsView?.ShowState(null);
+        _appAudioView?.ShowState(null);
         _channelsView?.EngineChanged();
         UpdateFooterHeadphones();
         _headphoneView?.SetControlsEnabled(false);
