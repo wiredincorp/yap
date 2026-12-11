@@ -124,6 +124,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
         CableCard.BindRouting(_cableRouting);
         CableCard.ChooseInput = OpenInputPicker;
         CableCard.CheckHearing = CheckCableHearingAsync;
+        CableCard.DismissedRateHint = _preferences.RateHintDismissed;
+        CableCard.RateHintDismissed += (_, key) => { _preferences = _preferences with { RateHintDismissed = key }; SavePreferences(); };
         CableCard.StatusChanged += (_, _) => { UpdateCableHint(); UpdateCableSwitch(); };
         CableHint.Closed += (_, e) =>
         {
@@ -377,7 +379,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         // The open stream's device covers "Windows default" as well as an explicit choice.
         var input = state.Streams?.Capture.DeviceId ?? state.Settings.CaptureDeviceId ?? _defaultCaptureId;
         CableCard.SetAudio(_engine is not null, CurrentRenderId, state.Status != AudioStatus.Stopped, state.Settings.Muted,
-            input, state.Status == AudioStatus.Stopped ? null : state.Error);
+            input, state.Status == AudioStatus.Stopped ? null : state.Error, state.Streams, state.Settings.LowLatency);
     }
 
     /// <summary>Back to the mixer with the Input list open.</summary>
