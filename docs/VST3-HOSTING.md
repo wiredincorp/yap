@@ -208,7 +208,14 @@ cargo test -p micchain-engine --test plugin_quarantine   # builds the crash fixt
   a VST2 plugin), the plugin thread reads it again and the next meter tick
   publishes a new `audio.state`, so the figures follow a lookahead or quality
   change within about a tenth of a second without restarting audio. Measured values and
-  processing time: `bench/plugin-chain-latency.ps1`.
+  processing time: `bench/plugin-chain-latency.ps1`. The sum leaves out
+  plugins that are switched off and a bypassed chain, which the DSP skips.
+  A plugin row in the chain shows "+N ms" once its delay passes 2 ms, and
+  the plugin pane names the plugin's own low-latency setting when its
+  parameter names show one (low or zero latency, lookahead, linear phase, a
+  latency or phase mode). yap only suggests it: plugins have no standard
+  way to declare such a mode, so a plugin whose names don't match gets no
+  hint.
 - Attribution covers host calls and queued messages dispatched by the host
   to tracked editor windows. A plugin-owned message loop, a synchronous
   message delivered outside a tracked call, or a crash on another thread can

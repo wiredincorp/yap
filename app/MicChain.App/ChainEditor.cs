@@ -35,6 +35,8 @@ public sealed class ChainEditor : UserControl
         public ToggleSwitch? Enabled;
         public TextBlock? Summary;
         public FontIcon? Status;
+        /// <summary>"+N ms" when the effect delays the audio by more than about 2 ms.</summary>
+        public TextBlock? Delay;
         public Button? More;
         public FrameworkElement? Icon;
         public FontIcon? Chevron;
@@ -100,6 +102,11 @@ public sealed class ChainEditor : UserControl
     private PluginEditorHost? _host;
     private PluginControlsView? _parameters;
     private Dictionary<string, PluginStatus> _pluginStatus = [];
+    /// <summary>The rate the engine's plugin latencies are counted at.</summary>
+    private double? _statusRate;
+    /// <summary>Parameters of the plugin the low-latency hint was looked up for; null while loading or unknown.</summary>
+    private string? _hintPluginId;
+    private List<PluginParameter>? _hintParameters;
     private bool _supportsPluginRetry;
     private Model? _selected;
     /// <summary>The effect the pane last showed: a different one comes in with a short entrance.</summary>
@@ -300,8 +307,8 @@ public sealed class ChainEditor : UserControl
         AutomationProperties.SetAutomationId(_bypass, "ChainBypass");
         AutomationProperties.SetName(_bypass, "Bypass chain");
         ToolTipService.SetToolTip(_bypass, "Bypass the whole chain");
-        _bypass.Checked += (_, _) => EditChanged();
-        _bypass.Unchecked += (_, _) => EditChanged();
+        _bypass.Checked += (_, _) => { EditChanged(); UpdateDelays(); };
+        _bypass.Unchecked += (_, _) => { EditChanged(); UpdateDelays(); };
         header.Children.Add(_bypass); Grid.SetColumn(_bypass, 2);
         // A plain plus in the accent colour: the one primary action of the list.
         _add.Content = new FontIcon { Glyph = "\uE710", FontSize = 16, Style = TextStyles.Get("EffectIconStyle") };
@@ -512,8 +519,23 @@ public sealed class ChainEditor : UserControl
         _timer.Stop(); _timer.Start();
     }
 
-    /// <summary>Adds an effect to the end of the chain and selects it.</summary>
+    /// <summary>
+    /// Adds an effect and selects it: at the end of the chain, or for noise
+    /// suppression where <see cref="EffectPlacement"/> says it works best.
+    /// </summary>
     public void Add(EffectConfig value) => AddEffect(value);
+
+    /// <summary>The chain's effects in order, as the draft holds them.</summary>
+    public IReadOnlyList<EffectConfig> Effects => _effects.Select(model => model.Value).ToList();
+
+    /// <summary>Turns every effect of <paramref name="kind"/> on or off, as its switch would.</summary>
+    public void SetEnabled(EffectKind kind, bool enabled)
+    {
+        foreach (var model in _effects.Where(m => m.Value.Kind == kind).ToList())
+        {
+            UpdateEffect(model, model.Value with { Enabled = enabled });
+        }
+    }
 
     /// <summary>The chain's effects in order, as search finds them.</summary>
     public IReadOnlyList<(string Name, string Summary, string Glyph)> EffectList =>
@@ -533,7 +555,14 @@ public sealed class ChainEditor : UserControl
     {
         if (_effects.Count >= 16) { Message?.Invoke(this, "A chain holds at most 16 effects."); return; }
         var model = new Model { Value = value };
-        _effects.Add(model); _selected = model; RenderRows(); RenderPane(); EditChanged();
+        var index = EffectPlacement.InsertIndex(_effects.Select(e => e.Value.Kind).ToArray(), value.Kind);
+        _effects.Insert(index, model); _selected = model; RenderRows(); RenderPane(); EditChanged();
+        // Not at the end, where the user would look for it: say where it went.
+        if (index < _effects.Count - 1)
+        {
+            var after = index > 0 ? $"after {EffectName(_effects[index - 1].Value)} and " : string.Empty;
+            Message?.Invoke(this, $"{EffectName(value)} added {after}before {EffectName(_effects[index + 1].Value)}, where it works best. You can move it.");
+        }
     }
 
     private void Remove(Model model)
@@ -619,6 +648,7 @@ public sealed class ChainEditor : UserControl
             if (summary.Parent is UIElement text) { text.Opacity = value.Enabled ? 1 : 0.55; }
         }
         if (model.Icon is { } icon) { icon.Opacity = value.Enabled ? 1 : 0.45; }
+        UpdateRowDelay(model);
         UpdateAmount(model);
         model.Editor?.Show(value);
         if (ReferenceEquals(model, _selected))
@@ -645,7 +675,10 @@ public sealed class ChainEditor : UserControl
         var retryChanged = _supportsPluginRetry != supportsRetry;
         _supportsPluginRetry = supportsRetry;
         _pluginStatus = (state.Plugins ?? []).ToDictionary(status => status.Id);
-        var latency = PluginPresentation.ChainLatency(state.PluginLatencySamples, state.Streams?.SampleRate);
+        _statusRate = state.Streams?.SampleRate;
+        // A plugin that stopped or reloaded may come back with other values: read them again.
+        if (_hintPluginId is { } hinted && _pluginStatus.GetValueOrDefault(hinted)?.Loaded != true) { _hintPluginId = null; _hintParameters = null; }
+        var latency =PluginPresentation.ChainLatency(state.PluginLatencySamples, state.Streams?.SampleRate);
         _pluginLatency.Text = latency ?? "";
         _pluginLatency.Visibility = latency is null ? Visibility.Collapsed : Visibility.Visible;
         foreach (var model in _effects.Where(model => model.IsPlugin)) { UpdateRowStatus(model); }
@@ -662,6 +695,20 @@ public sealed class ChainEditor : UserControl
     public void ApplyPluginParameters(PluginParametersChanged change)
     {
         if (_parameters?.Id == change.Id) { _parameters.Apply(change); }
+        if (_hintPluginId != change.Id) { return; }
+        // The hint follows the plugin's own window: once its low-latency mode is
+        // on, the suggestion goes (and the delay drops with the engine's report).
+        var before = CurrentHint()?.Advice;
+        if (change.Reset) { _hintPluginId = null; _hintParameters = null; }
+        else if (_hintParameters is { } parameters)
+        {
+            var values = (change.Values ?? []).ToDictionary(value => value.ParamId);
+            for (var i = 0; i < parameters.Count; i++)
+            {
+                if (values.TryGetValue(parameters[i].Id, out var value)) { parameters[i] = parameters[i] with { Value = value.Value, Text = value.Text }; }
+            }
+        }
+        if (change.Reset || CurrentHint()?.Advice != before) { RenderPaneHeader(); }
     }
 
     public void SetPluginEditorOpen(string id, bool open, bool embedded)
@@ -847,9 +894,35 @@ public sealed class ChainEditor : UserControl
         return dyn ? $"{countText} · dynamic" : countText;
     }
 
+    /// <summary>The delay this effect adds to the audio right now, in milliseconds. Built-in effects add none.</summary>
+    private double DelayMs(Model model) =>
+        model.IsPlugin
+            ? PluginPresentation.EffectDelayMs(_pluginStatus.GetValueOrDefault(model.Value.Plugin!.Id), _statusRate ?? _activeSampleRate,
+                model.Value.Enabled, _bypass.IsChecked == true)
+            : 0;
+
+    private void UpdateDelays()
+    {
+        foreach (var model in _effects) { UpdateRowDelay(model); }
+        if (_selected?.IsPlugin == true) { RenderPaneHeader(); }
+    }
+
+    private void UpdateRowDelay(Model model)
+    {
+        if (model.Delay is not { } delay) { return; }
+        var ms = DelayMs(model);
+        var text = PluginPresentation.RowDelay(ms);
+        if (delay.Text != (text ?? "")) { delay.Text = text ?? ""; }
+        delay.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
+        var description = text is null ? null : PluginPresentation.RowDelayDescription(ms);
+        ToolTipService.SetToolTip(delay, description);
+        AutomationProperties.SetName(delay, description ?? "");
+    }
+
     private void UpdateRowStatus(Model model)
     {
         if (model.Summary is { } summary) { summary.Text = RowSummary(model); }
+        UpdateRowDelay(model);
         if (model.Status is not { } status || model.Value.Plugin is not { } plugin) { return; }
         var error = PluginError(plugin.Id);
         if (model.Retry is { } retry)
@@ -967,7 +1040,14 @@ public sealed class ChainEditor : UserControl
 
         var status = new FontIcon { Glyph = "\uE7BA", FontSize = 16, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 110, 90)), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
         model.Status = status;
-        row.Children.Add(status); Grid.SetColumn(status, 2);
+        // "+N ms" beside the warning: an effect that delays the audio enough to notice.
+        var delay = TextStyles.Text("", TextStyles.SecondaryCaption);
+        delay.VerticalAlignment = VerticalAlignment.Center;
+        delay.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(delay, "EffectDelay");
+        model.Delay = delay;
+        var marks = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Children = { delay, status } };
+        row.Children.Add(marks); Grid.SetColumn(marks, 2);
 
         // Hidden until hover, selection or focus fades it in (UpdateRowActions).
         var more = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 16 }, Width = 28, Height = 28, Style = TextStyles.Get("QuietButtonStyle"), VerticalAlignment = VerticalAlignment.Center, Opacity = 0 };
@@ -1250,7 +1330,86 @@ public sealed class ChainEditor : UserControl
             else { Act("Dock", "\uE737", "Dock", () => Dock(model), true); }
         }
         header.Children.Add(actions); Grid.SetColumn(actions, 1);
+        if (LatencyHintRow(model) is { } hint)
+        {
+            header.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            header.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            header.Children.Add(hint); Grid.SetRow(hint, 1); Grid.SetColumnSpan(hint, 2);
+        }
         _paneHeader.Content = header;
+    }
+
+    // ---- Low-latency mode hint ----------------------------------------------
+
+    /// <summary>
+    /// The suggestion for the selected plugin, when it delays the audio by more
+    /// than the row threshold and has a low-latency or zero-lookahead mode yap
+    /// can recognise that is not in use. Null while its parameters load.
+    /// </summary>
+    private LatencyModeHint? CurrentHint() =>
+        _selected is { IsPlugin: true } model && model.Value.Plugin!.Id == _hintPluginId && _hintParameters is { } parameters
+        && DelayMs(model) > PluginPresentation.RowDelayThresholdMs
+            ? LatencyModes.Find(parameters)
+            : null;
+
+    private FrameworkElement? LatencyHintRow(Model model)
+    {
+        if (!model.IsPlugin || PluginError(model.Value.Plugin!.Id) is not null || DelayMs(model) <= PluginPresentation.RowDelayThresholdMs) { return null; }
+        var (id, name) = (model.Value.Plugin.Id, model.Value.Plugin.Name);
+        if (_hintPluginId != id) { _ = LoadHintAsync(id); return null; }
+        if (CurrentHint() is not { } hint) { return null; }
+
+        var row = new Grid { ColumnSpacing = 8, Margin = new(0, 8, 0, 0) };
+        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        AutomationProperties.SetAutomationId(row, "LatencyModeHint");
+        var icon = new FontIcon { Glyph = "", FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Style = TextStyles.Get("TertiaryIconStyle") };
+        row.Children.Add(icon);
+        var text = TextStyles.Text(hint.Advice, TextStyles.SecondaryCaption, wrap: true);
+        text.VerticalAlignment = VerticalAlignment.Center;
+        row.Children.Add(text); Grid.SetColumn(text, 1);
+        if (hint is { Target: { } target, Action: { } label } && Plugins is { } bridge)
+        {
+            var apply = new Button { Content = label, VerticalAlignment = VerticalAlignment.Center };
+            AutomationProperties.SetName(apply, $"{label} {hint.Parameter.Title}");
+            apply.Click += async (_, _) =>
+            {
+                apply.IsEnabled = false;
+                try
+                {
+                    var shown = await bridge.SetParameterAsync(id, hint.Parameter.Id, target);
+                    if (_hintPluginId == id && _hintParameters is { } parameters && parameters.FindIndex(p => p.Id == hint.Parameter.Id) is var index and >= 0)
+                    {
+                        parameters[index] = parameters[index] with { Value = target, Text = shown };
+                    }
+                    if (_selected?.Value.Plugin?.Id == id) { RenderPaneHeader(); }
+                }
+                catch (Exception error) when (error is EngineException or IOException or OperationCanceledException)
+                {
+                    apply.IsEnabled = true;
+                    Message?.Invoke(this, $"{name}: {error.Message}");
+                }
+            };
+            row.Children.Add(apply); Grid.SetColumn(apply, 2);
+        }
+        return row;
+    }
+
+    /// <summary>Reads the plugin's parameters once for the hint; later values come from parameter events.</summary>
+    private async Task LoadHintAsync(string id)
+    {
+        if (Plugins is not { } bridge) { return; }
+        _hintPluginId = id; _hintParameters = null;
+        try
+        {
+            var parameters = (await bridge.ParametersAsync(id)).ToList();
+            if (_hintPluginId != id) { return; }
+            _hintParameters = parameters;
+            if (_selected?.Value.Plugin?.Id == id && CurrentHint() is not null) { RenderPaneHeader(); }
+        }
+        // No parameter list (an older engine, or the plugin went away): no hint.
+        catch (Exception error) when (error is EngineException or IOException or OperationCanceledException) { }
     }
 
     /// <summary>

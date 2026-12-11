@@ -50,15 +50,16 @@ delay. [NOISE-SUPPRESSION.md](NOISE-SUPPRESSION.md) explains how it works.
   and a knob sets any value between. This replaced the planned wet/dry
   *Amount*: mixing the original back in brings the noise back with it.
 - It works at every device rate, on the mic chain only. Its pane shows the
-  noise being removed, live. The **Noisy room** preset uses it.
+  noise being removed, live. The **Noisy room** preset uses it. Ctrl+K turns
+  it on or off, or adds it when the chain has none.
 - The trade for no delay: about 5–10 dB less removal between words than
   inline RNNoise, and short sounds such as key clicks are turned down less.
 
 **Next steps**, smallest first:
 
-- **Ctrl+K**: turn noise suppression on or off in the mic chain.
-- **Placement**: Add effect puts it after the high-pass and before the
-  compressor, instead of at the end.
+- **Placement**: **built**. Add effect puts it right after the high-pass and
+  before any gate, compressor or limiter (`EffectPlacement` in the app).
+  Existing chains don't move.
 - **Voice-aware gate**: feed RNNoise's voice probability to the gate, so a
   cough or a keyboard doesn't open it.
 - **Inline mode** as a setting: more removal for about 20 ms of delay, for
@@ -79,7 +80,7 @@ it matters**.
 | # | Proposal | Needs | Why |
 |---|---|---|---|
 | L1 | **Delay breakdown.** The footer delay opens a short list: input buffer, pacing margin, effects (each plugin plus noise reduction), output buffer and the cable's estimate. | Engine fields, app | Users can't lower a number they can't take apart. Today, `latencyMs` leaves out the converters and the cable. |
-| L2 | **Delay on each effect row.** A plugin or effect that adds over about 2 ms shows "+N ms" on its row. The plugin pane suggests the plugin's own low-latency or zero-lookahead mode when it has one. | App | Lookahead limiters and linear-phase EQs are the usual hidden 10–40 ms. Live plugin latency (this round) makes the figure accurate. |
+| L2 | **Built.** **Delay on each effect row.** A plugin or effect that adds over about 2 ms shows "+N ms" on its row. The plugin pane suggests the plugin's own low-latency or zero-lookahead mode when it has one. *How: rows read each plugin's live latency from `audio.state`; the pane matches parameter names (low/zero latency, lookahead, linear phase, latency or phase mode) and offers one click for switches and lookahead.* | App | Lookahead limiters and linear-phase EQs are the usual hidden 10–40 ms. Live plugin latency (this round) makes the figure accurate. |
 | L3 | **Fast monitor.** A monitor setting: *Full chain* (today), *Skip slow effects* (the monitor taps before the first effect that adds delay), or *Mic only*. Default: *Full chain*. | Engine (second tap point), app | You feel delay in your own headphones far more than the stream does. This keeps the stream's quality and makes the monitor quick. |
 | L4 | **ASIO buffer size from yap.** It lists the driver's sizes (min, preferred, max) as *Lowest*, *Balanced* or *Safe*. Glitches are watched, and yap suggests one step up when they appear. | Engine, app | Today the buffer is set in the interface's own control panel. The audio is stopped before any change; never reset a streaming ASIO driver. |
 | L5 | **Rate mismatch hint.** When the mic, the cable and the receiving app run at different rates, yap says so and offers to match them (for example, set the cable to the mic's rate). | App | Every resampler adds delay and costs quality. Exclusive mode is already turned down for this case; this explains why. |
@@ -105,6 +106,7 @@ says what it trades.
 
 1. **Noise reduction**: built (PR #9). Its next steps are in section 1.
 2. **Delay visibility**: L1 and L2, cheap now that plugin latency is live.
+   L2 is built.
 3. **Sound check and gain help** (F1, F2): they pair with noise reduction and
    the setup guide.
 4. **Fast monitor and ASIO buffer** (L3, L4), as settings.
