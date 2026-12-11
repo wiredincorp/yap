@@ -389,10 +389,10 @@ public sealed record UserMixInfo(string Id, string Name, bool Muted, float Mic,
 
 /// <summary>
 /// An output of a user's mix: whether it plays now, why not, its measured delay, and for a virtual
-/// cable the recording device apps pick to hear the mix.
+/// cable the endpoint ID of the recording device apps pick to hear the mix.
 /// </summary>
 public sealed record MixOutputInfo(string DeviceId, string? DeviceName, bool Running, string? Error = null,
-    float? LatencyMs = null, string? Recording = null);
+    float? LatencyMs = null, string? RecordingId = null);
 
 /// <summary>A device a user's mix plays on, by ID, with its name for when it is missing.</summary>
 public sealed record MixDevice(string DeviceId,

@@ -61,7 +61,7 @@ their meaning. A file edited by hand is made safe on load: levels clamped, and
 a device kept only by the first mix that names it.
 
 Capability `mixes.user.v1`: channel results gain `mixes`, with `running`,
-`error`, `latencyMs` and `recording` for each output; `mixes.add {name}`,
+`error`, `latencyMs` and `recordingId` for each output; `mixes.add {name}`,
 `mixes.remove {id}` and `mixes.set {id, name?, muted?, mic?, levels?, outputs?}`.
 
 ## Defaults

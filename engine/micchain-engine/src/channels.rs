@@ -520,8 +520,9 @@ pub struct MixOutputState {
     pub error: Option<String>,
     /// Measured delay from the microphone to it, in ms, once known.
     pub latency_ms: Option<f32>,
-    /// For a virtual cable: the recording device apps pick to hear the mix.
-    pub recording: Option<String>,
+    /// For a virtual cable: the endpoint ID of the recording device apps pick
+    /// to hear the mix.
+    pub recording_id: Option<String>,
 }
 
 /// What the audio controller found for one output (see [`Channels::report_outputs`]).
@@ -532,7 +533,7 @@ pub struct OutputReport {
     pub running: bool,
     pub error: Option<String>,
     pub latency_ms: Option<f32>,
-    pub recording: Option<String>,
+    pub recording_id: Option<String>,
 }
 
 /// An output the audio controller should play while audio runs.
@@ -1020,7 +1021,7 @@ impl Channels {
                             running: report.is_some_and(|r| r.running),
                             error: report.and_then(|r| r.error.clone()),
                             latency_ms: report.and_then(|r| r.latency_ms),
-                            recording: report.and_then(|r| r.recording.clone()),
+                            recording_id: report.and_then(|r| r.recording_id.clone()),
                         }
                     })
                     .collect(),
@@ -1682,7 +1683,7 @@ mod tests {
             device_id: "CABLE-B".into(),
             running: true,
             latency_ms: Some(12.0),
-            recording: Some("CABLE-B Output".into()),
+            recording_id: Some("cable-b-recording".into()),
             ..OutputReport::default()
         };
         assert!(channels.try_report_outputs(&[report]));
@@ -1691,6 +1692,7 @@ mod tests {
         let output = &channels.mixes()[1].outputs[0];
         assert!(output.running && output.latency_ms == Some(12.0));
         assert_eq!(output.device_name.as_deref(), Some("CABLE-B"));
+        assert_eq!(output.recording_id.as_deref(), Some("cable-b-recording"));
         drop(seat);
 
         // A group the recording hears takes its level when it joins, and

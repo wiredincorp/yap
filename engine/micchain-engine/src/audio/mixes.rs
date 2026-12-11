@@ -193,7 +193,7 @@ impl MixOutputs {
                     latency_ms: info
                         .map(|info| info.latency_ms.round())
                         .filter(|&ms| ms > 0.0),
-                    recording: info.and_then(|info| info.stream.cable_recording.clone()),
+                    recording_id: info.and_then(|info| info.stream.cable_recording.clone()),
                 }
             })
             .collect();

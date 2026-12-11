@@ -16,7 +16,7 @@ public sealed class UserMixesTests
         new(id, name, muted, mic, levels ?? [], outputs);
 
     private static MixOutputInfo Playing(string id, string name, bool running = true, string? error = null) =>
-        new(id, name, running, error, running ? 11.6f : null, running ? $"{name} Output" : null);
+        new(id, name, running, error, running ? 11.6f : null, running ? $"{id}-out" : null);
 
     [Fact]
     public void TheEnginesMixesAreRead()
@@ -24,14 +24,14 @@ public sealed class UserMixesTests
         const string json = """
             {"channels":[],"running":true,"mic":{"stream":1,"monitor":1},
              "mixes":[{"id":"mix-1","name":"Recording","muted":false,"mic":0.5,"levels":{"apps":0.25},
-               "outputs":[{"deviceId":"c1","deviceName":"CABLE-A Input","running":true,"error":null,"latencyMs":12,"recording":"CABLE-A Output"}]}]}
+               "outputs":[{"deviceId":"c1","deviceName":"CABLE-A Input","running":true,"error":null,"latencyMs":12,"recordingId":"c1-out"}]}]}
             """;
         var list = JsonSerializer.Deserialize(json, EngineJsonContext.Default.ChannelList)!;
         var mix = Assert.Single(list.Mixes!);
         Assert.Equal(("Recording", 0.5f), (mix.Name, mix.Mic));
         Assert.Equal(0.25f, UserMixes.Level(mix, "apps"));
         Assert.Equal(0f, UserMixes.Level(mix, "soundboard"));
-        Assert.Equal("CABLE-A Output", mix.Outputs[0].Recording);
+        Assert.Equal("c1-out", mix.Outputs[0].RecordingId);
 
         // An older engine has none.
         var old = JsonSerializer.Deserialize("""{"channels":[],"running":false}""", EngineJsonContext.Default.ChannelList)!;
@@ -115,9 +115,12 @@ public sealed class UserMixesTests
         var broken = Mix("mix-1", "Recording", outputs: Playing("c", "CABLE-A Input", running: false, error: "Unavailable: device not found"));
         Assert.EndsWith("an output has a problem", UserMixes.Status(broken, channels, true));
 
-        Assert.Equal("CABLE-A Input · 12 ms · apps pick CABLE-A Input Output as a mic", UserMixes.OutputStatus(playing.Outputs[0], true));
-        Assert.Equal("CABLE-A Input: Unavailable: device not found", UserMixes.OutputStatus(broken.Outputs[0], true));
-        Assert.Equal("CABLE-A Input: starts when audio does", UserMixes.OutputStatus(new("c", "CABLE-A Input", false), false));
+        // The cable's recording side is named, never shown as an ID.
+        AudioDevice[] devices = [new("C-OUT", "CABLE-A Output", DataFlow.Capture, false, false, null, null)];
+        Assert.Equal("CABLE-A Input · 12 ms · other apps pick CABLE-A Output as their mic", UserMixes.OutputStatus(playing.Outputs[0], devices, true));
+        Assert.Equal("CABLE-A Input · 12 ms", UserMixes.OutputStatus(playing.Outputs[0], [], true));
+        Assert.Equal("CABLE-A Input: Unavailable: device not found", UserMixes.OutputStatus(broken.Outputs[0], devices, true));
+        Assert.Equal("CABLE-A Input: starts when audio does", UserMixes.OutputStatus(new("c", "CABLE-A Input", false), devices, false));
         Assert.Contains("Recording", UserMixes.SendTip("Recording", null));
         Assert.Null(UserMixes.Name("   "));
     }

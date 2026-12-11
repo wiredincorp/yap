@@ -73,14 +73,18 @@ public static class UserMixes
         return outputs;
     }
 
-    /// <summary>An output's line: where it plays and how late, or why it does not.</summary>
-    public static string OutputStatus(MixOutputInfo output, bool audioRunning)
+    /// <summary>
+    /// An output's line: where it plays, how late and, for a cable, the recording device in
+    /// <paramref name="devices"/> that other apps pick; or why it does not play.
+    /// </summary>
+    public static string OutputStatus(MixOutputInfo output, IEnumerable<AudioDevice> devices, bool audioRunning)
     {
         var name = output.DeviceName ?? "The output";
         if (output.Running)
         {
             var delay = output.LatencyMs is { } ms and > 0 ? $" · {ms:0} ms" : string.Empty;
-            var apps = output.Recording is { Length: > 0 } recording ? $" · apps pick {recording} as a mic" : string.Empty;
+            var apps = output.RecordingId is { Length: > 0 } id && devices.FirstOrDefault(d => string.Equals(d.Id, id, StringComparison.OrdinalIgnoreCase)) is { } recording
+                ? $" · other apps pick {recording.Name} as their mic" : string.Empty;
             return $"{name}{delay}{apps}";
         }
         if (output.Error is { Length: > 0 } error) { return $"{name}: {error}"; }
