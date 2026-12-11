@@ -50,6 +50,11 @@ public sealed record UiPreferences
     /// has no value and loads as true, so existing users are not sent through it.
     /// </summary>
     public bool? SetupGuideSeen { get; set; }
+    /// <summary>
+    /// Global hotkeys by action (<see cref="HotkeyAction"/>), written as "Ctrl+Alt+M";
+    /// null, as in a ui.json from before hotkeys, when none are set.
+    /// </summary>
+    public Dictionary<string, string>? Hotkeys { get; set; }
 
     public static string FilePath => Path.Combine(
         Environment.GetEnvironmentVariable("APPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MicChain", "ui.json");
@@ -100,6 +105,8 @@ public sealed record UiPreferences
         ChainWidth = Math.Clamp(value.ChainWidth is 0 ? 340 : value.ChainWidth, 240, 1600),
         // Missing: written before the guide existed, by someone already using yap.
         SetupGuideSeen = value.SetupGuideSeen ?? true,
+        Hotkeys = value.Hotkeys?.Where(p => !string.IsNullOrWhiteSpace(p.Key) && !string.IsNullOrWhiteSpace(p.Value))
+            .ToDictionary(p => p.Key, p => p.Value.Trim()) is { Count: > 0 } hotkeys ? hotkeys : null,
     };
 
     public static bool TryNormalizeTint(string? input, out string normalized)

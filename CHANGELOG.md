@@ -16,6 +16,22 @@
 - Turning an app group up in **You hear** plays those apps twice (from the
   app and, a little later, from yap); its tooltip says so.
 
+### Hotkeys
+
+- **Global hotkeys** in the new **Settings › Hotkeys**: mute or unmute,
+  **push to talk**, monitor on or off, stop all sounds, and a key for each
+  soundboard pad. They work in every app, games and full-screen apps
+  included, while yap's window is open (minimized is fine). None is set until
+  you set one: click a row's button and press the key. Push to talk unmutes
+  while the key is held and mutes again 200 ms after you let go, so the end
+  of a word isn't cut. A pad's menu has **Set a hotkey…** too.
+- A key that another app already uses, one already set for another action,
+  or one of yap's own shortcuts (Ctrl+K, Ctrl+, and Ctrl+1 to Ctrl+5) is
+  named under its row, and the key is left to its owner. A key that types
+  (a letter, a number, Space) needs Ctrl, Alt or Win, so it keeps typing in
+  other apps; function keys, Pause, Scroll Lock and the number pad can be
+  used on their own.
+
 ### Voice-aware gate
 
 - The gate can open **only for a voice**: set its new **Opens for** choice to

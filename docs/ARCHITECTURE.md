@@ -388,6 +388,17 @@ docs/                      This document
   across a piece; the monitor's mix has a buffer made with the bus's player.
   Saved in `channels.json` (`stream`/`monitor` per channel, `mic`). Design:
   [ADR 0002](adr/0002-monitor-and-stream-mix.md).
+- Global hotkeys live in the app, not the engine, and need no protocol
+  change: they send the same `audio.configure` (mute, monitor) and soundboard
+  requests as the buttons. `GlobalHotkeys` registers them with
+  `RegisterHotKey` (`MOD_NOREPEAT`) on a thread of its own with a message
+  loop; there is no keyboard hook. Push-to-talk needs the key's release,
+  which `WM_HOTKEY` does not report, so while that key is down the thread
+  reads `GetAsyncKeyState` every 15 ms. A press that comes during another
+  engine request is kept (`HotkeyIntent`) and sent after it, so a release is
+  not lost. Keys are stored in ui.json as `Hotkeys` text ("Ctrl+Alt+M") by
+  action; there are none until the user sets one, and they work while the
+  window is open.
 - The engine publishes `audio.state` on changes and `audio.meters` at 20 Hz
   while running. Meter fields: captureFrames, renderFrames, captureGlitches,
   droppedFrames, underruns, underrunFrames, bufferedFrames, inputPeak,
