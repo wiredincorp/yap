@@ -15,7 +15,7 @@ use std::ffi::{CStr, c_char, c_long, c_void};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CLSIDFromString, CoCreateInstance};
 use windows::Win32::System::Registry::{
@@ -262,6 +262,115 @@ pub struct DriverInfo {
     /// They include the buffer and the driver's own safety offsets.
     pub input_latency: i32,
     pub output_latency: i32,
+}
+
+/// Which of a driver's buffer sizes the input asks for. Smaller is less
+/// delay; too small and the driver's thread cannot finish each buffer in
+/// time, which is heard as clicks. A choice between speed and stability, so
+/// it is the user's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BufferChoice {
+    /// The driver's smallest size.
+    Lowest,
+    /// The driver's preferred size: what the interface's own control panel
+    /// is set to. What yap always used before the choice existed.
+    #[default]
+    Balanced,
+    /// The driver's largest size.
+    Safe,
+}
+
+impl BufferChoice {
+    /// From the shortest buffer to the longest.
+    pub const ALL: [Self; 3] = [Self::Lowest, Self::Balanced, Self::Safe];
+}
+
+/// The buffer sizes a driver offers, in samples, made consistent: drivers
+/// have been seen to report a preferred size outside their own range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BufferSizes {
+    pub min: i32,
+    pub preferred: i32,
+    pub max: i32,
+    /// The step between sizes the driver accepts; -1 means powers of two.
+    pub granularity: i32,
+}
+
+impl BufferSizes {
+    pub fn new(min: i32, preferred: i32, max: i32, granularity: i32) -> Self {
+        let min = min.max(1);
+        let max = max.max(min);
+        Self {
+            min,
+            preferred: preferred.clamp(min, max),
+            max,
+            granularity,
+        }
+    }
+
+    pub fn of(info: &DriverInfo) -> Self {
+        Self::new(
+            info.min_buffer,
+            info.preferred_buffer,
+            info.max_buffer,
+            info.granularity,
+        )
+    }
+
+    /// The size `choice` stands for. Each is one the driver itself reported,
+    /// so it never has to be rounded to the driver's granularity.
+    pub fn frames(&self, choice: BufferChoice) -> i32 {
+        match choice {
+            BufferChoice::Lowest => self.min,
+            BufferChoice::Balanced => self.preferred,
+            BufferChoice::Safe => self.max,
+        }
+    }
+
+    /// The next choice up from `choice` that is actually a longer buffer, or
+    /// `None` at the top. On a driver whose preferred size equals its
+    /// smallest, one step up from Lowest is Safe.
+    pub fn step_up(&self, choice: BufferChoice) -> Option<BufferChoice> {
+        let now = self.frames(choice);
+        BufferChoice::ALL
+            .into_iter()
+            .skip_while(|c| *c != choice)
+            .find(|c| self.frames(*c) > now)
+    }
+}
+
+/// The input's ASIO buffer: what the driver offers, what was asked for and
+/// what that came to. Part of the capture stream's description whenever the
+/// driver was opened, including when it was then not used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BufferState {
+    pub min: i32,
+    pub preferred: i32,
+    pub max: i32,
+    pub granularity: i32,
+    pub choice: BufferChoice,
+    /// The size asked for, in samples.
+    pub frames: i32,
+    /// The next choice that is a longer buffer, for a suggestion when the
+    /// input glitches; `None` at the longest.
+    pub step_up: Option<BufferChoice>,
+}
+
+impl BufferState {
+    pub fn new(sizes: BufferSizes, choice: BufferChoice) -> Self {
+        Self {
+            min: sizes.min,
+            preferred: sizes.preferred,
+            max: sizes.max,
+            granularity: sizes.granularity,
+            choice,
+            frames: sizes.frames(choice),
+            step_up: sizes.step_up(choice),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -992,5 +1101,63 @@ mod tests {
             Some("Audient USB Audio ASIO Driver")
         );
         assert_eq!(found("Speakers (Realtek(R) Audio)"), None);
+    }
+
+    #[test]
+    fn the_choices_are_the_drivers_own_sizes_and_balanced_is_the_panels() {
+        // What an EVO8-class driver reports: 16 to 4096, set to 64 in its panel.
+        let sizes = BufferSizes::new(16, 64, 4096, -1);
+        assert_eq!(sizes.frames(BufferChoice::Lowest), 16);
+        assert_eq!(sizes.frames(BufferChoice::Balanced), 64);
+        assert_eq!(sizes.frames(BufferChoice::Safe), 4096);
+        assert_eq!(BufferChoice::default(), BufferChoice::Balanced);
+    }
+
+    #[test]
+    fn one_step_up_is_the_next_longer_buffer() {
+        let sizes = BufferSizes::new(32, 128, 1024, 32);
+        assert_eq!(
+            sizes.step_up(BufferChoice::Lowest),
+            Some(BufferChoice::Balanced)
+        );
+        assert_eq!(
+            sizes.step_up(BufferChoice::Balanced),
+            Some(BufferChoice::Safe)
+        );
+        assert_eq!(sizes.step_up(BufferChoice::Safe), None);
+        // A panel set to the smallest size: Balanced is no step at all.
+        let smallest = BufferSizes::new(64, 64, 2048, 64);
+        assert_eq!(
+            smallest.step_up(BufferChoice::Lowest),
+            Some(BufferChoice::Safe)
+        );
+        // A driver with one size has nowhere to go.
+        let fixed = BufferSizes::new(256, 256, 256, 0);
+        assert!(
+            BufferChoice::ALL
+                .iter()
+                .all(|choice| fixed.step_up(*choice).is_none())
+        );
+    }
+
+    #[test]
+    fn inconsistent_sizes_are_made_usable() {
+        let sizes = BufferSizes::new(0, 4096, 512, 0);
+        assert_eq!((sizes.min, sizes.preferred, sizes.max), (1, 512, 512));
+        let sizes = BufferSizes::new(256, 64, 128, 0);
+        assert_eq!((sizes.min, sizes.preferred, sizes.max), (256, 256, 256));
+    }
+
+    #[test]
+    fn the_buffer_state_says_what_was_asked_and_where_to_go_next() {
+        let state = BufferState::new(BufferSizes::new(32, 128, 1024, 32), BufferChoice::Lowest);
+        assert_eq!(state.frames, 32);
+        assert_eq!(state.step_up, Some(BufferChoice::Balanced));
+        let json = serde_json::to_value(state).unwrap();
+        assert_eq!(json["choice"], "lowest");
+        assert_eq!(json["stepUp"], "balanced");
+        assert_eq!(json["preferred"], 128);
+        let choice: BufferChoice = serde_json::from_str("\"safe\"").unwrap();
+        assert_eq!(choice, BufferChoice::Safe);
     }
 }

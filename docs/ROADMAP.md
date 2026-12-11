@@ -1,6 +1,6 @@
 # Roadmap: plan for review
 
-Status: **proposal**, except noise reduction (section 1), including the voice-aware gate, the meter target band and gain hint (F2) and global hotkeys (F3), which are built.
+Status: **proposal**, except noise reduction (section 1), including the voice-aware gate, the meter target band and gain hint (F2), global hotkeys (F3) and the ASIO buffer (L4), which are built.
 Scope and order are the user's call (see [Open questions](#open-questions)).
 
 This plan covers yap's own features. It leaves out vendor hardware controls,
@@ -90,7 +90,7 @@ it matters**.
 | L1 | **Built.** **Delay breakdown.** The footer delay opens a short list: input buffer, pacing margin, effects (each plugin plus noise reduction), output buffer and the cable's estimate. *How: the engine's new `audio.delay` request splits the path's delay into those parts; clicking the footer's delay opens the output menu with **Delay** first, and parts worked out from buffer sizes say "estimate".* | Engine fields, app | Users can't lower a number they can't take apart. Today, `latencyMs` leaves out the converters and the cable. |
 | L2 | **Built.** **Delay on each effect row.** A plugin or effect that adds over about 2 ms shows "+N ms" on its row. The plugin pane suggests the plugin's own low-latency or zero-lookahead mode when it has one. *How: rows read each plugin's live latency from `audio.state`; the pane matches parameter names (low/zero latency, lookahead, linear phase, latency or phase mode) and offers one click for switches and lookahead.* | App | Lookahead limiters and linear-phase EQs are the usual hidden 10–40 ms. Live plugin latency (this round) makes the figure accurate. |
 | L3 | **Built.** **Fast monitor.** A monitor setting: *Full chain* (today), *Skip slow effects* (the monitor taps before the first effect that adds delay), or *Mic only*. Default: *Full chain*. *How: Settings › Audio › Monitor hears sets `monitorTap`; the chain copies the block for the monitor just before the first plugin whose node reports latency (or before any effect), the monitored channels are mixed into that copy, and the stream keeps the whole chain.* | Engine (second tap point), app | You feel delay in your own headphones far more than the stream does. This keeps the stream's quality and makes the monitor quick. |
-| L4 | **ASIO buffer size from yap.** It lists the driver's sizes (min, preferred, max) as *Lowest*, *Balanced* or *Safe*. Glitches are watched, and yap suggests one step up when they appear. | Engine, app | Today the buffer is set in the interface's own control panel. The audio is stopped before any change; never reset a streaming ASIO driver. |
+| L4 | **Built.** **ASIO buffer size from yap.** It lists the driver's sizes (min, preferred, max) as *Lowest*, *Balanced* or *Safe*. Glitches are watched, and yap suggests one step up when they appear. *How: the `asioBuffer` setting (default `balanced`, the panel's size) is handed to `createBuffers` only after the input is stopped, the capture stream reports the driver's sizes and the next longer choice, and the app suggests it after three dropouts in 30 s.* | Engine, app | Today the buffer is set in the interface's own control panel. The audio is stopped before any change; never reset a streaming ASIO driver. |
 | L5 | **Rate mismatch hint.** When the mic, the cable and the receiving app run at different rates, yap says so and offers to match them (for example, set the cable to the mic's rate). | App | Every resampler adds delay and costs quality. Exclusive mode is already turned down for this case; this explains why. **Built:** the cable card lists each step's rate, says what the conversions cost and which devices to set to 48 kHz in Windows; its only button switches yap to another cable already at the mic's rate. |
 | L6 | **yap's own cable (M6).** A virtual mic with a small, fixed buffer in place of VB-CABLE's large one. | Driver, signing | This is often the largest single term. It is blocked on driver signing for end users. Until then, L1 names the cable's share, so users know it isn't yap's processing. |
 
@@ -117,8 +117,7 @@ says what it trades.
    L1 and L2 are built.
 3. **Sound check and gain help** (F1, F2): they pair with noise reduction and
    the setup guide. Sound check is built.
-4. **Fast monitor and ASIO buffer** (L3, L4), as settings. The fast monitor
-   is built.
+4. **Fast monitor and ASIO buffer** (L3, L4), as settings. Both are built.
 5. **Hotkeys and gain lock** (F3, F4). Both are built.
 6. **Separate monitor and stream mix** (F5), then channels (F6). This is the
    largest engine change. It starts with a design note (ADR), because the

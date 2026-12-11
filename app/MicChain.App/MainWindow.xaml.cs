@@ -599,6 +599,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             AsioLongBuffer: SupportsAsioChoice(_engine) ? AsioLongBuffer.IsOn : null,
             InputChannels: inputChannels,
             GainLock: SupportsGainLock(_engine) ? GainLock.IsOn : null,
+            AsioBuffer: SupportsAsioBuffer(_engine) ? SelectedAsioBuffer() ?? _state?.Settings.AsioBuffer : null,
             MonitorTap: SupportsMonitorTap(_engine) ? MonitorTapChoice.At(MonitorTapChoiceBox.SelectedIndex) : null);
     }
 
@@ -703,6 +704,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         EngineCustom.Visibility = auto ? Visibility.Collapsed : Visibility.Visible;
         EngineTuning.Visibility = presets ? Visibility.Visible : Visibility.Collapsed;
         AsioLongBufferRow.Visibility = SupportsAsioChoice(_engine) ? Visibility.Visible : Visibility.Collapsed;
+        ShowAsioBuffer(_state, select: false);
         UpdateGainCheck();
         ShowGainLock();
         ShowMonitorTap();
@@ -806,6 +808,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             ShowMonitorTap();
             MonitorTapChoiceBox.SelectedIndex = MonitorTapChoice.IndexOf(state.Settings.MonitorTap);
             FillAsioDrivers(state.Settings.AsioDriver);
+            ShowAsioBuffer(state, select: true);
             EnginePresetChoice.SelectedIndex = state.Settings.EnginePreset == EnginePreset.Custom ? 1 : 0;
             MarginMs.Value = state.Settings.MarginMs;
             CableDelayChoice.SelectedIndex = state.Settings.CableDelay == CableDelay.Measure ? 1 : 0;
@@ -1011,6 +1014,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         var total = meters.LatencyMs + plugins + effects;
         ShowRoutingMeters(meters, total, plugins, effects);
         ShowStreamMeters(meters, total, plugins, effects);
+        WatchAsioDropouts(meters);
     });
 
     /// <summary>
