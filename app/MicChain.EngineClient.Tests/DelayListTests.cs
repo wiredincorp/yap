@@ -43,7 +43,7 @@ public sealed class DelayListTests
         Assert.Contains("Measure", cable.Tip);
         Assert.True(DelayList.IsEstimate(delay));
         Assert.Equal("Delay: about 12 ms", DelayList.Title(delay));
-        Assert.Equal("Not counted: the receiving app's own buffer", DelayList.NotCounted(delay));
+        Assert.Equal("Not counted: the receiving app's buffer", DelayList.NotCounted(delay));
         Assert.DoesNotContain(DelayList.Rows(delay), row => row.Label == "Output device");
     }
 
@@ -67,6 +67,16 @@ public sealed class DelayListTests
         Assert.Equal([("Input buffer (estimate)", "10 ms"), ("Output buffer (estimate)", "15 ms")], rows.Select(r => (r.Label, r.Value)));
         Assert.Equal("Delay: about 25 ms", DelayList.Title(delay));
         Assert.Equal("Not counted: Windows' rate conversion", DelayList.NotCounted(delay));
+    }
+
+    [Fact]
+    public void Before_the_delay_is_measured_a_cable_is_named_as_not_counted_rather_than_shown_at_zero()
+    {
+        var delay = Measured(cable: true) with { Measured = false, InputMs = 10, MarginMs = 0, OutputBufferMs = 15, OutputMs = 0, PathMs = 25, TotalMs = 25 };
+
+        Assert.DoesNotContain(DelayList.Rows(delay), row => row.Label.StartsWith("Virtual cable", StringComparison.Ordinal));
+        Assert.Equal("Not counted: the virtual cable, the receiving app's buffer", DelayList.NotCounted(delay));
+        Assert.Equal("Delay: about 25 ms", DelayList.Title(delay));
     }
 
     [Fact]

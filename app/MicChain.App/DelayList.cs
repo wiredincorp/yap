@@ -45,7 +45,9 @@ public static class DelayList
         }
         rows.Add(new("Output buffer" + estimate, Ms(delay.OutputBufferMs),
             "Sound waiting in yap's queue and in the output's Windows buffer."));
-        if (delay.Cable)
+        // Before the path is measured there is no figure for what follows the Windows buffer:
+        // NotCounted names the cable instead of showing it at 0 ms.
+        if (delay.Measured && delay.Cable)
         {
             rows.Add(new(delay.CableMeasured ? "Virtual cable (measured)" : "Virtual cable (estimate)", Ms(delay.OutputMs),
                 delay.CableMeasured
@@ -61,11 +63,14 @@ public static class DelayList
     }
 
     /// <summary>What the total leaves out, ready to show under the rows; empty when nothing is.</summary>
-    public static string NotCounted(DelayBreakdown delay) =>
-        delay.Converted
-            ? delay.Cable ? "Not counted: Windows' rate conversion, the receiving app's buffer"
-                : "Not counted: Windows' rate conversion"
-            : delay.Cable ? "Not counted: the receiving app's own buffer" : string.Empty;
+    public static string NotCounted(DelayBreakdown delay)
+    {
+        var left = new List<string>();
+        if (delay.Converted) { left.Add("Windows' rate conversion"); }
+        if (delay.Cable && !delay.Measured) { left.Add("the virtual cable"); }
+        if (delay.Cable) { left.Add("the receiving app's buffer"); }
+        return left.Count == 0 ? string.Empty : "Not counted: " + string.Join(", ", left);
+    }
 
     /// <summary>"0.4 ms", "3.2 ms", "23 ms".</summary>
     public static string Ms(double ms) =>
