@@ -64,8 +64,10 @@ delay. [NOISE-SUPPRESSION.md](NOISE-SUPPRESSION.md) explains how it works.
   Existing chains don't move.
 - **Voice-aware gate**: feed RNNoise's voice probability to the gate, so a
   cough or a keyboard doesn't open it.
-- **Inline mode** as a setting: more removal for about 20 ms of delay, for
-  users who don't monitor themselves. The zero-delay mode stays the default.
+- **Inline mode**: **built**. The effect's Mode setting holds the voice
+  back 20 ms so RNNoise's gains line up with it (no fast path); the delay is
+  reported as `effectLatencySamples` and added to the footer's latency. The
+  zero-delay mode stays the default.
 - **DeepFilterNet "High quality"**
   ([MIT or Apache-2.0](https://github.com/rikorose/deepfilternet)), only if
   RNNoise falls short in practice. It removes noise that overlaps the voice
@@ -122,9 +124,9 @@ says what it trades.
 
 ## Open questions
 
-1. **Noise reduction strength**: is the zero-delay version's removal enough,
-   or is an *Inline* mode (5–10 dB more, about 20 ms more delay) or
-   DeepFilterNet worth adding?
+1. **Noise reduction strength**: an *Inline* mode (about 20 ms more delay)
+   is now a setting; in yap's test it removes about 2.5 dB more between
+   words, mostly just after each word. Is DeepFilterNet still worth adding?
 2. **Defaults**: should Clean voice and the setup guide turn noise
    suppression on for new users, as Noisy room now does? Existing chains don't change either way.
 3. **Fast monitor**: keep *Full chain* as the default, or default to *Skip

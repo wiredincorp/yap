@@ -40,7 +40,9 @@ public static class DelayList
         foreach (var effect in delay.Effects)
         {
             rows.Add(effect.Kind == EffectKind.NoiseSuppression
-                ? new(effect.Name, Ms(effect.Ms), "Works beside the sound rather than in its way, so it adds no delay.")
+                ? new(effect.Name, Ms(effect.Ms), effect.Ms > 0
+                    ? "More removal mode holds your voice back so RNNoise's cut lines up with it. No delay mode adds none, and removes a little less."
+                    : "Works beside the sound rather than in its way, so it adds no delay.")
                 : new(effect.Name, Ms(effect.Ms), "The latency this plugin reports. Its own low-latency or zero-lookahead mode, if it has one, lowers it."));
         }
         rows.Add(new("Output buffer" + estimate, Ms(delay.OutputBufferMs),

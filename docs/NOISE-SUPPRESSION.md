@@ -51,6 +51,32 @@ through a 5 ms window. When at least three speech bands rise well above the
 noise measured in quiet moments, those bands open at once. RNNoise takes over
 once it catches up.
 
+## Inline mode
+
+The effect's **Mode** chooses between **No delay** (the default) and **More
+removal · +20 ms**, which runs RNNoise inline. The setting is saved as
+`"inline": true` on the effect; chains and presets without it keep no delay.
+
+Inline mode holds the voice back 20 ms (plus a few samples of the analysis
+resampler at rates above 48 kHz), so each RNNoise frame's gains reach the
+audio they were measured on. The filter then moves from one frame's gains to
+the next over 10 ms, while the audio between those frames' window centres
+goes through, as RNNoise's overlap-add does. The fast path isn't needed and
+is off, so it can't open bands on a swing of the noise.
+
+In `tests` (`inline_mode_removes_more_around_words_and_keeps_word_starts`,
+a synthetic voice in 300 ms words over fan noise), inline mode removes
+13.5 dB in the gaps between words where no delay removes 10.9 dB; most of the
+difference is in the first 25 ms after each word. Word starts lose 0.1 dB
+instead of 1.4 dB. Steady noise is turned down the same in both modes.
+
+The delay counts in the reported latency: the engine sends it as
+`audio.state.effectLatencySamples` at the running rate, and the footer, the
+Routing page and the chain header add it to the total and name it. The delay
+is in everything yap sends, including your monitor, so inline mode suits
+people who don't listen to themselves. Switching modes crossfades the chain,
+like adding a plugin, and the suppressor keeps running.
+
 ## Range
 
 `rangeDb` limits how much is taken away. -100 (Full) removes all it can. Light
@@ -71,7 +97,8 @@ chain doesn't restart it or let noise burst through.
 
 ## Cost and limits
 
-About 0.8% of one core at 48 kHz, and 1.7% at 96 kHz (`dsp_bench`).
+About 0.8% of one core at 48 kHz, and 1.7% at 96 kHz (`dsp_bench`). Inline
+mode skips the fast path, so it costs a little less: 0.7% and 1.4%.
 
 - It removes steady noise. Keyboard clicks and other short sounds are turned
   down less than with an inline suppressor that can look ahead.
@@ -80,4 +107,6 @@ About 0.8% of one core at 48 kHz, and 1.7% at 96 kHz (`dsp_bench`).
   a high-pass before it helps.
 - Compared with running RNNoise inline, it removes about 5–10 dB less noise
   between words (22–23 dB instead of 27–33 dB in our tests), in exchange for
-  adding no delay.
+  adding no delay. yap's inline mode, which applies RNNoise's gains through
+  the same filter, gained less than that in its own test (above); real
+  speech and noise may differ.

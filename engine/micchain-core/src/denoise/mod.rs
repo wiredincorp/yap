@@ -19,8 +19,16 @@
 //!
 //! The cost is that the gains follow the noise a few milliseconds late,
 //! which suits steady noise (fans, hum, hiss, traffic) better than sudden
-//! sounds. Everything is allocated in [`Suppressor::new`]; processing does
-//! not allocate, lock or block.
+//! sounds.
+//!
+//! **Inline mode** ([`Suppressor::set_inline`]) trades delay for removal:
+//! the voice is held back by [`inline_delay_samples`] (about 20 ms, as
+//! inline RNNoise), so each frame's gains reach the audio they were measured
+//! on. The fast path is not needed then, and the filter crossfades from one
+//! frame's gains to the next over 10 ms, as RNNoise's overlap-add does.
+//!
+//! Everything is allocated in [`Suppressor::new`]; processing does not
+//! allocate, lock or block.
 
 mod rnnoise;
 
@@ -56,6 +64,19 @@ const COEFF_STEP: usize = 16;
 /// Smallest change of any band's gain, in dB, worth a new filter.
 const REDESIGN_DB: f32 = 0.5;
 
+/// How far inline mode holds the voice back: one RNNoise frame plus its
+/// overlap, so the filter moves from one frame's gains to the next while
+/// the audio between those frames' window centres goes through.
+const INLINE_DELAY_SECONDS: f64 = 0.020;
+
+/// The delay inline mode adds at `sample_rate`, in samples: 20 ms, plus the
+/// few samples the analysis resampler takes at rates above 48 kHz. The chain
+/// reports this as the effect's latency.
+pub fn inline_delay_samples(sample_rate: u32) -> u32 {
+    let rate = f64::from(sample_rate.max(8_000));
+    ((rate * INLINE_DELAY_SECONDS).round() as usize + RateConverter::new(rate).delay()) as u32
+}
+
 /// Removes steady background noise from a voice with almost no delay.
 #[derive(Clone)]
 pub struct Suppressor {
@@ -65,6 +86,14 @@ pub struct Suppressor {
     floor_changed: bool,
     /// Only the filter runs, unchanged; see [`Suppressor::freeze_from`].
     frozen: bool,
+    /// RNNoise inline: the voice waits for the gains; see [`Suppressor::set_inline`].
+    inline: bool,
+    /// The last `delay[0].len()` inputs per channel, oldest at `delay_pos`.
+    /// Always written, so switching to inline mode needs no warm-up.
+    delay: [Box<[f32]>; 2],
+    delay_pos: usize,
+    /// Samples between RNNoise frames at the device rate, the inline crossfade.
+    frame_len: usize,
 
     // Analysis on a 48 kHz side copy.
     converter: RateConverter,
@@ -126,10 +155,18 @@ impl Suppressor {
             .collect();
         let mut coeffs = vec![0.0; taps].into_boxed_slice();
         coeffs[0] = 1.0;
+        let delay = inline_delay_samples(sample_rate) as usize;
         Box::new(Self {
             floor: 0.0,
             floor_changed: false,
             frozen: false,
+            inline: false,
+            delay: [
+                vec![0.0; delay].into_boxed_slice(),
+                vec![0.0; delay].into_boxed_slice(),
+            ],
+            delay_pos: 0,
+            frame_len: (rate * FRAME_SIZE as f64 / ANALYSIS_RATE).round() as usize,
             converter: RateConverter::new(rate),
             frame: Box::new([0.0; FRAME_SIZE]),
             fill: 0,
@@ -179,6 +216,23 @@ impl Suppressor {
         }
     }
 
+    /// Runs RNNoise inline: the voice is delayed by [`inline_delay_samples`]
+    /// so the gains line up with it, which removes more noise between words
+    /// and keeps word starts without the fast path. Off by default: no delay.
+    /// Switching takes effect at once; the chain crossfades the change.
+    pub fn set_inline(&mut self, inline: bool) {
+        if inline != self.inline {
+            self.inline = inline;
+            // Rebuild the filter for the new mode's gains at the next update.
+            self.floor_changed = true;
+        }
+    }
+
+    /// Whether the voice is delayed for inline mode.
+    pub fn is_inline(&self) -> bool {
+        self.inline
+    }
+
     /// Takes `live`'s current filter and recent input, and from then on only
     /// runs that filter. An outgoing chain uses this for the few
     /// milliseconds it fades out, after its own suppressor moved to the new
@@ -192,6 +246,11 @@ impl Suppressor {
             mine.copy_from_slice(theirs);
         }
         self.history_pos = live.history_pos;
+        for (mine, theirs) in self.delay.iter_mut().zip(&live.delay) {
+            mine.copy_from_slice(theirs);
+        }
+        self.delay_pos = live.delay_pos;
+        self.inline = live.inline;
         self.reduction_db = live.reduction_db;
         self.frozen = true;
     }
@@ -204,6 +263,29 @@ impl Suppressor {
     /// Processes planar stereo in place. When both sides are the same, as
     /// with a mono mic, the filter runs once.
     pub fn process(&mut self, left: &mut [f64], right: &mut [f64]) {
+        self.run(left, right, None);
+    }
+
+    /// As [`Suppressor::process`], and writes the untouched voice the filter
+    /// was given to `dry`: the input, or in inline mode the input from
+    /// [`inline_delay_samples`] ago. Blending that back keeps the two in
+    /// line, where the undelayed input would comb-filter.
+    pub fn process_keeping_dry(
+        &mut self,
+        left: &mut [f64],
+        right: &mut [f64],
+        dry_left: &mut [f64],
+        dry_right: &mut [f64],
+    ) {
+        self.run(left, right, Some((dry_left, dry_right)));
+    }
+
+    fn run(
+        &mut self,
+        left: &mut [f64],
+        right: &mut [f64],
+        mut dry: Option<(&mut [f64], &mut [f64])>,
+    ) {
         let same = left == right;
         for index in 0..left.len().min(right.len()) {
             let mono = if same {
@@ -213,8 +295,36 @@ impl Suppressor {
             };
             if !self.frozen {
                 self.analyze(mono);
-                self.fast_path(mono);
+                if !self.inline {
+                    self.fast_path(mono);
+                }
                 self.advance_fade();
+            }
+
+            // The voice, or in inline mode the voice from the delay ago.
+            let live = [left[index] as f32, right[index] as f32];
+            let pos = self.delay_pos;
+            let delayed = [self.delay[0][pos], self.delay[1][pos]];
+            self.delay[0][pos] = live[0];
+            self.delay[1][pos] = live[1];
+            self.delay_pos = if pos + 1 == self.delay[0].len() {
+                0
+            } else {
+                pos + 1
+            };
+            let voice = if self.inline { delayed } else { live };
+            if let Some((dry_left, dry_right)) = dry.as_mut() {
+                let inline = self.inline;
+                dry_left[index] = if inline {
+                    f64::from(delayed[0])
+                } else {
+                    left[index]
+                };
+                dry_right[index] = if inline {
+                    f64::from(delayed[1])
+                } else {
+                    right[index]
+                };
             }
 
             let taps = self.taps;
@@ -225,12 +335,7 @@ impl Suppressor {
             };
             let pos = self.history_pos;
             let channels = if same { 1 } else { 2 };
-            for channel in 0..channels {
-                let input = if channel == 0 {
-                    left[index]
-                } else {
-                    right[index]
-                } as f32;
+            for (channel, &input) in voice.iter().enumerate().take(channels) {
                 let history = &mut self.history[channel];
                 history[pos] = input;
                 history[pos + taps] = input;
@@ -258,8 +363,38 @@ impl Suppressor {
             if self.fill == FRAME_SIZE {
                 self.fill = 0;
                 self.analyzer.analyze(&self.frame, &mut self.rnn_gains);
+                if self.inline {
+                    self.follow_frame();
+                }
             }
         }
+    }
+
+    /// Inline mode, after each RNNoise frame: crossfade to a filter with the
+    /// new gains over one frame, so each part of the delayed voice gets a
+    /// blend of the two frames whose windows cover it.
+    fn follow_frame(&mut self) {
+        let floor = self.floor;
+        let gains = self.rnn_gains.map(|gain| gain.max(floor));
+        // The audio between this frame's window centre and the last one's
+        // is going through now; finish the previous fade at once first.
+        if self.fade_pos < self.fade_len {
+            self.coeffs.copy_from_slice(&self.to);
+        }
+        let moved = gains
+            .iter()
+            .zip(&self.designed)
+            .any(|(&new, &old)| (db(new) - db(old)).abs() > REDESIGN_DB);
+        if moved || self.floor_changed {
+            self.floor_changed = false;
+            self.designed = gains;
+            self.from.copy_from_slice(&self.coeffs);
+            self.designer
+                .design(|hz| rnnoise::gain_at(&gains, hz).max(floor), &mut self.to);
+            self.fade_pos = 0;
+            self.fade_len = self.frame_len;
+        }
+        self.reduction_db = speech_reduction_db(&self.designed);
     }
 
     /// Every hop: band levels of the last 5 ms, the fast gains, and a new
@@ -337,8 +472,7 @@ impl Suppressor {
             self.fade_pos = 0;
             self.fade_len = self.hop;
         }
-        // Speech bands, 200 Hz to 4 kHz.
-        self.reduction_db = -gains[1..14].iter().map(|&g| db(g)).sum::<f32>() / 13.0;
+        self.reduction_db = speech_reduction_db(&gains);
     }
 
     fn advance_fade(&mut self) {
@@ -353,6 +487,11 @@ impl Suppressor {
         }
         self.fade_pos += 1;
     }
+}
+
+/// Average cut across the speech bands, 200 Hz to 4 kHz, in dB (positive).
+fn speech_reduction_db(gains: &[f32; NB_BANDS]) -> f32 {
+    -gains[1..14].iter().map(|&g| db(g)).sum::<f32>() / 13.0
 }
 
 fn db(gain: f32) -> f32 {
@@ -491,6 +630,16 @@ impl RateConverter {
             lowpass_pos: 0,
             recent: [0.0; 4],
             position: 1.0,
+        }
+    }
+
+    /// Roughly how many input samples late the converted copy is: half the
+    /// low-pass, and one for the interpolation.
+    fn delay(&self) -> usize {
+        if self.step == 1.0 {
+            0
+        } else {
+            self.lowpass.len() / 2 + 1
         }
     }
 

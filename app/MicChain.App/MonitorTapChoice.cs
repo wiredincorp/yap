@@ -33,7 +33,7 @@ public static class MonitorTapChoice
 
     /// <summary>
     /// The first effect that adds delay, as the engine finds it: a plugin that is on, loaded,
-    /// running and reports latency. Its name, and the delay of it and every effect after it:
+    /// running and reports latency, or noise suppression in inline mode. Its name, and the delay of it and every effect after it:
     /// what "Skip slow effects" takes out of the monitor. Null when no effect adds delay.
     /// </summary>
     public static (string Name, double SkippedMs)? FirstSlowEffect(ChainConfig? chain, IReadOnlyList<PluginStatus>? plugins, double? sampleRate)
@@ -81,13 +81,15 @@ public static class MonitorTapChoice
 
     private static double DelayMs(EffectConfig effect, ChainConfig chain, IReadOnlyList<PluginStatus>? plugins, double? sampleRate)
     {
+        if (effect.Kind == EffectKind.NoiseSuppression) { return NoiseGuide.DelayMs(effect, chain.Bypassed); }
         if (effect.Kind != EffectKind.Plugin || effect.Plugin is not { } plugin) { return 0; }
         var status = plugins?.FirstOrDefault(candidate => candidate.Id == plugin.Id);
         return PluginPresentation.EffectDelayMs(status, sampleRate, effect.Enabled, chain.Bypassed);
     }
 
     private static string EffectName(EffectConfig effect) =>
-        effect.Plugin is { Name: var name } && !string.IsNullOrWhiteSpace(name) ? name.Trim() : "Plugin";
+        effect.Kind == EffectKind.NoiseSuppression ? "Noise suppression"
+        : effect.Plugin is { Name: var name } && !string.IsNullOrWhiteSpace(name) ? name.Trim() : "Plugin";
 
     private static string Ms(double ms) => DelayList.Ms(ms);
 }
