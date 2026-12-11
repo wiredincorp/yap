@@ -39,6 +39,13 @@ public sealed class ChainEditor : UserControl
         public FrameworkElement? Icon;
         public FontIcon? Chevron;
         public bool Hovered;
+        /// <summary>The thin bar under the summary that shows how much of the effect is heard.</summary>
+        public Grid? Amount;
+        public ColumnDefinition? AmountFill, AmountRest;
+        /// <summary>The wheel or keyboard just changed the amount: the summary shows it for a moment.</summary>
+        public bool Adjusting;
+        /// <summary>Wheel travel short of a whole step (precision touchpads send small deltas).</summary>
+        public double WheelRemainder;
         public MenuFlyoutItem? Retry;
         /// <summary>The plugin's editor is in its own window (plugin effects only).</summary>
         public bool SeparateWindow;
@@ -83,6 +90,9 @@ public sealed class ChainEditor : UserControl
     private readonly Border _browserPanel = TextStyles.Card();
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(180) };
     private readonly DispatcherTimer _analysisTimer = new() { Interval = TimeSpan.FromMilliseconds(33) };
+    /// <summary>How long a row shows its amount after the last wheel step or key press.</summary>
+    private readonly DispatcherTimer _amountTimer = new() { Interval = TimeSpan.FromMilliseconds(1200) };
+    private Model? _adjusting;
     private readonly AnalysisSnapshot _analysis = new();
     private Func<AnalysisSnapshot, bool>? _readAnalysis;
     private ulong _lastAnalysisSequence;
@@ -261,6 +271,7 @@ public sealed class ChainEditor : UserControl
         Content = new Grid { Children = { _editors, _browserPanel } };
         _timer.Tick += (_, _) => { _timer.Stop(); EditDebounced?.Invoke(this, EventArgs.Empty); };
         _analysisTimer.Tick += (_, _) => PollAnalysis();
+        _amountTimer.Tick += (_, _) => EndAdjusting();
         Unloaded += (_, _) => _analysisTimer.Stop();
         Loaded += (_, _) => UpdateAnalysisPolling();
         ApplyLayout(); RenderRows(); RenderPane();
@@ -331,6 +342,13 @@ public sealed class ChainEditor : UserControl
         };
         _list.KeyDown += (_, e) =>
         {
+            // Plus and minus change the selected effect's amount, like the wheel over its row.
+            if (AmountKeyStep(e.Key) is { } direction && _selected is { } focused && !FromRowControl(e.OriginalSource, _list))
+            {
+                StepAmount(focused, direction, Fine());
+                e.Handled = true;
+                return;
+            }
             // Buttons and switches in a row retain their own Enter behavior.
             if (e.Key != Windows.System.VirtualKey.Enter || _selected is not { } model || FromRowControl(e.OriginalSource, _list)) { return; }
             if (_view == ChainView.List) { EditRequested?.Invoke(this, EventArgs.Empty); e.Handled = true; }
@@ -338,7 +356,12 @@ public sealed class ChainEditor : UserControl
         };
         _list.DragItemsCompleted += (_, _) => AdoptRowOrder();
         // Screen readers and UI Automation read the item container, not the panel inside it.
-        _list.ContainerContentChanging += (_, e) => { if (e.Item is Grid row) { AutomationProperties.SetName(e.ItemContainer, AutomationProperties.GetName(row)); } };
+        _list.ContainerContentChanging += (_, e) =>
+        {
+            if (e.Item is not Grid row) { return; }
+            AutomationProperties.SetName(e.ItemContainer, AutomationProperties.GetName(row));
+            AutomationProperties.SetHelpText(e.ItemContainer, AmountHelp);
+        };
         var listArea = new Grid();
         listArea.Children.Add(_list);
         _empty.Children.Add(TextStyles.Text(headphones ? "Add Parametric EQ to shape your headphone sound." : "Your microphone, without the noise.", TextStyles.BodyStrong, wrap: true));
@@ -591,11 +614,12 @@ public sealed class ChainEditor : UserControl
         if (model.Enabled is { } enabled && enabled.IsOn != value.Enabled) { enabled.IsOn = value.Enabled; }
         if (model.Summary is { } summary)
         {
-            var summaryText = Summary(model);
+            var summaryText = RowSummary(model);
             if (summary.Text != summaryText) { summary.Text = summaryText; }
             if (summary.Parent is UIElement text) { text.Opacity = value.Enabled ? 1 : 0.55; }
         }
         if (model.Icon is { } icon) { icon.Opacity = value.Enabled ? 1 : 0.45; }
+        UpdateAmount(model);
         model.Editor?.Show(value);
         if (ReferenceEquals(model, _selected))
         {
@@ -784,10 +808,16 @@ public sealed class ChainEditor : UserControl
         if (!model.IsPlugin) { return Summary(model.Value); }
         if (_pluginStatus.GetValueOrDefault(model.Value.Plugin!.Id)?.Quarantined == true) { return "Stopped after a crash"; }
         if (PluginError(model.Value.Plugin!.Id) is { } error) { return error.StartsWith("Loading", StringComparison.Ordinal) ? "Loading…" : "Unavailable"; }
-        return model.SeparateWindow ? $"{model.Value.Plugin!.Vendor} · popped out" : model.Value.Plugin!.Vendor;
+        var vendor = model.SeparateWindow ? $"{model.Value.Plugin!.Vendor} · popped out" : model.Value.Plugin!.Vendor;
+        return EffectAmount.WithAmount(vendor, model.Value);
     }
 
-    private static string Summary(EffectConfig value) => value.Kind switch
+    /// <summary>A row's second line: the effect's settings, or its amount while the wheel or keys change it.</summary>
+    private string RowSummary(Model model) => model.Adjusting ? EffectAmount.Label(model.Value) : Summary(model);
+
+    private static string Summary(EffectConfig value) => EffectAmount.WithAmount(SettingsSummary(value), value);
+
+    private static string SettingsSummary(EffectConfig value) => value.Kind switch
     {
         EffectKind.Gain => $"{value.GainDb:+0.#;-0.#;0} dB",
         EffectKind.HighPass => value.SlopeDb != 12 ? $"{value.FrequencyHz:0} Hz · {value.SlopeDb:0} dB/oct" : $"{value.FrequencyHz:0} Hz",
@@ -819,7 +849,7 @@ public sealed class ChainEditor : UserControl
 
     private void UpdateRowStatus(Model model)
     {
-        if (model.Summary is { } summary) { summary.Text = Summary(model); }
+        if (model.Summary is { } summary) { summary.Text = RowSummary(model); }
         if (model.Status is not { } status || model.Value.Plugin is not { } plugin) { return; }
         var error = PluginError(plugin.Id);
         if (model.Retry is { } retry)
@@ -881,7 +911,12 @@ public sealed class ChainEditor : UserControl
         var name = EffectName(model.Value);
         if (!row.Padding.Equals(RowPadding)) { row.Padding = RowPadding; }
         AutomationProperties.SetName(row, $"Edit {name} {index + 1}");
-        if (_list.ContainerFromItem(row) is DependencyObject container) { AutomationProperties.SetName(container, $"Edit {name} {index + 1}"); }
+        AutomationProperties.SetHelpText(row, AmountHelp);
+        if (_list.ContainerFromItem(row) is DependencyObject container)
+        {
+            AutomationProperties.SetName(container, $"Edit {name} {index + 1}");
+            AutomationProperties.SetHelpText(container, AmountHelp);
+        }
         if (model.Enabled is { } enabled) { AutomationProperties.SetName(enabled, $"Enable {name} {index + 1}"); }
         if (model.More is { } more) { AutomationProperties.SetName(more, $"Actions for {name} {index + 1}"); }
     }
@@ -907,10 +942,28 @@ public sealed class ChainEditor : UserControl
 
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Opacity = model.Value.Enabled ? 1 : 0.55 };
         text.Children.Add(TextStyles.Text(name, TextStyles.BodyStrong));
-        var summary = TextStyles.Text(Summary(model), TextStyles.SecondaryCaption);
+        var summary = TextStyles.Text(RowSummary(model), TextStyles.SecondaryCaption);
         model.Summary = summary;
         text.Children.Add(summary);
         row.Children.Add(text); Grid.SetColumn(text, 1);
+
+        // How much of the effect is heard, drawn in the row's bottom padding so
+        // the row keeps its height. It shows while the amount is below 100%,
+        // and on hover as a hint that the wheel changes it.
+        model.AmountFill = new() { Width = new(model.Value.Mix, GridUnitType.Star) };
+        model.AmountRest = new() { Width = new(100 - model.Value.Mix, GridUnitType.Star) };
+        var amount = new Grid
+        {
+            Height = 3, VerticalAlignment = VerticalAlignment.Bottom, Margin = new(0, 0, 0, -6),
+            IsHitTestVisible = false, Opacity = 0, ColumnDefinitions = { model.AmountFill, model.AmountRest },
+        };
+        var track = new Border { Style = TextStyles.Get("AmountTrackStyle") };
+        Grid.SetColumnSpan(track, 2);
+        amount.Children.Add(track);
+        amount.Children.Add(new Border { Style = TextStyles.Get("AmountFillStyle") });
+        model.Amount = amount;
+        row.Children.Add(amount); Grid.SetColumn(amount, 1);
+        row.PointerWheelChanged += (_, e) => OnRowWheel(model, e);
 
         var status = new FontIcon { Glyph = "\uE7BA", FontSize = 16, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 110, 90)), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
         model.Status = status;
@@ -920,8 +973,8 @@ public sealed class ChainEditor : UserControl
         var more = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 16 }, Width = 28, Height = 28, Style = TextStyles.Get("QuietButtonStyle"), VerticalAlignment = VerticalAlignment.Center, Opacity = 0 };
         model.More = more;
         ToolTipService.SetToolTip(more, "More");
-        row.PointerEntered += (_, _) => { model.Hovered = true; UpdateRowActions(); };
-        row.PointerExited += (_, _) => { model.Hovered = false; UpdateRowActions(); };
+        row.PointerEntered += (_, _) => { model.Hovered = true; UpdateRowActions(); UpdateAmount(model); };
+        row.PointerExited += (_, _) => { model.Hovered = false; UpdateRowActions(); UpdateAmount(model); };
         more.GotFocus += (_, _) => UpdateRowActions();
         more.LostFocus += (_, _) => UpdateRowActions();
 
@@ -970,6 +1023,7 @@ public sealed class ChainEditor : UserControl
         more.Flyout = menu;
         row.Children.Add(more); Grid.SetColumn(more, 3);
         UpdateRowStatus(model);
+        UpdateAmount(model, animate: false);
         row.DoubleTapped += (_, e) =>
         {
             // A double-click on a row control should only activate that control.
@@ -977,6 +1031,94 @@ public sealed class ChainEditor : UserControl
             if (PreferPopOut) { OpenSeparately(model); e.Handled = true; }
         };
         return row;
+    }
+
+    // ---- Amount ------------------------------------------------------------
+
+    private const string AmountHelp = "Scroll over the effect, or press plus or minus, to change how much of it is heard. Hold Shift for fine steps.";
+
+    /// <summary>
+    /// The wheel over a row changes how much of that effect is heard, in 5%
+    /// steps (1% with Shift, like the editors' knobs), without selecting it.
+    /// Ctrl and the wheel scroll the list instead, for a chain taller than it.
+    /// </summary>
+    private void OnRowWheel(Model model, PointerRoutedEventArgs e)
+    {
+        if (model.Row is not { } row) { return; }
+        var properties = e.GetCurrentPoint(row).Properties;
+        if (properties.IsHorizontalMouseWheel || properties.MouseWheelDelta == 0) { return; }
+        e.Handled = true;
+        if (e.KeyModifiers.HasFlag(Windows.System.VirtualKeyModifiers.Control))
+        {
+            if (FindScrollViewer(_list) is { } scroller)
+            {
+                scroller.ChangeView(null, scroller.VerticalOffset - properties.MouseWheelDelta, null);
+            }
+            return;
+        }
+        // Precision touchpads send fractions of a notch: whole steps apply,
+        // the rest waits for the next event.
+        model.WheelRemainder += properties.MouseWheelDelta / 120.0;
+        var steps = (int)Math.Truncate(model.WheelRemainder);
+        model.WheelRemainder -= steps;
+        if (steps == 0) { return; }
+        var fine = e.KeyModifiers.HasFlag(Windows.System.VirtualKeyModifiers.Shift);
+        for (var i = 0; i < Math.Abs(steps); i++) { StepAmount(model, Math.Sign(steps), fine); }
+    }
+
+    private static ScrollViewer? FindScrollViewer(DependencyObject root)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if ((child as ScrollViewer ?? FindScrollViewer(child)) is { } scroller) { return scroller; }
+        }
+        return null;
+    }
+
+    private static int? AmountKeyStep(Windows.System.VirtualKey key) => key switch
+    {
+        Windows.System.VirtualKey.Add or (Windows.System.VirtualKey)187 => 1,       // numpad +, =/+ key
+        Windows.System.VirtualKey.Subtract or (Windows.System.VirtualKey)189 => -1, // numpad -, -/_ key
+        _ => null,
+    };
+
+    private static bool Fine() =>
+        (InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
+
+    private void StepAmount(Model model, int direction, bool fine) => SetAmount(model, EffectAmount.Next(model.Value.Mix, direction, fine));
+
+    private void SetAmount(Model model, float mix)
+    {
+        // Show the amount first, so the row's summary updates to it with the edit.
+        if (_adjusting is { } previous && !ReferenceEquals(previous, model)) { EndAdjusting(); }
+        _adjusting = model;
+        model.Adjusting = true;
+        _amountTimer.Stop(); _amountTimer.Start();
+        if (Math.Abs(model.Value.Mix - mix) > 1e-3f) { UpdateEffect(model, model.Value with { Mix = mix }); }
+        else if (model.Summary is { } summary) { summary.Text = RowSummary(model); UpdateAmount(model); }
+    }
+
+    private void EndAdjusting()
+    {
+        _amountTimer.Stop();
+        if (_adjusting is not { } model) { return; }
+        _adjusting = null;
+        model.Adjusting = false;
+        if (model.Summary is { } summary) { summary.Text = RowSummary(model); }
+        UpdateAmount(model);
+    }
+
+    /// <summary>The amount bar follows the effect's amount; it shows below 100%, on hover and while adjusting.</summary>
+    private static void UpdateAmount(Model model, bool animate = true)
+    {
+        if (model.Amount is not { } amount || model.AmountFill is not { } fill || model.AmountRest is not { } rest) { return; }
+        var mix = Math.Clamp(model.Value.Mix, 0, 100);
+        fill.Width = new(mix, GridUnitType.Star);
+        rest.Width = new(100 - mix, GridUnitType.Star);
+        var visible = mix < 99.5f || model.Hovered || model.Adjusting;
+        var opacity = !visible ? 0 : model.Value.Enabled ? 1 : 0.45;
+        if (animate) { Motion.FadeTo(amount, opacity, Motion.Fast); } else { amount.Opacity = opacity; }
     }
 
     private void FillRowMenu(MenuFlyout menu, Model model, Action<Action> afterMenuCloses)
@@ -1006,6 +1148,10 @@ public sealed class ChainEditor : UserControl
         {
             Action("Pop out", "", () => PopOut(model), model.Window is null);
             Action("Dock", "", () => Dock(model), model.Window is not null);
+        }
+        if (model.Value.Mix < 100)
+        {
+            Action("Full amount", "\uE72C", () => SetAmount(model, 100));
         }
         menu.Items.Add(new MenuFlyoutSeparator());
         Action("Move up", "", () => Move(model, -1), index > 0);
