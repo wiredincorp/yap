@@ -89,6 +89,20 @@ public enum InputChannels
     [JsonStringEnumMemberName("stereo")] Stereo,
 }
 
+/// <summary>
+/// Where the monitor hears the microphone from (roadmap L3). The stream always gets the
+/// whole chain; this changes only what you hear. Engines with "audio.monitorTap.v1".
+/// </summary>
+public enum MonitorTap
+{
+    /// <summary>After every effect, with the stream's delay. The default.</summary>
+    [JsonStringEnumMemberName("fullChain")] FullChain,
+    /// <summary>Before the first effect that adds delay (a plugin reporting latency).</summary>
+    [JsonStringEnumMemberName("skipSlow")] SkipSlow,
+    /// <summary>The microphone before any effect.</summary>
+    [JsonStringEnumMemberName("micOnly")] MicOnly,
+}
+
 /// <param name="CaptureChannel">The 0-based input <see cref="InputChannels.Mono"/> takes; null for the first.</param>
 /// <param name="LowLatency">
 /// The engine options (<paramref name="LowLatency"/> to <paramref name="CableDelay"/>) are the
@@ -100,7 +114,8 @@ public sealed record AudioSettings(bool Enabled, string? CaptureDeviceId, string
     EnginePreset? EnginePreset = null, float MarginMs = 1, CableDelay CableDelay = CableDelay.Estimate,
     string? CaptureDeviceName = null, string? RenderDeviceName = null, string? MonitorDeviceName = null,
     string? AsioDriver = null, bool AsioLongBuffer = false, HeadphoneSettings? Headphones = null,
-    InputChannels InputChannels = InputChannels.Mono, bool GainLock = false, HeldLevel? GainLockLevel = null);
+    InputChannels InputChannels = InputChannels.Mono, bool GainLock = false, HeldLevel? GainLockLevel = null,
+    MonitorTap MonitorTap = MonitorTap.FullChain);
 
 /// <summary>The Windows level (0 to 1) the gain lock holds on input <paramref name="DeviceId"/>.</summary>
 public sealed record HeldLevel(string DeviceId, float Level);
@@ -143,7 +158,8 @@ public sealed record DeviceFallback(string Role, string? SavedName, bool Ambiguo
 /// only to engines with "audio.engine.v1", and <paramref name="InputChannels"/> only to engines
 /// with "audio.inputChannels.v1". Without <paramref name="InputChannels"/>, a changed
 /// <paramref name="CaptureChannel"/> means that input alone, and null every input.
-/// Send <paramref name="GainLock"/> only to engines with "audio.gainLock.v1".
+/// Send <paramref name="GainLock"/> only to engines with "audio.gainLock.v1", and
+/// <paramref name="MonitorTap"/> only to engines with "audio.monitorTap.v1".
 /// </summary>
 public sealed record AudioConfiguration(string? CaptureDeviceId, string? RenderDeviceId,
     int? CaptureChannel, float GainDb, bool Muted, bool LowLatency, bool MonitorEnabled = false, string? MonitorDeviceId = null,
@@ -156,7 +172,8 @@ public sealed record AudioConfiguration(string? CaptureDeviceId, string? RenderD
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AsioDriver = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AsioLongBuffer = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] InputChannels? InputChannels = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? GainLock = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? GainLock = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] MonitorTap? MonitorTap = null);
 
 /// <param name="Exclusive">yap has the endpoint to itself, without the Windows mixer.</param>
 /// <param name="AsioDriver">The ASIO driver the input runs on, if any.</param>

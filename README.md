@@ -39,9 +39,12 @@ keeps running in the notification area after you close the window.
   cable, turns it on, matches its formats and levels, and tells you which
   microphone to pick in the other app. The button beside **Output** switches
   between cables in one click.
-- **Monitoring** on a second device (use headphones), a mute for the processed
-  output, chain and per-effect bypass, and versioned JSON presets you can save,
-  load, import and export.
+- **Monitoring** on a second device (use headphones). **Monitor hears** in
+  Settings › Audio trades effects for delay in your headphones only: the full
+  chain, the effects before the first one that adds delay, or your mic alone.
+  What others hear never changes.
+- A mute for the processed output, chain and per-effect bypass, and versioned
+  JSON presets you can save, load, import and export.
 - **Sound check** records 10 seconds of your processed mic and plays it back,
   so you hear yourself as others do (Settings › Audio, the setup guide, or
   Ctrl+K).
@@ -149,7 +152,8 @@ and stay so existing setups carry over.
   cable that is already installed. An unsigned WaveRT driver
   ([driver/](driver/README.md)) is in the repository but is not part of this release.
 - Plugin latency is reported but not compensated.
-- Monitoring plays the same processed signal as the main output.
+- Monitoring plays the main output's mix (from earlier in the chain if you
+  choose); separate monitor and stream mixes are not built yet.
 - The installer and binaries are not code-signed.
 
 ## Build from source
