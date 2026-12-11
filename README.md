@@ -48,8 +48,18 @@ keeps running in the notification area after you close the window.
   inputs is heard in both ears. yap takes **Mono · Input 1** by default; pick
   another input, **Mono · Both mixed** or **Stereo** from the status menu at
   the bottom right, under **Input channels**, or in **Settings › Audio**.
-- **Headphone EQ**: a second effect chain for everything you hear (music,
-  games, calls and your own monitor). Pick **Headphones** from the **Mic**
+- **Channels** (**Ctrl+5**): the soundboard, app audio in groups you name,
+  and a second input (another mic or an instrument) each get a level up to
+  200 %, a mute, a meter and their own chain of built-in effects. Put an app
+  in a group from **App audio**. The second input is off until you turn it on
+  and pick a device; its buffer is **Steady · 40 ms** by default, and
+  **Balanced** (25 ms) or **Quick** (15 ms) cut the delay at more risk of
+  clicks. The soundboard
+  and second input are heard in your monitor; app audio goes to the stream
+  only.
+- **Effects on what you hear** (formerly Headphone EQ): a second effect chain
+  for everything you hear (music, games, calls and your own monitor). Pick
+  **What you hear** from the **Mic**
   heading or press **Ctrl+4**; Ctrl+1 goes back to your mic. It needs a spare
   virtual cable (not the one your mic uses): choose **Set up**, pick the cable
   and your headphones, and keep **Play all Windows sound through it** on. yap

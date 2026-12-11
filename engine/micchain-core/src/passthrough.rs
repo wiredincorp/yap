@@ -2059,25 +2059,32 @@ fn run_capture(
                     processor.process(stereo);
                     let timed = stamp.zip(now_100ns());
                     // A sound check records the processed microphone alone,
-                    // and plays back on the monitor instead of it.
-                    let mut checking = false;
-                    // The monitor hears the soundboard but not the apps, which
-                    // the user already hears from the apps themselves.
-                    if let Some(seat) = &mut seat {
-                        seat.record(stereo);
-                        checking = seat.check_playback(&mut check_out[..stereo.len()]);
-                        seat.sounds(stereo);
-                    }
-                    if let Some(tap) = &mut tap {
-                        let heard = if checking {
-                            &check_out[..stereo.len()]
-                        } else {
-                            &*stereo
-                        };
-                        tap.feed.push(heard, timed, &tap.shared);
-                    }
-                    if let Some(seat) = &mut seat {
-                        seat.apps(stereo);
+                    // and plays back on the monitor instead of it. The monitor
+                    // hears the soundboard and the second input but not the
+                    // apps, which the user already hears from the apps themselves.
+                    match &mut seat {
+                        Some(seat) => {
+                            seat.record(stereo);
+                            let checking = seat.check_playback(&mut check_out[..stereo.len()]);
+                            let heard = &check_out[..stereo.len()];
+                            let mut at = 0;
+                            seat.mix(stereo, |piece, first| {
+                                if let Some(tap) = &mut tap {
+                                    let out = if checking {
+                                        &heard[at..at + piece.len()]
+                                    } else {
+                                        piece
+                                    };
+                                    tap.feed.push(out, timed.filter(|_| first), &tap.shared);
+                                }
+                                at += piece.len();
+                            });
+                        }
+                        None => {
+                            if let Some(tap) = &mut tap {
+                                tap.feed.push(stereo, timed, &tap.shared);
+                            }
+                        }
                     }
                     feed.push(stereo, timed, shared);
                     stamp = None;
@@ -2552,12 +2559,20 @@ impl asio::Process for AsioCapture {
         self.seat.record(stereo);
         let check_out = &mut self.check_out[..stereo.len()];
         let checking = self.seat.check_playback(check_out);
-        self.seat.sounds(stereo);
-        if let Some(tap) = &mut self.tap {
-            let heard = if checking { &*check_out } else { &*stereo };
-            tap.feed.push(heard, timed, &tap.shared);
-        }
-        self.seat.apps(stereo);
+        let heard = &*check_out;
+        let tap = &mut self.tap;
+        let mut at = 0;
+        self.seat.mix(stereo, |piece, first| {
+            if let Some(tap) = tap {
+                let out = if checking {
+                    &heard[at..at + piece.len()]
+                } else {
+                    piece
+                };
+                tap.feed.push(out, timed.filter(|_| first), &tap.shared);
+            }
+            at += piece.len();
+        });
         self.feed.push(stereo, timed, &self.shared);
         self.shared
             .capture_frames

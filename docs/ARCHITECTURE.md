@@ -345,6 +345,13 @@ docs/                      This document
   the next start. While the path runs, a monitor that would play on the
   headphones (chosen, or as the Windows default) plays to the cable instead,
   so the user hears their voice through the headphone chain, a few ms later.
+  The app calls this chain "effects on what you hear".
+- Channels (engines with `channels.v1`): soundboard clips, app groups and an
+  optional second input are channels on the mix bus, each with a level, mute,
+  meter and its own chain of built-in effects. They are added after the mic
+  chain; the soundboard and second input are heard in the monitor, app audio
+  is not. Settings are in `channels.json`. Design, real-time handover and
+  protocol: [ADR 0001](adr/0001-mixer-channels.md).
 - The engine publishes `audio.state` on changes and `audio.meters` at 20 Hz
   while running. Meter fields: captureFrames, renderFrames, captureGlitches,
   droppedFrames, underruns, underrunFrames, bufferedFrames, inputPeak,

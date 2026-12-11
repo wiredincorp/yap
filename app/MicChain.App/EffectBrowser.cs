@@ -46,7 +46,8 @@ public sealed class EffectBrowser : UserControl
     private readonly TextBlock _empty = TextStyles.Text("", TextStyles.SecondaryBody, wrap: true);
     private readonly HyperlinkButton _scan = new() { Content = "Scan for plugins in Settings", Padding = new(8, 4, 8, 4) };
     private IReadOnlyList<Choice> _builtIns = [];
-    private readonly bool _headphones;
+    /// <summary>Noise suppression is left out: the chain is not for a voice.</summary>
+    private readonly bool _noNoise;
     private IReadOnlyList<PluginGroup> _plugins = [];
     private int _pendingFiles;
 
@@ -55,7 +56,7 @@ public sealed class EffectBrowser : UserControl
     /// <summary>The user wants to scan for plugins.</summary>
     public event EventHandler? ScanRequested;
 
-    public EffectBrowser(bool builtInsOnly = false)
+    public EffectBrowser(bool builtInsOnly = false, bool noiseSuppression = true)
     {
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
@@ -84,7 +85,7 @@ public sealed class EffectBrowser : UserControl
         _search.TextChanged += (_, _) => { if (_search.Text != _renderedQuery) { Render(); } };
         _search.KeyDown += OnSearchKey;
         _scan.Click += (_, _) => ScanRequested?.Invoke(this, EventArgs.Empty);
-        _headphones = builtInsOnly;
+        _noNoise = builtInsOnly && !noiseSuppression;
         SetCapabilities(null);
         // Favorites, hiding and recent use change from the library too.
         if (builtInsOnly)
@@ -92,7 +93,10 @@ public sealed class EffectBrowser : UserControl
             _scan.Visibility = Visibility.Collapsed;
             _search.PlaceholderText = "Search effects";
             // Said plainly rather than leaving the user to wonder where their plugins went.
-            var note = TextStyles.Text("Plugins and noise suppression work on your mic chain only. The headphone chain uses yap's other built-in effects.", TextStyles.SecondaryCaption, wrap: true);
+            var note = TextStyles.Text(noiseSuppression
+                ? "Plugins work on your mic chain only. A channel uses yap's built-in effects."
+                : "Plugins and noise suppression work on a voice: your mic chain (and noise suppression on the second input). Here, yap's other built-in effects.",
+                TextStyles.SecondaryCaption, wrap: true);
             note.Margin = new(8, 0, 8, 4);
             AutomationProperties.SetAutomationId(note, "HeadphonePluginNote");
             root.Children.Add(note); Grid.SetRow(note, 3); Grid.SetColumnSpan(note, 2);
@@ -106,7 +110,7 @@ public sealed class EffectBrowser : UserControl
     /// <summary>What the connected engine can run; built-ins it can't are left out.</summary>
     public void SetCapabilities(IReadOnlyCollection<string>? capabilities)
     {
-        _builtIns = BuiltIns.Where(b => NoiseGuide.Offered(b.Kind, _headphones, capabilities))
+        _builtIns = BuiltIns.Where(b => NoiseGuide.Offered(b.Kind, _noNoise, capabilities))
             .Select(b => new Choice(Label(b.Kind), b.Description, "Built-in", b.Glyph, () => Default(b.Kind), null)).ToList();
         QueueRender();
     }

@@ -253,11 +253,64 @@ internal sealed record SoundVolumeRequest(double Volume);
 /// executable, for its icon, when the engine has seen it. Engines with "apps.audio.v1".
 /// </summary>
 public sealed record AppAudioInfo(string Exe, string Name, bool Running, bool Active, bool Enabled, float Gain,
-    bool Capturing, string? Error, float Level, string? Path = null);
+    bool Capturing, string? Error, float Level, string? Path = null, string? Group = null);
 
 public sealed record AppAudioList(IReadOnlyList<AppAudioInfo> Apps);
 
-internal sealed record AppAudioRequest(string Exe, string? Name, bool? Enabled, double? Gain);
+internal sealed record AppAudioRequest(string Exe, string? Name, bool? Enabled, double? Gain,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Group = null);
+
+/// <summary>What a channel of the mixer carries. Engines with "channels.v1".</summary>
+public enum ChannelKind
+{
+    [JsonStringEnumMemberName("soundboard")] Soundboard,
+    /// <summary>A group of apps: the default one or one the user added.</summary>
+    [JsonStringEnumMemberName("apps")] Apps,
+    /// <summary>The second input: another recording device.</summary>
+    [JsonStringEnumMemberName("input")] Input,
+}
+
+/// <summary>
+/// How long the second input's sound waits before it plays: shorter is heard sooner, longer
+/// rides out its clock drifting from the microphone's. Steady is the safe default.
+/// </summary>
+public enum InputBuffer
+{
+    [JsonStringEnumMemberName("quick")] Quick,
+    [JsonStringEnumMemberName("balanced")] Balanced,
+    [JsonStringEnumMemberName("steady")] Steady,
+}
+
+/// <summary>
+/// A channel of the mixer: the soundboard, a group of apps or the second input, with a level
+/// (linear, 0 to 4), a mute, its own chain of built-in effects and its peak since the last look.
+/// <paramref name="Monitored"/> channels are heard on the monitor too. The second input also has
+/// its on switch, device, buffer, whether it records now and why not. Engines with "channels.v1".
+/// </summary>
+public sealed record ChannelInfo(string Id, ChannelKind Kind, string Name, float Level, bool Muted, ChainConfig Chain,
+    bool Monitored, float Peak, bool? Enabled = null, string? DeviceId = null, string? DeviceName = null,
+    InputBuffer? Buffer = null, int? BufferMs = null, bool? Running = null, string? Error = null);
+
+/// <summary>The channels, whether audio runs, and the ID of a group just added.</summary>
+public sealed record ChannelList(IReadOnlyList<ChannelInfo> Channels, bool Running, string? Id = null);
+
+/// <summary>Each channel's peak since the last look, by ID: for meters.</summary>
+public sealed record ChannelLevels(IReadOnlyDictionary<string, float> Levels);
+
+/// <summary>A change to one channel; null fields are left alone.</summary>
+public sealed record ChannelPatch(string Id,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Level = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Muted = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ChainConfig? Chain = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Enabled = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeviceId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeviceName = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] InputBuffer? Buffer = null);
+
+internal sealed record ChannelGroupRequest(
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Id = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name = null);
 
 /// <summary>The text behind "Copy diagnostics". Engines with "diagnostics.v1".</summary>
 public sealed record DiagnosticsReport(string Text);
@@ -441,6 +494,10 @@ internal sealed record ErrorBody(string Code, string Message);
 [JsonSerializable(typeof(SoundVolumeRequest))]
 [JsonSerializable(typeof(AppAudioList))]
 [JsonSerializable(typeof(AppAudioRequest))]
+[JsonSerializable(typeof(ChannelList))]
+[JsonSerializable(typeof(ChannelLevels))]
+[JsonSerializable(typeof(ChannelPatch))]
+[JsonSerializable(typeof(ChannelGroupRequest))]
 [JsonSerializable(typeof(AsioPanel))]
 [JsonSerializable(typeof(CableHearing))]
 [JsonSerializable(typeof(SoundCheckState))]

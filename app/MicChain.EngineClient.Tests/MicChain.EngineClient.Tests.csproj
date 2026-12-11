@@ -35,6 +35,7 @@
   <ItemGroup><Compile Include="..\MicChain.App\SoundboardStore.cs" Link="SoundboardStore.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\HeadphoneGuide.cs" Link="HeadphoneGuide.cs"/><Compile Include="..\MicChain.App\FooterSummary.cs" Link="FooterSummary.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\SoundCheckFlow.cs" Link="SoundCheckFlow.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="..\MicChain.App\ChannelStrips.cs" Link="ChannelStrips.cs"/></ItemGroup>
   <Import Project="..\EngineBinary.targets" />
 
 </Project>

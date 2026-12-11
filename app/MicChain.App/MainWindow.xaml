@@ -93,6 +93,7 @@
     <ContentControl x:Name="SoundboardHost" Grid.Row="2" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
     <ContentControl x:Name="AppAudioHost" Grid.Row="2" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
     <ContentControl x:Name="HeadphoneHost" Grid.Row="2" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
+            <ContentControl x:Name="ChannelsHost" Grid.Row="2" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
     <!-- Routing (narrow windows): devices and levels, monitoring, the audio engine and what the stream is doing, like a DAW's audio settings. -->
     <ScrollViewer x:Name="RoutingPage" Grid.Row="2" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
      <StackPanel x:Name="RoutingViewCard" Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Top" Padding="0,0,0,16">
