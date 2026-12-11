@@ -551,6 +551,7 @@ impl Instance {
             self.layout,
             consumer,
             Arc::clone(&self.lease),
+            Arc::clone(&self.latency),
             rate,
             NodeGuard {
                 key: crash_key(&self.plugin.id),
@@ -829,6 +830,8 @@ pub(crate) struct ProcessorNode {
     changes_pointer: ComPtr<IParameterChanges>,
     context: ProcessContext,
     position: i64,
+    /// The instance's reported latency, kept current by the plugin thread.
+    latency: Arc<AtomicU32>,
     _lease: Arc<()>,
 }
 
@@ -839,12 +842,14 @@ pub(crate) struct ProcessorNode {
 unsafe impl Send for ProcessorNode {}
 
 impl ProcessorNode {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         processor: ComPtr<IAudioProcessor>,
         channel_counts: &[Vec<i32>; 2],
         layout: MainLayout,
         parameters: Consumer<(u32, f64)>,
         lease: Arc<()>,
+        latency: Arc<AtomicU32>,
         rate: u32,
         guard: NodeGuard,
     ) -> Result<Self, String> {
@@ -891,12 +896,22 @@ impl ProcessorNode {
             changes_pointer,
             context,
             position: 0,
+            latency,
             _lease: lease,
         })
     }
 }
 
 impl PluginNode for ProcessorNode {
+    fn latency(&self) -> u32 {
+        // A faulted plugin passes audio straight through.
+        if self.faulted {
+            0
+        } else {
+            self.latency.load(Ordering::Relaxed)
+        }
+    }
+
     fn process(&mut self, stereo: &mut [f32]) {
         let frames = (stereo.len() / 2).min(MAX_BLOCK_FRAMES);
         if frames == 0 || self.faulted {

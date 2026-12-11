@@ -36,6 +36,7 @@ public sealed partial class MainWindow
     private readonly Button _guideTest = new() { Content = "Start mic test", Style = TextStyles.Get("AccentButtonStyle") };
     private readonly TextBlock _guideTestNote = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
     private readonly TextBlock _guideQuiet = TextStyles.Text("Nothing yet? Check the mic's own mute switch, or try the other input below.", TextStyles.Caption, wrap: true);
+    private readonly SoundCheckPanel _guideSoundCheck = new() { Visibility = Visibility.Collapsed };
     private readonly InfoBar _guideNoMic = new()
     {
         IsClosable = false, IsOpen = true, Severity = InfoBarSeverity.Warning, Title = "No microphone found",
@@ -172,6 +173,9 @@ public sealed partial class MainWindow
         row.Children.Add(_guideTestNote); Grid.SetColumn(_guideTestNote, 1);
         test.Children.Add(row);
         test.Children.Add(_guideQuiet);
+        // Once yap hears the mic: hear yourself as others will.
+        AutomationProperties.SetAutomationId(_guideSoundCheck, "SetupSoundCheck");
+        test.Children.Add(_guideSoundCheck);
 
         var panel = new StackPanel { Spacing = 16 };
         panel.Children.Add(_guideNoMic);
@@ -263,6 +267,7 @@ public sealed partial class MainWindow
         places.Children.Add(GuideLine("", "Play button, in the footer", "Starts and stops yap."));
         places.Children.Add(GuideLine("", "Ctrl+K", "Find any effect, preset, device or setting."));
         places.Children.Add(GuideLine("", "Settings (Ctrl+,)", "Devices, latency and stability, appearance."));
+        places.Children.Add(GuideLine("\uE720", "Sound check", "Settings › Audio, or Ctrl+K: hear 10 seconds of yourself as others do."));
         places.Children.Add(GuideLine("", "Headphones (Ctrl+4)", "A separate EQ for everything you hear. It needs your playback sent through yap.", headphones));
         places.Children.Add(GuideLine("", "This guide", "yap menu › Setup guide."));
 
@@ -453,6 +458,7 @@ public sealed partial class MainWindow
             _guideNoMic.Visibility = noMic ? Visibility.Visible : Visibility.Collapsed;
             var running = _state?.Settings.Enabled == true;
             _guideTest.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
+            _guideSoundCheck.Visibility = running && SoundCheckFlow.Supported(_engine?.Info.Capabilities) ? Visibility.Visible : Visibility.Collapsed;
             // Without the button the note starts at the left edge.
             Grid.SetColumn(_guideTestNote, running ? 0 : 1);
             Grid.SetColumnSpan(_guideTestNote, running ? 2 : 1);

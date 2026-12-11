@@ -16,7 +16,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::NamedPipeServer;
 use tokio::sync::{Notify, broadcast, mpsc};
 
-use crate::audio::{self, AudioControllerConfig, AudioHandle};
+use crate::audio::{self, AudioControllerConfig, AudioHandle, SoundCheckRequest};
 use crate::info;
 use crate::pipe::PipeSecurity;
 use crate::protocol::{
@@ -409,7 +409,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol": PROTOCOL_VERSION,
                 "pid": std::process::id(),
-                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1"],
+                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1"],
             }),
         ),
         method::ENGINE_SHUTDOWN => {
@@ -504,6 +504,33 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
         }
         "sounds.play" | "sounds.stop" | "sounds.state" | "sounds.volume" | "apps.list"
         | "apps.set" => mixer_request(shared, request.method.as_str(), request.params, id).await,
+        "soundCheck.start" | "soundCheck.stop" | "soundCheck.state" => {
+            let request = match request.method.as_str() {
+                "soundCheck.start" => {
+                    let seconds = request.params.get("seconds").and_then(Value::as_f64);
+                    if seconds.is_some_and(|s| !s.is_finite() || s <= 0.0) {
+                        return (
+                            Outgoing::error(
+                                Some(id),
+                                error_code::INVALID_PARAMS,
+                                "\"seconds\" must be a positive number".to_owned(),
+                            ),
+                            AfterReply::Continue,
+                        );
+                    }
+                    SoundCheckRequest::Start(
+                        seconds.map_or(micchain_core::sound_check::DEFAULT_SECONDS, |s| s as f32),
+                    )
+                }
+                "soundCheck.stop" => SoundCheckRequest::Stop,
+                _ => SoundCheckRequest::State,
+            };
+            match shared.audio.sound_check(request).await {
+                Some(Ok(state)) => Outgoing::result(id, json!(state)),
+                Some(Err(error)) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, error),
+                None => stopping(),
+            }
+        }
         "cable.check" => match shared.audio.check_cable().await {
             Some(Ok(hearing)) => Outgoing::result(id, json!(hearing)),
             Some(Err(error)) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, error),

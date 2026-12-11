@@ -41,6 +41,9 @@ keeps running in the notification area after you close the window.
 - **Monitoring** on a second device (use headphones), a mute for the processed
   output, chain and per-effect bypass, and versioned JSON presets you can save,
   load, import and export.
+- **Sound check** records 10 seconds of your processed mic and plays it back,
+  so you hear yourself as others do (Settings › Audio, the setup guide, or
+  Ctrl+K).
 - **Input channels**: a mic on one input of an interface with two (or more)
   inputs is heard in both ears. yap takes **Mono · Input 1** by default; pick
   another input, **Mono · Both mixed** or **Stereo** from the status menu at
@@ -56,6 +59,10 @@ keeps running in the notification area after you close the window.
   The headphone chain takes yap's built-in effects; plugins stay on the mic
   chain. Your monitor passes through the cable, so it is a few milliseconds
   later while headphone EQ is on.
+- **Gain lock**: chat apps with automatic gain keep moving your microphone's
+  Windows level. Turn on **Lock the Windows mic level** in **Settings › Audio**
+  and yap puts the level back whenever another app changes it, while yap's
+  microphone is on. Off by default; turn it off to change the level yourself.
 - **Meters** with real ballistics: instant attack, steady release, peak hold.
 - **A clean, adaptive window.** Routing, presets and Settings share one toolbar
   with the title bar. The effect list sits beside a glass editor pane; drag

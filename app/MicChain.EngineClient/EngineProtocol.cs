@@ -100,7 +100,19 @@ public sealed record AudioSettings(bool Enabled, string? CaptureDeviceId, string
     EnginePreset? EnginePreset = null, float MarginMs = 1, CableDelay CableDelay = CableDelay.Estimate,
     string? CaptureDeviceName = null, string? RenderDeviceName = null, string? MonitorDeviceName = null,
     string? AsioDriver = null, bool AsioLongBuffer = false, HeadphoneSettings? Headphones = null,
-    InputChannels InputChannels = InputChannels.Mono);
+    InputChannels InputChannels = InputChannels.Mono, bool GainLock = false, HeldLevel? GainLockLevel = null);
+
+/// <summary>The Windows level (0 to 1) the gain lock holds on input <paramref name="DeviceId"/>.</summary>
+public sealed record HeldLevel(string DeviceId, float Level);
+
+/// <summary>
+/// What the gain lock is doing. <paramref name="DeviceId"/> is the input it watches, null while
+/// it does not run; <paramref name="Level"/> is the Windows level it holds (0 to 1), once read;
+/// <paramref name="Restores"/> counts the times it put the level back since it started, the last
+/// one from <paramref name="LastRestoredFrom"/>. Engines with "audio.gainLock.v1".
+/// </summary>
+public sealed record GainLockState(string? DeviceId = null, float? Level = null, uint Restores = 0,
+    float? LastRestoredFrom = null, string? Error = null);
 
 /// <param name="RouteWindowsOutput">The engine makes the source the Windows default output while the path runs.</param>
 /// <param name="WindowsOutputMoved">Set while the engine has moved the Windows output to the source.</param>
@@ -131,6 +143,7 @@ public sealed record DeviceFallback(string Role, string? SavedName, bool Ambiguo
 /// only to engines with "audio.engine.v1", and <paramref name="InputChannels"/> only to engines
 /// with "audio.inputChannels.v1". Without <paramref name="InputChannels"/>, a changed
 /// <paramref name="CaptureChannel"/> means that input alone, and null every input.
+/// Send <paramref name="GainLock"/> only to engines with "audio.gainLock.v1".
 /// </summary>
 public sealed record AudioConfiguration(string? CaptureDeviceId, string? RenderDeviceId,
     int? CaptureChannel, float GainDb, bool Muted, bool LowLatency, bool MonitorEnabled = false, string? MonitorDeviceId = null,
@@ -142,7 +155,8 @@ public sealed record AudioConfiguration(string? CaptureDeviceId, string? RenderD
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CableDelay? CableDelay = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AsioDriver = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AsioLongBuffer = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] InputChannels? InputChannels = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] InputChannels? InputChannels = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? GainLock = null);
 
 /// <param name="Exclusive">yap has the endpoint to itself, without the Windows mixer.</param>
 /// <param name="AsioDriver">The ASIO driver the input runs on, if any.</param>
@@ -159,7 +173,8 @@ public sealed record PassthroughInfo(StreamInfo Capture, StreamInfo Render, int 
 
 public sealed record AudioState(AudioStatus Status, string? Error, AudioSettings Settings, PassthroughInfo? Streams, string? MonitorError = null,
     IReadOnlyList<PluginStatus>? Plugins = null, string? PluginsSuspended = null, uint PluginLatencySamples = 0,
-    IReadOnlyList<DeviceFallback>? DeviceFallbacks = null, HeadphoneState? Headphones = null);
+    IReadOnlyList<DeviceFallback>? DeviceFallbacks = null, HeadphoneState? Headphones = null,
+    GainLockState? GainLock = null);
 
 /// <summary>
 /// How one plugin effect in the chain is doing. <paramref name="Quarantined"/>: the instance
@@ -206,6 +221,17 @@ public sealed record PluginCompatibilityList(IReadOnlyList<PluginCompatibility> 
 /// Counts only grow, so compare two answers. Engines with "cable.check.v1".
 /// </summary>
 public sealed record CableHearing(bool Checking, ulong Heard, ulong Missed, float? DelayMs, string Recording);
+
+/// <summary>
+/// A sound check: a few seconds of the processed microphone, recorded and then played on the
+/// monitor, or on the Windows default output while monitoring is off. <paramref name="Phase"/> is
+/// idle, recording, waiting (for the monitor to open), playing, done or stopped;
+/// <paramref name="Position"/> is how far recording or playback is, in seconds. Engines with
+/// "soundCheck.v1".
+/// </summary>
+public sealed record SoundCheckState(string Phase, double Seconds, double Position, float? PeakDb, string? Output, string? Error);
+
+internal sealed record SoundCheckStart(double Seconds);
 
 /// <summary>A soundboard sound playing, and how far it is (0 to 1).</summary>
 public sealed record SoundPlaying(string Id, float Progress);
@@ -417,6 +443,8 @@ internal sealed record ErrorBody(string Code, string Message);
 [JsonSerializable(typeof(AppAudioRequest))]
 [JsonSerializable(typeof(AsioPanel))]
 [JsonSerializable(typeof(CableHearing))]
+[JsonSerializable(typeof(SoundCheckState))]
+[JsonSerializable(typeof(SoundCheckStart))]
 [JsonSerializable(typeof(PluginParametersChanged))]
 [JsonSerializable(typeof(PluginEditorChanged))]
 [JsonSerializable(typeof(PluginEditorSize))]

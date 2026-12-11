@@ -31,6 +31,21 @@ public sealed class EngineIntegrationTests
     }
 
     [Fact]
+    public async Task The_sound_check_round_trips_and_asks_for_running_audio()
+    {
+        await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
+        Assert.True(MicChain.App.SoundCheckFlow.Supported(engine.Info.Capabilities));
+
+        var state = await engine.GetSoundCheckAsync();
+        Assert.Equal("idle", state.Phase);
+        Assert.Null(state.Error);
+        // A fresh engine has audio stopped, so no device is opened here.
+        var refused = await Assert.ThrowsAnyAsync<EngineException>(() => engine.StartSoundCheckAsync());
+        Assert.Contains("start audio", refused.Message);
+        Assert.Equal("idle", (await engine.StopSoundCheckAsync()).Phase);
+    }
+
+    [Fact]
     public async Task Lists_audio_devices_from_the_engine()
     {
         await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());

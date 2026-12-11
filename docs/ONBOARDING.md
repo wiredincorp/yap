@@ -58,6 +58,13 @@ and says where each thing lives afterwards.
   speakers), the test turns **Mute output** on first, and says so:
   "Your voice won't play from your speakers during the test." Mute silences
   only the output; the meter and the monitor still work.
+- **Sound check**, once audio runs (engines with `soundCheck.v1`): records 10
+  seconds of the processed mic and plays it back on the monitor, or on the
+  Windows default output while monitoring is off, so you hear yourself as
+  others do. A bar shows the recording, then the playback; afterwards one line
+  says if the voice was very quiet or reached full scale. Leaving the step
+  stops a check under way. The same `SoundCheckPanel` is in Settings › Audio,
+  and Ctrl+K's *Sound check* starts it there.
 - **Which input is your mic on?** shown only for devices with two or more
   channels and engines with input channel modes. The same choices as the
   footer's output menu and Settings › Audio (`InputChannelChoices`); the default,

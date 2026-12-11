@@ -124,6 +124,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
         CableCard.BindRouting(_cableRouting);
         CableCard.ChooseInput = OpenInputPicker;
         CableCard.CheckHearing = CheckCableHearingAsync;
+        SettingsSoundCheck.Engine = () => _engine;
+        _guideSoundCheck.Engine = () => _engine;
         CableCard.DismissedRateHint = _preferences.RateHintDismissed;
         CableCard.RateHintDismissed += (_, key) => { _preferences = _preferences with { RateHintDismissed = key }; SavePreferences(); };
         CableCard.StatusChanged += (_, _) => { UpdateCableHint(); UpdateCableSwitch(); };
@@ -382,6 +384,14 @@ public sealed partial class MainWindow : Window, IPluginBridge
             input, state.Status == AudioStatus.Stopped ? null : state.Error, state.Streams, state.Settings.LowLatency);
     }
 
+    /// <summary>Tells both sound check panels whether audio runs, which a check needs.</summary>
+    private void UpdateSoundChecks()
+    {
+        var running = _engine is not null && _state?.Status == AudioStatus.Running;
+        SettingsSoundCheck.SetAudio(running);
+        _guideSoundCheck.SetAudio(running);
+    }
+
     /// <summary>Back to the mixer with the Input list open.</summary>
     private void OpenInputPicker()
     {
@@ -582,7 +592,25 @@ public sealed partial class MainWindow : Window, IPluginBridge
             engineOptions ? (CableDelayChoice.SelectedIndex == 1 ? CableDelay.Measure : CableDelay.Estimate) : null,
             AsioDriver: SupportsAsioChoice(_engine) ? AsioDriverChoice.SelectedValue as string ?? AudioNotices.AutomaticAsio : null,
             AsioLongBuffer: SupportsAsioChoice(_engine) ? AsioLongBuffer.IsOn : null,
-            InputChannels: inputChannels);
+            InputChannels: inputChannels,
+            GainLock: SupportsGainLock(_engine) ? GainLock.IsOn : null);
+    }
+
+    /// <summary>Engines with "audio.gainLock.v1" can hold the Windows level of the input.</summary>
+    private static bool SupportsGainLock(EngineConnection? engine) =>
+        engine?.Info.Capabilities?.Contains("audio.gainLock.v1") == true;
+
+    /// <summary>Shows the gain lock switch to engines that have it, and what it holds.</summary>
+    private void ShowGainLock()
+    {
+        GainLockRow.Visibility = SupportsGainLock(_engine) ? Visibility.Visible : Visibility.Collapsed;
+        var settings = _state?.Settings;
+        var lockState = _state?.GainLock;
+        var inputId = lockState?.DeviceId;
+        var inputName = inputId is null ? null : _devices.Devices.FirstOrDefault(device => device.Id == inputId)?.Name;
+        var text = settings is null ? string.Empty : AudioNotices.GainLockStatus(settings, lockState, inputName);
+        GainLockStatus.Text = text;
+        GainLockStatus.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>Engines with "audio.engine.v1" take a preset, a safety margin and a cable delay mode.</summary>
@@ -636,6 +664,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         EngineCustom.Visibility = auto ? Visibility.Collapsed : Visibility.Visible;
         EngineTuning.Visibility = presets ? Visibility.Visible : Visibility.Collapsed;
         AsioLongBufferRow.Visibility = SupportsAsioChoice(_engine) ? Visibility.Visible : Visibility.Collapsed;
+        ShowGainLock();
         SyncRouting();
     }
 
@@ -659,6 +688,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         }
         finally { _fillingDevices = false; }
         _defaultCaptureId = list.Devices.FirstOrDefault(device => device.Flow == DataFlow.Capture && device.IsDefault)?.Id;
+        ShowGainLock();
         SyncRouting();
         UpdateCableAudio();
         // A cable that was just installed or turned on shows up as a device change.
@@ -680,6 +710,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _state = state;
         QueueSetupGuideRefresh();
         UpdateCableAudio();
+        UpdateSoundChecks();
         EffectsEditor.ActiveSampleRate = state.Streams?.SampleRate;
         _chain.Observe(state);
         _headphoneChain.Observe(state);
@@ -728,6 +759,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             ExclusiveRender.IsOn = state.Settings.ExclusiveRender;
             Asio.IsOn = state.Settings.Asio;
             AsioLongBuffer.IsOn = state.Settings.AsioLongBuffer;
+            GainLock.IsOn = state.Settings.GainLock;
             FillAsioDrivers(state.Settings.AsioDriver);
             EnginePresetChoice.SelectedIndex = state.Settings.EnginePreset == EnginePreset.Custom ? 1 : 0;
             MarginMs.Value = state.Settings.MarginMs;
@@ -968,6 +1000,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     {
         if (_engine is not { } engine) { return; }
         _engine = null;
+        UpdateSoundChecks();
         _chain.Disconnect();
         _headphoneChain.Disconnect();
         _headphoneView?.ShowState(null, false);

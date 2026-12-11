@@ -296,7 +296,17 @@ async fn audio_starts_out_stopped_with_default_settings() {
             "monitorDeviceId": null,
             "enginePreset": "auto",
             "marginMs": 1.0,
-            "cableDelay": "estimate"
+            "cableDelay": "estimate",
+            "gainLock": false,
+            "gainLockLevel": null
+        })
+    );
+    // Off by default: nothing watches the Windows level of the input.
+    assert_eq!(
+        state["gainLock"],
+        json!({
+            "deviceId": null, "level": null, "restores": 0,
+            "lastRestoredFrom": null, "error": null
         })
     );
     server.stop().await;
@@ -360,6 +370,13 @@ async fn input_channels_switch_without_reopening_the_input_and_are_saved() {
             .as_array()
             .unwrap()
             .contains(&json!("chain.noiseSuppression.v1")),
+        "{hello}"
+    );
+    assert!(
+        hello["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("audio.gainLock.v1")),
         "{hello}"
     );
     client
@@ -1120,5 +1137,52 @@ async fn a_latent_plugin_reports_its_latency_once_audio_runs() {
     client
         .request(json!({ "id": 5, "method": "audio.stop" }))
         .await;
+    server.stop().await;
+}
+
+/// The sound check needs running audio; without it the engine says so, and
+/// opens no device to find out.
+#[tokio::test]
+async fn sound_check_needs_running_audio() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    let hello = client
+        .request(json!({ "id": 1, "method": "engine.hello" }))
+        .await;
+    assert!(
+        hello["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("soundCheck.v1")),
+        "{hello}"
+    );
+
+    let state = client
+        .request(json!({ "id": 2, "method": "soundCheck.state" }))
+        .await;
+    assert_eq!(state["result"]["phase"], "idle", "{state}");
+    assert_eq!(state["result"]["error"], Value::Null);
+
+    let start = client
+        .request(json!({ "id": 3, "method": "soundCheck.start", "params": { "seconds": 10 } }))
+        .await;
+    assert_eq!(start["error"]["code"], "invalid_params", "{start}");
+    assert!(
+        start["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("start audio"),
+        "{start}"
+    );
+
+    let bad = client
+        .request(json!({ "id": 4, "method": "soundCheck.start", "params": { "seconds": -1 } }))
+        .await;
+    assert_eq!(bad["error"]["code"], "invalid_params", "{bad}");
+
+    let stop = client
+        .request(json!({ "id": 5, "method": "soundCheck.stop" }))
+        .await;
+    assert_eq!(stop["result"]["phase"], "idle", "{stop}");
     server.stop().await;
 }

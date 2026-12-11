@@ -116,6 +116,29 @@ pub fn report(snapshot: &Snapshot) -> String {
         settings.gain_db,
         yes(settings.muted)
     );
+    let lock = &state.gain_lock;
+    if settings.gain_lock || lock.device_id.is_some() {
+        let held = lock
+            .level
+            .or(settings.gain_lock_level.as_ref().map(|held| held.level))
+            .map_or_else(
+                || "level not read yet".to_owned(),
+                |level| format!("holding {:.0}%", level * 100.0),
+            );
+        let _ = writeln!(
+            out,
+            "  Gain lock: {} · {held} · put back {} times",
+            if lock.device_id.is_some() {
+                "on"
+            } else {
+                "on, not running"
+            },
+            lock.restores
+        );
+        if let Some(error) = &lock.error {
+            let _ = writeln!(out, "  Gain lock error: {error}");
+        }
+    }
     let headphones = &settings.headphones;
     // The headphone path never follows a default device.
     let chosen = |name: Option<&str>, id: Option<&str>| {
@@ -463,6 +486,7 @@ mod tests {
                 error: None,
                 streams: None,
             },
+            gain_lock: crate::audio::GainLockState::default(),
         }
     }
 
@@ -532,6 +556,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("Fallback (capture):"), "{text}");
+        assert!(!text.contains("Gain lock"), "off: not mentioned\n{text}");
         assert!(text.contains("  1. highPass\n"), "{text}");
         assert!(
             text.contains(r"2. Thing (Maker) · not loaded · %USERPROFILE%\VST3\Thing.vst3"),
@@ -545,6 +570,36 @@ mod tests {
         );
         assert!(!text.contains("someone"), "{text}");
         assert!(text.contains("No audio is included"));
+    }
+
+    #[test]
+    fn the_report_says_what_the_gain_lock_holds() {
+        let mut state = state();
+        state.settings.gain_lock = true;
+        state.gain_lock = crate::audio::GainLockState {
+            device_id: Some("{focusrite}".into()),
+            level: Some(0.72),
+            restores: 3,
+            last_restored_from: Some(0.4),
+            error: Some("could not set the input's level".into()),
+        };
+        let text = report(&Snapshot {
+            engine_version: "1.2.3",
+            windows: None,
+            devices: Ok(&[]),
+            state: &state,
+            stats: None,
+            plugins: &[],
+            profile: None,
+        });
+        assert!(
+            text.contains("Gain lock: on · holding 72% · put back 3 times"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Gain lock error: could not set the input's level"),
+            "{text}"
+        );
     }
 
     #[test]
