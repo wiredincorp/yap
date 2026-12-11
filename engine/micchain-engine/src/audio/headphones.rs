@@ -280,6 +280,7 @@ impl Controller {
             asio: false,
             asio_driver: None,
             asio_long_buffer: false,
+            asio_buffer: Default::default(),
             margin_ms: Some(options.margin_ms),
             cable_delay: CableDelay::Estimate,
             gain: db_to_gain(settings.gain_db),
