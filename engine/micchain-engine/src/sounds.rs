@@ -644,7 +644,7 @@ impl AppAudio {
         let list = processes();
         let state = lock(&self.state);
         let mut exes: Vec<String> = state.routes.iter().map(|r| r.exe.clone()).collect();
-        for exe in self.output.state().moved {
+        for exe in self.output.changed() {
             if !exes.contains(&exe) {
                 exes.push(exe);
             }

@@ -164,7 +164,15 @@ pub fn run_child(args: &[String]) -> u8 {
 #[serde(rename_all = "camelCase")]
 pub struct MovedApp {
     pub exe: String,
+    /// Where it went; empty when a change failed part way, so where it
+    /// plays is unknown and it is put back (or moved again) to be sure.
     pub device_id: String,
+}
+
+impl MovedApp {
+    fn off_speakers(&self) -> bool {
+        !self.device_id.is_empty()
+    }
 }
 
 /// Saved in `app-output.json`. A missing file is the default: off.
@@ -411,8 +419,25 @@ impl AppOutput {
                     .is_none()
                     .then(|| "This engine can't change apps' outputs.".to_owned())
             }),
-            moved: state.settings.moved.iter().map(|m| m.exe.clone()).collect(),
+            moved: state
+                .settings
+                .moved
+                .iter()
+                .filter(|m| m.off_speakers())
+                .map(|m| m.exe.clone())
+                .collect(),
         }
+    }
+
+    /// Every app yap may have changed and not put back yet, including those
+    /// a failed change may have left anywhere.
+    pub fn changed(&self) -> Vec<String> {
+        lock(&self.state)
+            .settings
+            .moved
+            .iter()
+            .map(|m| m.exe.clone())
+            .collect()
     }
 
     /// Applies a change from the app. Turning it on or choosing a device
@@ -447,7 +472,7 @@ impl AppOutput {
             .settings
             .moved
             .iter()
-            .any(|m| m.exe == exe)
+            .any(|m| m.exe == exe && m.off_speakers())
     }
 
     /// The last failure for `exe`.
@@ -517,8 +542,15 @@ impl AppOutput {
                         .retry
                         .insert(exe.clone(), Instant::now() + RETRY_AFTER);
                     if device.is_some() {
-                        // It didn't move (as far as Windows says).
-                        state.settings.moved.retain(|m| &m.exe != exe);
+                        if error == AppOutputError::NoSession {
+                            // Windows refused every process before changing anything.
+                            state.settings.moved.retain(|m| &m.exe != exe);
+                        } else if let Some(moved) =
+                            state.settings.moved.iter_mut().find(|m| &m.exe == exe)
+                        {
+                            // One role may have moved before the failure: put it back later.
+                            moved.device_id.clear();
+                        }
                     }
                 }
             }
@@ -775,6 +807,13 @@ mod tests {
         assert!(!output.is_moved("a.exe"));
         output.sync(&[app("a.exe", true, &[1])]);
         assert_eq!(calls(&fake).len(), 1);
+        // The failure may have moved it part way: once unmarked, it is put back.
+        assert_eq!(output.changed(), vec!["a.exe".to_owned()]);
+        *lock(&fake.answer) = None;
+        lock(&output.state).retry.clear();
+        output.sync(&[app("a.exe", false, &[1])]);
+        assert_eq!(calls(&fake), vec![(vec![1], None)]);
+        assert!(output.changed().is_empty());
         // No sound open yet is not an error the user needs to see.
         *lock(&fake.answer) = Some(AppOutputError::NoSession);
         output.sync(&[app("b.exe", true, &[2])]);
