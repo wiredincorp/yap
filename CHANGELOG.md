@@ -13,6 +13,10 @@
 - The **Noisy room** starter preset now uses noise suppression.
 - Ctrl+K › **Turn noise suppression on** or **off** switches it in the mic
   chain. When the chain has none, it adds one at full strength.
+- Adding **Noise suppression** puts it right after the high-pass and before
+  the gate, compressor and limiter, where it works best, instead of at the end
+  of the chain. yap says where it went. Effects already in your chain don't
+  move.
 
 ### Audio
 
