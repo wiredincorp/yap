@@ -366,6 +366,31 @@ docs/                      This document
   chain; the soundboard and second input are heard in the monitor, app audio
   is not. Settings are in `channels.json`. Design, real-time handover and
   protocol: [ADR 0001](adr/0001-mixer-channels.md).
+- Apps off the speakers (engines with `apps.output.v1`, roadmap F8): process
+  loopback hears an app on any output, so the app also keeps playing on its
+  own. With `apps.setOutput {enabled, deviceId, deviceName}` (off by default,
+  saved in `app-output.json`) and a route's `offSpeakers`, the engine sends
+  each marked app to the chosen **quiet output** while its capture runs, and
+  back to the Windows default when the capture stops, the mark or setting is
+  turned off, or the engine exits. Windows has no documented API for an app's
+  output; the engine uses `Windows.Media.Internal.AudioPolicyConfig`'s
+  `IAudioPolicyConfigFactory` (IID `ab3d4648-…`, Windows 10 build 21390 and
+  later), `SetPersistedDefaultAudioEndpoint` for the multimedia and console
+  roles, as EarTrumpet does (`micchain_core::app_output`). The engine never
+  calls it itself: each change runs `yap-engine --app-output <device|default>
+  <pid>...`, which tries the app's processes with an audio session first
+  (Windows refuses others with `E_INVALIDARG`) and reads the setting back.
+  A child that reports the interface missing, crashes or takes over 5 s turns
+  the feature off with `output.error` until the user turns it on again; the
+  app shows the error and how to reset apps in Windows' Volume mixer. Windows
+  keeps the choice after the app closes, so moved apps are saved before each
+  change (`moved`) and put back the next time they run, also after a crash.
+  The quiet output must not be heard or carry the mic: the engine refuses
+  the Windows default outputs, the mic's output, the monitor and the
+  headphone path's devices (rechecked every 1.5 s; a device that becomes
+  heard puts its apps back), and finds a renamed device by name.
+  `apps.list` and `apps.set` return `{apps, output}`; apps carry
+  `offSpeakers`, `speakersOff` and `outputError`. No audio thread is involved.
 - The engine publishes `audio.state` on changes and `audio.meters` at 20 Hz
   while running. Meter fields: captureFrames, renderFrames, captureGlitches,
   droppedFrames, underruns, underrunFrames, bufferedFrames, inputPeak,

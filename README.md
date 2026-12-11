@@ -61,6 +61,10 @@ keeps running in the notification area after you close the window.
   clicks. The soundboard
   and second input are heard in your monitor; app audio goes to the stream
   only.
+- **Take apps off your speakers** (App audio, opt-in): an app in your mic
+  plays to an output you don't listen to while it's captured, so only your
+  listeners hear it. It uses an undocumented Windows setting that a Windows
+  update can break; yap says so if it does, and puts apps back when it stops.
 - **Effects on what you hear** (formerly Headphone EQ): a second effect chain
   for everything you hear (music, games, calls and your own monitor). Pick
   **What you hear** from the **Mic**

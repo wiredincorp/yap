@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### App audio
+
+- **Take apps off your speakers**: an app you send into your mic used to keep
+  playing on your speakers too. Turn on **Take apps off your speakers** in
+  **App audio** (Ctrl+3), choose an output you don't listen to (a spare
+  virtual cable, say), and press the speaker button on an app. While that app
+  is in your mic, yap sends it to that output, so it reaches your listeners
+  through its channel only. It goes back to your speakers when its capture
+  stops, when you turn the setting or the button off, and when yap exits;
+  after a crash, the next time the app runs. Off until you turn it on.
+- It uses Windows' per-app output setting, which has no documented API (the
+  same one EarTrumpet uses). A Windows update can break it: yap then turns it
+  off, says so on the page, and keeps everything else running. Outputs you
+  hear, and the cable your mic uses, can't be chosen.
+
 ### Voice-aware gate
 
 - The gate can open **only for a voice**: set its new **Opens for** choice to

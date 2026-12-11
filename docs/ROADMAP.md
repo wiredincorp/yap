@@ -1,6 +1,6 @@
 # Roadmap: plan for review
 
-Status: **proposal**, except noise reduction (section 1), including the voice-aware gate, and the meter target band and gain hint (F2), which are built.
+Status: **proposal**, except noise reduction (section 1), including the voice-aware gate, the meter target band and gain hint (F2), and per-app routing (F8), which are built.
 Scope and order are the user's call (see [Open questions](#open-questions)).
 
 This plan covers yap's own features. It leaves out vendor hardware controls,
@@ -106,7 +106,7 @@ says what it trades.
 | F5 | **Separate monitor and stream mix**: what you hear and what they hear, with separate levels for the mic, app audio and the soundboard. | Engine, app | Music can go to the stream without echoing in your headphones, or the reverse. README lists this as a limitation. |
 | F6 | **Channels**: app groups, the soundboard and a second input, each with a level, mute, meter and optionally its own chain. | Engine, app | **Built** ahead of F5, with fixed routing ([ADR 0001](adr/0001-mixer-channels.md)). Headphone EQ is now "effects on what you hear". |
 | F7 | **More mixes** (for example, chat and a recording), each to one or more devices. | Engine, app, a cable per mix until M6 | Only if F5 and F6 aren't enough. |
-| F8 | **Per-app routing**: take an app off the speakers and into a channel. | App (undocumented Windows API) or driver | Today the app is captured by loopback and still plays on its own device. |
+| F8 | **Per-app routing**: take an app off the speakers and into a channel. | App (undocumented Windows API) or driver | **Built**, opt-in (off by default): App audio's **Take apps off your speakers** sends each app marked with its speaker button to a quiet output the user chooses while its loopback capture runs, and back to the Windows default when it stops or yap exits. *How: the engine calls Windows' undocumented `IAudioPolicyConfigFactory::SetPersistedDefaultAudioEndpoint` (as EarTrumpet does) in a child `yap-engine --app-output` process, reads it back, and turns the feature off with an error if the child fails or crashes; moved apps are saved in `app-output.json` and put back after a crash.* |
 
 ## Suggested order
 
@@ -121,8 +121,8 @@ says what it trades.
 6. **Separate monitor and stream mix** (F5), then channels (F6). This is the
    largest engine change. It starts with a design note (ADR), because the
    mixer must swap into the audio thread without allocating.
-7. **DeepFilterNet "High quality"**, more mixes and per-app routing, if still
-   wanted. M6 whenever signing is solved.
+7. **DeepFilterNet "High quality"** and more mixes, if still wanted. Per-app
+   routing (F8) is built, opt-in. M6 whenever signing is solved.
 
 ## Open questions
 
@@ -137,5 +137,7 @@ says what it trades.
    control panel?
 5. **Mixes**: is the two-mix version (F5) enough, or are user-defined mixes
    (F7) wanted?
-6. **Per-app routing** (F8): may yap use Windows' undocumented per-app output
-   setting (EarTrumpet does)? It can break with a Windows update.
+6. **Per-app routing** (F8): built on Windows' undocumented per-app output
+   setting (EarTrumpet does), as an opt-in setting that is off by default and
+   isolated in a child process. Keep it opt-in, or offer it from the setup
+   guide?
