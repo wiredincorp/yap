@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Effect amount
+
+- Every effect now has an **amount**: how much of it you hear, from 0% (your
+  voice untouched) to 100%. Below 100% yap blends your untouched voice back in,
+  like a mix knob on a mixer slot. Plugins work too: yap delays the
+  untouched share by the plugin's own delay, so the two line up instead of
+  sounding hollow.
+- Scroll over an effect in the sidebar to change its amount in 5% steps, or
+  hold Shift for 1% steps. It doesn't select the effect. With an effect
+  selected, + and − do the same. The row shows the amount while you change
+  it, and a thin bar under it stays while the amount is below 100%. Ctrl and
+  the wheel scroll the list. **Full amount** in the row's menu puts it back to 100%.
+- The compressor's **Mix** knob is the same setting, and editors' curves show
+  the blended sound.
+
 ### Noise suppression
 
 - New built-in effect: **Noise suppression** removes steady background noise,
