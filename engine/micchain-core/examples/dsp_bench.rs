@@ -210,25 +210,29 @@ fn main() {
                 [sample, sample]
             })
             .collect();
-        let cfg_ns = ChainConfig {
-            bypassed: false,
-            effects: vec![EffectConfig {
-                kind: EffectKind::NoiseSuppression,
-                ..Default::default()
-            }],
-        };
-        let mut proc_ns = ChainProcessor::new(cfg_ns.prepare(rate).unwrap(), rate);
-        let mut block = vec![0.0f32; frames * 2];
-        let mut offset = 0;
-        bench(
-            &format!("stage_noise_suppression_10ms_{}k", rate / 1000),
-            2000,
-            || {
-                block.copy_from_slice(&source[offset..offset + frames * 2]);
-                offset = (offset + frames * 2) % source.len();
-                proc_ns.process(black_box(&mut block));
-            },
-        );
+        // Zero delay (the default), then inline mode.
+        for (inline, name) in [(false, ""), (true, "_inline")] {
+            let cfg_ns = ChainConfig {
+                bypassed: false,
+                effects: vec![EffectConfig {
+                    kind: EffectKind::NoiseSuppression,
+                    inline,
+                    ..Default::default()
+                }],
+            };
+            let mut proc_ns = ChainProcessor::new(cfg_ns.prepare(rate).unwrap(), rate);
+            let mut block = vec![0.0f32; frames * 2];
+            let mut offset = 0;
+            bench(
+                &format!("stage_noise_suppression{name}_10ms_{}k", rate / 1000),
+                2000,
+                || {
+                    block.copy_from_slice(&source[offset..offset + frames * 2]);
+                    offset = (offset + frames * 2) % source.len();
+                    proc_ns.process(black_box(&mut block));
+                },
+            );
+        }
     }
 
     // 2c. A voice-aware gate with no noise suppression before it: it runs

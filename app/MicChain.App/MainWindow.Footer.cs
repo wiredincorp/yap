@@ -20,6 +20,7 @@ public sealed partial class MainWindow
     private string _playTip = string.Empty;
     private double? _latencyMs;
     private double _pluginLatencyMs;
+    private double _effectLatencyMs;
     private (ulong Underruns, ulong Gaps, ulong Dropped)? _dropouts;
 
     private void SetUpFooter()
@@ -185,7 +186,7 @@ public sealed partial class MainWindow
         Row("Sample rate", streams is null ? null
             : $"{streams.SampleRate / 1000.0:0.###} kHz" + (streams.Capture.NativeFormat && streams.Render.NativeFormat ? string.Empty : " · converted"));
         Row("Latency", running && _latencyMs is { } total
-            ? $"{total:0} ms" + (_pluginLatencyMs > 0 ? $" · {_pluginLatencyMs:0.#} ms from plugins" : string.Empty)
+            ? $"{total:0} ms" + (PluginPresentation.AddedDelayText(_pluginLatencyMs, _effectLatencyMs) is { Length: > 0 } added ? $" · {added}" : string.Empty)
             : null);
         Row("Dropouts", running && _dropouts is { } d
             ? d.Underruns + d.Gaps + d.Dropped == 0 ? "None" : $"{d.Underruns} underruns · {d.Gaps} gaps · {d.Dropped} dropped"
@@ -228,14 +229,16 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Latency and dropouts from a meter update; the status redraws only when a shown number changes.</summary>
-    private void ShowStreamMeters(AudioMeters meters, double totalMs, double pluginMs)
+    private void ShowStreamMeters(AudioMeters meters, double totalMs, double pluginMs, double effectMs)
     {
         double? latency = Math.Round(totalMs);
         var plugins = Math.Round(pluginMs, 1);
+        var effects = Math.Round(effectMs, 1);
         (ulong, ulong, ulong)? dropouts = (meters.Underruns, meters.CaptureGlitches, meters.DroppedFrames);
-        if (latency == _latencyMs && plugins == _pluginLatencyMs && dropouts == _dropouts) { return; }
+        if (latency == _latencyMs && plugins == _pluginLatencyMs && effects == _effectLatencyMs && dropouts == _dropouts) { return; }
         _latencyMs = latency;
         _pluginLatencyMs = plugins;
+        _effectLatencyMs = effects;
         _dropouts = dropouts;
         ShowStreamStatus();
     }

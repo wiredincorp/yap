@@ -487,6 +487,13 @@ async fn input_channels_switch_without_reopening_the_input_and_are_saved() {
             .contains(&json!("audio.gainLock.v1")),
         "{hello}"
     );
+    assert!(
+        hello["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("chain.noiseSuppression.inline.v1")),
+        "{hello}"
+    );
     client
         .request(json!({ "id": 2, "method": "audio.configure", "params": { "muted": true } }))
         .await;
@@ -1549,5 +1556,56 @@ async fn the_level_check_listens_for_five_seconds_while_audio_runs() {
             .contains("stopped"),
         "{ended}"
     );
+    server.stop().await;
+}
+
+/// Inline noise suppression holds the voice back about 20 ms; the state
+/// reports that delay at the running rate, and nothing without inline mode.
+/// Skipped without audio devices. Never uses ASIO.
+#[tokio::test]
+async fn inline_noise_suppression_reports_its_delay() {
+    let _devices = AUDIO_DEVICES.lock().await;
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    client
+        .request(json!({ "id": 1, "method": "audio.configure", "params": { "muted": true, "asio": false, "enginePreset": "custom" } }))
+        .await;
+    client
+        .request(json!({ "id": 2, "method": "chain.set", "params": { "bypassed": false, "effects": [{ "kind": "noiseSuppression" }] } }))
+        .await;
+    let started = client
+        .request(json!({ "id": 3, "method": "audio.start" }))
+        .await;
+    if started["result"]["status"] != "running" {
+        eprintln!("no audio devices here; skipping");
+        server.stop().await;
+        return;
+    }
+    assert_eq!(started["result"]["effectLatencySamples"], 0, "{started}");
+    let rate = started["result"]["streams"]["sampleRate"].as_u64().unwrap();
+
+    let inline = client
+        .request(json!({ "id": 4, "method": "chain.set", "params": { "bypassed": false, "effects": [{ "kind": "noiseSuppression", "inline": true }] } }))
+        .await;
+    assert_eq!(
+        inline["result"]["settings"]["chain"]["effects"][0]["inline"], true,
+        "{inline}"
+    );
+    let samples = inline["result"]["effectLatencySamples"].as_u64().unwrap();
+    let ms = samples as f64 * 1000.0 / rate as f64;
+    assert!((20.0..21.0).contains(&ms), "{ms:.2} ms at {rate} Hz");
+    // The footer's delay list names it with the same figure.
+    let delay = client
+        .request(json!({ "id": 5, "method": "audio.delay" }))
+        .await;
+    let effect = &delay["result"]["effects"][0];
+    assert_eq!(effect["kind"], "noiseSuppression", "{delay}");
+    assert!(
+        (effect["ms"].as_f64().unwrap() - ms).abs() < 0.01,
+        "{delay}"
+    );
+    client
+        .request(json!({ "id": 6, "method": "audio.stop" }))
+        .await;
     server.stop().await;
 }

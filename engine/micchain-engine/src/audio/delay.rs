@@ -3,7 +3,8 @@
 //!
 //! The path's parts come from [`Passthrough::delay`]; the effects from the
 //! chain and the latency each loaded plugin reports. Noise suppression is
-//! listed although it adds no delay, so the list answers the usual question.
+//! listed even in its default mode, which adds no delay, so the list answers
+//! the usual question; in inline mode it adds about 20 ms.
 
 use micchain_core::chain::{ChainConfig, EffectKind};
 use micchain_core::passthrough::{PassthroughInfo, PathDelay};
@@ -69,12 +70,17 @@ pub fn breakdown(
                     ms: samples as f32 * 1000.0 / rate as f32,
                 })
             }
-            // A sidechain with a minimum-phase filter: no delay to speak of.
+            // A sidechain with a minimum-phase filter: no delay to speak of,
+            // unless it runs inline and holds the voice back for RNNoise.
             EffectKind::NoiseSuppression => Some(EffectDelay {
                 kind: EffectKind::NoiseSuppression,
                 id: None,
                 name: "Noise suppression".to_owned(),
-                ms: 0.0,
+                ms: if effect.inline {
+                    micchain_core::denoise::inline_delay_samples(rate) as f32 * 1000.0 / rate as f32
+                } else {
+                    0.0
+                },
             }),
             _ => None,
         })
@@ -202,6 +208,26 @@ mod tests {
         assert!(delay.effects.is_empty());
         assert_eq!(delay.total_ms, 12.0);
         assert!(delay.converted);
+    }
+
+    #[test]
+    fn inline_noise_suppression_counts_its_delay() {
+        let chain = ChainConfig {
+            bypassed: false,
+            effects: vec![EffectConfig {
+                kind: EffectKind::NoiseSuppression,
+                inline: true,
+                ..Default::default()
+            }],
+        };
+        let delay = breakdown(path(), &info(true), &chain, |_| None);
+        assert_eq!(delay.effects.len(), 1);
+        assert_eq!(delay.effects[0].ms, 20.0, "960 samples at 48 kHz");
+        assert_eq!(delay.effects_ms, 20.0);
+        assert_eq!(
+            delay.total_ms, 32.0,
+            "the path's 12 ms plus inline mode's 20"
+        );
     }
 
     #[test]
