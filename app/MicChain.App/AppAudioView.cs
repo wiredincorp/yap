@@ -26,6 +26,9 @@ internal sealed class AppAudioView : UserControl
     /// <summary>Changes sent and not yet answered; until then a refresh leaves the switches alone.</summary>
     private int _sending;
     private string _shown = string.Empty;
+    /// <summary>The app groups (engines with "channels.v1"), refreshed every few polls.</summary>
+    private IReadOnlyList<ChannelInfo> _groups = [];
+    private int _polls;
 
     private sealed class Row
     {
@@ -34,6 +37,7 @@ internal sealed class AppAudioView : UserControl
         public required Slider Gain;
         public required TextBlock GainText;
         public required ToggleSwitch Switch;
+        public required ComboBox Group;
         public required Border Level;
         public required Border Track;
         public required Grid Icon;
@@ -93,7 +97,15 @@ internal sealed class AppAudioView : UserControl
             return;
         }
         _busy = true;
-        try { ShowApps(await engine.GetAppsAsync(_host.Lifetime)); }
+        try
+        {
+            // Groups change rarely, and only on the Channels page.
+            if (engine.Info.Capabilities?.Contains(ChannelStrips.Capability) == true && _polls++ % 5 == 0)
+            {
+                _groups = (await engine.GetChannelsAsync(_host.Lifetime)).Channels.Where(c => c.Kind == ChannelKind.Apps).ToList();
+            }
+            ShowApps(await engine.GetAppsAsync(_host.Lifetime));
+        }
         catch (Exception e) when (e is EngineException or IOException or OperationCanceledException or ObjectDisposedException) { }
         finally { _busy = false; }
     }
@@ -155,18 +167,28 @@ internal sealed class AppAudioView : UserControl
         gainText.VerticalAlignment = VerticalAlignment.Center;
         var toggle = new ToggleSwitch { OnContent = null, OffContent = null, MinWidth = 0, Width = 40, VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(toggle, $"Send {app.Name} into your mic");
+        // Which app group (channel) it plays through, when there is more than one.
+        var group = new ComboBox { Width = 130, VerticalAlignment = VerticalAlignment.Center, DisplayMemberPath = nameof(ChannelInfo.Name), Visibility = Visibility.Collapsed };
+        AutomationProperties.SetName(group, $"{app.Name} app group");
+        ToolTipService.SetToolTip(group, "Its channel: a group of apps with its own level, mute and effects (Ctrl+5)");
         var grid = new Grid { ColumnSpacing = 12, Padding = new(8, 8, 8, 8), CornerRadius = new(10) };
-        foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto })
+        foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto })
         {
             grid.ColumnDefinitions.Add(new() { Width = width });
         }
         grid.Children.Add(icon);
         grid.Children.Add(text); Grid.SetColumn(text, 1);
-        grid.Children.Add(track); Grid.SetColumn(track, 2);
-        grid.Children.Add(gain); Grid.SetColumn(gain, 3);
-        grid.Children.Add(gainText); Grid.SetColumn(gainText, 4);
-        grid.Children.Add(toggle); Grid.SetColumn(toggle, 5);
-        var row = new Row { Root = grid, Status = status, Gain = gain, GainText = gainText, Switch = toggle, Level = level, Track = track, Icon = icon, App = app };
+        grid.Children.Add(group); Grid.SetColumn(group, 2);
+        grid.Children.Add(track); Grid.SetColumn(track, 3);
+        grid.Children.Add(gain); Grid.SetColumn(gain, 4);
+        grid.Children.Add(gainText); Grid.SetColumn(gainText, 5);
+        grid.Children.Add(toggle); Grid.SetColumn(toggle, 6);
+        var row = new Row { Root = grid, Status = status, Gain = gain, GainText = gainText, Switch = toggle, Group = group, Level = level, Track = track, Icon = icon, App = app };
+        group.SelectionChanged += async (_, _) =>
+        {
+            if (_showing || group.SelectedItem is not ChannelInfo chosen || chosen.Id == (row.App.Group ?? "apps")) { return; }
+            await SetAsync(row.App, null, null, chosen.Id);
+        };
         // Toggled is raised after IsOn changes, even when a refresh changed it:
         // only a switch that differs from what the engine said is the user's.
         toggle.Toggled += async (_, _) =>
@@ -211,6 +233,15 @@ internal sealed class AppAudioView : UserControl
         // Volume matters only for an app that goes into the mic.
         var routed = app.Enabled ? Visibility.Visible : Visibility.Collapsed;
         row.Gain.Visibility = row.GainText.Visibility = row.Track.Visibility = routed;
+        _showing = true;
+        try
+        {
+            if (!ReferenceEquals(row.Group.ItemsSource, _groups)) { row.Group.ItemsSource = _groups; }
+            var chosen = _groups.FirstOrDefault(g => g.Id == (app.Group ?? "apps"));
+            if (!ReferenceEquals(row.Group.SelectedItem, chosen)) { row.Group.SelectedItem = chosen; }
+        }
+        finally { _showing = false; }
+        row.Group.Visibility = app.Enabled && _groups.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         row.Status.Text = app switch
         {
             { Error: { Length: > 0 } error } => error,
@@ -235,17 +266,18 @@ internal sealed class AppAudioView : UserControl
         holder.Children.Add(new Image { Source = source, Width = 32, Height = 32, Stretch = Stretch.Uniform });
     }
 
-    private async Task SetAsync(AppAudioInfo app, bool? enabled, double? gain)
+    private async Task SetAsync(AppAudioInfo app, bool? enabled, double? gain, string? group = null)
     {
         if (_host.Engine is not { } engine) { return; }
         _sending++;
         try
         {
-            var apps = await engine.SetAppAsync(app.Exe, app.Name, enabled, gain, _host.Lifetime);
+            var apps = await engine.SetAppAsync(app.Exe, app.Name, enabled, gain, _host.Lifetime, group);
             _sending--;
             ShowApps(apps);
             if (enabled == true) { _host.ShowMessage($"{app.Name} goes into your mic while it plays."); }
             else if (enabled == false) { _host.ShowMessage($"{app.Name} no longer goes into your mic."); }
+            else if (group is not null) { _host.ShowMessage($"{app.Name} plays through {_groups.FirstOrDefault(g => g.Id == group)?.Name ?? "its new group"}."); }
         }
         catch (EngineException error) { _sending--; _host.ShowMessage(error.Message); await RefreshAsync(); }
         catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { _sending--; }

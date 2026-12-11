@@ -144,7 +144,10 @@ to the cable's playback endpoint. Other apps select the cable's recording
 endpoint as their microphone. yap identifies installed cables by device name,
 sets one up in a single step (enable, match formats where the cable copies
 without converting, reset levels, route) and keeps checking it; it uses actual
-Windows device names. No cable is bundled.
+Windows device names. When the microphone, the cable's two sides and the
+48 kHz most apps use differ, the card names each conversion and its cost
+(`RateMatch`). It never changes a Windows format for that; its only button
+switches yap's output to a cable that already matches. No cable is bundled.
 
 | Candidate | License | Notes |
 |---|---|---|
@@ -316,6 +319,22 @@ docs/                      This document
   with two inputs, "as it is" puts it in the left ear only. Settings files
   from before this field get the same default; a saved `captureChannel`
   still selects that input.
+- Gain lock (engines with `audio.gainLock.v1`): `gainLock` (default false)
+  keeps other apps from moving the Windows level of the input. While it is on
+  and the microphone path is enabled, a control-side thread in the engine
+  (`micchain_core::gain_lock`, never an audio thread) registers an
+  `IAudioEndpointVolumeCallback` on the input endpoint the path uses and puts
+  the held level back when another app changes it: at once for the first
+  change, then at most every 100 ms while an app keeps moving it. yap's own
+  changes carry a context GUID, so their notifications are not answered;
+  differences under 0.5% (Windows rounds the level through dB) and mute are
+  left alone. The held level is saved as `gainLockLevel`
+  (`{deviceId, level}`, 0 to 1): the engine reads it from the input when the
+  lock starts without one, and clears it when `gainLock` is turned on or off,
+  so turning the lock on holds the level of that moment. A held level is used
+  only on the input it was taken on; another input gets its own. Audio state
+  carries `gainLock: {deviceId, level, restores, lastRestoredFrom, error}`;
+  restores are published at most twice a second.
 - The headphone path captures a spare virtual cable by loopback, runs the
   headphone chain (built-in effects only) and plays on the headphones. With
   `headphones.routeWindowsOutput`, the engine makes the cable the Windows
@@ -326,6 +345,13 @@ docs/                      This document
   the next start. While the path runs, a monitor that would play on the
   headphones (chosen, or as the Windows default) plays to the cable instead,
   so the user hears their voice through the headphone chain, a few ms later.
+  The app calls this chain "effects on what you hear".
+- Channels (engines with `channels.v1`): soundboard clips, app groups and an
+  optional second input are channels on the mix bus, each with a level, mute,
+  meter and its own chain of built-in effects. They are added after the mic
+  chain; the soundboard and second input are heard in the monitor, app audio
+  is not. Settings are in `channels.json`. Design, real-time handover and
+  protocol: [ADR 0001](adr/0001-mixer-channels.md).
 - The engine publishes `audio.state` on changes and `audio.meters` at 20 Hz
   while running. Meter fields: captureFrames, renderFrames, captureGlitches,
   droppedFrames, underruns, underrunFrames, bufferedFrames, inputPeak,

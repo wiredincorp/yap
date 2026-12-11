@@ -70,3 +70,31 @@ fn live_processing_and_swaps_do_not_allocate() {
     TRACK.with(|track| track.set(false));
     assert_eq!(ALLOCATIONS.load(Ordering::Relaxed), 0);
 }
+
+#[test]
+fn a_sound_check_records_and_plays_back_without_allocating() {
+    use micchain_core::mix::{Bus, Seat};
+    use micchain_core::sound_check::Phase;
+
+    let bus = Bus::get();
+    let mut seat = Seat::new(48_000);
+    // The control side allocates the whole take here.
+    bus.start_check(1.0).unwrap();
+    let block = [0.25f32; 960];
+    let mut out = [0.0f32; 960];
+    let mut run = |seat: &mut Seat| {
+        TRACK.with(|track| track.set(true));
+        for _ in 0..110 {
+            seat.record(&block);
+            seat.check_playback(&mut out);
+        }
+        TRACK.with(|track| track.set(false));
+    };
+    run(&mut seat);
+    assert_eq!(bus.check().phase, Phase::Recorded);
+    bus.play_check().unwrap();
+    run(&mut seat);
+    assert_eq!(bus.check().phase, Phase::Done);
+    assert_eq!(ALLOCATIONS.load(Ordering::Relaxed), 0);
+    drop(seat);
+}

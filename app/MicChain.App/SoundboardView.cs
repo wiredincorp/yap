@@ -125,6 +125,9 @@ internal sealed class SoundboardView : UserControl
         Render();
     }
 
+    /// <summary>Sets the soundboard volume (linear, 1 is as recorded), as its slider does: for the Channels page.</summary>
+    public void SetVolume(double level) => _volume.Value = Math.Round(Math.Clamp(level, 0, 2) * 100);
+
     /// <summary>The engine (re)connected: it starts at full soundboard volume.</summary>
     public async Task EngineConnectedAsync() => await SendVolumeAsync();
 

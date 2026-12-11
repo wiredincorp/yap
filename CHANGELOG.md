@@ -2,6 +2,63 @@
 
 ## Unreleased
 
+## 1.2.0-a
+
+This release adds noise suppression, mixer channels (app groups, the
+soundboard and a second input, each with its own level and effects), a sound
+check that plays your processed voice back to you, an amount for every effect,
+and a lock for the Windows mic level. Plugins show the delay they add, the
+cable card explains sample rate mismatches, the footer's output controls are
+one button, and yap spots audio devices whose driver is stuck. Installed copies
+of 1.0.0-alpha.2 or later, including 1.1.0-a, update to it on their own.
+
+### Effect amount
+
+- Every effect now has an **amount**: how much of it you hear, from 0% (your
+  voice untouched) to 100%. Below 100% yap blends your untouched voice back in,
+  like a mix knob on a mixer slot. Plugins work too: yap delays the
+  untouched share by the plugin's own delay, so the two line up instead of
+  sounding hollow.
+- Scroll over an effect in the sidebar to change its amount in 5% steps, or
+  hold Shift for 1% steps. It doesn't select the effect. With an effect
+  selected, + and − do the same. The row shows the amount while you change
+  it, and a thin bar under it stays while the amount is below 100%. Ctrl and
+  the wheel scroll the list. **Full amount** in the row's menu puts it back to 100%.
+- The compressor's **Mix** knob is the same setting, and editors' curves show
+  the blended sound.
+
+### Sound check
+
+- New **Sound check**: yap records 10 seconds of your mic with its effects,
+  then plays it back so you hear yourself as others do. Use it to hear what a
+  preset or noise suppression does. It plays on your monitor output, or on
+  your default speakers or headphones while monitoring is off, and never into
+  the virtual cable. Afterwards it says if your voice was very quiet or
+  reached full scale. Find it in the setup guide's microphone step, in
+  **Settings › Audio**, and as **Sound check** in Ctrl+K.
+
+### Channels
+
+- New **Channels** page (Ctrl+5): the soundboard, app audio and a second
+  input are channels, each with a level (0–200 %), a mute, a meter and its
+  own chain of built-in effects. The mic and "what you hear" are linked at
+  the top and bottom of the page.
+- **App groups**: add up to four groups next to the default **App audio**
+  group, rename or remove them, and choose an app's group on the **App
+  audio** page. Removing a group moves its apps back to **App audio**.
+- **Second input**: mix in another mic or instrument through Windows shared
+  mode. It is off by default. Its buffer is **Steady · 40 ms** by default;
+  **Balanced · 25 ms** and **Quick · 15 ms** add less delay but can click
+  when the two devices drift. Noise suppression works on its chain.
+- The soundboard channel's level is the soundboard volume, so existing
+  settings keep their level. Channels are saved in `channels.json`; without
+  it every channel is at 100 % with no effects.
+- The soundboard and the second input are heard in your monitor; app audio
+  goes to the stream only, as before.
+- The **Headphones** page is now **What you hear**, and headphone EQ is
+  described as "effects on what you hear".
+- Design: [docs/adr/0001-mixer-channels.md](docs/adr/0001-mixer-channels.md).
+
 ### Noise suppression
 
 - New built-in effect: **Noise suppression** removes steady background noise,
@@ -11,9 +68,31 @@
   seconds, with the noise it takes away in orange. It works on the mic chain
   only. See [docs/NOISE-SUPPRESSION.md](docs/NOISE-SUPPRESSION.md).
 - The **Noisy room** starter preset now uses noise suppression.
+- Ctrl+K › **Turn noise suppression on** or **off** switches it in the mic
+  chain. When the chain has none, it adds one at full strength.
+- Adding **Noise suppression** puts it right after the high-pass and before
+  the gate, compressor and limiter, where it works best, instead of at the end
+  of the chain. yap says where it went. Effects already in your chain don't
+  move.
 
 ### Audio
 
+- New in **Settings › Audio**: **Lock the Windows mic level**. Chat apps with
+  automatic gain (and some games and drivers) move your microphone's Windows
+  level while they run, which fights your effects. With the lock on, yap
+  watches the level of the input it uses and puts it back, within a tenth of a
+  second, whenever another app changes it. It holds the level the input has
+  when you turn the lock on, and only while yap's microphone is on. To change
+  the level yourself, turn the lock off first. It is off by default. The line
+  under the switch says what it holds and how often it has put it back.
+- When your microphone, the virtual cable and what other apps receive run at
+  different sample rates, the cable card now says so: it lists the rate at
+  each step and explains the cost. Every conversion adds a little delay and
+  costs some quality, and a converted output can't use yap's shortest buffer
+  or exclusive mode. It names the devices to set to 48 kHz in Windows sound
+  settings; yap never changes Windows formats itself. When another cable
+  already runs at your microphone's rate, a button switches yap to it. **Hide**
+  keeps the hint away until the rates change.
 - When a microphone or output keeps stopping a few seconds after it starts, yap
   now names it and says to unplug it and plug it back in, or switch it off and
   on. Its driver is stuck, and choosing another input doesn't fix that. This
@@ -27,7 +106,8 @@
   where yap sends its sound (the virtual cable, or your speakers or
   headphones), says whether other apps hear you, and shows the rate and
   delay. Its menu chooses the virtual mic or an output device; choosing a
-  device while the virtual mic is on turns it off. Alt+O opens it.
+  device while the virtual mic is on turns it off. Alt+O opens it. If you
+  rearranged the footer, the button takes the old output picker's place.
 - On the Headphones page, and in wide windows whenever headphone EQ is on,
   the footer has a headphone EQ button: on, off or not working, and what it
   plays from and to. Its menu turns it on and off, changes the source cable
@@ -61,6 +141,15 @@
   on its look-ahead or a higher-quality mode, yap's delay readout shows the
   new delay straight away. Before, it kept the old value until the chain was
   rebuilt.
+- A plugin that delays your mic by more than about 2 ms shows how much, such
+  as **+12 ms**, on its row in the chain, and the figure follows the plugin as
+  it changes. Built-in effects add no delay, so their rows never show one.
+- When such a plugin has its own low-latency mode that yap can find, such as
+  **Zero latency**, **Lookahead** or **Linear phase**, its pane says which
+  setting to change and what it costs. For a switch or a lookahead, one click
+  changes it.
+- A plugin that is switched off, or a bypassed chain, no longer counts towards
+  the plugin delay in the mixer and the footer. It never delayed the audio.
 
 ## 1.1.0-a
 

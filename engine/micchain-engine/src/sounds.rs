@@ -14,6 +14,8 @@ use std::time::{Instant, SystemTime};
 
 use micchain_core::apps::{self, AppCapture};
 use micchain_core::mix::{self, Bus, Clip, SourceHandle};
+
+use crate::channels::{DEFAULT_GROUP, group_key};
 use serde::{Deserialize, Serialize};
 
 /// Longest sound the soundboard plays, in seconds.
@@ -246,6 +248,10 @@ pub struct AppRoute {
     /// Where the executable was last seen, for its icon while it is closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// The app group (channel) it plays through; `None` for the default
+    /// group, as in files from before groups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 fn unity() -> f32 {
@@ -270,6 +276,8 @@ pub struct AppInfo {
     pub level: f32,
     /// The executable's full path, for its icon; unknown for an app not seen yet.
     pub path: Option<String>,
+    /// Its app group; `None` for the default one.
+    pub group: Option<String>,
 }
 
 struct Running {
@@ -466,13 +474,16 @@ impl AppAudio {
         }
     }
 
-    /// Adds, changes or turns off the route for `exe`, then starts or stops its capture.
+    /// Adds, changes or turns off the route for `exe`, then starts or stops
+    /// its capture. `group` moves it to another app group ("" or the default
+    /// group's ID for the default one).
     pub fn set(
         &self,
         exe: &str,
         name: Option<String>,
         enabled: Option<bool>,
         gain: Option<f32>,
+        group: Option<String>,
     ) -> Result<(), String> {
         let exe = exe.trim().to_lowercase();
         if exe.is_empty() || own(&exe) {
@@ -491,6 +502,7 @@ impl AppAudio {
                         enabled: false,
                         gain: 1.0,
                         path: None,
+                        group: None,
                     });
                     state.routes.len() - 1
                 }
@@ -508,7 +520,18 @@ impl AppAudio {
             if seen.is_some() {
                 route.path = seen;
             }
+            let mut moved = false;
+            if let Some(group) = group {
+                let group = Some(group).filter(|g| !g.is_empty() && g != DEFAULT_GROUP);
+                moved = route.group != group;
+                route.group = group;
+            }
             let route = route.clone();
+            if moved && let Some(running) = state.running.remove(&exe) {
+                // Recorded again into its new group's channel just below.
+                Bus::get().detach(running.handle.key);
+                drop(running);
+            }
             if let Some(running) = state.running.get(&exe) {
                 running.handle.set_gain(route.gain);
             }
@@ -521,6 +544,31 @@ impl AppAudio {
         }
         self.reconcile();
         Ok(())
+    }
+
+    /// Moves the apps in group `id`, which is gone, back to the default group.
+    pub fn forget_group(&self, id: &str) {
+        let mut state = lock(&self.state);
+        let mut moved = Vec::new();
+        for route in &mut state.routes {
+            if route.group.as_deref() == Some(id) {
+                route.group = None;
+                moved.push(route.exe.clone());
+            }
+        }
+        if moved.is_empty() {
+            return;
+        }
+        for exe in &moved {
+            if let Some(running) = state.running.remove(exe) {
+                Bus::get().detach(running.handle.key);
+                drop(running);
+            }
+        }
+        let routes = state.routes.clone();
+        drop(state);
+        self.save(&routes);
+        self.reconcile();
     }
 
     /// Starts captures for routed apps that run, and stops the rest. Blocks
@@ -540,8 +588,9 @@ impl AppAudio {
             .running
             .iter()
             .filter(|(exe, running)| {
-                !wanted.iter().any(|r| &r.exe == *exe)
-                    || Some(running.handle.rate) != rate
+                !wanted.iter().any(|r| {
+                    &r.exe == *exe && group_key(r.group.as_deref()) == running.handle.channel
+                }) || Some(running.handle.rate) != rate
                     || !running.capture.is_running()
                     || !list.iter().any(|p| p.pid == running.pid)
             })
@@ -572,20 +621,23 @@ impl AppAudio {
                 continue;
             };
             let key = key(&format!("app:{}", route.exe));
-            let started = bus.attach(key, rate).and_then(|(input, handle)| {
-                handle.set_gain(route.gain);
-                match AppCapture::start(pid, rate, input) {
-                    Ok(capture) => Ok(Running {
-                        capture,
-                        handle,
-                        pid,
-                    }),
-                    Err(error) => {
-                        bus.detach(key);
-                        Err(error)
+            let channel = group_key(route.group.as_deref());
+            let started = bus
+                .attach_to(key, rate, channel, mix::SOURCE_TARGET_MS)
+                .and_then(|(input, handle)| {
+                    handle.set_gain(route.gain);
+                    match AppCapture::start(pid, rate, input) {
+                        Ok(capture) => Ok(Running {
+                            capture,
+                            handle,
+                            pid,
+                        }),
+                        Err(error) => {
+                            bus.detach(key);
+                            Err(error)
+                        }
                     }
-                }
-            });
+                });
             match started {
                 Ok(running) => {
                     state.errors.remove(&route.exe);
@@ -636,6 +688,7 @@ impl AppAudio {
                 error: None,
                 level: 0.0,
                 path: Some(path),
+                group: None,
             });
         }
         for route in &state.routes {
@@ -655,6 +708,7 @@ impl AppAudio {
                         .get(&route.exe)
                         .cloned()
                         .or_else(|| route.path.clone()),
+                    group: None,
                 });
             }
         }
@@ -663,6 +717,7 @@ impl AppAudio {
                 app.enabled = route.enabled;
                 app.gain = route.gain;
                 app.name.clone_from(&route.name);
+                app.group.clone_from(&route.group);
             }
             if let Some(running) = state.running.get(&app.exe) {
                 app.capturing = true;

@@ -190,6 +190,23 @@ public sealed class EngineConnection : IAsyncDisposable
         RequestAsync("audio.delay", EngineJsonContext.Default.DelayBreakdown, token);
 
     /// <summary>
+    /// Records <paramref name="seconds"/> of the processed microphone, then plays them on the
+    /// monitor (or the Windows default output) so you hear yourself as others do. Replaces a
+    /// check under way. Needs "soundCheck.v1" and running audio.
+    /// </summary>
+    public Task<SoundCheckState> StartSoundCheckAsync(double seconds = 10, CancellationToken token = default) =>
+        RequestAsync("soundCheck.start", EngineJsonContext.Default.SoundCheckState, token,
+            JsonSerializer.SerializeToElement(new SoundCheckStart(seconds), EngineJsonContext.Default.SoundCheckStart));
+
+    /// <summary>Stops the sound check, recording or playing.</summary>
+    public Task<SoundCheckState> StopSoundCheckAsync(CancellationToken token = default) =>
+        RequestAsync("soundCheck.stop", EngineJsonContext.Default.SoundCheckState, token);
+
+    /// <summary>Where the sound check is.</summary>
+    public Task<SoundCheckState> GetSoundCheckAsync(CancellationToken token = default) =>
+        RequestAsync("soundCheck.state", EngineJsonContext.Default.SoundCheckState, token);
+
+    /// <summary>
     /// Plays a soundboard sound (a WAV file) into the microphone, between two points in
     /// milliseconds; playing it again restarts it. Needs "soundboard.v1" and running audio.
     /// </summary>
@@ -214,10 +231,36 @@ public sealed class EngineConnection : IAsyncDisposable
     public async Task<IReadOnlyList<AppAudioInfo>> GetAppsAsync(CancellationToken token = default) =>
         (await RequestAsync("apps.list", EngineJsonContext.Default.AppAudioList, token).ConfigureAwait(false)).Apps;
 
-    /// <summary>Sends app <paramref name="exe"/>'s sound into the microphone, or stops, or sets its volume.</summary>
-    public async Task<IReadOnlyList<AppAudioInfo>> SetAppAsync(string exe, string? name, bool? enabled, double? gain, CancellationToken token = default) =>
+    /// <summary>
+    /// Sends app <paramref name="exe"/>'s sound into the microphone, or stops, or sets its volume,
+    /// or moves it to app group <paramref name="group"/> ("" for the default one; needs "channels.v1").
+    /// </summary>
+    public async Task<IReadOnlyList<AppAudioInfo>> SetAppAsync(string exe, string? name, bool? enabled, double? gain, CancellationToken token = default, string? group = null) =>
         (await RequestAsync("apps.set", EngineJsonContext.Default.AppAudioList, token,
-            JsonSerializer.SerializeToElement(new AppAudioRequest(exe, name, enabled, gain), EngineJsonContext.Default.AppAudioRequest)).ConfigureAwait(false)).Apps;
+            JsonSerializer.SerializeToElement(new AppAudioRequest(exe, name, enabled, gain, group), EngineJsonContext.Default.AppAudioRequest)).ConfigureAwait(false)).Apps;
+
+    /// <summary>The mixer's channels: the soundboard, app groups and the second input. Needs "channels.v1".</summary>
+    public Task<ChannelList> GetChannelsAsync(CancellationToken token = default) =>
+        RequestAsync("channels.list", EngineJsonContext.Default.ChannelList, token);
+
+    /// <summary>Each channel's peak since the last look, for meters. Needs "channels.v1".</summary>
+    public async Task<IReadOnlyDictionary<string, float>> GetChannelLevelsAsync(CancellationToken token = default) =>
+        (await RequestAsync("channels.levels", EngineJsonContext.Default.ChannelLevels, token).ConfigureAwait(false)).Levels;
+
+    /// <summary>Changes one channel's level, mute, chain or name, or the second input's device. Needs "channels.v1".</summary>
+    public Task<ChannelList> SetChannelAsync(ChannelPatch patch, CancellationToken token = default) =>
+        RequestAsync("channels.set", EngineJsonContext.Default.ChannelList, token,
+            JsonSerializer.SerializeToElement(patch, EngineJsonContext.Default.ChannelPatch));
+
+    /// <summary>Adds an app group; the result's <see cref="ChannelList.Id"/> is its ID. Needs "channels.v1".</summary>
+    public Task<ChannelList> AddChannelGroupAsync(string name, CancellationToken token = default) =>
+        RequestAsync("channels.addGroup", EngineJsonContext.Default.ChannelList, token,
+            JsonSerializer.SerializeToElement(new ChannelGroupRequest(Name: name), EngineJsonContext.Default.ChannelGroupRequest));
+
+    /// <summary>Removes an app group; its apps go back to the default group. Needs "channels.v1".</summary>
+    public Task<ChannelList> RemoveChannelGroupAsync(string id, CancellationToken token = default) =>
+        RequestAsync("channels.removeGroup", EngineJsonContext.Default.ChannelList, token,
+            JsonSerializer.SerializeToElement(new ChannelGroupRequest(Id: id), EngineJsonContext.Default.ChannelGroupRequest));
 
     /// <summary>The ASIO drivers installed, such as ASIO4ALL or an interface's own. Needs "asio.choice.v1".</summary>
     public async Task<IReadOnlyList<string>> GetAsioDriversAsync(CancellationToken token = default) =>

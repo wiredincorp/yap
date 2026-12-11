@@ -83,6 +83,18 @@ public sealed partial class MainWindow
                     OnMuteClicked(this, new RoutedEventArgs());
                 }, Keywords: "silence sound volume"));
             }
+            if (_state?.Status == AudioStatus.Running && SoundCheckFlow.Supported(_engine?.Info.Capabilities))
+            {
+                commands.Add(new("Sound check", "Audio", "\uE720", () =>
+                {
+                    ShowSettingsTab(AudioTab);
+                    DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                    {
+                        SettingsSoundCheck.StartBringIntoView();
+                        _ = SettingsSoundCheck.StartAsync();
+                    });
+                }, "Record 10 seconds of your mic with its effects, then hear it back", "test listen record playback hear myself"));
+            }
             if (MonitorButton.IsEnabled)
             {
                 var monitoring = MonitorButton.IsChecked == true;
@@ -101,6 +113,10 @@ public sealed partial class MainWindow
 
         if (chainReady)
         {
+            if (NoiseGuide.Offered(EffectKind.NoiseSuppression, headphones, _engine?.Info.Capabilities))
+            {
+                commands.Add(NoiseToggleCommand(editor, chainPage));
+            }
             foreach (var (kind, glyph, description) in EffectBrowser.BuiltInEffects)
             {
                 if (!NoiseGuide.Offered(kind, headphones, _engine?.Info.Capabilities)) { continue; }
@@ -117,6 +133,27 @@ public sealed partial class MainWindow
 
         AddSettingsCommands(commands, ready);
         return commands;
+    }
+
+    /// <summary>Ctrl+K's noise suppression switch for the mic chain.</summary>
+    private Command NoiseToggleCommand(ChainEditor editor, MixerPage chainPage)
+    {
+        var action = NoiseGuide.Toggle(editor.Effects);
+        var (title, detail) = NoiseGuide.ToggleText(action);
+        var glyph = EffectBrowser.Glyph(new EffectConfig { Kind = EffectKind.NoiseSuppression });
+        return new(title, "Audio", glyph, () =>
+        {
+            if (action == NoiseGuide.ToggleAction.Add)
+            {
+                ShowPage(chainPage);
+                editor.Add(EffectBrowser.Default(EffectKind.NoiseSuppression));
+                ShowMixerTab(EditorTab);
+            }
+            else
+            {
+                editor.SetEnabled(EffectKind.NoiseSuppression, action == NoiseGuide.ToggleAction.TurnOn);
+            }
+        }, detail, "noise reduction denoise suppression fan hum background room toggle");
     }
 
     private void AddPresetCommands(List<Command> commands)

@@ -5,7 +5,7 @@ using Microsoft.UI.Xaml.Controls;
 namespace MicChain.App;
 
 /// <summary>
-/// The mixer pages share a heading switcher and Ctrl+1 through Ctrl+4 shortcuts.
+/// The mixer pages share a heading switcher and Ctrl+1 through Ctrl+5 shortcuts.
 /// </summary>
 public sealed partial class MainWindow : IMixerHost
 {
@@ -13,9 +13,15 @@ public sealed partial class MainWindow : IMixerHost
     private SoundboardView? _soundboardView;
     private AppAudioView? _appAudioView;
     private HeadphoneView? _headphoneView;
+    private ChannelsView? _channelsView;
     private readonly ChainDraft _headphoneChain = new(state => state.Settings.Headphones?.Chain);
     private DeviceList _devices = new([]);
-    private ChainEditor ActiveChainEditor => _page == MixerPage.Headphones && _headphoneView is { } view ? view.Editor : EffectsEditor;
+    private ChainEditor ActiveChainEditor => _page switch
+    {
+        MixerPage.Headphones when _headphoneView is { } view => view.Editor,
+        MixerPage.Channels when _channelsView?.ShownEditor is { } channel => channel,
+        _ => EffectsEditor,
+    };
 
     EngineConnection? IMixerHost.Engine => _engine;
     CancellationToken IMixerHost.Lifetime => _lifetime.Token;
@@ -28,6 +34,18 @@ public sealed partial class MainWindow : IMixerHost
         SoundboardHost.Content = _soundboardView;
         _appAudioView = new AppAudioView(this, ShowPage);
         AppAudioHost.Content = _appAudioView;
+        _channelsView = new ChannelsView(this, ShowPage, level => _soundboardView?.SetVolume(level))
+        {
+            EditorCreated = editor =>
+            {
+                editor.ListWidth = EffectsEditor.ListWidth;
+                editor.LogicalWidth = EffectsEditor.LogicalWidth;
+                editor.EditRequested += (_, _) => ShowMixerTab(EditorTab);
+                ApplyAppearance();
+            },
+            EditorChanged = UpdateMixerView,
+        };
+        ChannelsHost.Content = _channelsView;
         EffectsEditor.TitleSlot.Content = MixerPages.Switcher(MixerPage.Effects, ShowPage);
         foreach (var page in Enum.GetValues<MixerPage>())
         {
@@ -118,6 +136,7 @@ public sealed partial class MainWindow : IMixerHost
         MixerPage.Soundboard => SoundboardHost,
         MixerPage.AppAudio => AppAudioHost,
         MixerPage.Headphones => HeadphoneHost,
+        MixerPage.Channels => ChannelsHost,
         _ => ChainControls,
     };
 
@@ -163,7 +182,8 @@ public sealed partial class MainWindow : IMixerHost
                 $"Ctrl+{(int)page + 1}", page switch
                 {
                     MixerPage.AppAudio => "apps routing stream music game spotify browser",
-                    MixerPage.Headphones => "headphone eq listen hear music output chain",
+                    MixerPage.Headphones => "headphone eq listen hear music output chain what you hear",
+                    MixerPage.Channels => "channels mixer level mute meter groups second input microphone instrument",
                     MixerPage.Effects => "microphone voice effects chain",
                     _ => "page sounds pads",
                 }));

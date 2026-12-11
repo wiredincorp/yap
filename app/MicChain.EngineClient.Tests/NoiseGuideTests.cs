@@ -45,6 +45,19 @@ public sealed class NoiseGuideTests
     }
 
     [Fact]
+    public void The_ctrl_k_toggle_adds_switches_on_or_switches_off()
+    {
+        var gate = new EffectConfig { Kind = EffectKind.Gate };
+        Assert.Equal(NoiseGuide.ToggleAction.Add, NoiseGuide.Toggle([gate]));
+        Assert.Equal(NoiseGuide.ToggleAction.TurnOff, NoiseGuide.Toggle([gate, Suppressor]));
+        Assert.Equal(NoiseGuide.ToggleAction.TurnOn, NoiseGuide.Toggle([Suppressor with { Enabled = false }]));
+        // One left off is enough to offer On: it then switches them all on.
+        Assert.Equal(NoiseGuide.ToggleAction.TurnOn, NoiseGuide.Toggle([Suppressor, Suppressor with { Enabled = false }]));
+        Assert.Equal("Turn noise suppression off", NoiseGuide.ToggleText(NoiseGuide.ToggleAction.TurnOff).Title);
+        Assert.Equal("Turn noise suppression on", NoiseGuide.ToggleText(NoiseGuide.ToggleAction.Add).Title);
+    }
+
+    [Fact]
     public void It_is_sent_to_the_engine_by_its_protocol_name()
     {
         var json = JsonSerializer.Serialize(Suppressor);

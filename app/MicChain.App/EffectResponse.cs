@@ -19,10 +19,13 @@ public static class EffectResponse
     {
         public readonly double Ab, Bb, Cb;
         public readonly double Aa, Ba, Ca;
+        /// <summary>The raw coefficients, for the complex response a partly wet blend needs.</summary>
+        private readonly double _b0, _b1, _b2, _a0, _a1, _a2;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public BiquadMagSq(double b0, double b1, double b2, double a0, double a1, double a2)
         {
+            (_b0, _b1, _b2, _a0, _a1, _a2) = (b0, b1, b2, a0, a1, a2);
             var sb = b0 + b1 + b2;
             Ab = sb * sb;
             Bb = -4.0 * (b0 * b1 + 4.0 * b0 * b2 + b1 * b2);
@@ -41,6 +44,39 @@ public static class EffectResponse
             var den = Aa + phi * (Ba + phi * Ca);
             return Math.Max(num, 1e-24) / Math.Max(den, 1e-24);
         }
+
+        /// <summary><c>H(e^jw)</c> from <c>cos w</c> and <c>sin w</c>.</summary>
+        public System.Numerics.Complex Response(double cos, double sin)
+        {
+            // z^-1 = cos w - j sin w; z^-2 = cos 2w - j sin 2w.
+            var cos2 = 2 * cos * cos - 1;
+            var sin2 = 2 * sin * cos;
+            var num = new System.Numerics.Complex(_b0 + _b1 * cos + _b2 * cos2, -(_b1 * sin + _b2 * sin2));
+            var den = new System.Numerics.Complex(_a0 + _a1 * cos + _a2 * cos2, -(_a1 * sin + _a2 * sin2));
+            return den.Magnitude < 1e-24 ? System.Numerics.Complex.One : num / den;
+        }
+    }
+
+    /// <summary>The effect's amount as a wet share, 0 to 1. The compressor applies its own.</summary>
+    private static double Wet(EffectConfig effect) =>
+        effect.Kind == EffectKind.Compressor ? 1 : Math.Clamp(effect.Mix / 100.0, 0.0, 1.0);
+
+    /// <summary>Level of <c>(1 - wet) + wet * gain</c> in dB, for a real gain.</summary>
+    private static double BlendDb(double wet, double gainDb) =>
+        wet >= 1 ? gainDb : 20.0 * Math.Log10(Math.Max(1 - wet + wet * Math.Pow(10, gainDb / 20.0), 1e-6));
+
+    /// <summary>
+    /// Level of the filter blended with the untouched input, <c>|(1 - wet) + wet * H|</c>
+    /// in dB: the phase of <c>H</c> matters, so this cannot come from magnitudes.
+    /// </summary>
+    private static double BlendDb(ReadOnlySpan<BiquadMagSq> sections, double phi, double wet)
+    {
+        var cos = 1 - 2 * phi;
+        var sin = Math.Sqrt(Math.Max(0, 1 - cos * cos));
+        var h = System.Numerics.Complex.One;
+        foreach (var section in sections) { h *= section.Response(cos, sin); }
+        var blended = (1 - wet) + wet * h;
+        return 20.0 * Math.Log10(Math.Max(blended.Magnitude, 1e-24));
     }
 
     /// <summary>
@@ -83,9 +119,10 @@ public static class EffectResponse
             outDb[..count].Clear();
             return;
         }
+        var wet = Wet(effect);
         if (effect.Kind == EffectKind.Gain)
         {
-            outDb[..count].Fill(effect.GainDb);
+            outDb[..count].Fill(BlendDb(wet, effect.GainDb));
             return;
         }
 
@@ -117,6 +154,11 @@ public static class EffectResponse
             return;
         }
 
+        if (wet < 1)
+        {
+            for (var i = 0; i < count; i++) { outDb[i] = BlendDb(sections[..sectionCount], phiGrid[i], wet); }
+            return;
+        }
         EvaluateSections(sections[..sectionCount], phiGrid, outDb);
     }
 
@@ -180,10 +222,18 @@ public static class EffectResponse
     public static double FrequencyDb(EffectConfig effect, double hz, double sampleRate, ReadOnlySpan<float> bandDeltas)
     {
         if (!effect.Enabled) { return 0; }
+        var wet = Wet(effect);
         switch (effect.Kind)
         {
-            case EffectKind.Gain: return effect.GainDb;
-            case EffectKind.HighPass: return BandDb(EqShape.LowCut, effect.FrequencyHz, 0, effect.Q, hz, sampleRate, effect.SlopeDb);
+            case EffectKind.Gain: return BlendDb(wet, effect.GainDb);
+            case EffectKind.HighPass when wet >= 1: return BandDb(EqShape.LowCut, effect.FrequencyHz, 0, effect.Q, hz, sampleRate, effect.SlopeDb);
+            case EffectKind.HighPass:
+            {
+                Span<BiquadMagSq> sections = stackalloc BiquadMagSq[4];
+                var count = 0;
+                AppendBandSections(EqShape.LowCut, effect.FrequencyHz, 0, effect.Q, sampleRate, effect.SlopeDb, sections, ref count);
+                return BlendDb(sections[..count], PhiOf(hz, sampleRate), wet);
+            }
             case EffectKind.Equalizer:
             {
                 var bands = effect.EffectiveBands();
@@ -201,6 +251,7 @@ public static class EffectResponse
                     AppendBandSections(band.Shape, band.FrequencyHz, gain, band.Q, sampleRate, band.SlopeDb, sections, ref count);
                 }
                 if (count == 0) { return 0; }
+                if (wet < 1) { return BlendDb(sections[..count], phi, wet); }
                 double prod = 1.0;
                 for (var s = 0; s < count; s++) { prod *= sections[s].Ratio(phi); }
                 return 10.0 * Math.Log10(Math.Max(prod, 1e-48));
@@ -343,6 +394,16 @@ public static class EffectResponse
     public static double SteadyOutputDb(EffectConfig effect, double inputDb)
     {
         if (!effect.Enabled) { return inputDb; }
+        var wet = Wet(effect);
+        var processed = ProcessedOutputDb(effect, inputDb);
+        // Every gain here is real and positive, so the blend is a level sum.
+        // -100 dB is the previews' floor for silence (a fully closed gate).
+        if (wet >= 1) { return processed; }
+        return inputDb + BlendDb(wet, processed <= -100 ? -400 : processed - inputDb);
+    }
+
+    private static double ProcessedOutputDb(EffectConfig effect, double inputDb)
+    {
         return effect.Kind switch
         {
             EffectKind.Gain => inputDb + effect.GainDb,

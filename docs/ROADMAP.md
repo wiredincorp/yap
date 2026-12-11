@@ -23,8 +23,9 @@ plugin marketplaces, macOS and a Stream Deck plugin. Already decided:
   a mic, and optionally to a monitor device. yap's own cable driver (M6,
   `driver/`) builds, but it is unsigned.
 - **App audio** (Ctrl+3): per-app capture through process loopback, mixed into
-  the mic. **Soundboard** (Ctrl+2). **Headphone EQ** (Ctrl+4): a second chain
-  for everything you hear.
+  the mic. **Soundboard** (Ctrl+2). **What you hear** (Ctrl+4): a second
+  chain for everything you hear. **Channels** (Ctrl+5): soundboard, app
+  groups and a second input, each with a level, mute, meter and chain (F6).
 - **Audio engine**:
   - WASAPI shared mode uses `IAudioClient3` periods, and its threads run under
     MMCSS.
@@ -51,15 +52,16 @@ delay. [NOISE-SUPPRESSION.md](NOISE-SUPPRESSION.md) explains how it works.
   and a knob sets any value between. This replaced the planned wet/dry
   *Amount*: mixing the original back in brings the noise back with it.
 - It works at every device rate, on the mic chain only. Its pane shows the
-  noise being removed, live. The **Noisy room** preset uses it.
+  noise being removed, live. The **Noisy room** preset uses it. Ctrl+K turns
+  it on or off, or adds it when the chain has none.
 - The trade for no delay: about 5–10 dB less removal between words than
   inline RNNoise, and short sounds such as key clicks are turned down less.
 
 **Next steps**, smallest first:
 
-- **Ctrl+K**: turn noise suppression on or off in the mic chain.
-- **Placement**: Add effect puts it after the high-pass and before the
-  compressor, instead of at the end.
+- **Placement**: **built**. Add effect puts it right after the high-pass and
+  before any gate, compressor or limiter (`EffectPlacement` in the app).
+  Existing chains don't move.
 - **Voice-aware gate**: feed RNNoise's voice probability to the gate, so a
   cough or a keyboard doesn't open it.
 - **Inline mode** as a setting: more removal for about 20 ms of delay, for
@@ -79,11 +81,11 @@ it matters**.
 
 | # | Proposal | Needs | Why |
 |---|---|---|---|
-| L1 | **Delay breakdown.** The footer delay opens a short list: input buffer, pacing margin, effects (each plugin plus noise reduction), output buffer and the cable's estimate. **Built**: clicking the footer's delay (the output button) opens its menu with **Delay** first, filled from the engine's new `audio.delay` request; figures worked out from buffer sizes say "estimate". | Engine fields, app | Users can't lower a number they can't take apart. Today, `latencyMs` leaves out the converters and the cable. |
-| L2 | **Delay on each effect row.** A plugin or effect that adds over about 2 ms shows "+N ms" on its row. The plugin pane suggests the plugin's own low-latency or zero-lookahead mode when it has one. | App | Lookahead limiters and linear-phase EQs are the usual hidden 10–40 ms. Live plugin latency (this round) makes the figure accurate. |
+| L1 | **Built.** **Delay breakdown.** The footer delay opens a short list: input buffer, pacing margin, effects (each plugin plus noise reduction), output buffer and the cable's estimate. *How: the engine's new `audio.delay` request splits the path's delay into those parts; clicking the footer's delay opens the output menu with **Delay** first, and parts worked out from buffer sizes say "estimate".* | Engine fields, app | Users can't lower a number they can't take apart. Today, `latencyMs` leaves out the converters and the cable. |
+| L2 | **Built.** **Delay on each effect row.** A plugin or effect that adds over about 2 ms shows "+N ms" on its row. The plugin pane suggests the plugin's own low-latency or zero-lookahead mode when it has one. *How: rows read each plugin's live latency from `audio.state`; the pane matches parameter names (low/zero latency, lookahead, linear phase, latency or phase mode) and offers one click for switches and lookahead.* | App | Lookahead limiters and linear-phase EQs are the usual hidden 10–40 ms. Live plugin latency (this round) makes the figure accurate. |
 | L3 | **Fast monitor.** A monitor setting: *Full chain* (today), *Skip slow effects* (the monitor taps before the first effect that adds delay), or *Mic only*. Default: *Full chain*. | Engine (second tap point), app | You feel delay in your own headphones far more than the stream does. This keeps the stream's quality and makes the monitor quick. |
 | L4 | **ASIO buffer size from yap.** It lists the driver's sizes (min, preferred, max) as *Lowest*, *Balanced* or *Safe*. Glitches are watched, and yap suggests one step up when they appear. | Engine, app | Today the buffer is set in the interface's own control panel. The audio is stopped before any change; never reset a streaming ASIO driver. |
-| L5 | **Rate mismatch hint.** When the mic, the cable and the receiving app run at different rates, yap says so and offers to match them (for example, set the cable to the mic's rate). | App | Every resampler adds delay and costs quality. Exclusive mode is already turned down for this case; this explains why. |
+| L5 | **Rate mismatch hint.** When the mic, the cable and the receiving app run at different rates, yap says so and offers to match them (for example, set the cable to the mic's rate). | App | Every resampler adds delay and costs quality. Exclusive mode is already turned down for this case; this explains why. **Built:** the cable card lists each step's rate, says what the conversions cost and which devices to set to 48 kHz in Windows; its only button switches yap to another cable already at the mic's rate. |
 | L6 | **yap's own cable (M6).** A virtual mic with a small, fixed buffer in place of VB-CABLE's large one. | Driver, signing | This is often the largest single term. It is blocked on driver signing for end users. Until then, L1 names the cable's share, so users know it isn't yap's processing. |
 
 A setting with speed against stability (L3, L4) gets a safe default and
@@ -93,21 +95,22 @@ says what it trades.
 
 | # | Feature | Needs | Notes |
 |---|---|---|---|
-| F1 | **Sound check**: record 10 seconds of the processed mic and play it back. | Engine, app | Lets you hear noise reduction and presets as others hear you. It fits the setup guide's mic step. Small. |
+| F1 | **Sound check**: record 10 seconds of the processed mic and play it back. | Engine, app | **Built:** the audio thread copies the processed mic into a take allocated before it starts, then plays it to the monitor in place of the live sound; with monitoring off, a monitor opens on the default output for the playback. In the setup guide's mic step, Settings › Audio and Ctrl+K. |
 | F2 | **Meter target band and gain hint**: a speaking-level band on the input meter, and "talk for 5 seconds" to suggest a gain. | App (engine for the hint) | Most bad audio is gain that is wrong before any effect. Small. |
 | F3 | **Global hotkeys**: mute, push-to-talk, monitor on or off, soundboard pads. | App | Works in games and full-screen apps. This is the alternative to a Stream Deck plugin. |
-| F4 | **Gain lock**: stop other apps changing the Windows mic level. | App | Chat apps with automatic gain fight the chain. |
+| F4 | **Gain lock**: stop other apps changing the Windows mic level. | App | Chat apps with automatic gain fight the chain. **Built**: an opt-in setting (off by default); the engine watches the input's `IAudioEndpointVolume` notifications and restores the held level. |
 | F5 | **Separate monitor and stream mix**: what you hear and what they hear, with separate levels for the mic, app audio and the soundboard. | Engine, app | Music can go to the stream without echoing in your headphones, or the reverse. README lists this as a limitation. |
-| F6 | **Channels**: app groups, the soundboard and a second input, each with a level, mute, meter and optionally its own chain. | Engine, app | Grows from F5. Headphone EQ becomes "effects on what you hear". |
+| F6 | **Channels**: app groups, the soundboard and a second input, each with a level, mute, meter and optionally its own chain. | Engine, app | **Built** ahead of F5, with fixed routing ([ADR 0001](adr/0001-mixer-channels.md)). Headphone EQ is now "effects on what you hear". |
 | F7 | **More mixes** (for example, chat and a recording), each to one or more devices. | Engine, app, a cable per mix until M6 | Only if F5 and F6 aren't enough. |
 | F8 | **Per-app routing**: take an app off the speakers and into a channel. | App (undocumented Windows API) or driver | Today the app is captured by loopback and still plays on its own device. |
 
 ## Suggested order
 
 1. **Noise reduction**: built (PR #9). Its next steps are in section 1.
-2. **Delay visibility**: L1 (built) and L2, cheap now that plugin latency is live.
+2. **Delay visibility**: L1 and L2, cheap now that plugin latency is live.
+   L1 and L2 are built.
 3. **Sound check and gain help** (F1, F2): they pair with noise reduction and
-   the setup guide.
+   the setup guide. Sound check is built.
 4. **Fast monitor and ASIO buffer** (L3, L4), as settings.
 5. **Hotkeys and gain lock** (F3, F4).
 6. **Separate monitor and stream mix** (F5), then channels (F6). This is the
