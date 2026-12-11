@@ -1,6 +1,6 @@
 # Roadmap: plan for review
 
-Status: **proposal**, except noise reduction (section 1), including the voice-aware gate, the meter target band and gain hint (F2), global hotkeys (F3), more mixes (F7) and the ASIO buffer (L4), which are built.
+Status: **proposal**, except noise reduction (section 1), including the voice-aware gate, the meter target band and gain hint (F2), global hotkeys (F3), more mixes (F7), the ASIO buffer (L4) and per-app routing (F8), which are built.
 Scope and order are the user's call (see [Open questions](#open-questions)).
 
 This plan covers yap's own features. It leaves out vendor hardware controls,
@@ -110,7 +110,7 @@ says what it trades.
 | F5 | **Separate monitor and stream mix**: what you hear and what they hear, with separate levels for the mic, app audio and the soundboard. | Engine, app | Music can go to the stream without echoing in your headphones, or the reverse. **Built** ([ADR 0002](adr/0002-monitor-and-stream-mix.md)): the mic and each F6 channel have a Stream and a You hear level on Channels; the levels are atomics the audio thread ramps, and the monitor mix has a buffer made in advance. Defaults keep the old routing. |
 | F6 | **Channels**: app groups, the soundboard and a second input, each with a level, mute, meter and optionally its own chain. | Engine, app | **Built** ahead of F5, with fixed routing ([ADR 0001](adr/0001-mixer-channels.md)); F5 replaced that routing with per-mix levels. Headphone EQ is now "effects on what you hear". |
 | F7 | **More mixes** (for example, chat and a recording), each to one or more devices. | Engine, app, a cable per mix until M6 | **Built** ([ADR 0003](adr/0003-user-mixes.md)): up to four mixes on Channels, each with a level for the mic and every channel and up to four shared-mode outputs fed like the monitor; a cable carries one mix, and yap's mute silences them all. |
-| F8 | **Per-app routing**: take an app off the speakers and into a channel. | App (undocumented Windows API) or driver | Today the app is captured by loopback and still plays on its own device. |
+| F8 | **Per-app routing**: take an app off the speakers and into a channel. | App (undocumented Windows API) or driver | **Built**, opt-in (off by default): App audio's **Take apps off your speakers** sends each app marked with its speaker button to a quiet output the user chooses while its loopback capture runs, and back to the Windows default when it stops or yap exits. *How: the engine calls Windows' undocumented `IAudioPolicyConfigFactory::SetPersistedDefaultAudioEndpoint` (as EarTrumpet does) in a child `yap-engine --app-output` process, reads it back, and turns the feature off with an error if the child fails or crashes; moved apps are saved in `app-output.json` and put back after a crash.* |
 
 ## Suggested order
 
@@ -124,8 +124,8 @@ says what it trades.
 6. **Separate monitor and stream mix** (F5), then channels (F6). Both are
    built: channels first, then the two mixes on top of them
    ([ADR 0002](adr/0002-monitor-and-stream-mix.md)).
-7. **More mixes** (F7): built. **DeepFilterNet "High quality"** and per-app
-   routing, if still wanted. M6 whenever signing is solved.
+7. **More mixes** (F7): built. **DeepFilterNet "High quality"**, if still
+   wanted. Per-app routing (F8) is built, opt-in. M6 whenever signing is solved.
 
 ## Open questions
 
@@ -140,5 +140,7 @@ says what it trades.
    control panel?
 5. **Mixes**: yap's mute silences every user-defined mix (F7) as well as the
    stream. Should a mix, such as a recording, be able to opt out?
-6. **Per-app routing** (F8): may yap use Windows' undocumented per-app output
-   setting (EarTrumpet does)? It can break with a Windows update.
+6. **Per-app routing** (F8): built on Windows' undocumented per-app output
+   setting (EarTrumpet does), as an opt-in setting that is off by default and
+   isolated in a child process. Keep it opt-in, or offer it from the setup
+   guide?

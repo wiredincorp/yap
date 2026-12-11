@@ -427,6 +427,63 @@ async fn the_monitor_tap_is_advertised_and_changes_without_touching_the_streams(
 }
 
 #[tokio::test]
+async fn taking_apps_off_the_speakers_is_opt_in_and_says_what_it_needs() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    let hello = client
+        .request(json!({ "id": 1, "method": "engine.hello" }))
+        .await;
+    assert!(
+        hello["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("apps.output.v1")),
+        "{hello}"
+    );
+    let reply = client
+        .request(json!({ "id": 2, "method": "apps.list" }))
+        .await;
+    let output = &reply["result"]["output"];
+    assert_eq!(output["enabled"], false, "{reply}");
+    assert_eq!(output["moved"], json!([]));
+    // This test engine has no child to run, so it says it can't, and moves nothing.
+    assert_eq!(output["available"], false);
+    assert!(output["error"].is_string());
+    let reply = client
+        .request(json!({ "id": 3, "method": "apps.setOutput", "params": { "enabled": true } }))
+        .await;
+    let output = &reply["result"]["output"];
+    assert_eq!(output["enabled"], true, "{reply}");
+    assert!(
+        output["problem"].as_str().unwrap().contains("Choose"),
+        "{reply}"
+    );
+    // Marking an app is kept with its route, which stays off until it is turned on.
+    let reply = client
+        .request(json!({ "id": 4, "method": "apps.set", "params": { "exe": "nothing-here.exe", "offSpeakers": true } }))
+        .await;
+    let app = reply["result"]["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|app| app["exe"] == "nothing-here.exe")
+        .cloned()
+        .expect("the route is listed");
+    assert_eq!(app["offSpeakers"], true, "{reply}");
+    assert_eq!(app["enabled"], false);
+    assert_eq!(app["speakersOff"], false);
+    let reply = client
+        .request(json!({ "id": 5, "method": "apps.setOutput", "params": { "speakers": "off" } }))
+        .await;
+    assert!(reply["error"].is_object(), "{reply}");
+    let reply = client
+        .request(json!({ "id": 6, "method": "apps.setOutput", "params": { "enabled": false } }))
+        .await;
+    assert_eq!(reply["result"]["output"]["enabled"], false, "{reply}");
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn input_channels_switch_without_reopening_the_input_and_are_saved() {
     let _devices = AUDIO_DEVICES.lock().await;
     let folder =
@@ -832,6 +889,19 @@ async fn the_user_adds_mixes_with_levels_and_one_cable_each() {
     assert_eq!(
         (output["running"].as_bool(), &output["error"]),
         (Some(false), &Value::Null)
+    );
+
+    // Apps taken off the speakers can't go to a mix's cable: the mix would hear them twice.
+    let refused = client
+        .request(json!({ "id": 14, "method": "apps.setOutput", "params": { "deviceId": "{0.0.0.00000000}.{CABLE-A}" } }))
+        .await;
+    assert_eq!(refused["error"]["code"], "invalid_params", "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("your mixes"),
+        "{refused}"
     );
 
     // A second mix may not use the same cable.

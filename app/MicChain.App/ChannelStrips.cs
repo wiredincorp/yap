@@ -94,7 +94,7 @@ public static class ChannelStrips
     {
         (null, false) => "How loud your voice is in the stream: the mic other apps hear. Double-click for 100%.",
         (null, true) => "How loud your own voice is in your headphones. At 0% you hear only the channels. Double-click for 100%.",
-        (ChannelKind.Apps, true) => "How much of these apps you hear through yap. You already hear them from the apps themselves, so above 0% they play twice, a little later.",
+        (ChannelKind.Apps, true) => "How much of these apps you hear through yap. Unless they are off your speakers (App audio), you already hear them from the apps themselves, so above 0% they play twice, a little later.",
         (_, false) => "How much of it the stream hears: the mic other apps use. After its level. Double-click for 100%.",
         _ => "How much of it you hear in your monitor. After its level. Double-click for 100%.",
     };

@@ -15,6 +15,7 @@ use std::time::{Instant, SystemTime};
 use micchain_core::apps::{self, AppCapture};
 use micchain_core::mix::{self, Bus, Clip, SourceHandle};
 
+use crate::app_output::{AppOutput, AppView};
 use crate::channels::{DEFAULT_GROUP, group_key};
 use serde::{Deserialize, Serialize};
 
@@ -252,6 +253,10 @@ pub struct AppRoute {
     /// group, as in files from before groups.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// Send it to the quiet output while it is captured, so it plays only
+    /// through its channel (see `app_output`). Off in older files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off_speakers: bool,
 }
 
 fn unity() -> f32 {
@@ -278,6 +283,12 @@ pub struct AppInfo {
     pub path: Option<String>,
     /// Its app group; `None` for the default one.
     pub group: Option<String>,
+    /// The user marked it to leave the speakers while it is captured.
+    pub off_speakers: bool,
+    /// It plays to the quiet output now, not the speakers.
+    pub speakers_off: bool,
+    /// Why its output couldn't be changed.
+    pub output_error: Option<String>,
 }
 
 struct Running {
@@ -299,6 +310,7 @@ struct AppState {
 pub struct AppAudio {
     state: Mutex<AppState>,
     path: Option<PathBuf>,
+    output: AppOutput,
 }
 
 /// A process from a snapshot: its parent and executable file name, lower case.
@@ -370,6 +382,32 @@ fn root_of(list: &[ProcessEntry], exe: &str, playing: &[u32]) -> Option<u32> {
                 .find(|p| entry(p.parent).is_none_or(|parent| parent.exe != exe))
                 .map(|p| p.pid)
         })
+}
+
+/// The processes of `exe` to change its output through: those with sound
+/// open first (Windows keeps the choice only through one of them), then the
+/// one recorded, then the rest. Empty when it isn't running.
+fn candidates(
+    list: &[ProcessEntry],
+    sessions: &[apps::AudioSession],
+    exe: &str,
+    recorded: Option<u32>,
+) -> Vec<u32> {
+    let mut pids: Vec<u32> = Vec::new();
+    let of_exe = |pid: u32| list.iter().any(|p| p.pid == pid && p.exe == exe);
+    let ordered = sessions
+        .iter()
+        .filter(|s| s.active)
+        .chain(sessions.iter().filter(|s| !s.active))
+        .map(|s| s.pid)
+        .chain(recorded)
+        .chain(list.iter().filter(|p| p.exe == exe).map(|p| p.pid));
+    for pid in ordered {
+        if of_exe(pid) && !pids.contains(&pid) {
+            pids.push(pid);
+        }
+    }
+    pids
 }
 
 /// A readable name for an executable: its file description, else its file name.
@@ -444,7 +482,7 @@ fn own(exe: &str) -> bool {
 }
 
 impl AppAudio {
-    pub fn open(path: Option<PathBuf>) -> Self {
+    pub fn open(path: Option<PathBuf>, output: AppOutput) -> Self {
         let routes = path
             .as_deref()
             .and_then(|path| std::fs::read(path).ok())
@@ -456,7 +494,13 @@ impl AppAudio {
                 ..AppState::default()
             }),
             path,
+            output,
         }
+    }
+
+    /// Taking apps off the speakers.
+    pub fn output(&self) -> &AppOutput {
+        &self.output
     }
 
     pub fn has_routes(&self) -> bool {
@@ -484,6 +528,7 @@ impl AppAudio {
         enabled: Option<bool>,
         gain: Option<f32>,
         group: Option<String>,
+        off_speakers: Option<bool>,
     ) -> Result<(), String> {
         let exe = exe.trim().to_lowercase();
         if exe.is_empty() || own(&exe) {
@@ -503,6 +548,7 @@ impl AppAudio {
                         gain: 1.0,
                         path: None,
                         group: None,
+                        off_speakers: false,
                     });
                     state.routes.len() - 1
                 }
@@ -516,6 +562,9 @@ impl AppAudio {
             }
             if let Some(gain) = gain {
                 route.gain = gain.clamp(0.0, 4.0);
+            }
+            if let Some(off) = off_speakers {
+                route.off_speakers = off;
             }
             if seen.is_some() {
                 route.path = seen;
@@ -571,9 +620,51 @@ impl AppAudio {
         self.reconcile();
     }
 
-    /// Starts captures for routed apps that run, and stops the rest. Blocks
-    /// on Windows; call it away from the async runtime.
+    /// Starts captures for routed apps that run, and stops the rest, then
+    /// moves apps on or off the speakers to match. Blocks on Windows; call it
+    /// away from the async runtime.
     pub fn reconcile(&self) {
+        self.reconcile_captures();
+        if self.output.active() {
+            self.output.sync(&self.output_views());
+        }
+    }
+
+    /// Puts every app yap took off the speakers back; the engine is exiting.
+    pub fn restore_outputs(&self) {
+        if self.output.active() {
+            self.output.restore_all(&self.output_views());
+        }
+    }
+
+    /// Each routed or moved app: whether it should be off the speakers now
+    /// (marked, and captured) and its processes, those with sound open first.
+    fn output_views(&self) -> Vec<AppView> {
+        let sessions = apps::sessions().unwrap_or_default();
+        let list = processes();
+        let state = lock(&self.state);
+        let mut exes: Vec<String> = state.routes.iter().map(|r| r.exe.clone()).collect();
+        for exe in self.output.changed() {
+            if !exes.contains(&exe) {
+                exes.push(exe);
+            }
+        }
+        exes.into_iter()
+            .map(|exe| {
+                let route = state.routes.iter().find(|r| r.exe == exe);
+                let running = state.running.get(&exe);
+                let wanted =
+                    route.is_some_and(|r| r.enabled && r.off_speakers) && running.is_some();
+                AppView {
+                    pids: candidates(&list, &sessions, &exe, running.map(|r| r.pid)),
+                    exe,
+                    wanted,
+                }
+            })
+            .collect()
+    }
+
+    fn reconcile_captures(&self) {
         let bus = Bus::get();
         let rate = bus.rate();
         let mut state = lock(&self.state);
@@ -689,6 +780,9 @@ impl AppAudio {
                 level: 0.0,
                 path: Some(path),
                 group: None,
+                off_speakers: false,
+                speakers_off: false,
+                output_error: None,
             });
         }
         for route in &state.routes {
@@ -709,6 +803,9 @@ impl AppAudio {
                         .cloned()
                         .or_else(|| route.path.clone()),
                     group: None,
+                    off_speakers: false,
+                    speakers_off: false,
+                    output_error: None,
                 });
             }
         }
@@ -718,7 +815,10 @@ impl AppAudio {
                 app.gain = route.gain;
                 app.name.clone_from(&route.name);
                 app.group.clone_from(&route.group);
+                app.off_speakers = route.off_speakers;
             }
+            app.speakers_off = self.output.is_moved(&app.exe);
+            app.output_error = self.output.error(&app.exe);
             if let Some(running) = state.running.get(&app.exe) {
                 app.capturing = true;
                 app.level = running.handle.take_peak();
@@ -789,6 +889,46 @@ mod tests {
         assert_eq!(key("a"), key("a"));
         assert_ne!(key("a"), key("b"));
         assert_ne!(key(""), 0);
+    }
+
+    #[test]
+    fn output_changes_go_through_processes_with_sound_first() {
+        let entry = |pid, parent, exe: &str| ProcessEntry {
+            pid,
+            parent,
+            exe: exe.into(),
+        };
+        let list = vec![
+            entry(1, 0, "explorer.exe"),
+            entry(10, 1, "spotify.exe"),
+            entry(11, 10, "spotify.exe"),
+            entry(12, 10, "spotify.exe"),
+            entry(20, 1, "game.exe"),
+        ];
+        let session = |pid, active| apps::AudioSession { pid, active };
+        let sessions = [session(20, true), session(11, false), session(12, true)];
+        assert_eq!(
+            candidates(&list, &sessions, "spotify.exe", Some(10)),
+            vec![12, 11, 10]
+        );
+        assert_eq!(
+            candidates(&list, &[], "spotify.exe", None),
+            vec![10, 11, 12]
+        );
+        assert!(candidates(&list, &sessions, "closed.exe", None).is_empty());
+    }
+
+    #[test]
+    fn routes_from_before_keep_their_speakers() {
+        let route: AppRoute =
+            serde_json::from_str(r#"{"exe":"a.exe","name":"A","enabled":true}"#).unwrap();
+        assert!(!route.off_speakers);
+        // Not written while off, so older engines read the file as before.
+        assert!(
+            !serde_json::to_string(&route)
+                .unwrap()
+                .contains("offSpeakers")
+        );
     }
 
     #[test]

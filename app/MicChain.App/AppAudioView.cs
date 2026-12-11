@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using MicChain.EngineClient;
 
@@ -11,7 +12,9 @@ namespace MicChain.App;
 /// for a stream. Each app that plays sound gets a switch and a volume; the
 /// engine keeps the choice and follows the app when it restarts. By default it
 /// goes to the mic only (the monitor would echo what the user already hears);
-/// each group's level in each mix is set on the Channels page.
+/// each group's level in each mix is set on the Channels page. With
+/// engines that can (<see cref="QuietOutput"/>), a marked app also leaves the
+/// speakers while it is in the mic.
 /// </summary>
 internal sealed class AppAudioView : UserControl
 {
@@ -29,7 +32,18 @@ internal sealed class AppAudioView : UserControl
     private string _shown = string.Empty;
     /// <summary>The app groups (engines with "channels.v1"), refreshed every few polls.</summary>
     private IReadOnlyList<ChannelInfo> _groups = [];
+    /// <summary>The user's mixes (engines with "mixes.user.v1"): their outputs can't be the quiet output.</summary>
+    private IReadOnlyList<UserMixInfo> _mixes = [];
     private int _polls;
+    /// <summary>Taking apps off the speakers: its setting, and what the quiet output can be.</summary>
+    private readonly StackPanel _outputPanel = new() { Spacing = 6, Visibility = Visibility.Collapsed };
+    private readonly ToggleSwitch _outputSwitch = new() { OnContent = null, OffContent = null, MinWidth = 0, Width = 40, VerticalAlignment = VerticalAlignment.Center };
+    private readonly ComboBox _outputDevice = new() { MinWidth = 240, DisplayMemberPath = nameof(QuietChoice.Name), PlaceholderText = "Choose an output" };
+    private readonly StackPanel _outputDeviceRow = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
+    private readonly TextBlock _outputText = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
+    private AppOutputState? _output;
+    private DeviceList _devices = new([]);
+    private AudioState? _state;
 
     private sealed class Row
     {
@@ -39,6 +53,7 @@ internal sealed class AppAudioView : UserControl
         public required TextBlock GainText;
         public required ToggleSwitch Switch;
         public required ComboBox Group;
+        public required ToggleButton Speakers;
         public required Border Level;
         public required Border Track;
         public required Grid Icon;
@@ -58,6 +73,8 @@ internal sealed class AppAudioView : UserControl
         var intro = TextStyles.Text("Send an app's sound into your mic, such as music or a game for your stream. Listeners hear it; your monitor doesn't unless you turn it up on Channels, so it doesn't echo.", TextStyles.SecondaryCaption, wrap: true);
         var body = new StackPanel { Spacing = 12 };
         body.Children.Add(intro);
+        BuildOutputPanel();
+        body.Children.Add(_outputPanel);
         body.Children.Add(_note);
         body.Children.Add(_rows);
         _scroll = new ScrollViewer { Content = body, HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new(0, 0, 4, 0) };
@@ -71,6 +88,96 @@ internal sealed class AppAudioView : UserControl
         _poll.Tick += async (_, _) => await RefreshAsync();
         Unloaded += (_, _) => _poll.Stop();
         ShowApps([]);
+    }
+
+    /// <summary>The setting that takes marked apps off the speakers, with what it trades.</summary>
+    private void BuildOutputPanel()
+    {
+        var title = TextStyles.Text("Take apps off your speakers", TextStyles.BodyStrong);
+        title.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetName(_outputSwitch, "Take apps off your speakers");
+        var header = new Grid { ColumnSpacing = 12 };
+        header.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        header.Children.Add(title);
+        header.Children.Add(_outputSwitch); Grid.SetColumn(_outputSwitch, 1);
+        var label = TextStyles.Text("Send them to", TextStyles.SecondaryCaption);
+        label.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetName(_outputDevice, "Output you don't listen to");
+        ToolTipService.SetToolTip(_outputDevice, "An output nobody listens to, such as a spare virtual cable. Outputs you hear aren't listed.");
+        _outputDeviceRow.Children.Add(label);
+        _outputDeviceRow.Children.Add(_outputDevice);
+        _outputPanel.Children.Add(header);
+        _outputPanel.Children.Add(TextStyles.Text(QuietOutput.Explanation, TextStyles.SecondaryCaption, wrap: true));
+        _outputPanel.Children.Add(_outputDeviceRow);
+        _outputPanel.Children.Add(_outputText);
+        _outputSwitch.Toggled += async (_, _) =>
+        {
+            if (_showing || _output is null || _outputSwitch.IsOn == _output.Enabled) { return; }
+            await SetOutputAsync(new AppOutputPatch(Enabled: _outputSwitch.IsOn));
+        };
+        _outputDevice.SelectionChanged += async (_, _) =>
+        {
+            if (_showing || _output is null || _outputDevice.SelectedItem is not QuietChoice chosen
+                || string.Equals(chosen.Id, _output.DeviceId, StringComparison.OrdinalIgnoreCase)) { return; }
+            await SetOutputAsync(new AppOutputPatch(DeviceId: chosen.Id, DeviceName: chosen.Name));
+        };
+    }
+
+    /// <summary>The playback devices, for the quiet output's list.</summary>
+    public void ShowDevices(DeviceList devices)
+    {
+        _devices = devices;
+        ShowOutput();
+    }
+
+    /// <summary>The audio state: the outputs yap plays to are left out of the quiet output's list.</summary>
+    public void ShowState(AudioState? state)
+    {
+        _state = state;
+        ShowOutput();
+    }
+
+    private void ShowOutput()
+    {
+        if (_output is not { } output)
+        {
+            _outputPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+        _outputPanel.Visibility = Visibility.Visible;
+        var choices = QuietOutput.Choices(_devices.Devices, _state, output, _mixes);
+        var key = string.Join('|', choices.Select(c => c.Id + c.Name));
+        _showing = true;
+        try
+        {
+            if (_outputSwitch.IsOn != output.Enabled) { _outputSwitch.IsOn = output.Enabled; }
+            if (_outputDevice.Tag as string != key) { _outputDevice.Tag = key; _outputDevice.ItemsSource = choices; }
+            var chosen = choices.FirstOrDefault(c => string.Equals(c.Id, output.DeviceId, StringComparison.OrdinalIgnoreCase));
+            if (!ReferenceEquals(_outputDevice.SelectedItem, chosen)) { _outputDevice.SelectedItem = chosen; }
+        }
+        finally { _showing = false; }
+        _outputSwitch.IsEnabled = output.Available || output.Enabled;
+        _outputDeviceRow.Visibility = output.Enabled ? Visibility.Visible : Visibility.Collapsed;
+        _outputText.Text = QuietOutput.Summary(output);
+        _outputText.Visibility = _outputText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task SetOutputAsync(AppOutputPatch patch)
+    {
+        if (_host.Engine is not { } engine) { return; }
+        _sending++;
+        try
+        {
+            var list = await engine.SetAppOutputAsync(patch, _host.Lifetime);
+            _sending--;
+            _output = list.Output;
+            ShowApps(list.Apps);
+            ShowOutput();
+            if (patch.Enabled == false) { _host.ShowMessage("Apps go back to your speakers."); }
+        }
+        catch (EngineException error) { _sending--; _host.ShowMessage(error.Message); await RefreshAsync(); }
+        catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { _sending--; }
     }
 
     /// <summary>Polls while the page shows, so new apps and levels appear.</summary>
@@ -103,9 +210,22 @@ internal sealed class AppAudioView : UserControl
             // Groups change rarely, and only on the Channels page.
             if (engine.Info.Capabilities?.Contains(ChannelStrips.Capability) == true && _polls++ % 5 == 0)
             {
-                _groups = (await engine.GetChannelsAsync(_host.Lifetime)).Channels.Where(c => c.Kind == ChannelKind.Apps).ToList();
+                var channels = await engine.GetChannelsAsync(_host.Lifetime);
+                _groups = channels.Channels.Where(c => c.Kind == ChannelKind.Apps).ToList();
+                _mixes = channels.Mixes ?? [];
             }
-            ShowApps(await engine.GetAppsAsync(_host.Lifetime));
+            if (engine.Info.Capabilities?.Contains(QuietOutput.Capability) == true)
+            {
+                var list = await engine.GetAppAudioAsync(_host.Lifetime);
+                if (_sending == 0) { _output = list.Output; }
+                ShowApps(list.Apps);
+            }
+            else
+            {
+                _output = null;
+                ShowApps(await engine.GetAppsAsync(_host.Lifetime));
+            }
+            ShowOutput();
         }
         catch (Exception e) when (e is EngineException or IOException or OperationCanceledException or ObjectDisposedException) { }
         finally { _busy = false; }
@@ -172,8 +292,16 @@ internal sealed class AppAudioView : UserControl
         var group = new ComboBox { Width = 130, VerticalAlignment = VerticalAlignment.Center, DisplayMemberPath = nameof(ChannelInfo.Name), Visibility = Visibility.Collapsed };
         AutomationProperties.SetName(group, $"{app.Name} app group");
         ToolTipService.SetToolTip(group, "Its channel: a group of apps with its own level, mute and effects (Ctrl+5)");
+        // Takes the app off the speakers while it is in the mic, when that setting is on.
+        var speakers = new ToggleButton
+        {
+            Width = 36, Height = 32, Padding = new(0), CornerRadius = new(8), VerticalAlignment = VerticalAlignment.Center,
+            Content = new FontIcon { Glyph = "\uE74F", FontSize = 14 }, Visibility = Visibility.Collapsed,
+        };
+        AutomationProperties.SetName(speakers, $"Take {app.Name} off your speakers");
+        ToolTipService.SetToolTip(speakers, "Off your speakers: while it's in your mic, it plays only to your listeners");
         var grid = new Grid { ColumnSpacing = 12, Padding = new(8, 8, 8, 8), CornerRadius = new(10) };
-        foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto })
+        foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto })
         {
             grid.ColumnDefinitions.Add(new() { Width = width });
         }
@@ -183,8 +311,15 @@ internal sealed class AppAudioView : UserControl
         grid.Children.Add(track); Grid.SetColumn(track, 3);
         grid.Children.Add(gain); Grid.SetColumn(gain, 4);
         grid.Children.Add(gainText); Grid.SetColumn(gainText, 5);
-        grid.Children.Add(toggle); Grid.SetColumn(toggle, 6);
-        var row = new Row { Root = grid, Status = status, Gain = gain, GainText = gainText, Switch = toggle, Group = group, Level = level, Track = track, Icon = icon, App = app };
+        grid.Children.Add(speakers); Grid.SetColumn(speakers, 6);
+        grid.Children.Add(toggle); Grid.SetColumn(toggle, 7);
+        var row = new Row { Root = grid, Status = status, Gain = gain, GainText = gainText, Switch = toggle, Group = group, Speakers = speakers, Level = level, Track = track, Icon = icon, App = app };
+        speakers.Click += async (_, _) =>
+        {
+            var off = speakers.IsChecked == true;
+            if (off == row.App.OffSpeakers) { return; }
+            await SetAsync(row.App, null, null, offSpeakers: off);
+        };
         group.SelectionChanged += async (_, _) =>
         {
             if (_showing || group.SelectedItem is not ChannelInfo chosen || chosen.Id == (row.App.Group ?? "apps")) { return; }
@@ -226,6 +361,7 @@ internal sealed class AppAudioView : UserControl
         try
         {
             if (_sending == 0 && row.Switch.IsOn != app.Enabled) { row.Switch.IsOn = app.Enabled; }
+            if (_sending == 0 && row.Speakers.IsChecked != app.OffSpeakers) { row.Speakers.IsChecked = app.OffSpeakers; }
             var percent = Math.Round(app.Gain * 100);
             if (row.Gain.FocusState == FocusState.Unfocused && Math.Abs(row.Gain.Value - percent) >= 1 && _gainSends.GetValueOrDefault(app.Exe)?.IsEnabled != true) { row.Gain.Value = percent; }
         }
@@ -243,16 +379,8 @@ internal sealed class AppAudioView : UserControl
         }
         finally { _showing = false; }
         row.Group.Visibility = app.Enabled && _groups.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
-        row.Status.Text = app switch
-        {
-            { Error: { Length: > 0 } error } => error,
-            { Enabled: true, Capturing: true } => "In your mic",
-            { Enabled: true, Running: false } => "Not running · joins your mic when it starts",
-            { Enabled: true } => "Waiting for audio to start",
-            { Active: true } => "Playing",
-            { Running: true } => "Quiet",
-            _ => "Not running",
-        };
+        row.Speakers.Visibility = QuietOutput.ShowsButton(app, _output) ? Visibility.Visible : Visibility.Collapsed;
+        row.Status.Text = QuietOutput.Status(app, _output);
         row.Root.Opacity = app.Running || app.Enabled ? 1 : 0.6;
         // A rough peak meter in dB, from -48 to 0.
         var db = 20 * Math.Log10(Math.Max(app.Level, 1e-5));
@@ -267,16 +395,20 @@ internal sealed class AppAudioView : UserControl
         holder.Children.Add(new Image { Source = source, Width = 32, Height = 32, Stretch = Stretch.Uniform });
     }
 
-    private async Task SetAsync(AppAudioInfo app, bool? enabled, double? gain, string? group = null)
+    private async Task SetAsync(AppAudioInfo app, bool? enabled, double? gain, string? group = null, bool? offSpeakers = null)
     {
         if (_host.Engine is not { } engine) { return; }
         _sending++;
         try
         {
-            var apps = await engine.SetAppAsync(app.Exe, app.Name, enabled, gain, _host.Lifetime, group);
+            var list = await engine.SetAppAudioAsync(app.Exe, app.Name, enabled, gain, _host.Lifetime, group, offSpeakers);
             _sending--;
-            ShowApps(apps);
-            if (enabled == true) { _host.ShowMessage($"{app.Name} goes into your mic while it plays."); }
+            if (list.Output is not null) { _output = list.Output; }
+            ShowApps(list.Apps);
+            ShowOutput();
+            if (offSpeakers == true) { _host.ShowMessage($"{app.Name} leaves your speakers while it's in your mic."); }
+            else if (offSpeakers == false) { _host.ShowMessage($"{app.Name} plays on your speakers again."); }
+            else if (enabled == true) { _host.ShowMessage($"{app.Name} goes into your mic while it plays."); }
             else if (enabled == false) { _host.ShowMessage($"{app.Name} no longer goes into your mic."); }
             else if (group is not null) { _host.ShowMessage($"{app.Name} plays through {_groups.FirstOrDefault(g => g.Id == group)?.Name ?? "its new group"}."); }
         }
