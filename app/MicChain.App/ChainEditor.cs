@@ -194,7 +194,33 @@ public sealed class ChainEditor : UserControl
     }
 
     /// <summary>What the connected engine can run, so Add effect offers only what works.</summary>
-    public void SetEngineCapabilities(IReadOnlyCollection<string>? capabilities) => _browser.SetCapabilities(capabilities);
+    public void SetEngineCapabilities(IReadOnlyCollection<string>? capabilities)
+    {
+        _capabilities = capabilities;
+        _browser.SetCapabilities(capabilities);
+        RefreshVoiceChecks();
+    }
+
+    /// <summary>What the connected engine can run; see <see cref="SetEngineCapabilities"/>.</summary>
+    private IReadOnlyCollection<string>? _capabilities;
+    /// <summary>The mic and voice-channel chains offer a gate that opens only for a voice.</summary>
+    private readonly bool _voiceChain;
+
+    /// <summary>
+    /// Tells each open gate editor whether it offers "Voice only" and where its
+    /// voice check comes from, which changes as effects move or switch.
+    /// </summary>
+    private void RefreshVoiceChecks()
+    {
+        var chain = _effects.Select(model => model.Value).ToList();
+        for (var index = 0; index < _effects.Count; index++)
+        {
+            if (_effects[index] is { Editor: { } editor, Value.Kind: EffectKind.Gate } model)
+            {
+                editor.SetVoiceCheck(GateGuide.Offered(_voiceChain, _capabilities, model.Value), GateGuide.CheckFor(chain, index));
+            }
+        }
+    }
 
     /// <summary>Plugin files that changed since the last scan, offered for a scan in Add effect.</summary>
     public void SetPendingPluginFiles(int count) => _browser.SetPendingScan(count);
@@ -277,6 +303,7 @@ public sealed class ChainEditor : UserControl
             _ => "Built-in effect",
         };
         _slotInList = target != ChainTarget.Mic;
+        _voiceChain = target is ChainTarget.Mic or ChainTarget.Voice;
         _browser = new EffectBrowser(builtInsOnly: target != ChainTarget.Mic, noiseSuppression: target is ChainTarget.Mic or ChainTarget.Voice);
         HorizontalContentAlignment = HorizontalAlignment.Stretch; VerticalContentAlignment = VerticalAlignment.Stretch;
         BuildListPanel(target);
@@ -537,6 +564,7 @@ public sealed class ChainEditor : UserControl
 
     private void EditChanged()
     {
+        RefreshVoiceChecks();
         if (_showing) { return; }
         DraftEdited?.Invoke(this, new(_bypass.IsChecked == true, _effects.Select(e => e.Value).ToArray()));
         _timer.Stop(); _timer.Start();
@@ -897,9 +925,9 @@ public sealed class ChainEditor : UserControl
             { Count: 0 } => "Flat",
             var bands => FormatEqSummary(bands)
         },
-        EffectKind.Gate => value.RangeDb > -100
+        EffectKind.Gate => (value.RangeDb > -100
             ? $"Threshold {value.ThresholdDb:0} dB · {value.RangeDb:0} dB range"
-            : $"Threshold {value.ThresholdDb:0} dB",
+            : $"Threshold {value.ThresholdDb:0} dB") + (value.VoiceAware ? " · voice only" : ""),
         EffectKind.NoiseSuppression => value.RangeDb <= -99.5f ? "Full" : $"Up to {-value.RangeDb:0} dB",
         EffectKind.Compressor => value.Mix < 99.5f
             ? $"{value.Ratio:0.#}:1 · {value.ThresholdDb:0} dB · {value.Mix:0}% mix"
@@ -1299,6 +1327,7 @@ public sealed class ChainEditor : UserControl
         var editor = new EffectEditorView(selected.Value, EffectName(selected.Value), value => UpdateEffect(selected, value), _activeSampleRate);
         editor.SetHighContrast(_highContrast);
         selected.Editor = editor;
+        RefreshVoiceChecks();
         _paneBody.Content = PaneScroller(editor, editor.FitHeight);
         UpdateAnalysisPolling();
     }
@@ -1613,6 +1642,7 @@ public sealed class ChainEditor : UserControl
         var editor = new EffectEditorView(model.Value, EffectName(model.Value), value => UpdateEffect(model, value), _activeSampleRate);
         editor.SetHighContrast(_highContrast);
         model.Editor = editor;
+        RefreshVoiceChecks();
         panel.Children.Add(editor);
         var dock = new Button { Content = "Dock" }; dock.Click += (_, _) => Dock(model); panel.Children.Add(dock);
         var editorRoot = new ScrollViewer

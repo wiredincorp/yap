@@ -422,6 +422,14 @@ public sealed record EffectConfig
     /// <summary>How long the gate stays open after the level falls, in ms.</summary>
     public float HoldMs { get; init; }
     /// <summary>
+    /// Gate only: open only while RNNoise hears a voice, from the noise
+    /// suppression before the gate or else the gate's own voice check. Engines
+    /// with "chain.voiceGate.v1". Left out when off, so older engines and
+    /// chains saved before it read the same.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool VoiceAware { get; init; }
+    /// <summary>
     /// Equalizer bands; empty is flat. Null means the single bell described by
     /// <see cref="FrequencyHz"/>, <see cref="GainDb"/> and <see cref="Q"/> (older presets).
     /// </summary>
@@ -439,12 +447,12 @@ public sealed record EffectConfig
         && ThresholdDb.Equals(other.ThresholdDb) && Ratio.Equals(other.Ratio) && AttackMs.Equals(other.AttackMs)
         && ReleaseMs.Equals(other.ReleaseMs) && CeilingDb.Equals(other.CeilingDb) && Plugin == other.Plugin
         && SlopeDb.Equals(other.SlopeDb) && KneeDb.Equals(other.KneeDb) && Mix.Equals(other.Mix)
-        && RangeDb.Equals(other.RangeDb) && HoldMs.Equals(other.HoldMs)
+        && RangeDb.Equals(other.RangeDb) && HoldMs.Equals(other.HoldMs) && VoiceAware == other.VoiceAware
         && (Bands is null ? other.Bands is null : other.Bands is not null && Bands.SequenceEqual(other.Bands));
 
     public override int GetHashCode() =>
         HashCode.Combine(Kind, Enabled, GainDb, FrequencyHz, Q, ThresholdDb, Ratio,
-            HashCode.Combine(AttackMs, ReleaseMs, CeilingDb, Plugin, Bands?.Count, SlopeDb, KneeDb, Mix));
+            HashCode.Combine(AttackMs, ReleaseMs, CeilingDb, Plugin, Bands?.Count, SlopeDb, KneeDb, HashCode.Combine(Mix, VoiceAware)));
 
     /// <summary>The bands an equalizer runs, with older single-bell settings expressed as one band.</summary>
     public IReadOnlyList<EqBand> EffectiveBands() =>
