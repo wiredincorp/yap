@@ -1746,6 +1746,41 @@ pub trait PluginNode: Send {
     }
 }
 
+/// Where the monitor hears the microphone from (roadmap L3). The stream
+/// output always hears the whole chain; this changes the monitor alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MonitorTap {
+    /// After every effect: the monitor hears what the stream hears.
+    #[default]
+    FullChain,
+    /// Before the first effect that adds delay (a plugin that reports
+    /// latency): the effects before it, none from it on. With no such effect
+    /// it is the whole chain.
+    SkipSlow,
+    /// The microphone before any effect.
+    MicOnly,
+}
+
+impl MonitorTap {
+    /// For an atomic word shared with the audio thread.
+    pub fn to_bits(self) -> u32 {
+        match self {
+            Self::FullChain => 0,
+            Self::SkipSlow => 1,
+            Self::MicOnly => 2,
+        }
+    }
+
+    pub fn from_bits(bits: u32) -> Self {
+        match bits {
+            1 => Self::SkipSlow,
+            2 => Self::MicOnly,
+            _ => Self::FullChain,
+        }
+    }
+}
+
 /// Something the audio thread no longer needs and must not free itself.
 pub enum Retired {
     Node(Box<dyn PluginNode>),
@@ -1898,11 +1933,69 @@ impl ChainProcessor {
     }
 
     pub fn process(&mut self, stereo: &mut [f32]) {
+        self.process_tapped(stereo, None);
+    }
+
+    /// Processes `stereo` like [`ChainProcessor::process`] and copies what the
+    /// monitor hears at `tap` into `early` (at least as long as `stereo`).
+    /// Returns `false`, leaving `early` alone, when that is the processed
+    /// block itself: for [`MonitorTap::FullChain`], and for
+    /// [`MonitorTap::SkipSlow`] when no effect adds delay.
+    pub fn process_with_monitor(
+        &mut self,
+        stereo: &mut [f32],
+        tap: MonitorTap,
+        early: &mut [f32],
+    ) -> bool {
+        let early = &mut early[..stereo.len()];
+        match tap {
+            MonitorTap::FullChain => {
+                self.process(stereo);
+                false
+            }
+            MonitorTap::MicOnly => {
+                early.copy_from_slice(stereo);
+                self.process(stereo);
+                true
+            }
+            MonitorTap::SkipSlow => match self.first_slow_stage() {
+                Some(stage) => {
+                    self.process_tapped(stereo, Some((stage, early)));
+                    true
+                }
+                None => {
+                    self.process(stereo);
+                    false
+                }
+            },
+        }
+    }
+
+    /// The first stage of the live chain that adds delay: a plugin whose
+    /// node reports latency.
+    pub fn first_slow_stage(&self) -> Option<usize> {
+        let data = &self.active.0;
+        data.stages[..data.count].iter().position(|stage| {
+            matches!(stage, Stage::Plugin(slot)
+                if self.nodes.get(usize::from(*slot))
+                    .and_then(Option::as_ref)
+                    .is_some_and(|node| node.latency() > 0))
+        })
+    }
+
+    /// `early` is `(stage, buffer)`: the block is copied into the buffer just
+    /// before the active chain runs that stage.
+    fn process_tapped(&mut self, stereo: &mut [f32], mut early: Option<(usize, &mut [f32])>) {
         if let Some(tap) = &mut self.analysis {
             tap.input(stereo);
         }
-        for block in stereo.chunks_mut(MAX_BLOCK_FRAMES * 2) {
-            self.process_block(block);
+        const BLOCK: usize = MAX_BLOCK_FRAMES * 2;
+        for (index, block) in stereo.chunks_mut(BLOCK).enumerate() {
+            let at = index * BLOCK;
+            let tap = early
+                .as_mut()
+                .map(|(stage, buffer)| (*stage, &mut buffer[at..at + block.len()]));
+            self.process_block(block, tap);
         }
         if let Some(tap) = &mut self.analysis {
             tap.output(stereo);
@@ -1910,7 +2003,7 @@ impl ChainProcessor {
         }
     }
 
-    fn process_block(&mut self, block: &mut [f32]) {
+    fn process_block(&mut self, block: &mut [f32], early: Option<(usize, &mut [f32])>) {
         let frames = (block.len() / 2) as u32;
         if self.remaining == 0 {
             run(
@@ -1920,9 +2013,10 @@ impl ChainProcessor {
                 &mut self.scratch.right,
                 block,
                 true,
+                early,
             );
         } else if self.active.same_plugin_layout(&self.previous) {
-            self.fade_segments(block);
+            self.fade_segments(block, early);
         } else {
             let old = &mut self.scratch.stereo[..block.len()];
             old.copy_from_slice(block);
@@ -1933,7 +2027,10 @@ impl ChainProcessor {
                 &mut self.scratch.right,
                 old,
                 false,
+                None,
             );
+            // The monitor's early copy comes from the incoming chain alone:
+            // the outgoing one passes its plugins through.
             run(
                 &mut self.active,
                 &mut self.nodes,
@@ -1941,6 +2038,7 @@ impl ChainProcessor {
                 &mut self.scratch.right,
                 block,
                 true,
+                early,
             );
             for (index, (new, old)) in block
                 .as_chunks_mut::<2>()
@@ -1960,11 +2058,12 @@ impl ChainProcessor {
     }
 
     /// Fades each built-in segment separately; plugin stages run once.
-    fn fade_segments(&mut self, block: &mut [f32]) {
+    fn fade_segments(&mut self, block: &mut [f32], mut early: Option<(usize, &mut [f32])>) {
         let frames = block.len() / 2;
         let fade_count = frames.min(self.remaining as usize);
         let mut start = 0;
         while start < self.active.0.count {
+            take_early(&mut early, start, block);
             match self.active.0.stages[start] {
                 Stage::Plugin(slot) => {
                     self.active
@@ -2008,6 +2107,21 @@ impl ChainProcessor {
             interleave_from_f64(left, right, block);
             start = end;
         }
+        take_early(&mut early, usize::MAX, block);
+    }
+}
+
+/// Copies `block` into the monitor's early buffer when the chain is about to
+/// run `stage`, the one it taps before, and only once. `usize::MAX` takes
+/// it whatever the stage: after the last one, when the stage was not reached.
+#[inline]
+fn take_early(early: &mut Option<(usize, &mut [f32])>, stage: usize, block: &[f32]) {
+    if early
+        .as_ref()
+        .is_some_and(|(at, _)| *at == stage || stage == usize::MAX)
+        && let Some((_, buffer)) = early.take()
+    {
+        buffer.copy_from_slice(block);
     }
 }
 
@@ -2027,10 +2141,12 @@ fn run(
     scratch_right: &mut [f64; MAX_BLOCK_FRAMES],
     block: &mut [f32],
     plugins: bool,
+    mut early: Option<(usize, &mut [f32])>,
 ) {
     let frames = block.len() / 2;
     let mut start = 0;
     while start < chain.0.count {
+        take_early(&mut early, start, block);
         match chain.0.stages[start] {
             Stage::Plugin(slot) => {
                 if plugins {
@@ -2056,6 +2172,7 @@ fn run(
         interleave_from_f64(left, right, block);
         start = end;
     }
+    take_early(&mut early, usize::MAX, block);
 }
 
 /// Runs the node in `slot`, if any, and returns the latency it reports.
@@ -2612,6 +2729,106 @@ mod tests {
         fn latency(&self) -> u32 {
             self.latency as u32
         }
+    }
+
+    /// Gain ×2, a plugin, gain ×2 again.
+    fn gain_plugin_gain() -> ChainConfig {
+        let mut c = chain(EffectKind::Gain);
+        c.effects[0].gain_db = 6.0206;
+        c.effects.push(plugin("p1"));
+        c.effects.push(EffectConfig {
+            kind: EffectKind::Gain,
+            gain_db: 6.0206,
+            ..Default::default()
+        });
+        c
+    }
+
+    fn sine(frames: std::ops::Range<usize>) -> Vec<f32> {
+        frames
+            .flat_map(|i| {
+                let v = (i as f32 * 0.01).sin() * 0.1;
+                [v, -v]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_monitor_taps_before_the_first_plugin_that_adds_delay() {
+        let (mut processor, _) = with_node(&gain_plugin_gain(), DelayInvert::boxed(100));
+        assert_eq!(processor.first_slow_stage(), Some(1));
+        // More than one block, so each block's copy lands in its place. The
+        // first block runs while the update fades in, the rest after it.
+        for range in [0..3_000, 3_000..6_000] {
+            let input = sine(range);
+            let mut data = input.clone();
+            let mut early = vec![9.0f32; input.len() + 6];
+            assert!(processor.process_with_monitor(&mut data, MonitorTap::SkipSlow, &mut early));
+            for (index, (heard, sent)) in early.iter().zip(&input).enumerate() {
+                assert!((heard - sent * 2.0).abs() < 1e-5, "{index}: {heard} {sent}");
+            }
+            assert_eq!(early[input.len()..], [9.0; 6], "nothing past the block");
+            // The stream still gets the whole chain: doubled, inverted with
+            // the plugin's delay, doubled again.
+            for frame in 200..3_000 {
+                let want = -input[(frame - 100) * 2] * 4.0;
+                assert!((data[frame * 2] - want).abs() < 1e-4, "{frame}");
+            }
+        }
+    }
+
+    #[test]
+    fn mic_only_hears_the_input_and_the_full_chain_hears_the_output() {
+        let (mut processor, _) = with_node(&gain_plugin_gain(), DelayInvert::boxed(100));
+        let input = sine(0..2_000);
+        let mut data = input.clone();
+        let mut early = vec![0.0f32; input.len()];
+        assert!(processor.process_with_monitor(&mut data, MonitorTap::MicOnly, &mut early));
+        assert_eq!(early, input);
+        assert_ne!(data, input);
+
+        // The whole chain is the processed block itself: `early` is left alone.
+        let mut data = sine(2_000..4_000);
+        let mut early = vec![9.0f32; data.len()];
+        assert!(!processor.process_with_monitor(&mut data, MonitorTap::FullChain, &mut early));
+        assert!(early.iter().all(|&v| v == 9.0));
+    }
+
+    #[test]
+    fn skipping_slow_effects_hears_the_whole_chain_when_none_adds_delay() {
+        let (mut processor, _) = with_node(&gain_plugin_gain(), DelayInvert::boxed(0));
+        assert_eq!(processor.first_slow_stage(), None);
+        let mut data = sine(0..512);
+        let mut early = vec![9.0f32; data.len()];
+        assert!(!processor.process_with_monitor(&mut data, MonitorTap::SkipSlow, &mut early));
+        assert!(early.iter().all(|&v| v == 9.0));
+
+        // A plugin turned off is not in the way either.
+        let mut c = gain_plugin_gain();
+        c.effects[1].enabled = false;
+        let (processor, _) = with_node(&c, DelayInvert::boxed(100));
+        assert_eq!(processor.first_slow_stage(), None);
+    }
+
+    #[test]
+    fn the_monitor_tap_round_trips_through_its_bits_and_its_name() {
+        for tap in [
+            MonitorTap::FullChain,
+            MonitorTap::SkipSlow,
+            MonitorTap::MicOnly,
+        ] {
+            assert_eq!(MonitorTap::from_bits(tap.to_bits()), tap);
+        }
+        assert_eq!(MonitorTap::from_bits(99), MonitorTap::FullChain);
+        assert_eq!(MonitorTap::default(), MonitorTap::FullChain);
+        assert_eq!(
+            serde_json::to_string(&MonitorTap::SkipSlow).unwrap(),
+            r#""skipSlow""#
+        );
+        assert_eq!(
+            serde_json::from_str::<MonitorTap>(r#""micOnly""#).unwrap(),
+            MonitorTap::MicOnly
+        );
     }
 
     #[test]

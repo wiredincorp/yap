@@ -52,7 +52,7 @@ use crate::analysis::{AnalysisFrame, Analyzer};
 use crate::asio;
 use crate::cable::{self, CableDelay};
 use crate::cable_meter::{self, MeterFeed, MeterReader};
-use crate::chain::{ChainConfig, ChainProcessor, ChainUpdate, MAX_EFFECTS, Retired};
+use crate::chain::{ChainConfig, ChainProcessor, ChainUpdate, MAX_EFFECTS, MonitorTap, Retired};
 use crate::com::{CoTaskMem, ComApartment, describe, endpoint_id, friendly_name};
 use crate::devices::read_mix_format;
 use crate::dsp::{
@@ -374,6 +374,8 @@ struct Shared {
     muted: AtomicBool,
     /// The capture side's [`InputChannels`], as [`InputChannels::to_bits`].
     input_channels: AtomicU32,
+    /// Where the monitor taps the chain, as [`MonitorTap::to_bits`].
+    monitor_tap: AtomicU32,
 
     capture_frames: AtomicU64,
     render_frames: AtomicU64,
@@ -412,6 +414,7 @@ impl Shared {
             gain_bits: AtomicU32::new(gain.to_bits()),
             muted: AtomicBool::new(muted),
             input_channels: AtomicU32::new(InputChannels::Stereo.to_bits()),
+            monitor_tap: AtomicU32::new(MonitorTap::FullChain.to_bits()),
             capture_frames: AtomicU64::new(0),
             render_frames: AtomicU64::new(0),
             capture_glitches: AtomicU64::new(0),
@@ -437,6 +440,11 @@ impl Shared {
     /// Read by the capture side once per buffer; the switch is a word store.
     fn input_channels(&self) -> InputChannels {
         InputChannels::from_bits(self.input_channels.load(Ordering::Relaxed))
+    }
+
+    /// Where the monitor hears the chain from. Read once per buffer.
+    fn monitor_tap(&self) -> MonitorTap {
+        MonitorTap::from_bits(self.monitor_tap.load(Ordering::Relaxed))
     }
 
     fn note_peak(slot: &AtomicU32, peak: f32) {
@@ -929,6 +937,14 @@ impl Passthrough {
         self.shared
             .input_channels
             .store(channels.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Changes where the monitor hears the chain from, from the next capture
+    /// buffer. The main output always hears the whole chain.
+    pub fn set_monitor_tap(&self, tap: MonitorTap) {
+        self.shared
+            .monitor_tap
+            .store(tap.to_bits(), Ordering::Relaxed);
     }
 
     /// `true` once a stream has died; the path will not recover by itself.
@@ -2088,6 +2104,8 @@ fn run_capture(
     } else {
         Vec::new()
     };
+    // The microphone as the monitor hears it, when that is not the whole chain.
+    let mut early_buffer = vec![0.0f32; scratch.len()];
     // A loopback stream is paced by its keep-alive stream's periods.
     let wake = keep_alive.map_or(&stream.event, |keep| &keep.event);
     let in_channels = usize::from(stream.info.channels);
@@ -2174,7 +2192,16 @@ fn run_capture(
                         processor.apply(update);
                         shared.chain_updates.fetch_add(1, Ordering::Relaxed);
                     }
-                    processor.process(stereo);
+                    // Without a monitor there is nobody to hear an earlier tap.
+                    let point = if tap.is_some() {
+                        shared.monitor_tap()
+                    } else {
+                        MonitorTap::FullChain
+                    };
+                    let early = &mut early_buffer[..stereo.len()];
+                    let early = processor
+                        .process_with_monitor(stereo, point, early)
+                        .then_some(early);
                     let timed = stamp.zip(now_100ns());
                     // A sound check records the processed microphone alone,
                     // and plays back on the monitor instead of it. The monitor
@@ -2186,7 +2213,7 @@ fn run_capture(
                             let checking = seat.check_playback(&mut check_out[..stereo.len()]);
                             let heard = &check_out[..stereo.len()];
                             let mut at = 0;
-                            seat.mix(stereo, |piece, first| {
+                            seat.mix_heard(stereo, early, |piece, first| {
                                 if let Some(tap) = &mut tap {
                                     let out = if checking {
                                         &heard[at..at + piece.len()]
@@ -2200,7 +2227,8 @@ fn run_capture(
                         }
                         None => {
                             if let Some(tap) = &mut tap {
-                                tap.feed.push(stereo, timed, &tap.shared);
+                                let heard = early.map_or(&*stereo, |early| &*early);
+                                tap.feed.push(heard, timed, &tap.shared);
                             }
                         }
                     }
@@ -2220,6 +2248,7 @@ fn run_capture(
     drop(tap);
     drop(seat);
     drop(check_out);
+    drop(early_buffer);
     Ok(())
 }
 
@@ -2518,6 +2547,7 @@ fn asio_capture(
         shared: Arc::clone(shared),
         stereo: vec![0.0; frames * ENGINE_CHANNELS],
         check_out: vec![0.0; frames * ENGINE_CHANNELS],
+        early: vec![0.0; frames * ENGINE_CHANNELS],
         // The driver's input latency covers the buffer itself, so the first
         // frame of each buffer was captured this long before it arrives.
         latency_100ns: (f64::from(latencies.0.max(0)) * 1e7 / rate) as u64,
@@ -2688,6 +2718,8 @@ struct AsioCapture {
     stereo: Vec<f32>,
     /// What the monitor hears while a sound check plays back.
     check_out: Vec<f32>,
+    /// The microphone as the monitor hears it, when that is not the whole chain.
+    early: Vec<f32>,
     latency_100ns: u64,
     seat: Seat,
 }
@@ -2719,7 +2751,16 @@ impl asio::Process for AsioCapture {
             self.processor.apply(update);
             self.shared.chain_updates.fetch_add(1, Ordering::Relaxed);
         }
-        self.processor.process(stereo);
+        let point = if self.tap.is_some() {
+            self.shared.monitor_tap()
+        } else {
+            MonitorTap::FullChain
+        };
+        let early = &mut self.early[..stereo.len()];
+        let early = self
+            .processor
+            .process_with_monitor(stereo, point, early)
+            .then_some(early);
         let timed = now.map(|now| (now.saturating_sub(self.latency_100ns), now));
         self.seat.record(stereo);
         let check_out = &mut self.check_out[..stereo.len()];
@@ -2727,7 +2768,7 @@ impl asio::Process for AsioCapture {
         let heard = &*check_out;
         let tap = &mut self.tap;
         let mut at = 0;
-        self.seat.mix(stereo, |piece, first| {
+        self.seat.mix_heard(stereo, early, |piece, first| {
             if let Some(tap) = tap {
                 let out = if checking {
                     &heard[at..at + piece.len()]
@@ -3666,7 +3707,11 @@ mod tests {
         assert_eq!(lowest.frames, 16);
         assert_eq!(lowest.step_up, Some(asio::BufferChoice::Balanced));
         // Balanced is the panel's size: what yap always asked for.
-        let balanced = asio_buffer(&info, &choosing(asio::BufferChoice::Balanced, false), period);
+        let balanced = asio_buffer(
+            &info,
+            &choosing(asio::BufferChoice::Balanced, false),
+            period,
+        );
         assert_eq!(balanced.frames, 64);
         let safe = asio_buffer(&info, &choosing(asio::BufferChoice::Safe, true), period);
         assert_eq!((safe.frames, safe.step_up), (4096, None));
@@ -3677,14 +3722,22 @@ mod tests {
         let info = driver_info(16, 64, 4096);
         let period = 100_000;
         // 4096 samples is longer than Windows' period: ASIO would not be used.
-        let balanced = asio_buffer(&info, &choosing(asio::BufferChoice::Balanced, false), period);
+        let balanced = asio_buffer(
+            &info,
+            &choosing(asio::BufferChoice::Balanced, false),
+            period,
+        );
         assert_eq!(balanced.step_up, None);
         // Allowed by the user, it is a step that runs.
         let allowed = asio_buffer(&info, &choosing(asio::BufferChoice::Balanced, true), period);
         assert_eq!(allowed.step_up, Some(asio::BufferChoice::Safe));
         // A short largest size is always a step.
         let short = driver_info(32, 64, 256);
-        let balanced = asio_buffer(&short, &choosing(asio::BufferChoice::Balanced, false), period);
+        let balanced = asio_buffer(
+            &short,
+            &choosing(asio::BufferChoice::Balanced, false),
+            period,
+        );
         assert_eq!(balanced.step_up, Some(asio::BufferChoice::Safe));
     }
 

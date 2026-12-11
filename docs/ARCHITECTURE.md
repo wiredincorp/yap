@@ -350,6 +350,20 @@ docs/                      This document
   only on the input it was taken on; another input gets its own. Audio state
   carries `gainLock: {deviceId, level, restores, lastRestoredFrom, error}`;
   restores are published at most twice a second.
+- Monitor tap (engines with `audio.monitorTap.v1`): `monitorTap` is
+  `fullChain` (the default, and what older files get), `skipSlow` or
+  `micOnly`. It changes only what the monitor hears; the main output, the
+  virtual cable and a sound check's recording always get the whole chain.
+  `micOnly` copies the block before any effect. `skipSlow` copies it just
+  before the first plugin stage whose node reports latency (read on the
+  audio thread, so it follows live latency changes); with no such plugin the
+  monitor hears the whole chain. While a chain update with a new plugin
+  layout fades in, the copy comes from the incoming chain alone. The
+  channels the monitor hears (the soundboard and the second input) are mixed
+  into the copy as they are into the stream. The capture thread reads the
+  setting from an atomic once per buffer and copies into a buffer allocated
+  before the stream starts, only while a monitor is attached, so changing it
+  reopens nothing.
 - The headphone path captures a spare virtual cable by loopback, runs the
   headphone chain (built-in effects only) and plays on the headphones. With
   `headphones.routeWindowsOutput`, the engine makes the cable the Windows

@@ -335,6 +335,13 @@
         <local:SettingRow Title="Monitor output" Description="Hear yourself on headphones or another device.">
          <ComboBox x:Name="MonitorDevice" MinWidth="240" MaxWidth="360" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="OnAudioSettingChanged" AutomationProperties.Name="Monitor device"/>
         </local:SettingRow>
+        <StackPanel x:Name="MonitorTapRow" Visibility="Collapsed">
+         <Border Style="{StaticResource SettingsDividerStyle}"/>
+         <local:SettingRow Title="Monitor hears" Description="Fewer effects in your headphones for less delay there. What others hear never changes.">
+          <ComboBox x:Name="MonitorTapChoiceBox" MinWidth="200" SelectionChanged="OnMonitorTapChanged" AutomationProperties.Name="What the monitor hears"/>
+         </local:SettingRow>
+         <TextBlock x:Name="MonitorTapStatus" Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="Wrap" Margin="16,0,16,14"/>
+        </StackPanel>
         <Border Style="{StaticResource SettingsDividerStyle}"/>
         <local:SoundCheckPanel x:Name="SettingsSoundCheck" Margin="16,12,16,12"/>
         <Border Style="{StaticResource SettingsDividerStyle}"/>

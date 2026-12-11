@@ -950,6 +950,7 @@ impl Controller {
                     running.set_gain(db_to_gain(self.settings.gain_db));
                     running.set_muted(self.settings.muted);
                     running.set_monitor_gain(db_to_gain(self.settings.gain_db));
+                    running.set_monitor_tap(self.settings.monitor_tap);
                     running.set_input_channels(self.settings.input_channels());
                 }
                 self.lifecycle.clear_monitor_error();
@@ -1303,6 +1304,7 @@ impl Controller {
                     streams.capture.period_frames,
                     streams.render.period_frames
                 );
+                running.set_monitor_tap(self.settings.monitor_tap);
                 self.running = Some(running);
                 self.lifecycle.started(generation, Instant::now());
                 self.reconcile_monitor().await;

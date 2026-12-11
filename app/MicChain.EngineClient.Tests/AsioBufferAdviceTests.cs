@@ -110,7 +110,10 @@ public sealed class AsioBufferAdviceTests
         // The same buffer reopened (a reconnect): counters restart, the window carries on.
         Assert.False(watch.Observe("drv|Balanced|64", TimeSpan.FromSeconds(20), 2));
         Assert.False(watch.Observe("drv|Balanced|64", TimeSpan.FromSeconds(21), 0));
-        Assert.False(watch.Observe("drv|Balanced|64", TimeSpan.FromSeconds(30), 1));
+        // The reopened stream settles again before its dropouts count...
+        Assert.False(watch.Observe("drv|Balanced|64", TimeSpan.FromSeconds(23), 1));
+        // ...and then joins the two from before the reopen: three within half a minute.
+        Assert.True(watch.Observe("drv|Balanced|64", TimeSpan.FromSeconds(30), 2));
         // Off ASIO: nothing is watched.
         Assert.False(watch.Observe(null, TimeSpan.FromSeconds(40), 9));
     }

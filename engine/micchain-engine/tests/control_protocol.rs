@@ -305,6 +305,7 @@ async fn audio_starts_out_stopped_with_default_settings() {
             "exclusiveRender": false,
             "monitorEnabled": false,
             "monitorDeviceId": null,
+            "monitorTap": "fullChain",
             "enginePreset": "auto",
             "marginMs": 1.0,
             "cableDelay": "estimate",
@@ -386,6 +387,39 @@ async fn the_asio_buffer_choice_is_advertised_kept_and_checked() {
     let reply = client
         .request(
             json!({ "id": 3, "method": "audio.configure", "params": { "asioBuffer": "tiny" } }),
+        )
+        .await;
+    assert!(reply["error"].is_object(), "{reply}");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn the_monitor_tap_is_advertised_and_changes_without_touching_the_streams() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    let hello = client
+        .request(json!({ "id": 1, "method": "engine.hello" }))
+        .await;
+    assert!(
+        hello["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("audio.monitorTap.v1")),
+        "{hello}"
+    );
+    for (id, tap) in [(2, "skipSlow"), (3, "micOnly"), (4, "fullChain")] {
+        let reply = client
+            .request(
+                json!({ "id": id, "method": "audio.configure", "params": { "monitorTap": tap } }),
+            )
+            .await;
+        assert_eq!(reply["result"]["settings"]["monitorTap"], tap, "{reply}");
+        // Neither the preset nor anything else moved with it.
+        assert_eq!(reply["result"]["settings"]["enginePreset"], "auto");
+    }
+    let reply = client
+        .request(
+            json!({ "id": 5, "method": "audio.configure", "params": { "monitorTap": "fastest" } }),
         )
         .await;
     assert!(reply["error"].is_object(), "{reply}");
