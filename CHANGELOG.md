@@ -35,6 +35,14 @@
 
 ### Audio
 
+- New in **Settings › Audio**: **Lock the Windows mic level**. Chat apps with
+  automatic gain (and some games and drivers) move your microphone's Windows
+  level while they run, which fights your effects. With the lock on, yap
+  watches the level of the input it uses and puts it back, within a tenth of a
+  second, whenever another app changes it. It holds the level the input has
+  when you turn the lock on, and only while yap's microphone is on. To change
+  the level yourself, turn the lock off first. It is off by default. The line
+  under the switch says what it holds and how often it has put it back.
 - When a microphone or output keeps stopping a few seconds after it starts, yap
   now names it and says to unplug it and plug it back in, or switch it off and
   on. Its driver is stuck, and choosing another input doesn't fix that. This

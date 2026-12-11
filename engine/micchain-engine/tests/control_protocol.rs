@@ -296,7 +296,17 @@ async fn audio_starts_out_stopped_with_default_settings() {
             "monitorDeviceId": null,
             "enginePreset": "auto",
             "marginMs": 1.0,
-            "cableDelay": "estimate"
+            "cableDelay": "estimate",
+            "gainLock": false,
+            "gainLockLevel": null
+        })
+    );
+    // Off by default: nothing watches the Windows level of the input.
+    assert_eq!(
+        state["gainLock"],
+        json!({
+            "deviceId": null, "level": null, "restores": 0,
+            "lastRestoredFrom": null, "error": null
         })
     );
     server.stop().await;
@@ -360,6 +370,13 @@ async fn input_channels_switch_without_reopening_the_input_and_are_saved() {
             .as_array()
             .unwrap()
             .contains(&json!("chain.noiseSuppression.v1")),
+        "{hello}"
+    );
+    assert!(
+        hello["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("audio.gainLock.v1")),
         "{hello}"
     );
     client
