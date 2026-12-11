@@ -58,7 +58,7 @@ use crate::devices::read_mix_format;
 use crate::dsp::{
     ENGINE_CHANNELS, InputChannels, OutputLimiter, from_stereo, planar_to_stereo, to_stereo,
 };
-use crate::mix::Seat;
+use crate::mix::{MixOut, Seat};
 use crate::pacing::Pacing;
 use crate::pcm::SampleFormat;
 use crate::resample::{DriftResampler, TAPS};
@@ -465,9 +465,85 @@ enum TapCommand {
     /// Boxed on the control side so the audio thread never allocates.
     Attach(Box<Tap>),
     Detach,
+    /// An output of one of the user's mixes, replacing one with its ID.
+    AttachMix(Box<MixTap>),
+    DetachMix(u64),
 }
 
-/// An attached monitor output.
+/// Outputs of the user's mixes at once, across every mix.
+pub const MAX_MIX_OUTPUTS: usize = 8;
+
+/// An output of one of the user's mixes (see [`crate::mix::MAX_MIXES`]): it
+/// plays the mix in `slot`. Owned by the capture thread while attached.
+struct MixTap {
+    id: u64,
+    slot: usize,
+    feed: Feed,
+    shared: Arc<Shared>,
+}
+
+/// The capture thread's outputs besides the main one.
+struct Taps {
+    monitor: Option<Box<Tap>>,
+    /// Allocated for [`MAX_MIX_OUTPUTS`] before the stream starts. Boxed so
+    /// outputs move in and out without the audio thread allocating or freeing.
+    #[allow(clippy::vec_box)]
+    mixes: Vec<Box<MixTap>>,
+}
+
+impl Taps {
+    fn new() -> Self {
+        Self {
+            monitor: None,
+            mixes: Vec::with_capacity(MAX_MIX_OUTPUTS),
+        }
+    }
+
+    /// Takes the control side's changes. What is replaced or removed goes
+    /// back through the chain's ring, to be freed on the control side.
+    fn take(&mut self, commands: &mut Consumer<TapCommand>, processor: &mut ChainProcessor) {
+        while let Ok(command) = commands.pop() {
+            let old: Option<Box<dyn Send>> = match command {
+                TapCommand::Attach(new) => self.monitor.replace(new).map(|old| old as _),
+                TapCommand::Detach => self.monitor.take().map(|old| old as _),
+                TapCommand::AttachMix(new) => {
+                    if let Some(index) = self.mixes.iter().position(|tap| tap.id == new.id) {
+                        Some(std::mem::replace(&mut self.mixes[index], new) as _)
+                    } else if self.mixes.len() < MAX_MIX_OUTPUTS {
+                        self.mixes.push(new);
+                        None
+                    } else {
+                        Some(new as _)
+                    }
+                }
+                TapCommand::DetachMix(id) => self
+                    .mixes
+                    .iter()
+                    .position(|tap| tap.id == id)
+                    .map(|index| self.mixes.swap_remove(index) as _),
+            };
+            if let Some(old) = old {
+                processor.retire(Retired::Other(old));
+            }
+        }
+    }
+
+    /// The user's mixes some output plays, a bit per slot.
+    fn wanted(&self) -> u32 {
+        self.mixes
+            .iter()
+            .fold(0, |wanted, tap| wanted | 1 << tap.slot)
+    }
+
+    /// Hands a piece of the user's mix in `slot` to each output that plays it.
+    fn push_mix(&mut self, slot: usize, piece: &[f32], time: Option<(u64, u64)>) {
+        for tap in self.mixes.iter_mut().filter(|tap| tap.slot == slot) {
+            tap.feed.push(piece, time, &tap.shared);
+        }
+    }
+}
+
+/// An attached monitor output, or an output of one of the user's mixes.
 struct Monitor {
     shared: Arc<Shared>,
     info: StreamInfo,
@@ -483,6 +559,27 @@ impl Drop for Monitor {
     }
 }
 
+/// An attached output of one of the user's mixes.
+struct MixOutput {
+    id: u64,
+    slot: usize,
+    stream: Monitor,
+}
+
+/// How an output of one of the user's mixes is doing.
+#[derive(Debug, Clone)]
+pub struct MixOutputInfo {
+    pub id: u64,
+    pub slot: usize,
+    pub stream: StreamInfo,
+    /// It stopped working; detach it and attach it again to retry.
+    pub failed: bool,
+    /// Measured delay from capture to this output, in ms; 0 while unknown.
+    pub latency_ms: f32,
+    pub underruns: u64,
+    pub dropped_frames: u64,
+}
+
 /// A running capture-to-render path. One capture stream feeds one effect chain;
 /// its output goes to the main render endpoint and, optionally, a monitor
 /// endpoint. Dropping it stops every stream.
@@ -496,6 +593,8 @@ pub struct Passthrough {
     retired: Consumer<Retired>,
     taps: Producer<TapCommand>,
     monitor: Option<Monitor>,
+    /// Outputs of the user's mixes, by ID.
+    mix_outputs: Vec<MixOutput>,
     /// For a cable output: how its recording side is listened to.
     cable_meter: Option<CableMeter>,
     analyzer: Analyzer,
@@ -794,6 +893,7 @@ impl Passthrough {
             retired,
             taps,
             monitor: None,
+            mix_outputs: Vec::new(),
             cable_meter: cable_meter_state,
             analyzer,
         })
@@ -957,7 +1057,109 @@ impl Passthrough {
     /// A monitor failure never affects the main output.
     pub fn attach_monitor(&mut self, device: Option<&str>, gain: f32) -> Result<(), AudioError> {
         self.detach_monitor();
-        let shared = Arc::new(Shared::new(gain, false));
+        let (monitor, feed) = self.open_output(device, gain, false, "monitor")?;
+        let shared = Arc::clone(&monitor.shared);
+        if self
+            .taps
+            .push(TapCommand::Attach(Box::new(Tap { feed, shared })))
+            .is_err()
+        {
+            drop(monitor);
+            return Err(AudioError::new("the monitor output could not be attached"));
+        }
+        self.monitor = Some(monitor);
+        Ok(())
+    }
+
+    /// Opens `device` as an output of the user's mix in `slot` (see
+    /// [`crate::mix::MAX_MIXES`]), known by `id`; replaces an output with
+    /// that ID. Like the monitor it plays in shared mode, and its failure
+    /// never affects the main output. At most [`MAX_MIX_OUTPUTS`] at once.
+    pub fn attach_mix_output(
+        &mut self,
+        id: u64,
+        slot: usize,
+        device: &str,
+        muted: bool,
+    ) -> Result<(), AudioError> {
+        if slot >= crate::mix::MAX_MIXES {
+            return Err(AudioError::new("there is no such mix"));
+        }
+        self.detach_mix_output(id);
+        if self.mix_outputs.len() >= MAX_MIX_OUTPUTS {
+            return Err(AudioError::new(format!(
+                "yap plays at most {MAX_MIX_OUTPUTS} mix outputs at once"
+            )));
+        }
+        let (output, feed) = self.open_output(Some(device), 1.0, muted, "mix")?;
+        let tap = MixTap {
+            id,
+            slot,
+            feed,
+            shared: Arc::clone(&output.shared),
+        };
+        if self
+            .taps
+            .push(TapCommand::AttachMix(Box::new(tap)))
+            .is_err()
+        {
+            drop(output);
+            return Err(AudioError::new("the mix output could not be attached"));
+        }
+        self.mix_outputs.push(MixOutput {
+            id,
+            slot,
+            stream: output,
+        });
+        Ok(())
+    }
+
+    /// Stops the mix output `id`, if there is one.
+    pub fn detach_mix_output(&mut self, id: u64) {
+        if let Some(index) = self.mix_outputs.iter().position(|output| output.id == id) {
+            let output = self.mix_outputs.swap_remove(index);
+            let _ = self.taps.push(TapCommand::DetachMix(id));
+            drop(output);
+        }
+        self.drop_retired();
+    }
+
+    /// The attached mix outputs, with how each is doing.
+    pub fn mix_outputs(&self) -> Vec<MixOutputInfo> {
+        self.mix_outputs
+            .iter()
+            .map(|output| {
+                let shared = &output.stream.shared;
+                MixOutputInfo {
+                    id: output.id,
+                    slot: output.slot,
+                    stream: output.stream.info.clone(),
+                    failed: shared.failed.load(Ordering::Relaxed),
+                    latency_ms: f32::from_bits(shared.delay_bits.load(Ordering::Relaxed)),
+                    underruns: shared.underruns.load(Ordering::Relaxed),
+                    dropped_frames: shared.dropped_frames.load(Ordering::Relaxed),
+                }
+            })
+            .collect()
+    }
+
+    /// Mutes or unmutes the mix output `id`, ramped like the main output.
+    pub fn set_mix_output_muted(&self, id: u64, muted: bool) {
+        if let Some(output) = self.mix_outputs.iter().find(|output| output.id == id) {
+            output.stream.shared.muted.store(muted, Ordering::Relaxed);
+        }
+    }
+
+    /// Opens a shared-mode render stream on `device` (or the default) fed
+    /// from the capture thread through the returned feed.
+    fn open_output(
+        &mut self,
+        device: Option<&str>,
+        gain: f32,
+        muted: bool,
+        what: &'static str,
+    ) -> Result<(Monitor, Feed), AudioError> {
+        let shared = Arc::new(Shared::new(gain, muted));
         let (ready_tx, ready_rx) = mpsc::channel();
         let (go_tx, go_rx) = mpsc::channel::<RenderStart>();
         let thread = {
@@ -970,7 +1172,12 @@ impl Passthrough {
                 asio: false,
                 loopback: false,
             };
-            spawn_stream_thread("micchain-monitor", move || {
+            let name = if what == "monitor" {
+                "micchain-monitor"
+            } else {
+                "micchain-mix"
+            };
+            spawn_stream_thread(name, move || {
                 render_thread(
                     device,
                     rate,
@@ -989,13 +1196,13 @@ impl Passthrough {
                 let _ = thread.join();
                 return Err(match failure {
                     Ok(Err(error)) => error,
-                    _ => AudioError::new("the monitor thread exited during startup"),
+                    _ => AudioError::new(format!("the {what} thread exited during startup")),
                 });
             }
         };
         let plan = BufferPlan::new(&self.info.capture, &info, self.margin_ms);
         let monitor = Monitor {
-            shared: Arc::clone(&shared),
+            shared,
             info,
             thread: Some(thread),
         };
@@ -1012,21 +1219,17 @@ impl Passthrough {
                 feed: reader,
                 plan,
                 trace: None,
-                // A monitor is listened to, not recorded.
+                // Only the main output's cable is measured.
                 cable: None,
             })
             .is_ok();
-        let attached = started
-            && self
-                .taps
-                .push(TapCommand::Attach(Box::new(Tap { feed, shared })))
-                .is_ok();
-        if !attached {
+        if !started {
             drop(monitor);
-            return Err(AudioError::new("the monitor output could not be attached"));
+            return Err(AudioError::new(format!(
+                "the {what} output could not be attached"
+            )));
         }
-        self.monitor = Some(monitor);
-        Ok(())
+        Ok((monitor, feed))
     }
 
     /// Stops the monitor output, if any.
@@ -1169,6 +1372,7 @@ fn judged(shared: &Shared, found: Option<f64>) {
 impl Drop for Passthrough {
     fn drop(&mut self) {
         self.monitor = None;
+        self.mix_outputs.clear();
         self.shared.stop.store(true, Ordering::Relaxed);
         if let Some(CableMeter::OnDemand {
             running: Some((thread, _)),
@@ -2089,9 +2293,9 @@ fn run_capture(
         mut feed,
         mut processor,
         mut updates,
-        mut taps,
+        taps: mut commands,
     } = start;
-    let mut tap: Option<Box<Tap>> = None;
+    let mut taps = Taps::new();
     // The soundboard and other apps' sound, mixed in after the effects. A
     // loopback path is for listening, so it leaves them to the microphone.
     let mut seat = keep_alive
@@ -2124,15 +2328,7 @@ fn run_capture(
         if let Some(keep) = keep_alive {
             keep.top_up()?;
         }
-        while let Ok(command) = taps.pop() {
-            let old = match command {
-                TapCommand::Attach(new) => tap.replace(new),
-                TapCommand::Detach => tap.take(),
-            };
-            if let Some(old) = old {
-                processor.retire(Retired::Other(old));
-            }
-        }
+        taps.take(&mut commands, &mut processor);
         loop {
             // SAFETY: COM calls on the thread that owns the client. The buffer
             // returned by GetBuffer holds `frames` frames in the stream's
@@ -2193,7 +2389,7 @@ fn run_capture(
                         shared.chain_updates.fetch_add(1, Ordering::Relaxed);
                     }
                     // Without a monitor there is nobody to hear an earlier tap.
-                    let point = if tap.is_some() {
+                    let point = if taps.monitor.is_some() {
                         shared.monitor_tap()
                     } else {
                         MonitorTap::FullChain
@@ -2211,22 +2407,17 @@ fn run_capture(
                         Some(seat) => {
                             seat.record(stereo);
                             let checking = seat.check_playback(&mut check_out[..stereo.len()]);
-                            let heard = &check_out[..stereo.len()];
-                            let mut at = 0;
-                            seat.mix_heard(stereo, early, |piece, first| {
-                                if let Some(tap) = &mut tap {
-                                    let out = if checking {
-                                        &heard[at..at + piece.len()]
-                                    } else {
-                                        piece
-                                    };
-                                    tap.feed.push(out, timed.filter(|_| first), &tap.shared);
-                                }
-                                at += piece.len();
-                            });
+                            mix_into_taps(
+                                seat,
+                                &mut taps,
+                                stereo,
+                                early,
+                                (checking, &check_out[..stereo.len()]),
+                                timed,
+                            );
                         }
                         None => {
-                            if let Some(tap) = &mut tap {
+                            if let Some(tap) = &mut taps.monitor {
                                 let heard = early.map_or(&*stereo, |early| &*early);
                                 tap.feed.push(heard, timed, &tap.shared);
                             }
@@ -2245,7 +2436,7 @@ fn run_capture(
         }
     }
     // Leaving the real-time loop: freeing here is fine.
-    drop(tap);
+    drop(taps);
     drop(seat);
     drop(check_out);
     drop(early_buffer);
@@ -2542,8 +2733,8 @@ fn asio_capture(
         feed: start.feed,
         processor: start.processor,
         updates: start.updates,
-        taps: start.taps,
-        tap: None,
+        commands: start.taps,
+        taps: Taps::new(),
         shared: Arc::clone(shared),
         stereo: vec![0.0; frames * ENGINE_CHANNELS],
         check_out: vec![0.0; frames * ENGINE_CHANNELS],
@@ -2712,8 +2903,8 @@ struct AsioCapture {
     feed: Feed,
     processor: ChainProcessor,
     updates: Consumer<ChainUpdate>,
-    taps: Consumer<TapCommand>,
-    tap: Option<Box<Tap>>,
+    commands: Consumer<TapCommand>,
+    taps: Taps,
     shared: Arc<Shared>,
     stereo: Vec<f32>,
     /// What the monitor hears while a sound check plays back.
@@ -2726,15 +2917,7 @@ struct AsioCapture {
 
 impl asio::Process for AsioCapture {
     fn process(&mut self, inputs: &[&[f32]], _outputs: &mut [&mut [f32]], now: Option<u64>) {
-        while let Ok(command) = self.taps.pop() {
-            let old = match command {
-                TapCommand::Attach(new) => self.tap.replace(new),
-                TapCommand::Detach => self.tap.take(),
-            };
-            if let Some(old) = old {
-                self.processor.retire(Retired::Other(old));
-            }
-        }
+        self.taps.take(&mut self.commands, &mut self.processor);
         let frames = inputs
             .first()
             .map_or(0, |input| input.len())
@@ -2751,7 +2934,7 @@ impl asio::Process for AsioCapture {
             self.processor.apply(update);
             self.shared.chain_updates.fetch_add(1, Ordering::Relaxed);
         }
-        let point = if self.tap.is_some() {
+        let point = if self.taps.monitor.is_some() {
             self.shared.monitor_tap()
         } else {
             MonitorTap::FullChain
@@ -2765,25 +2948,53 @@ impl asio::Process for AsioCapture {
         self.seat.record(stereo);
         let check_out = &mut self.check_out[..stereo.len()];
         let checking = self.seat.check_playback(check_out);
-        let heard = &*check_out;
-        let tap = &mut self.tap;
-        let mut at = 0;
-        self.seat.mix_heard(stereo, early, |piece, first| {
-            if let Some(tap) = tap {
-                let out = if checking {
-                    &heard[at..at + piece.len()]
-                } else {
-                    piece
-                };
-                tap.feed.push(out, timed.filter(|_| first), &tap.shared);
-            }
-            at += piece.len();
-        });
+        mix_into_taps(
+            &mut self.seat,
+            &mut self.taps,
+            stereo,
+            early,
+            (checking, &*check_out),
+            timed,
+        );
         self.feed.push(stereo, timed, &self.shared);
         self.shared
             .capture_frames
             .fetch_add(frames as u64, Ordering::Relaxed);
     }
+}
+
+/// Makes the mixes of one processed block and hands each to its outputs: the
+/// monitor's to the monitor (or, while a sound check plays, `check.1` in its
+/// place), each of the user's mixes to the outputs that play it. Then the
+/// block is the stream's mix. Runs on the audio thread: it only copies into
+/// buffers made in advance.
+fn mix_into_taps(
+    seat: &mut Seat,
+    taps: &mut Taps,
+    stereo: &mut [f32],
+    early: Option<&mut [f32]>,
+    (checking, heard): (bool, &[f32]),
+    timed: Option<(u64, u64)>,
+) {
+    let wanted = taps.wanted();
+    let mut at = 0;
+    seat.mix_all(stereo, early, wanted, |which, piece, first| {
+        let time = timed.filter(|_| first);
+        match which {
+            MixOut::Monitor => {
+                if let Some(tap) = &mut taps.monitor {
+                    let out = if checking {
+                        &heard[at..at + piece.len()]
+                    } else {
+                        piece
+                    };
+                    tap.feed.push(out, time, &tap.shared);
+                }
+                at += piece.len();
+            }
+            MixOut::Extra(slot) => taps.push_mix(slot, piece, time),
+        }
+    });
 }
 
 /// Pushes whole frames into the ring, dropping (and counting) what does not
