@@ -24,6 +24,7 @@ USAGE:
     yap-engine --soak <SECONDS> [...]         Run the microphone path and report stability
     yap-engine --inspect-vst3 <PATH>          Inspect a VST3 factory in this child
     yap-engine --probe-vst3 <PATH> [--class ID] [--param ID=VALUE]   Probe synthetic stereo processing
+    yap-engine --app-output <DEVICE|default> <PID>...   Set the output of the app that owns PID
 
 ENGINE OPTIONS:
     --pipe <NAME>        Control pipe to serve (default: one per logon session)
@@ -75,6 +76,7 @@ enum Mode {
         Option<String>,
     ),
     Soak(SoakOptions),
+    AppOutput(Vec<String>),
     Version,
     Help,
 }
@@ -98,6 +100,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
             "--exit-when-idle" => serve.exit_when_idle = true,
             "--ephemeral" => serve.ephemeral = true,
             "--list-devices" => list_devices = true,
+            "--app-output" => return Ok(Mode::AppOutput(args.collect())),
             "--inspect-vst3" => {
                 return Ok(Mode::InspectPlugin(PathBuf::from(value("a VST3 path")?)));
             }
@@ -259,6 +262,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Mode::AppOutput(args) => ExitCode::from(micchain_engine::app_output::run_child(&args)),
         Mode::ListDevices => match list_devices() {
             Ok(json) => {
                 println!("{json}");

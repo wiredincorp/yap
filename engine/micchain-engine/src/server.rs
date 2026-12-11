@@ -123,6 +123,17 @@ impl Server {
                     .as_ref()
                     .and_then(|path| path.parent())
                     .map(|folder| folder.join("app-audio.json")),
+                crate::app_output::AppOutput::open(
+                    config
+                        .settings_path
+                        .as_ref()
+                        .and_then(|path| path.parent())
+                        .map(|folder| folder.join("app-output.json")),
+                    config.plugin_probe.clone().map(|engine| {
+                        Box::new(crate::app_output::ChildMover { engine })
+                            as Box<dyn crate::app_output::Mover>
+                    }),
+                ),
             )),
             channels: Arc::new(crate::channels::Channels::open(
                 config
@@ -135,15 +146,30 @@ impl Server {
         // Routed apps and the second input follow the microphone path: their
         // captures start once audio runs (at its rate) and once the app or
         // device is there, and stop with them. Channel chains follow its rate.
+        // Apps taken off the speakers follow their captures, and need to
+        // know which outputs are heard.
         {
             let apps = Arc::clone(&shared.apps);
             let channels = Arc::clone(&shared.channels);
+            let audio = shared.audio.clone();
+            let devices = Arc::clone(&shared.devices);
             tokio::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_millis(1500)).await;
+                    let state = if apps.output().active() {
+                        audio.state().await
+                    } else {
+                        None
+                    };
                     let apps = Arc::clone(&apps);
                     let channels = Arc::clone(&channels);
+                    let devices = Arc::clone(&devices);
                     let _ = tokio::task::spawn_blocking(move || {
+                        if let Some(state) = state
+                            && let Ok(list) = devices.list()
+                        {
+                            apps.output().set_context(output_context(&list, &state));
+                        }
                         apps.reconcile();
                         channels.reconcile();
                     })
@@ -192,6 +218,9 @@ impl Server {
         let result = accept_loop(&config, &security, &mut listener, &shared, shutdown).await;
         watcher.abort();
         shared.audio.shutdown().await;
+        // Apps yap took off the speakers go back before it exits.
+        let apps = Arc::clone(&shared.apps);
+        let _ = tokio::task::spawn_blocking(move || apps.restore_outputs()).await;
         result
     }
 }
@@ -424,7 +453,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol": PROTOCOL_VERSION,
                 "pid": std::process::id(),
-                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1"],
+                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "apps.output.v1"],
             }),
         ),
         method::ENGINE_SHUTDOWN => {
@@ -518,7 +547,9 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
             }
         }
         "sounds.play" | "sounds.stop" | "sounds.state" | "sounds.volume" | "apps.list"
-        | "apps.set" => mixer_request(shared, request.method.as_str(), request.params, id).await,
+        | "apps.set" | "apps.setOutput" => {
+            mixer_request(shared, request.method.as_str(), request.params, id).await
+        }
         "soundCheck.start" | "soundCheck.stop" | "soundCheck.state" => {
             let request = match request.method.as_str() {
                 "soundCheck.start" => {
@@ -761,7 +792,16 @@ async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) ->
         number("volume"),
     );
     let enabled = params.get("enabled").and_then(Value::as_bool);
+    let off_speakers = params.get("offSpeakers").and_then(Value::as_bool);
     let group = text("group");
+    let output_patch = (method == "apps.setOutput").then(|| params.clone());
+    // A new quiet output is checked against what is heard right now.
+    let audio_state = if output_patch.is_some() {
+        shared.audio.state().await
+    } else {
+        None
+    };
+    let devices = Arc::clone(&shared.devices);
     let channels = Arc::clone(&shared.channels);
     let work = tokio::task::spawn_blocking(move || -> Result<Value, String> {
         let state = |sounds: &crate::sounds::Sounds| {
@@ -800,10 +840,30 @@ async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) ->
                 {
                     return Err("there is no such app group".to_owned());
                 }
-                apps.set(&exe, name, enabled, gain.map(|g| g as f32), group)?;
-                Ok(json!({ "apps": apps.list() }))
+                apps.set(
+                    &exe,
+                    name,
+                    enabled,
+                    gain.map(|g| g as f32),
+                    group,
+                    off_speakers,
+                )?;
+                Ok(json!({ "apps": apps.list(), "output": apps.output().state() }))
             }
-            _ => Ok(json!({ "apps": apps.list() })),
+            "apps.setOutput" => {
+                let patch: crate::app_output::OutputPatch =
+                    serde_json::from_value(output_patch.unwrap_or_default())
+                        .map_err(|e| e.to_string())?;
+                if let Some(state) = &audio_state
+                    && let Ok(list) = devices.list()
+                {
+                    apps.output().set_context(output_context(&list, state));
+                }
+                apps.output().configure(patch)?;
+                apps.reconcile();
+                Ok(json!({ "apps": apps.list(), "output": apps.output().state() }))
+            }
+            _ => Ok(json!({ "apps": apps.list(), "output": apps.output().state() })),
         }
     });
     match work.await {
@@ -872,6 +932,48 @@ async fn channels_request(shared: &Shared, method: &str, params: Value, id: u64)
         Ok(Err(message)) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, message),
         Err(error) => Outgoing::error(Some(id), error_code::DEVICE_ERROR, error.to_string()),
     }
+}
+
+/// Which outputs the quiet output must not be: any the user hears, and the
+/// one yap's mic plays to (an app there would skip its channel and reach
+/// listeners twice).
+fn output_context(
+    devices: &[AudioDevice],
+    state: &crate::audio::AudioState,
+) -> crate::app_output::OutputContext {
+    use micchain_core::devices::DataFlow;
+    let mut blocked: Vec<(String, &'static str)> = Vec::new();
+    let mut block = |id: Option<&str>, why: &'static str| {
+        if let Some(id) = id.filter(|id| !id.is_empty()) {
+            blocked.push((id.to_owned(), why));
+        }
+    };
+    let settings = &state.settings;
+    const MIC: &str = "That's where your mic goes: apps there would skip their channel.";
+    block(settings.render_device_id.as_deref(), MIC);
+    if let Some(streams) = &state.streams {
+        block(Some(&streams.render.device_id), MIC);
+    }
+    const HEARD: &str = "You hear that output, so apps there would stay on your speakers.";
+    block(settings.monitor_device_id.as_deref(), HEARD);
+    if settings.headphones.enabled {
+        block(settings.headphones.source_device_id.as_deref(), HEARD);
+        block(settings.headphones.output_device_id.as_deref(), HEARD);
+    }
+    let outputs = devices
+        .iter()
+        .filter(|device| device.flow == DataFlow::Render)
+        .inspect(|device| {
+            if device.is_default || device.is_default_communications {
+                block(
+                    Some(&device.id),
+                    "That's your Windows default output, which you hear.",
+                );
+            }
+        })
+        .map(|device| (device.id.clone(), device.name.clone()))
+        .collect();
+    crate::app_output::OutputContext { outputs, blocked }
 }
 
 /// A pixel coordinate or size from a request.
