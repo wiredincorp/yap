@@ -97,7 +97,17 @@ impl Server {
         let meters = crate::meters::MeterMemory::create(&security)?;
         let analysis = crate::meters::AnalysisMemory::create(&security)?;
         let headphone_analysis = crate::meters::AnalysisMemory::create(&security)?;
+        // The user's mixes are kept with the channels; the audio controller
+        // opens their outputs while the microphone path runs.
+        let channels = Arc::new(crate::channels::Channels::open(
+            config
+                .settings_path
+                .as_ref()
+                .and_then(|path| path.parent())
+                .map(|folder| folder.join("channels.json")),
+        ));
         let audio = audio::spawn(AudioControllerConfig {
+            channels: Arc::clone(&channels),
             meters,
             analysis,
             headphone_analysis,
@@ -124,13 +134,7 @@ impl Server {
                     .and_then(|path| path.parent())
                     .map(|folder| folder.join("app-audio.json")),
             )),
-            channels: Arc::new(crate::channels::Channels::open(
-                config
-                    .settings_path
-                    .as_ref()
-                    .and_then(|path| path.parent())
-                    .map(|folder| folder.join("channels.json")),
-            )),
+            channels,
         });
         // Routed apps and the second input follow the microphone path: their
         // captures start once audio runs (at its rate) and once the app or
@@ -424,7 +428,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol": PROTOCOL_VERSION,
                 "pid": std::process::id(),
-                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "chain.noiseSuppression.inline.v1", "asio.buffer.v1", "mixes.v1"],
+                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "chain.noiseSuppression.inline.v1", "asio.buffer.v1", "mixes.v1", "mixes.user.v1"],
             }),
         ),
         method::ENGINE_SHUTDOWN => {
@@ -550,7 +554,10 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
         | "channels.levels"
         | "channels.set"
         | "channels.addGroup"
-        | "channels.removeGroup" => {
+        | "channels.removeGroup"
+        | "mixes.add"
+        | "mixes.remove"
+        | "mixes.set" => {
             channels_request(shared, request.method.as_str(), request.params, id).await
         }
         "cable.check" => match shared.audio.check_cable().await {
@@ -825,6 +832,7 @@ async fn channels_request(shared: &Shared, method: &str, params: Value, id: u64)
             json!({
                 "channels": channels.list(),
                 "mic": channels.mic(),
+                "mixes": channels.mixes(),
                 "running": micchain_core::mix::Bus::get().rate().is_some(),
             })
         };
@@ -863,6 +871,24 @@ async fn channels_request(shared: &Shared, method: &str, params: Value, id: u64)
                 let group = group().ok_or("expected \"id\"")?;
                 channels.remove_group(&group)?;
                 apps.forget_group(&group);
+                Ok(list(&channels))
+            }
+            "mixes.add" => {
+                let name = name().ok_or("expected \"name\"")?;
+                let id = channels.add_mix(&name)?;
+                let mut result = list(&channels);
+                result["id"] = json!(id);
+                Ok(result)
+            }
+            "mixes.remove" => {
+                let mix = group().ok_or("expected \"id\"")?;
+                channels.remove_mix(&mix)?;
+                Ok(list(&channels))
+            }
+            "mixes.set" => {
+                let patch: crate::channels::MixPatch =
+                    serde_json::from_value(params).map_err(|e| e.to_string())?;
+                channels.set_mix(patch)?;
                 Ok(list(&channels))
             }
             _ => Ok(list(&channels)),

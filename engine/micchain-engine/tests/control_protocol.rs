@@ -793,6 +793,82 @@ async fn the_mic_and_each_channel_have_a_level_in_the_stream_and_the_monitor() {
     server.stop().await;
 }
 
+#[tokio::test]
+async fn the_user_adds_mixes_with_levels_and_one_cable_each() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    let hello = client
+        .request(json!({ "id": 1, "method": "engine.hello" }))
+        .await;
+    let capabilities = hello["result"]["capabilities"].as_array().unwrap();
+    assert!(capabilities.contains(&json!("mixes.user.v1")));
+    let reply = client
+        .request(json!({ "id": 2, "method": "channels.list" }))
+        .await;
+    assert_eq!(reply["result"]["mixes"], json!([]));
+
+    // A new mix carries the voice alone and plays nowhere yet.
+    let reply = client
+        .request(json!({ "id": 3, "method": "mixes.add", "params": { "name": "Recording" } }))
+        .await;
+    let id = reply["result"]["id"].as_str().unwrap().to_owned();
+    let added = &reply["result"]["mixes"][0];
+    assert_eq!(added["name"], "Recording");
+    assert_eq!(added["mic"], 1.0);
+    assert_eq!(added["levels"], json!({}));
+    assert_eq!(added["outputs"], json!([]));
+
+    let reply = client
+        .request(json!({ "id": 4, "method": "mixes.set", "params": {
+            "id": id, "mic": 0.5, "levels": { "soundboard": 1, "apps": 0.25 },
+            "outputs": [{ "deviceId": "{0.0.0.00000000}.{cable-a}", "deviceName": "Cable A" }] } }))
+        .await;
+    let set = &reply["result"]["mixes"][0];
+    assert_eq!(set["mic"], 0.5);
+    assert_eq!(set["levels"], json!({ "apps": 0.25, "soundboard": 1.0 }));
+    let output = &set["outputs"][0];
+    assert_eq!(output["deviceName"], "Cable A");
+    // Audio is stopped: the output does not play, and that is no error.
+    assert_eq!(
+        (output["running"].as_bool(), &output["error"]),
+        (Some(false), &Value::Null)
+    );
+
+    // A second mix may not use the same cable.
+    let reply = client
+        .request(json!({ "id": 5, "method": "mixes.add", "params": { "name": "Chat" } }))
+        .await;
+    let chat = reply["result"]["id"].as_str().unwrap().to_owned();
+    for (n, params) in [
+        (
+            6,
+            json!({ "id": chat, "outputs": [{ "deviceId": "{0.0.0.00000000}.{CABLE-A}" }] }),
+        ),
+        (7, json!({ "id": chat, "mic": 2 })),
+        (8, json!({ "id": chat, "levels": { "nope": 1 } })),
+        (9, json!({ "id": chat, "volume": 1 })),
+        (10, json!({ "id": "mix-9", "mic": 1 })),
+    ] {
+        let refused = client
+            .request(json!({ "id": n, "method": "mixes.set", "params": params }))
+            .await;
+        assert_eq!(refused["error"]["code"], "invalid_params", "{params}");
+    }
+
+    // Removed again, for the other tests in this process.
+    for (n, mix) in [(11, id), (12, chat)] {
+        let reply = client
+            .request(json!({ "id": n, "method": "mixes.remove", "params": { "id": mix } }))
+            .await;
+        assert!(reply["result"]["mixes"].is_array());
+    }
+    let reply = client
+        .request(json!({ "id": 13, "method": "mixes.remove", "params": { "id": "mix-1" } }))
+        .await;
+    assert_eq!(reply["error"]["code"], "invalid_params");
+    server.stop().await;
+}
+
 /// Opens the machine's real default devices, muted so nothing is audible.
 /// On a machine without audio devices the engine must report that instead.
 #[tokio::test]
@@ -851,6 +927,88 @@ async fn audio_start_streams_or_explains_why_it_cannot() {
         .await;
     assert_eq!(stopped["result"]["status"], "stopped");
     assert_eq!(stopped["result"]["error"], Value::Null);
+    server.stop().await;
+}
+
+/// A mix plays on a second output while audio runs, and never on yap's main
+/// one. Runs without ASIO, muted: yap's mute silences the mix as well. Skipped
+/// on a machine without two outputs that open.
+#[tokio::test]
+async fn a_mix_plays_on_its_own_output_and_never_on_the_main_one() {
+    let _devices = AUDIO_DEVICES.lock().await;
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    client
+        .request(json!({ "id": 1, "method": "audio.configure", "params": {
+            "muted": true, "enginePreset": "custom", "asio": false
+        } }))
+        .await;
+    let listed = client
+        .request(json!({ "id": 2, "method": "devices.list" }))
+        .await;
+    let started = client
+        .request(json!({ "id": 3, "method": "audio.start" }))
+        .await;
+    let main = started["result"]["streams"]["render"]["deviceId"].clone();
+    let other = listed["result"]["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|device| {
+            device["flow"] == "render" && device["id"] != main && !device["mixFormat"].is_null()
+        })
+        .cloned();
+    if let (true, Some(other)) = (started["result"]["status"] == "running", other) {
+        let reply = client
+            .request(json!({ "id": 4, "method": "mixes.add", "params": { "name": "Recording" } }))
+            .await;
+        let mix = reply["result"]["id"].as_str().unwrap().to_owned();
+        client
+            .request(json!({ "id": 5, "method": "mixes.set", "params": {
+                "id": mix, "outputs": [{ "deviceId": main }, { "deviceId": other["id"] }] } }))
+            .await;
+        let mut outputs = Value::Null;
+        for attempt in 0..100 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let list = client
+                .request(json!({ "id": 10 + attempt, "method": "channels.list" }))
+                .await;
+            outputs = list["result"]["mixes"][0]["outputs"].clone();
+            let settled = |output: &Value| {
+                output["error"].is_string()
+                    || (output["running"] == true && output["latencyMs"].is_number())
+            };
+            if outputs.as_array().unwrap().iter().all(settled) {
+                break;
+            }
+        }
+        eprintln!("mix outputs: {outputs}");
+        assert_eq!(outputs[0]["running"], false, "{outputs}");
+        assert!(
+            outputs[0]["error"]
+                .as_str()
+                .is_some_and(|why| why.contains("main output")),
+            "{outputs}"
+        );
+        // The second one plays, or says why Windows would not open it.
+        assert!(
+            outputs[1]["running"] == true || outputs[1]["error"].is_string(),
+            "{outputs}"
+        );
+        // Removing the mix stops its outputs and leaves the stream running.
+        let removed = client
+            .request(json!({ "id": 200, "method": "mixes.remove", "params": { "id": mix } }))
+            .await;
+        assert_eq!(removed["result"]["mixes"], json!([]));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let state = client
+            .request(json!({ "id": 201, "method": "audio.getState" }))
+            .await;
+        assert_eq!(state["result"]["status"], "running", "{state}");
+    }
+    client
+        .request(json!({ "id": 202, "method": "audio.stop" }))
+        .await;
     server.stop().await;
 }
 

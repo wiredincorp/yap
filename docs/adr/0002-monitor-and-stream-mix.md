@@ -154,4 +154,5 @@ keeps one more stereo piece (`MAX_BLOCK_FRAMES` frames) for the monitor mix.
   restart), a path mixes nothing and the mic's levels are not applied, as
   before.
 - F7 (more mixes) would add a level per channel and a buffer per mix; past
-  two or three mixes a matrix through the ring may be worth it.
+  two or three mixes a matrix through the ring may be worth it. (Built with a
+  fixed slot per mix instead: [ADR 0003](0003-user-mixes.md).)

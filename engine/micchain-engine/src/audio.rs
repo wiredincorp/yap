@@ -38,6 +38,7 @@ pub mod delay;
 mod gain_lock;
 mod headphones;
 mod lifecycle;
+mod mixes;
 pub use gain_lock::GainLockState;
 use gain_lock::{EventEffect, GainLockKeeper, Plan};
 mod sound_check;
@@ -308,6 +309,9 @@ impl AudioHandle {
 }
 
 pub struct AudioControllerConfig {
+    /// The channels and the user's mixes, whose outputs play while the
+    /// microphone path runs.
+    pub channels: Arc<crate::channels::Channels>,
     pub meters: MeterMemory,
     pub analysis: AnalysisMemory,
     pub headphone_analysis: AnalysisMemory,
@@ -393,6 +397,8 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
         gain_lock: GainLockKeeper::new(gain_lock_events),
         gain_lock_publish_at: None,
         sound_check: sound_check::SoundCheck::default(),
+        channels: config.channels,
+        mix_outputs: mixes::MixOutputs::default(),
     };
     tokio::spawn(controller.run(
         inbox,
@@ -446,6 +452,10 @@ struct Controller {
     /// When to tell clients about levels the gain lock put back.
     gain_lock_publish_at: Option<Instant>,
     sound_check: sound_check::SoundCheck,
+    /// The user's mixes, kept with the channels.
+    channels: Arc<crate::channels::Channels>,
+    /// Their outputs on the running path.
+    mix_outputs: mixes::MixOutputs,
 }
 
 impl Controller {
@@ -693,6 +703,10 @@ impl Controller {
                             self.publish_state();
                         }
                     }
+                    // After the monitor, so a mix is never sent to it.
+                    if let Some(running) = &mut self.running {
+                        self.mix_outputs.reconcile(running, &self.channels);
+                    }
                 }
             }
         }
@@ -887,7 +901,7 @@ impl Controller {
         let state = self.state();
         let stats = self.running.as_ref().map(Passthrough::stats);
         let plugins = self.plugins.compat().list();
-        crate::diagnostics::report(&crate::diagnostics::Snapshot {
+        let mut text = crate::diagnostics::report(&crate::diagnostics::Snapshot {
             engine_version: env!("CARGO_PKG_VERSION"),
             windows,
             devices: listed.as_deref().map_err(Clone::clone),
@@ -895,7 +909,51 @@ impl Controller {
             stats: stats.as_ref(),
             plugins: &plugins,
             profile: std::env::var("USERPROFILE").ok(),
-        })
+        });
+        // The user's mixes and how each output is doing.
+        let mixes = self.channels.mixes();
+        if !mixes.is_empty() {
+            use std::fmt::Write as _;
+            let _ = writeln!(text, "\nMixes");
+            let infos = self
+                .running
+                .as_ref()
+                .map(Passthrough::mix_outputs)
+                .unwrap_or_default();
+            for mix in &mixes {
+                let _ = writeln!(
+                    text,
+                    "  {} ({}): mic {:.0}%, {} channel level(s){}",
+                    mix.name,
+                    mix.id,
+                    mix.mic * 100.0,
+                    mix.levels.len(),
+                    if mix.muted { ", muted" } else { "" }
+                );
+                for output in &mix.outputs {
+                    let info = infos.iter().find(|info| {
+                        info.stream
+                            .device_id
+                            .eq_ignore_ascii_case(&output.device_id)
+                    });
+                    let detail = match (info, &output.error) {
+                        (Some(info), _) => format!(
+                            "{} Hz, period {} frames, {} underruns, {} dropped, {:.1} ms",
+                            info.stream.sample_rate,
+                            info.stream.period_frames,
+                            info.underruns,
+                            info.dropped_frames,
+                            info.latency_ms
+                        ),
+                        (None, Some(error)) => error.clone(),
+                        (None, None) => "not playing".to_owned(),
+                    };
+                    let name = output.device_name.as_deref().unwrap_or(&output.device_id);
+                    let _ = writeln!(text, "    -> {name}: {detail}");
+                }
+            }
+        }
+        text
     }
 
     fn publish_state(&self) {
@@ -1515,6 +1573,7 @@ impl Controller {
         self.sound_check.stopped();
         self.lifecycle.force_monitor(false);
         self.stop_monitor();
+        self.mix_outputs.stopped(&self.channels);
         self.lifecycle.stopped();
         self.meters.publish(None);
         self.analysis.publish(None);

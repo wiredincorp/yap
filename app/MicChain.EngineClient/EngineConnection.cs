@@ -270,6 +270,20 @@ public sealed class EngineConnection : IAsyncDisposable
     public Task<ChannelList> RemoveChannelGroupAsync(string id, CancellationToken token = default) =>
         RequestAsync("channels.removeGroup", EngineJsonContext.Default.ChannelList, token,
             JsonSerializer.SerializeToElement(new ChannelGroupRequest(Id: id), EngineJsonContext.Default.ChannelGroupRequest));
+    /// <summary>Adds a mix of the user's own, with the voice alone in it; the result's <see cref="ChannelList.Id"/> is its ID. Needs "mixes.user.v1".</summary>
+    public Task<ChannelList> AddMixAsync(string name, CancellationToken token = default) =>
+        RequestAsync("mixes.add", EngineJsonContext.Default.ChannelList, token,
+            JsonSerializer.SerializeToElement(new ChannelGroupRequest(Name: name), EngineJsonContext.Default.ChannelGroupRequest));
+
+    /// <summary>Removes one of the user's mixes; its outputs stop. Needs "mixes.user.v1".</summary>
+    public Task<ChannelList> RemoveMixAsync(string id, CancellationToken token = default) =>
+        RequestAsync("mixes.remove", EngineJsonContext.Default.ChannelList, token,
+            JsonSerializer.SerializeToElement(new ChannelGroupRequest(Id: id), EngineJsonContext.Default.ChannelGroupRequest));
+
+    /// <summary>Changes one of the user's mixes: its name, mute, levels or outputs. Needs "mixes.user.v1".</summary>
+    public Task<ChannelList> SetMixAsync(MixPatch patch, CancellationToken token = default) =>
+        RequestAsync("mixes.set", EngineJsonContext.Default.ChannelList, token,
+            JsonSerializer.SerializeToElement(patch, EngineJsonContext.Default.MixPatch));
 
     /// <summary>The ASIO drivers installed, such as ASIO4ALL or an interface's own. Needs "asio.choice.v1".</summary>
     public async Task<IReadOnlyList<string>> GetAsioDriversAsync(CancellationToken token = default) =>
