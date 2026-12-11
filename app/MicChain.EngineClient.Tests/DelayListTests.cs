@@ -33,6 +33,19 @@ public sealed class DelayListTests
     }
 
     [Fact]
+    public void Inline_noise_suppression_shows_its_delay_and_says_why()
+    {
+        var delay = Measured(effects: [Noise with { Ms = 20 }]);
+
+        var row = DelayList.Rows(delay).Single(r => r.Label == "Noise suppression");
+
+        Assert.Equal("20 ms", row.Value);
+        Assert.Contains("More removal", row.Tip);
+        Assert.Equal("Delay: 32 ms", DelayList.Title(delay));
+        Assert.Contains("no delay", DelayList.Rows(Measured(effects: [Noise])).Single(r => r.Label == "Noise suppression").Tip);
+    }
+
+    [Fact]
     public void An_estimated_cable_is_labelled_as_an_estimate_and_the_total_says_about()
     {
         var delay = Measured(cable: true);

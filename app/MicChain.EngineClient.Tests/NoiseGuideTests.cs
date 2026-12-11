@@ -58,6 +58,56 @@ public sealed class NoiseGuideTests
     }
 
     [Fact]
+    public void No_delay_is_the_default_and_each_mode_says_what_it_trades()
+    {
+        Assert.False(Suppressor.Inline);
+        Assert.False(NoiseGuide.Modes[0].Inline);
+        Assert.Equal("No delay", NoiseGuide.Modes[0].Name);
+        var inline = NoiseGuide.Modes.Single(mode => mode.Inline);
+        Assert.Contains("+20 ms", inline.Name);
+        Assert.Contains("more noise", inline.Hint);
+        Assert.Contains("20 ms later", inline.Hint);
+        Assert.Contains("no delay", NoiseGuide.Modes[0].Hint, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void The_row_and_description_show_inline_mode_and_its_delay()
+    {
+        Assert.Equal("Full", NoiseGuide.Summary(Suppressor));
+        Assert.Equal("Full · More removal", NoiseGuide.Summary(Suppressor with { Inline = true }));
+        Assert.Equal("Up to 24 dB · More removal", NoiseGuide.Summary(Suppressor with { Inline = true, RangeDb = -24 }));
+        // The row's delay mark: 20 ms while it runs inline, nothing otherwise.
+        Assert.Equal(20, NoiseGuide.DelayMs(Suppressor with { Inline = true }, chainBypassed: false));
+        Assert.Equal("+20 ms", PluginPresentation.RowDelay(NoiseGuide.DelayMs(Suppressor with { Inline = true }, false)));
+        Assert.Equal(0, NoiseGuide.DelayMs(Suppressor, chainBypassed: false));
+        Assert.Equal(0, NoiseGuide.DelayMs(Suppressor with { Inline = true, Enabled = false }, chainBypassed: false));
+        Assert.Equal(0, NoiseGuide.DelayMs(Suppressor with { Inline = true }, chainBypassed: true));
+        Assert.EndsWith("about 20 ms later, for more removal around words.", NoiseGuide.Describe(Suppressor with { Inline = true }));
+    }
+
+    [Fact]
+    public void Inline_mode_is_offered_by_engines_that_run_it_and_kept_where_it_is_on()
+    {
+        string[] capable = [NoiseGuide.Capability, NoiseGuide.InlineCapability];
+        Assert.True(NoiseGuide.InlineOffered(capable, Suppressor));
+        Assert.False(NoiseGuide.InlineOffered([NoiseGuide.Capability], Suppressor));
+        Assert.False(NoiseGuide.InlineOffered(null, Suppressor));
+        Assert.True(NoiseGuide.InlineOffered(null, Suppressor with { Inline = true }));
+    }
+
+    [Fact]
+    public void Inline_is_sent_only_when_on_so_older_engines_read_the_chain()
+    {
+        var off = JsonSerializer.Serialize(new ChainConfig(false, [Suppressor]), EngineJsonContext.Default.ChainConfig);
+        Assert.DoesNotContain("inline", off, StringComparison.OrdinalIgnoreCase);
+        var on = JsonSerializer.Serialize(new ChainConfig(false, [Suppressor with { Inline = true }]), EngineJsonContext.Default.ChainConfig);
+        Assert.Contains("\"inline\":true", on);
+        Assert.True(JsonSerializer.Deserialize(on, EngineJsonContext.Default.ChainConfig)!.Effects[0].Inline);
+        Assert.False(JsonSerializer.Deserialize(off, EngineJsonContext.Default.ChainConfig)!.Effects[0].Inline);
+        Assert.NotEqual(Suppressor, Suppressor with { Inline = true });
+    }
+
+    [Fact]
     public void It_is_sent_to_the_engine_by_its_protocol_name()
     {
         var json = JsonSerializer.Serialize(Suppressor);

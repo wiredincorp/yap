@@ -207,6 +207,36 @@ fn rnnoise_port_matches_the_original() {
     }
 }
 
+/// A voice-like test signal: a 120-200 Hz glide with falling harmonics,
+/// shaped by two formants, in 300 ms words with 300 ms gaps (the first
+/// 300 ms are a gap).
+fn words(rate: u32, seconds: usize, level: f64) -> Vec<f64> {
+    let rate_f = f64::from(rate);
+    let mut phase = 0.0f64;
+    (0..rate as usize * seconds)
+        .map(|i| {
+            let t = i as f64 / rate_f;
+            let f0 = 120.0 + 80.0 * ((t * 1.7).sin() * 0.5 + 0.5);
+            phase += 2.0 * PI * f0 / rate_f;
+            if ((t / 0.3) as usize).is_multiple_of(2) {
+                return 0.0;
+            }
+            let mut sample = 0.0;
+            for harmonic in 1..30 {
+                let hz = f0 * f64::from(harmonic);
+                if hz > 0.45 * rate_f {
+                    break;
+                }
+                let formant = (-((hz - 700.0) / 300.0).powi(2)).exp()
+                    + 0.6 * (-((hz - 1_800.0) / 500.0).powi(2)).exp()
+                    + 0.05;
+                sample += formant * (f64::from(harmonic) * phase).sin() / f64::from(harmonic);
+            }
+            sample * level
+        })
+        .collect()
+}
+
 /// Repeatable white noise in -1 to 1.
 fn white_noise(frames: usize, seed: u64) -> Vec<f64> {
     let mut state = seed | 1;
@@ -218,6 +248,115 @@ fn white_noise(frames: usize, seed: u64) -> Vec<f64> {
             (state >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
         })
         .collect()
+}
+
+#[test]
+fn inline_mode_delays_the_voice_by_the_reported_latency() {
+    assert_eq!(inline_delay_samples(48_000), 960, "20 ms at 48 kHz");
+    for rate in [44_100u32, 48_000, 96_000] {
+        let delay = inline_delay_samples(rate) as usize;
+        let ms = delay as f64 * 1000.0 / f64::from(rate);
+        assert!((20.0..21.0).contains(&ms), "{rate} Hz: {ms:.2} ms");
+
+        let mut suppressor = Suppressor::new(rate);
+        suppressor.set_range_db(0.0);
+        suppressor.set_inline(true);
+        assert!(suppressor.is_inline());
+        let input = fan_noise(rate as usize / 2, 0.05);
+        let output = run(&mut suppressor, &input);
+        assert!(
+            output[..delay].iter().all(|v| v.abs() < 1e-6),
+            "{rate} Hz: silence first"
+        );
+        for (a, b) in input.iter().zip(&output[delay..]) {
+            assert!(
+                (a - b).abs() < 1e-5,
+                "{rate} Hz: the voice, {delay} samples later"
+            );
+        }
+    }
+}
+
+/// Noise left in the gaps between words, in dB below the noise that went
+/// in, and how much the first 30 ms of each word lost, in dB.
+fn gaps_and_word_starts(inline: bool) -> (f64, f64) {
+    let rate = 48_000u32;
+    let voice = words(rate, 8, 0.3);
+    let noise = fan_noise(voice.len(), 0.05);
+    let input: Vec<f64> = voice.iter().zip(&noise).map(|(v, n)| v + n).collect();
+    let mut suppressor = Suppressor::new(rate);
+    suppressor.set_range_db(-100.0);
+    suppressor.set_inline(inline);
+    let output = run(&mut suppressor, &input);
+    // Line the output up with the input.
+    let output = &output[if inline {
+        inline_delay_samples(rate) as usize
+    } else {
+        0
+    }..];
+
+    let word = rate as usize * 3 / 10;
+    let start = rate as usize * 30 / 1000;
+    let (mut gap_in, mut gap_out, mut start_in, mut start_out) = (0.0, 0.0, 0.0, 0.0);
+    // Skip the first two seconds, while RNNoise settles.
+    for i in 2 * rate as usize..output.len() {
+        let at = i % (2 * word);
+        if at < word {
+            gap_in += noise[i] * noise[i];
+            gap_out += output[i] * output[i];
+        } else if at < word + start {
+            start_in += input[i] * input[i];
+            start_out += output[i] * output[i];
+        }
+    }
+    (
+        10.0 * (gap_in / gap_out).log10(),
+        10.0 * (start_in / start_out).log10(),
+    )
+}
+
+#[test]
+fn inline_mode_removes_more_around_words_and_keeps_word_starts() {
+    let (fast_gaps, fast_starts) = gaps_and_word_starts(false);
+    let (inline_gaps, inline_starts) = gaps_and_word_starts(true);
+    // Measured: 10.9 dB and 13.5 dB in the gaps; word starts lose 1.4 dB
+    // and 0.1 dB.
+    assert!(
+        inline_gaps > fast_gaps + 2.0,
+        "gaps: inline {inline_gaps:.1} dB, no delay {fast_gaps:.1} dB"
+    );
+    assert!(
+        inline_starts < 0.5,
+        "inline word starts lose {inline_starts:.1} dB"
+    );
+    assert!(
+        inline_starts < fast_starts,
+        "{inline_starts:.1} vs {fast_starts:.1} dB"
+    );
+}
+
+#[test]
+fn switching_inline_mode_keeps_suppressing() {
+    let rate = 48_000;
+    let mut suppressor = Suppressor::new(rate);
+    suppressor.set_range_db(-100.0);
+    let input = fan_noise(rate as usize * 6, 0.05);
+    let mut left = input.clone();
+    let mut right = input.clone();
+    for (index, (l, r)) in left.chunks_mut(480).zip(right.chunks_mut(480)).enumerate() {
+        // Switch every second, after the first two.
+        if index >= 200 && index % 100 == 0 {
+            suppressor.set_inline(!suppressor.is_inline());
+        }
+        suppressor.process(l, r);
+    }
+    assert!(left.iter().all(|v| v.is_finite() && v.abs() < 1.0));
+    // Each second after the switches keeps the noise down.
+    for second in 2..6 {
+        let range = second * rate as usize + rate as usize / 2..(second + 1) * rate as usize;
+        let reduction = 20.0 * (rms(&input[range.clone()]) / rms(&left[range])).log10();
+        assert!(reduction > 12.0, "second {second}: {reduction:.1} dB");
+    }
 }
 
 /// A sung vowel at 48 kHz: glottal pulses at `pitch_hz` with a little
