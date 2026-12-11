@@ -47,6 +47,17 @@
   adds, and offers a button to use it.
 - The soak tool takes `--asio-buffer lowest|balanced|safe`.
 
+### Noise suppression
+
+- Noise suppression has a **Mode**: **No delay** (the default) or **More
+  removal · +20 ms**. More removal runs RNNoise inline: it clears more noise
+  just after each word and keeps word starts whole, but your voice reaches
+  everyone about 20 ms later, and your monitor too unless **Monitor hears**
+  is set to **Skip slow effects**. It suits people who don't listen to
+  themselves. The footer's delay and its **Delay** list count the extra
+  delay, and the effect's row shows "+20 ms". Chains and presets saved before
+  keep no delay.
+
 ## 1.2.0-a
 
 This release adds noise suppression, mixer channels (app groups, the

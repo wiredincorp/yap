@@ -54,9 +54,24 @@ fn live_processing_and_swaps_do_not_allocate() {
     config.effects.insert(0, voice_gate.clone());
     config.effects.insert(7, voice_gate);
     let prepared = config.prepare(48_000).unwrap();
+    // Noise suppression in inline mode, to switch to and from.
+    let mut inline = config.clone();
+    for effect in &mut inline.effects {
+        effect.inline = effect.kind == EffectKind::NoiseSuppression;
+    }
+    let inline = inline.prepare(48_000).unwrap();
     let mut processor = ChainProcessor::new(prepared.clone(), 48_000);
     // A prepared chain is boxed, so its copies are made here, before tracking.
-    let mut swaps: Vec<_> = (0..100).map(|_| prepared.clone()).collect();
+    // Pairs of each mode: same-layout swaps and mode switches.
+    let mut swaps: Vec<_> = (0..100)
+        .map(|index| {
+            if index % 4 < 2 {
+                prepared.clone()
+            } else {
+                inline.clone()
+            }
+        })
+        .collect();
     // Noise, so the suppressor's analysis, filter design and fades all run.
     let mut state = 0x2545_F491_4F6C_DD1Du64;
     let noise: Vec<f32> = (0..960 * 100)

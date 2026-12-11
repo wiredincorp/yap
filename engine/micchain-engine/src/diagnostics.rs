@@ -262,7 +262,14 @@ pub fn report(snapshot: &Snapshot) -> String {
                 );
             }
             None => {
-                let _ = writeln!(out, "  {}. {kind}{off}", index + 1);
+                let inline = if effect.inline
+                    && effect.kind == micchain_core::chain::EffectKind::NoiseSuppression
+                {
+                    " · inline, about 20 ms delay"
+                } else {
+                    ""
+                };
+                let _ = writeln!(out, "  {}. {kind}{off}{inline}", index + 1);
             }
         }
     }
@@ -487,6 +494,7 @@ mod tests {
             plugins: Vec::new(),
             plugins_suspended: None,
             plugin_latency_samples: 0,
+            effect_latency_samples: 0,
             device_fallbacks: vec![DeviceFallback::new(
                 "capture",
                 Some("Analogue 1 + 2 (Focusrite USB Audio)"),

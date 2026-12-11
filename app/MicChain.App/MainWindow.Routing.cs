@@ -138,13 +138,14 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Latency and glitch counters, from the meter updates (about 20 a second; text changes only when they do).</summary>
-    private void ShowRoutingMeters(AudioMeters meters, double totalMs, double pluginMs)
+    private void ShowRoutingMeters(AudioMeters meters, double totalMs, double pluginMs, double effectMs)
     {
         if (RoutingPage.Visibility != Visibility.Visible) { return; }
         var shown = (meters.Underruns, meters.CaptureGlitches, meters.DroppedFrames, Math.Round(totalMs));
         if (_lastRoutingMeters == shown) { return; }
         _lastRoutingMeters = shown;
-        RoutingLatency.Text = pluginMs > 0 ? $"≈{totalMs:0} ms, including {pluginMs:0.#} ms from plugins" : $"≈{totalMs:0} ms";
+        var added = PluginPresentation.AddedDelayText(pluginMs, effectMs, " and ");
+        RoutingLatency.Text = added.Length > 0 ? $"≈{totalMs:0} ms, including {added}" : $"≈{totalMs:0} ms";
         RoutingHealth.Text = meters.Underruns + meters.CaptureGlitches + meters.DroppedFrames == 0
             ? "No dropouts"
             : $"{meters.Underruns} underruns · {meters.CaptureGlitches} gaps · {meters.DroppedFrames} dropped";
