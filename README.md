@@ -66,6 +66,10 @@ keeps running in the notification area after you close the window.
   echoing in your headphones, or a sound can play to you alone. By default
   the stream hears everything and your monitor hears all but app audio, as
   before.
+- **Your own mixes**: **Add mix** on **Channels** makes up to four more, such
+  as a chat without the music or a recording with everything, each with its
+  own levels, mute and outputs. Each mix needs its own virtual cable, which
+  the other app picks as its mic. Muting yap silences them all.
 - **Effects on what you hear** (formerly Headphone EQ): a second effect chain
   for everything you hear (music, games, calls and your own monitor). Pick
   **What you hear** from the **Mic**

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Your own mixes
+
+- **Add mix** on **Channels** makes up to four mixes besides the stream and
+  what you hear, such as a chat without the music and a recording with
+  everything. The mic and every channel get a level in each mix. A new mix
+  has your voice alone and plays nowhere until you pick an output.
+- Each mix plays on up to four outputs, usually a virtual cable that a
+  recorder or chat app uses as its mic; its card names the recording device to
+  pick there and shows the delay. Each mix needs a cable of its own: Windows
+  adds together what plays to one device, so you can't pick a cable that
+  already carries the stream, your monitor or another mix.
+- **Mute** and push to talk silence every mix as well as the stream, so no app
+  hears you while yap is muted. Each mix also has its own mute. Mixes play
+  while yap's audio runs.
+
 ### Monitor and stream mixes
 
 - **What you hear and what the stream hears** are now two mixes. On

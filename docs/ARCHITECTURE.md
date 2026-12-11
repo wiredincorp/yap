@@ -388,6 +388,12 @@ docs/                      This document
   across a piece; the monitor's mix has a buffer made with the bus's player.
   Saved in `channels.json` (`stream`/`monitor` per channel, `mic`). Design:
   [ADR 0002](adr/0002-monitor-and-stream-mix.md).
+- The user's own mixes (engines with `mixes.user.v1`): up to four more mixes,
+  each with a level for the mic and every channel and up to four outputs of
+  its own, opened like the monitor (shared mode, fed from the capture thread,
+  retried on failure). A device carries one mix, and never the main output or
+  the monitor. The main mute and output gain apply to every mix. Saved in
+  `channels.json` (`mixes`). Design: [ADR 0003](adr/0003-user-mixes.md).
 - Global hotkeys live in the app, not the engine, and need no protocol
   change: they send the same `audio.configure` (mute, monitor) and soundboard
   requests as the buttons. `GlobalHotkeys` registers them with
