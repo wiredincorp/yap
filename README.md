@@ -137,6 +137,11 @@ cable installed it links to [VB-CABLE](https://vb-audio.com/Cable/).
 yap icon to reopen the window, or right-click it for the menu. **Stop audio and
 exit** there ends everything.
 
+**Global hotkeys** (Settings › Hotkeys) mute, push to talk, turn the monitor
+on or off, stop sounds and play soundboard pads from any app, games
+included, while yap's window is open (minimized is fine). None is set until
+you set one; a key another app already uses is named under its row.
+
 Shortcuts: **Ctrl+,** or **Alt+S** opens Settings and **Esc** goes back.
 Access keys **I** and **O** open Input and Output, and **V** opens the virtual
 microphone menu.

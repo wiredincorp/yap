@@ -160,7 +160,7 @@ public sealed partial class MainWindow : IMixerHost
     {
         if (SettingsSurface.Visibility != Visibility.Visible) { return; }
         UIElement? section = tab == AppearanceTab ? SettingsScroll : tab == AudioTab ? AudioScroll
-            : tab == PluginsTab ? PluginsScroll : tab == AboutButton ? AboutScroll : null;
+            : tab == HotkeysTab ? HotkeysScroll : tab == PluginsTab ? PluginsScroll : tab == AboutButton ? AboutScroll : null;
         if (section is null) { return; }
         Reveal(section);
         if (tab == PluginsTab) { _library.PlayEntrance(); }

@@ -68,6 +68,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         Root.KeyboardAccelerators.Add(escape);
         SetUpPalette();
         SetUpPages();
+        SetUpHotkeys();
         SetUpSetupGuide();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
@@ -171,7 +172,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         EffectsEditor.BrowserVisibilityChanged += (_, _) => { UpdateNotices(); UpdateFooterPresets(); };
         // Every Settings page is one column of the same width, centred. An explicit
         // width keeps a page whose content is narrower (Plugins) from drifting off centre.
-        foreach (var (scroll, body) in new (ScrollViewer, FrameworkElement)[] { (SettingsScroll, SettingsBody), (AudioScroll, AudioSettingsBody), (PluginsScroll, PluginSettingsBody) })
+        foreach (var (scroll, body) in new (ScrollViewer, FrameworkElement)[] { (SettingsScroll, SettingsBody), (AudioScroll, AudioSettingsBody), (HotkeysScroll, HotkeysHost), (PluginsScroll, PluginSettingsBody) })
         {
             scroll.SizeChanged += (_, e) => body.Width = Math.Max(0, Math.Min(SettingsColumnWidth, e.NewSize.Width - 32));
         }
@@ -251,6 +252,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             _busy = false;
             RestoreEngineControls();
             QueuePendingChain();
+            QueueHotkeyIntent();
         }
     }
 
@@ -276,6 +278,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             _busy = false;
             RestoreEngineControls();
             QueuePendingChain();
+            QueueHotkeyIntent();
         }
     }
 
@@ -1295,6 +1298,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         var selected = sender.SelectedItem;
         SettingsScroll.Visibility = selected == AppearanceTab ? Visibility.Visible : Visibility.Collapsed;
         AudioScroll.Visibility = selected == AudioTab ? Visibility.Visible : Visibility.Collapsed;
+        HotkeysScroll.Visibility = selected == HotkeysTab ? Visibility.Visible : Visibility.Collapsed;
         PluginsScroll.Visibility = selected == PluginsTab ? Visibility.Visible : Visibility.Collapsed;
         AboutScroll.Visibility = selected == AboutButton ? Visibility.Visible : Visibility.Collapsed;
         if (selected == PluginsTab) { _ = RefreshPluginCompatibilityAsync(); }
@@ -2099,6 +2103,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
         EffectsEditor.CloseEditors();
         _headphoneView?.Editor.CloseEditors();
         _appearance.Close();
+        _hotkeys?.Dispose();
+        _pushToTalkTail?.Stop();
         await _lifetime.CancelAsync();
         await DisconnectAsync();
     }
