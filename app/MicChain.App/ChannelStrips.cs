@@ -99,7 +99,7 @@ public static class ChannelStrips
 
     /// <summary>The second input's buffers, quickest first; Steady is the safe default.</summary>
     public static readonly IReadOnlyList<BufferChoice> Buffers =
-    [
+    (BufferChoice[])[
         new(InputBuffer.Quick, "Quick · 15 ms", "Heard soonest. May crackle on a busy computer, or when the two devices' clocks drift apart."),
         new(InputBuffer.Balanced, "Balanced · 25 ms", "A little later, and fewer crackles than Quick."),
         new(InputBuffer.Steady, "Steady · 40 ms (default)", "Rides out drift and busy moments, like app audio. The safe choice."),
