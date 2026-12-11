@@ -15,7 +15,53 @@
 - It uses Windows' per-app output setting, which has no documented API (the
   same one EarTrumpet uses). A Windows update can break it: yap then turns it
   off, says so on the page, and keeps everything else running. Outputs you
-  hear, and the cable your mic uses, can't be chosen.
+  hear, the cable your mic uses, and the outputs of your own mixes can't be
+  chosen.
+
+### Your own mixes
+
+- **Add mix** on **Channels** makes up to four mixes besides the stream and
+  what you hear, such as a chat without the music and a recording with
+  everything. The mic and every channel get a level in each mix. A new mix
+  has your voice alone and plays nowhere until you pick an output.
+- Each mix plays on up to four outputs, usually a virtual cable that a
+  recorder or chat app uses as its mic; its card names the recording device to
+  pick there and shows the delay. Each mix needs a cable of its own: Windows
+  adds together what plays to one device, so you can't pick a cable that
+  already carries the stream, your monitor or another mix.
+- **Mute** and push to talk silence every mix as well as the stream, so no app
+  hears you while yap is muted. Each mix also has its own mute. Mixes play
+  while yap's audio runs.
+
+### Monitor and stream mixes
+
+- **What you hear and what the stream hears** are now two mixes. On
+  **Channels**, the mic and every channel (each app group, the soundboard and
+  the second input) have a **Stream** level and a **You hear** level, after
+  the channel's own level. Send music to the stream without it echoing in
+  your headphones, preview a sound in your headphones only, or take your own
+  voice out of your monitor. Levels move smoothly, without clicks.
+- Nothing changes until you move a slider: the stream hears everything, and
+  your monitor hears your mic, the soundboard and the second input but not
+  app audio. Saved channels load with that routing.
+- Turning an app group up in **You hear** plays those apps twice (from the
+  app and, a little later, from yap); its tooltip says so.
+
+### Hotkeys
+
+- **Global hotkeys** in the new **Settings › Hotkeys**: mute or unmute,
+  **push to talk**, monitor on or off, stop all sounds, and a key for each
+  soundboard pad. They work in every app, games and full-screen apps
+  included, while yap's window is open (minimized is fine). None is set until
+  you set one: click a row's button and press the key. Push to talk unmutes
+  while the key is held and mutes again 200 ms after you let go, so the end
+  of a word isn't cut. A pad's menu has **Set a hotkey…** too.
+- A key that another app already uses, one already set for another action,
+  or one of yap's own shortcuts (Ctrl+K, Ctrl+, and Ctrl+1 to Ctrl+5) is
+  named under its row, and the key is left to its owner. A key that types
+  (a letter, a number, Space) needs Ctrl, Alt or Win, so it keeps typing in
+  other apps; function keys, Pause, Scroll Lock and the number pad can be
+  used on their own.
 
 ### Voice-aware gate
 

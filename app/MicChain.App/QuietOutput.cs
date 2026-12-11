@@ -29,10 +29,12 @@ public static class QuietOutput
 
     /// <summary>
     /// The playback devices that can be the quiet output: not Windows' default outputs, not where
-    /// yap's mic plays (the cable), the monitor, or the What you hear path. Virtual cables come
-    /// first, as the likeliest outputs nobody listens to. A chosen device that is gone stays listed.
+    /// yap's mic plays (the cable), the monitor, the What you hear path, or an output of one of the
+    /// user's mixes. Virtual cables come first, as the likeliest outputs nobody listens to. A chosen
+    /// device that is gone stays listed.
     /// </summary>
-    public static IReadOnlyList<QuietChoice> Choices(IReadOnlyList<AudioDevice> devices, AudioState? state, AppOutputState? output)
+    public static IReadOnlyList<QuietChoice> Choices(IReadOnlyList<AudioDevice> devices, AudioState? state, AppOutputState? output,
+        IReadOnlyList<UserMixInfo>? mixes = null)
     {
         var settings = state?.Settings;
         var heard = new[]
@@ -40,7 +42,8 @@ public static class QuietOutput
             settings?.RenderDeviceId, state?.Streams?.Render.DeviceId, settings?.MonitorDeviceId,
             settings?.Headphones is { Enabled: true } phones ? phones.SourceDeviceId : null,
             settings?.Headphones is { Enabled: true } phones2 ? phones2.OutputDeviceId : null,
-        }.Where(id => !string.IsNullOrEmpty(id)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }.Concat((mixes ?? []).SelectMany(m => m.Outputs).Select(o => o.DeviceId))
+            .Where(id => !string.IsNullOrEmpty(id)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var choices = devices
             .Where(d => d.Flow == DataFlow.Render && !d.IsDefault && !d.IsDefaultCommunications && !heard.Contains(d.Id))
             .OrderBy(d => LooksVirtual(d.Name) ? 0 : 1).ThenBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase)

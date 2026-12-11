@@ -10,8 +10,9 @@ namespace MicChain.App;
 /// <summary>
 /// App audio: other apps' sound sent into the mic, such as music or a game
 /// for a stream. Each app that plays sound gets a switch and a volume; the
-/// engine keeps the choice and follows the app when it restarts. It goes to
-/// the mic only: the monitor would echo what the user already hears. With
+/// engine keeps the choice and follows the app when it restarts. By default it
+/// goes to the mic only (the monitor would echo what the user already hears);
+/// each group's level in each mix is set on the Channels page. With
 /// engines that can (<see cref="QuietOutput"/>), a marked app also leaves the
 /// speakers while it is in the mic.
 /// </summary>
@@ -31,6 +32,8 @@ internal sealed class AppAudioView : UserControl
     private string _shown = string.Empty;
     /// <summary>The app groups (engines with "channels.v1"), refreshed every few polls.</summary>
     private IReadOnlyList<ChannelInfo> _groups = [];
+    /// <summary>The user's mixes (engines with "mixes.user.v1"): their outputs can't be the quiet output.</summary>
+    private IReadOnlyList<UserMixInfo> _mixes = [];
     private int _polls;
     /// <summary>Taking apps off the speakers: its setting, and what the quiet output can be.</summary>
     private readonly StackPanel _outputPanel = new() { Spacing = 6, Visibility = Visibility.Collapsed };
@@ -67,7 +70,7 @@ internal sealed class AppAudioView : UserControl
         ToolTipService.SetToolTip(refresh, "Look for apps that play sound");
         refresh.Click += async (_, _) => await RefreshAsync();
         var header = MixerPages.Header(MixerPages.Switcher(MixerPage.AppAudio, choose), refresh);
-        var intro = TextStyles.Text("Send an app's sound into your mic, such as music or a game for your stream. Listeners hear it; your monitor doesn't, so it doesn't echo.", TextStyles.SecondaryCaption, wrap: true);
+        var intro = TextStyles.Text("Send an app's sound into your mic, such as music or a game for your stream. Listeners hear it; your monitor doesn't unless you turn it up on Channels, so it doesn't echo.", TextStyles.SecondaryCaption, wrap: true);
         var body = new StackPanel { Spacing = 12 };
         body.Children.Add(intro);
         BuildOutputPanel();
@@ -143,7 +146,7 @@ internal sealed class AppAudioView : UserControl
             return;
         }
         _outputPanel.Visibility = Visibility.Visible;
-        var choices = QuietOutput.Choices(_devices.Devices, _state, output);
+        var choices = QuietOutput.Choices(_devices.Devices, _state, output, _mixes);
         var key = string.Join('|', choices.Select(c => c.Id + c.Name));
         _showing = true;
         try
@@ -207,7 +210,9 @@ internal sealed class AppAudioView : UserControl
             // Groups change rarely, and only on the Channels page.
             if (engine.Info.Capabilities?.Contains(ChannelStrips.Capability) == true && _polls++ % 5 == 0)
             {
-                _groups = (await engine.GetChannelsAsync(_host.Lifetime)).Channels.Where(c => c.Kind == ChannelKind.Apps).ToList();
+                var channels = await engine.GetChannelsAsync(_host.Lifetime);
+                _groups = channels.Channels.Where(c => c.Kind == ChannelKind.Apps).ToList();
+                _mixes = channels.Mixes ?? [];
             }
             if (engine.Info.Capabilities?.Contains(QuietOutput.Capability) == true)
             {

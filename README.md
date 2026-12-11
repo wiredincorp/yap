@@ -59,12 +59,21 @@ keeps running in the notification area after you close the window.
   in a group from **App audio**. The second input is off until you turn it on
   and pick a device; its buffer is **Steady · 40 ms** by default, and
   **Balanced** (25 ms) or **Quick** (15 ms) cut the delay at more risk of
-  clicks. The soundboard
-  and second input are heard in your monitor; app audio goes to the stream
-  only.
+  clicks.
+- **Two mixes**: what you hear and what the stream hears. On **Channels**,
+  the mic, each app group, the soundboard and the second input have a
+  **Stream** and a **You hear** level, so music can go to the stream without
+  echoing in your headphones, or a sound can play to you alone. By default
+  the stream hears everything and your monitor hears all but app audio, as
+  before.
+- **Your own mixes**: **Add mix** on **Channels** makes up to four more, such
+  as a chat without the music or a recording with everything, each with its
+  own levels, mute and outputs. Each mix needs its own virtual cable, which
+  the other app picks as its mic. Muting yap silences them all.
 - **Take apps off your speakers** (App audio, opt-in): an app in your mic
   plays to an output you don't listen to while it's captured, so only your
-  listeners hear it. It uses an undocumented Windows setting that a Windows
+  listeners hear it (and you, if you turn its channel up in **You hear**).
+  It uses an undocumented Windows setting that a Windows
   update can break; yap says so if it does, and puts apps back when it stops.
 - **Effects on what you hear** (formerly Headphone EQ): a second effect chain
   for everything you hear (music, games, calls and your own monitor). Pick
@@ -143,6 +152,11 @@ cable installed it links to [VB-CABLE](https://vb-audio.com/Cable/).
 yap icon to reopen the window, or right-click it for the menu. **Stop audio and
 exit** there ends everything.
 
+**Global hotkeys** (Settings › Hotkeys) mute, push to talk, turn the monitor
+on or off, stop sounds and play soundboard pads from any app, games
+included, while yap's window is open (minimized is fine). None is set until
+you set one; a key another app already uses is named under its row.
+
 Shortcuts: **Ctrl+,** or **Alt+S** opens Settings and **Esc** goes back.
 Access keys **I** and **O** open Input and Output, and **V** opens the virtual
 microphone menu.
@@ -157,8 +171,7 @@ and stay so existing setups carry over.
   cable that is already installed. An unsigned WaveRT driver
   ([driver/](driver/README.md)) is in the repository but is not part of this release.
 - Plugin latency is reported but not compensated.
-- Monitoring plays the main output's mix (from earlier in the chain if you
-  choose); separate monitor and stream mixes are not built yet.
+
 - The installer and binaries are not code-signed.
 
 ## Build from source

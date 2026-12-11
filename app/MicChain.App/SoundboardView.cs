@@ -143,6 +143,15 @@ internal sealed class SoundboardView : UserControl
 
     public Task PlayFromPaletteAsync(SoundClip clip) => PlayAsync(clip);
 
+    /// <summary>A global hotkey's pad: plays the sound with this id, if it is still there.</summary>
+    public Task PlayByIdAsync(string id) => _store.Clips.FirstOrDefault(c => c.Id == id) is { } clip ? PlayAsync(clip) : Task.CompletedTask;
+
+    /// <summary>Sounds were added, removed, renamed or moved: global hotkeys for pads follow.</summary>
+    public event EventHandler? ClipsChanged;
+
+    /// <summary>A pad's "Set a hotkey" item: the argument is the sound's id.</summary>
+    public event EventHandler<string>? HotkeyRequested;
+
     public Task StopAllAsync() => StopAsync(null);
 
     public void PickFromPalette() => _ = PickAsync();
@@ -160,6 +169,7 @@ internal sealed class SoundboardView : UserControl
         _trim?.StopPreview();
         _trim = null;
         _padById.Clear();
+        ClipsChanged?.Invoke(this, EventArgs.Empty);
         var clips = _store.Clips;
         _count.Text = _importing > 0 ? $"Adding {_importing}…" : clips.Count == 0 ? string.Empty : clips.Count.ToString();
         _stopAll.Visibility = clips.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -256,6 +266,9 @@ internal sealed class SoundboardView : UserControl
         earlier.Click += (_, _) => { _store.Move(clip.Id, index - 1); Render(); };
         var later = new MenuFlyoutItem { Text = "Move later", Icon = new FontIcon { Glyph = "" }, IsEnabled = index < _store.Clips.Count - 1 };
         later.Click += (_, _) => { _store.Move(clip.Id, index + 1); Render(); };
+        var hotkey = new MenuFlyoutItem { Text = "Set a hotkey…", Icon = new FontIcon { Glyph = "" } };
+        ToolTipService.SetToolTip(hotkey, "Play this sound with a key, from any app");
+        hotkey.Click += (_, _) => HotkeyRequested?.Invoke(this, clip.Id);
         var remove = new MenuFlyoutItem { Text = "Remove", Icon = new FontIcon { Glyph = "" } };
         remove.Click += async (_, _) =>
         {
@@ -266,6 +279,7 @@ internal sealed class SoundboardView : UserControl
         };
         menu.Items.Add(play);
         menu.Items.Add(trim);
+        menu.Items.Add(hotkey);
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(first);
         menu.Items.Add(earlier);

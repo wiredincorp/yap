@@ -359,9 +359,8 @@ docs/                      This document
   audio thread, so it follows live latency changes) or the first noise
   suppressor in inline mode; with neither the monitor hears the whole chain.
   While a chain update with a new plugin layout fades in, the copy comes
-  from the incoming chain alone. The channels the monitor hears (the
-  soundboard and the second input) are mixed into the copy as they are into
-  the stream. The capture thread reads the
+  from the incoming chain alone. The monitor's mix (below) starts from the
+  copy in place of the processed mic. The capture thread reads the
   setting from an atomic once per buffer and copies into a buffer allocated
   before the stream starts, only while a monitor is attached, so changing it
   reopens nothing.
@@ -379,9 +378,33 @@ docs/                      This document
 - Channels (engines with `channels.v1`): soundboard clips, app groups and an
   optional second input are channels on the mix bus, each with a level, mute,
   meter and its own chain of built-in effects. They are added after the mic
-  chain; the soundboard and second input are heard in the monitor, app audio
-  is not. Settings are in `channels.json`. Design, real-time handover and
+  chain. Settings are in `channels.json`. Design, real-time handover and
   protocol: [ADR 0001](adr/0001-mixer-channels.md).
+- Monitor and stream mixes (engines with `mixes.v1`): the mic and each
+  channel have a level in the stream (the main output) and in the monitor,
+  0 to 1, after the channel's own level. The defaults are the old fixed
+  routing: everything in the stream; the mic, soundboard and second input in
+  the monitor, app groups not. Levels are atomics the audio thread ramps
+  across a piece; the monitor's mix has a buffer made with the bus's player.
+  Saved in `channels.json` (`stream`/`monitor` per channel, `mic`). Design:
+  [ADR 0002](adr/0002-monitor-and-stream-mix.md).
+- The user's own mixes (engines with `mixes.user.v1`): up to four more mixes,
+  each with a level for the mic and every channel and up to four outputs of
+  its own, opened like the monitor (shared mode, fed from the capture thread,
+  retried on failure). A device carries one mix, and never the main output or
+  the monitor. The main mute and output gain apply to every mix. Saved in
+  `channels.json` (`mixes`). Design: [ADR 0003](adr/0003-user-mixes.md).
+- Global hotkeys live in the app, not the engine, and need no protocol
+  change: they send the same `audio.configure` (mute, monitor) and soundboard
+  requests as the buttons. `GlobalHotkeys` registers them with
+  `RegisterHotKey` (`MOD_NOREPEAT`) on a thread of its own with a message
+  loop; there is no keyboard hook. Push-to-talk needs the key's release,
+  which `WM_HOTKEY` does not report, so while that key is down the thread
+  reads `GetAsyncKeyState` every 15 ms. A press that comes during another
+  engine request is kept (`HotkeyIntent`) and sent after it, so a release is
+  not lost. Keys are stored in ui.json as `Hotkeys` text ("Ctrl+Alt+M") by
+  action; there are none until the user sets one, and they work while the
+  window is open.
 - Apps off the speakers (engines with `apps.output.v1`, roadmap F8): process
   loopback hears an app on any output, so the app also keeps playing on its
   own. With `apps.setOutput {enabled, deviceId, deviceName}` (off by default,
@@ -402,8 +425,8 @@ docs/                      This document
   keeps the choice after the app closes, so moved apps are saved before each
   change (`moved`) and put back the next time they run, also after a crash.
   The quiet output must not be heard or carry the mic: the engine refuses
-  the Windows default outputs, the mic's output, the monitor and the
-  headphone path's devices (rechecked every 1.5 s; a device that becomes
+  the Windows default outputs, the mic's output, the monitor, the user's
+  mixes' outputs and the headphone path's devices (rechecked every 1.5 s; a device that becomes
   heard puts its apps back), and finds a renamed device by name.
   `apps.list` and `apps.set` return `{apps, output}`; apps carry
   `offSpeakers`, `speakersOff` and `outputError`. No audio thread is involved.

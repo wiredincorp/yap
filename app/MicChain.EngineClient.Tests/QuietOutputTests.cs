@@ -44,6 +44,15 @@ public sealed class QuietOutputTests
     }
 
     [Fact]
+    public void AnOutputOfTheUsersMixesIsNotOffered()
+    {
+        var mix = new UserMixInfo("mix-1", "Recording", false, 1, new Dictionary<string, float>(),
+            [new MixOutputInfo("CABLE-B", "CABLE-B Input", true)]);
+        var choices = QuietOutput.Choices(Devices, State(), Setting(device: null), [mix]);
+        Assert.Equal(["hdmi"], choices.Select(c => c.Id));
+    }
+
+    [Fact]
     public void AChosenDeviceThatIsGoneOrHeardStaysListed()
     {
         var gone = QuietOutput.Choices(Devices, State(), Setting(device: "usb", name: "USB Speaker"));

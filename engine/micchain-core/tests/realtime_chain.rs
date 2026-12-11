@@ -123,3 +123,37 @@ fn a_sound_check_records_and_plays_back_without_allocating() {
     assert_eq!(ALLOCATIONS.load(Ordering::Relaxed), 0);
     drop(seat);
 }
+
+#[test]
+fn every_mix_is_made_without_allocating() {
+    use micchain_core::mix::{Bus, MAX_MIXES, MixLevels, MixOut, SECOND_INPUT, Seat};
+
+    let bus: &'static Bus = Box::leak(Box::new(Bus::new()));
+    let mut seat = Seat::on(bus, 48_000);
+    // Everything the audio thread will use is made here, on the control side.
+    let second = bus.add_channel(SECOND_INPUT, MixLevels::BOTH).unwrap();
+    let (mut app, _) = bus.attach(7, 48_000).unwrap();
+    for slot in 0..MAX_MIXES {
+        bus.set_mic_send(slot, 1.0);
+        second.set_send(slot, 0.5);
+    }
+    let sound = vec![0.25f32; 48_000 * 2];
+    // Longer than a piece, so it is mixed in several.
+    let mut block = vec![0.25f32; 2_048 * 2];
+    let mut heard = 0.0f32;
+    TRACK.with(|track| track.set(true));
+    for round in 0..50 {
+        app.push(&sound[..block.len()]);
+        // Faders move while it runs: each is a store, and ramps.
+        bus.set_mic_send(round % MAX_MIXES, (round % 3) as f32 / 2.0);
+        seat.mix_all(&mut block, None, (1 << MAX_MIXES) - 1, |which, piece, _| {
+            if let MixOut::Extra(_) = which {
+                heard = heard.max(piece[0]);
+            }
+        });
+    }
+    TRACK.with(|track| track.set(false));
+    assert!(heard > 0.0);
+    assert_eq!(ALLOCATIONS.load(Ordering::Relaxed), 0);
+    bus.detach(7);
+}

@@ -4,13 +4,26 @@
 //! audio side is `micchain_core::mix`; this side keeps the settings (in
 //! `channels.json`, beside the settings file), hands them to the mix and runs
 //! the second input's recording. See `docs/adr/0001-mixer-channels.md`.
+//!
+//! The microphone and each channel also have a level in each of the two
+//! mixes, the stream and the monitor (`docs/adr/0002-monitor-and-stream-mix.md`).
+//! A level not set yet is the channel kind's default, which is the routing
+//! yap had before the mixes: so files from before them keep their meaning.
+//!
+//! The user can add up to [`mix::MAX_MIXES`] mixes of their own (roadmap F7),
+//! such as a chat mix and a recording, each with a level for the microphone
+//! and each channel and one or more outputs. Until yap's own driver (M6) an
+//! output is a virtual cable, and a cable carries one mix: Windows would add
+//! two mixes played into it together. The audio controller opens the
+//! outputs (`audio::mixes`); this side keeps the mixes and their levels.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use micchain_core::apps::AppCapture;
 use micchain_core::chain::{ChainConfig, EffectKind};
-use micchain_core::mix::{self, Bus, SourceHandle};
+use micchain_core::mix::{self, Bus, MixLevels, SourceHandle};
 use serde::{Deserialize, Serialize};
 
 /// App groups at most, the default one included. With the soundboard and the
@@ -22,6 +35,8 @@ pub const MAX_LEVEL: f32 = 4.0;
 pub const DEFAULT_GROUP: &str = "apps";
 const SOUNDBOARD_ID: &str = "soundboard";
 const INPUT_ID: &str = "input2";
+/// The ID that sets the microphone's mix levels with [`Channels::set`].
+pub const MIC_ID: &str = "mic";
 /// The second input's source in the mix.
 const INPUT_SOURCE: u64 = 0x7961_7032_696e_7075;
 const FILE_VERSION: u32 = 1;
@@ -39,6 +54,13 @@ pub struct Strip {
     pub muted: bool,
     /// Built-in effects; empty for none.
     pub chain: ChainConfig,
+    /// Its level in the stream, 0 to 1, after `level`; absent: 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream: Option<f32>,
+    /// Its level in the monitor, 0 to 1, after `level`; absent: its kind's
+    /// default (see [`Kind::default_mix`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<f32>,
 }
 
 impl Default for Strip {
@@ -47,7 +69,36 @@ impl Default for Strip {
             level: 1.0,
             muted: false,
             chain: ChainConfig::default(),
+            stream: None,
+            monitor: None,
         }
+    }
+}
+
+/// The microphone's level in each mix, 0 to 1.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MicMix {
+    pub stream: f32,
+    pub monitor: f32,
+}
+
+impl Default for MicMix {
+    fn default() -> Self {
+        Self {
+            stream: 1.0,
+            monitor: 1.0,
+        }
+    }
+}
+
+impl MicMix {
+    fn levels(self) -> MixLevels {
+        MixLevels {
+            stream: self.stream,
+            monitor: self.monitor,
+        }
+        .clamped()
     }
 }
 
@@ -121,6 +172,12 @@ pub struct ChannelSettings {
     /// The default group first, then the user's.
     pub groups: Vec<AppGroup>,
     pub input2: SecondInput,
+    /// The microphone's level in each mix.
+    pub mic: MicMix,
+    /// The user's own mixes, besides the stream and the monitor. Not written
+    /// while there are none, so files stay as they were.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mixes: Vec<UserMix>,
 }
 
 impl Default for ChannelSettings {
@@ -130,7 +187,91 @@ impl Default for ChannelSettings {
             soundboard: Strip::default(),
             groups: vec![AppGroup::default()],
             input2: SecondInput::default(),
+            mic: MicMix::default(),
+            mixes: Vec::new(),
         }
+    }
+}
+
+/// Outputs one mix may have.
+pub const MAX_MIX_DEVICES: usize = 4;
+
+/// A playback device a mix plays on: usually a virtual cable that an app
+/// such as a recorder or a chat app uses as its microphone.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MixDevice {
+    pub device_id: String,
+    /// Its name when it was picked, to show while it is missing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+}
+
+/// One of the user's mixes: its name, the microphone's and each channel's
+/// level in it, whether it is muted and where it plays.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UserMix {
+    pub id: String,
+    pub name: String,
+    /// Silences its outputs; its levels stay.
+    pub muted: bool,
+    /// The microphone (the whole chain) in it, 0 to 1.
+    pub mic: f32,
+    /// Each channel's level in it by channel ID, 0 to 1, after the channel's
+    /// own level. A channel not listed is not in it.
+    pub levels: BTreeMap<String, f32>,
+    pub outputs: Vec<MixDevice>,
+}
+
+impl Default for UserMix {
+    /// A new mix has the voice alone: nothing else is sent anywhere new
+    /// until the user raises it.
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: "Mix".to_owned(),
+            muted: false,
+            mic: 1.0,
+            levels: BTreeMap::new(),
+            outputs: Vec::new(),
+        }
+    }
+}
+
+/// A level in one of the user's mixes from a file: within 0 to 1, 0 when
+/// it is not a number.
+fn send_level(level: f32) -> f32 {
+    if level.is_finite() {
+        level.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+impl UserMix {
+    /// Levels in range, a name, and outputs that are devices.
+    fn sanitize(&mut self) {
+        self.mic = send_level(self.mic);
+        for level in self.levels.values_mut() {
+            *level = send_level(*level);
+        }
+        self.name = self.name.trim().chars().take(40).collect();
+        if self.name.is_empty() {
+            self.name = "Mix".to_owned();
+        }
+        let mut outputs: Vec<MixDevice> = Vec::new();
+        for output in std::mem::take(&mut self.outputs) {
+            if !output.device_id.trim().is_empty()
+                && !outputs
+                    .iter()
+                    .any(|o| o.device_id.eq_ignore_ascii_case(&output.device_id))
+            {
+                outputs.push(output);
+            }
+        }
+        outputs.truncate(MAX_MIX_DEVICES);
+        self.outputs = outputs;
     }
 }
 
@@ -139,6 +280,11 @@ impl ChannelSettings {
     /// range, at most [`MAX_GROUPS`] groups and only chains a channel may run.
     fn sanitize(&mut self) {
         self.version = FILE_VERSION;
+        let mix = self.mic.levels();
+        self.mic = MicMix {
+            stream: mix.stream,
+            monitor: mix.monitor,
+        };
         let mut groups: Vec<AppGroup> = Vec::new();
         for group in std::mem::take(&mut self.groups) {
             if group.id.trim().is_empty() || groups.iter().any(|g| g.id == group.id) {
@@ -169,8 +315,49 @@ impl ChannelSettings {
                 group.name = "Apps".to_owned();
             }
         }
+        // At most `MAX_MIXES` mixes with distinct IDs; a device plays one mix
+        // (the first that names it), and all mixes have at most
+        // `MAX_MIX_OUTPUTS` outputs between them.
+        let mut mixes: Vec<UserMix> = Vec::new();
+        let mut outputs = 0;
+        for mut user_mix in std::mem::take(&mut self.mixes) {
+            if mixes.len() == mix::MAX_MIXES {
+                break;
+            }
+            if user_mix.id.trim().is_empty() || mixes.iter().any(|m| m.id == user_mix.id) {
+                continue;
+            }
+            user_mix.sanitize();
+            user_mix.outputs.retain(|output| {
+                let taken = mixes.iter().any(|m| {
+                    m.outputs
+                        .iter()
+                        .any(|o| o.device_id.eq_ignore_ascii_case(&output.device_id))
+                });
+                let room = outputs < MAX_MIX_OUTPUTS;
+                if !taken && room {
+                    outputs += 1;
+                }
+                !taken && room
+            });
+            mixes.push(user_mix);
+        }
+        self.mixes = mixes;
+    }
+
+    /// The channel IDs a mix can have a level for, with their keys in the mix.
+    fn channel_keys(&self) -> Vec<(String, u64)> {
+        let mut keys = vec![(SOUNDBOARD_ID.to_owned(), mix::SOUNDBOARD)];
+        for group in &self.groups {
+            keys.push((group.id.clone(), group_key(Some(&group.id))));
+        }
+        keys.push((INPUT_ID.to_owned(), mix::SECOND_INPUT));
+        keys
     }
 }
+
+/// Outputs of the user's mixes at once, between them all.
+pub use micchain_core::passthrough::MAX_MIX_OUTPUTS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -180,12 +367,42 @@ pub enum Kind {
     Input,
 }
 
+impl Kind {
+    /// The mixes a channel of this kind is heard in until the user says
+    /// otherwise: the stream always; the monitor for the soundboard and the
+    /// second input, not for app groups, which the user already hears.
+    pub fn default_mix(self) -> MixLevels {
+        match self {
+            Self::Apps => MixLevels::STREAM,
+            Self::Soundboard | Self::Input => MixLevels::BOTH,
+        }
+    }
+}
+
+/// A mix level from a file: kept within 0 to 1, or dropped (the default) when
+/// it is not a number.
+fn mix_level(level: Option<f32>) -> Option<f32> {
+    level.filter(|l| l.is_finite()).map(|l| l.clamp(0.0, 1.0))
+}
+
 impl Strip {
+    /// Its level in each mix: the ones set, the kind's default for the rest.
+    pub fn mix(&self, kind: Kind) -> MixLevels {
+        let default = kind.default_mix();
+        MixLevels {
+            stream: self.stream.unwrap_or(default.stream),
+            monitor: self.monitor.unwrap_or(default.monitor),
+        }
+        .clamped()
+    }
+
     fn sanitize(&mut self, kind: Kind) {
         if !self.level.is_finite() {
             self.level = 1.0;
         }
         self.level = self.level.clamp(0.0, MAX_LEVEL);
+        self.stream = mix_level(self.stream);
+        self.monitor = mix_level(self.monitor);
         if check_chain(&self.chain, kind).is_err() {
             self.chain = ChainConfig::default();
         }
@@ -233,7 +450,11 @@ pub struct ChannelInfo {
     pub level: f32,
     pub muted: bool,
     pub chain: ChainConfig,
-    /// The monitor hears it as well as the main output.
+    /// Its level in the stream (the main output), 0 to 1.
+    pub stream: f32,
+    /// Its level in the monitor, 0 to 1.
+    pub monitor: f32,
+    /// The monitor hears it (`monitor` above 0), for older apps.
     pub monitored: bool,
     /// The highest peak since the last look, linear, after level and mute.
     pub peak: f32,
@@ -255,7 +476,8 @@ pub struct ChannelInfo {
     pub error: Option<String>,
 }
 
-/// A change to one channel; absent fields are left alone.
+/// A change to one channel, or with the ID [`MIC_ID`] to the microphone's
+/// mix levels (only `stream` and `monitor`); absent fields are left alone.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct ChannelPatch {
@@ -264,11 +486,80 @@ pub struct ChannelPatch {
     pub level: Option<f32>,
     pub muted: Option<bool>,
     pub chain: Option<ChainConfig>,
+    /// Its level in the stream and in the monitor, 0 to 1.
+    pub stream: Option<f32>,
+    pub monitor: Option<f32>,
     /// The second input only.
     pub enabled: Option<bool>,
     pub device_id: Option<String>,
     pub device_name: Option<String>,
     pub buffer: Option<InputBuffer>,
+}
+
+/// One of the user's mixes for the app: its settings and how each output is doing.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MixInfo {
+    pub id: String,
+    pub name: String,
+    pub muted: bool,
+    pub mic: f32,
+    pub levels: BTreeMap<String, f32>,
+    pub outputs: Vec<MixOutputState>,
+}
+
+/// An output of one of the user's mixes, as the audio controller last found it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MixOutputState {
+    pub device_id: String,
+    pub device_name: Option<String>,
+    /// It plays now.
+    pub running: bool,
+    /// Why it does not, while audio runs.
+    pub error: Option<String>,
+    /// Measured delay from the microphone to it, in ms, once known.
+    pub latency_ms: Option<f32>,
+    /// For a virtual cable: the endpoint ID of the recording device apps pick
+    /// to hear the mix.
+    pub recording_id: Option<String>,
+}
+
+/// What the audio controller found for one output (see [`Channels::report_outputs`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OutputReport {
+    pub mix_id: String,
+    pub device_id: String,
+    pub running: bool,
+    pub error: Option<String>,
+    pub latency_ms: Option<f32>,
+    pub recording_id: Option<String>,
+}
+
+/// An output the audio controller should play while audio runs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WantedOutput {
+    /// Stable for this mix and device, so a running output is kept.
+    pub key: u64,
+    pub mix_id: String,
+    pub slot: usize,
+    pub device_id: String,
+    pub muted: bool,
+}
+
+/// A change to one of the user's mixes; absent fields are left alone.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct MixPatch {
+    pub id: String,
+    pub name: Option<String>,
+    pub muted: Option<bool>,
+    /// The microphone in it, 0 to 1.
+    pub mic: Option<f32>,
+    /// Levels to change by channel ID, 0 to 1; channels not named keep theirs.
+    pub levels: Option<BTreeMap<String, f32>>,
+    /// Where it plays, replacing the list.
+    pub outputs: Option<Vec<MixDevice>>,
 }
 
 struct RunningInput {
@@ -282,6 +573,18 @@ struct State {
     settings: ChannelSettings,
     input: Option<RunningInput>,
     input_error: Option<String>,
+    /// Which of the bus's mix slots each of the user's mixes has, by ID.
+    slots: [Option<String>; mix::MAX_MIXES],
+    /// The outputs as the audio controller last found them.
+    outputs: Vec<OutputReport>,
+}
+
+impl State {
+    fn slot(&self, id: &str) -> Option<usize> {
+        self.slots
+            .iter()
+            .position(|slot| slot.as_deref() == Some(id))
+    }
 }
 
 pub struct Channels {
@@ -304,11 +607,17 @@ impl Channels {
             .and_then(|bytes| serde_json::from_slice::<ChannelSettings>(&bytes).ok())
             .unwrap_or_default();
         settings.sanitize();
+        let mut slots: [Option<String>; mix::MAX_MIXES] = Default::default();
+        for (slot, user_mix) in slots.iter_mut().zip(&settings.mixes) {
+            *slot = Some(user_mix.id.clone());
+        }
         let channels = Self {
             state: Mutex::new(State {
                 settings,
                 input: None,
                 input_error: None,
+                slots,
+                outputs: Vec::new(),
             }),
             path,
             bus,
@@ -320,25 +629,54 @@ impl Channels {
     /// Hands every channel's settings to the mix.
     fn apply_all(&self) {
         let settings = lock(&self.state).settings.clone();
+        self.bus.set_mic_mix(settings.mic.levels());
         // The soundboard's level is its volume, set by the app.
         if let Some(handle) = self.bus.channel(mix::SOUNDBOARD) {
             handle.set_muted(settings.soundboard.muted);
+            handle.set_mix(settings.soundboard.mix(Kind::Soundboard));
         }
         let _ = self
             .bus
             .set_channel_chain(mix::SOUNDBOARD, &settings.soundboard.chain);
         for group in &settings.groups {
-            self.apply_strip(group_key(Some(&group.id)), false, &group.strip);
+            self.apply_strip(group_key(Some(&group.id)), Kind::Apps, &group.strip);
         }
         if settings.input2.enabled {
-            self.apply_strip(mix::SECOND_INPUT, true, &settings.input2.strip);
+            self.apply_strip(mix::SECOND_INPUT, Kind::Input, &settings.input2.strip);
+        }
+        self.apply_sends();
+    }
+
+    /// Hands each of the user's mixes' levels to the bus: the microphone's
+    /// and each channel's that is on the bus. Call after any change to a mix
+    /// or to which channels there are.
+    fn apply_sends(&self) {
+        let (settings, slots) = {
+            let state = lock(&self.state);
+            (state.settings.clone(), state.slots.clone())
+        };
+        let keys = settings.channel_keys();
+        for (slot, id) in slots.iter().enumerate() {
+            let Some(user_mix) = id
+                .as_deref()
+                .and_then(|id| settings.mixes.iter().find(|m| m.id == id))
+            else {
+                continue;
+            };
+            self.bus.set_mic_send(slot, user_mix.mic);
+            for (id, key) in &keys {
+                if let Some(handle) = self.bus.channel(*key) {
+                    handle.set_send(slot, user_mix.levels.get(id).copied().unwrap_or(0.0));
+                }
+            }
         }
     }
 
-    fn apply_strip(&self, key: u64, monitored: bool, strip: &Strip) {
-        let Ok(handle) = self.bus.add_channel(key, monitored) else {
+    fn apply_strip(&self, key: u64, kind: Kind, strip: &Strip) {
+        let Ok(handle) = self.bus.add_channel(key, strip.mix(kind)) else {
             return;
         };
+        handle.set_mix(strip.mix(kind));
         handle.set_gain(strip.level);
         handle.set_muted(strip.muted);
         let _ = self.bus.set_channel_chain(key, &strip.chain);
@@ -359,6 +697,11 @@ impl Channels {
         lock(&self.state).settings.clone()
     }
 
+    /// The microphone's level in each mix.
+    pub fn mic(&self) -> MicMix {
+        lock(&self.state).settings.mic
+    }
+
     /// Whether `id` names an app group.
     pub fn has_group(&self, id: &str) -> bool {
         lock(&self.state)
@@ -374,29 +717,33 @@ impl Channels {
         let settings = &state.settings;
         let peak = |key: u64| self.bus.channel(key).map_or(0.0, |h| h.take_peak());
         let mut list = Vec::with_capacity(settings.groups.len() + 2);
-        let plain = |id: &str, kind, name: &str, strip: &Strip, monitored, peak| ChannelInfo {
-            id: id.to_owned(),
-            kind,
-            name: name.to_owned(),
-            level: strip.level,
-            muted: strip.muted,
-            chain: strip.chain.clone(),
-            monitored,
-            peak,
-            enabled: None,
-            device_id: None,
-            device_name: None,
-            buffer: None,
-            buffer_ms: None,
-            running: None,
-            error: None,
+        let plain = |id: &str, kind: Kind, name: &str, strip: &Strip, peak| {
+            let mix = strip.mix(kind);
+            ChannelInfo {
+                id: id.to_owned(),
+                kind,
+                name: name.to_owned(),
+                level: strip.level,
+                muted: strip.muted,
+                chain: strip.chain.clone(),
+                stream: mix.stream,
+                monitor: mix.monitor,
+                monitored: mix.monitor > 0.0,
+                peak,
+                enabled: None,
+                device_id: None,
+                device_name: None,
+                buffer: None,
+                buffer_ms: None,
+                running: None,
+                error: None,
+            }
         };
         let mut soundboard = plain(
             SOUNDBOARD_ID,
             Kind::Soundboard,
             "Soundboard",
             &settings.soundboard,
-            true,
             peak(mix::SOUNDBOARD),
         );
         soundboard.level = self.bus.volume();
@@ -407,7 +754,6 @@ impl Channels {
                 Kind::Apps,
                 &group.name,
                 &group.strip,
-                false,
                 peak(group_key(Some(&group.id))),
             ));
         }
@@ -417,7 +763,6 @@ impl Channels {
             Kind::Input,
             "Second input",
             &input.strip,
-            true,
             if input.enabled {
                 peak(mix::SECOND_INPUT)
             } else {
@@ -444,15 +789,21 @@ impl Channels {
         {
             return Err(format!("level must be between 0 and {MAX_LEVEL}"));
         }
+        for level in [patch.stream, patch.monitor].into_iter().flatten() {
+            if !(level.is_finite() && (0.0..=1.0).contains(&level)) {
+                return Err("a mix level must be between 0 and 1".to_owned());
+            }
+        }
+        if patch.id == MIC_ID {
+            return self.set_mic(&patch);
+        }
         let mut guard = lock(&self.state);
         let state = &mut *guard;
         let settings = &mut state.settings;
-        let (key, kind, monitored) = match patch.id.as_str() {
-            SOUNDBOARD_ID => (mix::SOUNDBOARD, Kind::Soundboard, true),
-            INPUT_ID => (mix::SECOND_INPUT, Kind::Input, true),
-            id if settings.groups.iter().any(|g| g.id == id) => {
-                (group_key(Some(id)), Kind::Apps, false)
-            }
+        let (key, kind) = match patch.id.as_str() {
+            SOUNDBOARD_ID => (mix::SOUNDBOARD, Kind::Soundboard),
+            INPUT_ID => (mix::SECOND_INPUT, Kind::Input),
+            id if settings.groups.iter().any(|g| g.id == id) => (group_key(Some(id)), Kind::Apps),
             _ => return Err("there is no such channel".to_owned()),
         };
         if let Some(chain) = &patch.chain {
@@ -489,6 +840,12 @@ impl Channels {
         if let Some(chain) = patch.chain {
             strip.chain = chain;
         }
+        if patch.stream.is_some() {
+            strip.stream = patch.stream;
+        }
+        if patch.monitor.is_some() {
+            strip.monitor = patch.monitor;
+        }
         let strip = strip.clone();
         if kind == Kind::Input {
             let input = &mut settings.input2;
@@ -523,6 +880,7 @@ impl Channels {
                         self.bus.set_volume(level);
                     }
                     handle.set_muted(strip.muted);
+                    handle.set_mix(strip.mix(kind));
                 }
                 self.bus.set_channel_chain(key, &strip.chain)?;
             }
@@ -531,12 +889,47 @@ impl Channels {
                 self.bus.remove_channel(key);
             }
             _ => {
-                let handle = self.bus.add_channel(key, monitored)?;
+                let handle = self.bus.add_channel(key, strip.mix(kind))?;
+                handle.set_mix(strip.mix(kind));
                 handle.set_gain(strip.level);
                 handle.set_muted(strip.muted);
                 self.bus.set_channel_chain(key, &strip.chain)?;
             }
         }
+        // A channel that just joined the bus takes its levels in the user's mixes.
+        self.apply_sends();
+        Ok(())
+    }
+
+    /// Sets the microphone's mix levels from a patch with the ID [`MIC_ID`].
+    fn set_mic(&self, patch: &ChannelPatch) -> Result<(), String> {
+        if patch.name.is_some()
+            || patch.level.is_some()
+            || patch.muted.is_some()
+            || patch.chain.is_some()
+            || patch.enabled.is_some()
+            || patch.device_id.is_some()
+            || patch.device_name.is_some()
+            || patch.buffer.is_some()
+        {
+            return Err(
+                "the mic here has only its mix levels; its effects and mute are on the Mic page"
+                    .to_owned(),
+            );
+        }
+        let mut state = lock(&self.state);
+        let mic = &mut state.settings.mic;
+        if let Some(stream) = patch.stream {
+            mic.stream = stream;
+        }
+        if let Some(monitor) = patch.monitor {
+            mic.monitor = monitor;
+        }
+        let levels = mic.levels();
+        let settings = state.settings.clone();
+        drop(state);
+        self.bus.set_mic_mix(levels);
+        self.save(&settings);
         Ok(())
     }
 
@@ -562,10 +955,14 @@ impl Channels {
         state.settings.groups.push(group.clone());
         let settings = state.settings.clone();
         drop(state);
-        if let Err(error) = self.bus.add_channel(group_key(Some(&id)), false) {
+        if let Err(error) = self
+            .bus
+            .add_channel(group_key(Some(&id)), Kind::Apps.default_mix())
+        {
             lock(&self.state).settings.groups.retain(|g| g.id != id);
             return Err(error);
         }
+        self.apply_sends();
         self.save(&settings);
         Ok(id)
     }
@@ -582,11 +979,247 @@ impl Channels {
         if state.settings.groups.len() == before {
             return Err("there is no such group".to_owned());
         }
+        for user_mix in &mut state.settings.mixes {
+            user_mix.levels.remove(id);
+        }
         let settings = state.settings.clone();
         drop(state);
         self.bus.remove_channel(group_key(Some(id)));
         self.save(&settings);
         Ok(())
+    }
+
+    // ---- The user's mixes ---------------------------------------------------------
+
+    /// The user's mixes, each with how its outputs are doing.
+    pub fn mixes(&self) -> Vec<MixInfo> {
+        let state = lock(&self.state);
+        // While audio is stopped nothing plays, whatever was last reported.
+        let live = self.bus.rate().is_some();
+        let reports: &[OutputReport] = if live { &state.outputs } else { &[] };
+        state
+            .settings
+            .mixes
+            .iter()
+            .map(|user_mix| MixInfo {
+                id: user_mix.id.clone(),
+                name: user_mix.name.clone(),
+                muted: user_mix.muted,
+                mic: user_mix.mic,
+                levels: user_mix.levels.clone(),
+                outputs: user_mix
+                    .outputs
+                    .iter()
+                    .map(|output| {
+                        let report = reports.iter().find(|report| {
+                            report.mix_id == user_mix.id
+                                && report.device_id.eq_ignore_ascii_case(&output.device_id)
+                        });
+                        MixOutputState {
+                            device_id: output.device_id.clone(),
+                            device_name: output.device_name.clone(),
+                            running: report.is_some_and(|r| r.running),
+                            error: report.and_then(|r| r.error.clone()),
+                            latency_ms: report.and_then(|r| r.latency_ms),
+                            recording_id: report.and_then(|r| r.recording_id.clone()),
+                        }
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// Adds a mix named `name` with the voice alone in it and no outputs yet;
+    /// returns its ID.
+    pub fn add_mix(&self, name: &str) -> Result<String, String> {
+        let name: String = name.trim().chars().take(40).collect();
+        if name.is_empty() {
+            return Err("name the mix".to_owned());
+        }
+        let mut state = lock(&self.state);
+        let Some(slot) = state.slots.iter().position(Option::is_none) else {
+            return Err(format!(
+                "yap has room for {} mixes of your own",
+                mix::MAX_MIXES
+            ));
+        };
+        let id = (1..)
+            .map(|n| format!("mix-{n}"))
+            .find(|id| !state.settings.mixes.iter().any(|m| &m.id == id))
+            .expect("a free ID");
+        // The slot starts from nothing, whatever a removed mix left in it.
+        self.bus.clear_slot(slot);
+        state.settings.mixes.push(UserMix {
+            id: id.clone(),
+            name,
+            ..UserMix::default()
+        });
+        state.slots[slot] = Some(id.clone());
+        let settings = state.settings.clone();
+        drop(state);
+        self.apply_sends();
+        self.save(&settings);
+        Ok(id)
+    }
+
+    /// Removes a mix. Its outputs stop at the audio controller's next look.
+    pub fn remove_mix(&self, id: &str) -> Result<(), String> {
+        let mut state = lock(&self.state);
+        let before = state.settings.mixes.len();
+        state.settings.mixes.retain(|m| m.id != id);
+        if state.settings.mixes.len() == before {
+            return Err("there is no such mix".to_owned());
+        }
+        if let Some(slot) = state.slot(id) {
+            state.slots[slot] = None;
+            self.bus.clear_slot(slot);
+        }
+        state.outputs.retain(|report| report.mix_id != id);
+        let settings = state.settings.clone();
+        drop(state);
+        self.save(&settings);
+        Ok(())
+    }
+
+    /// Changes one of the user's mixes. A device that plays another mix is
+    /// refused: one cable carries one mix until yap's own driver.
+    pub fn set_mix(&self, patch: MixPatch) -> Result<(), String> {
+        let in_range = |level: f32| level.is_finite() && (0.0..=1.0).contains(&level);
+        if patch.mic.is_some_and(|level| !in_range(level))
+            || patch
+                .levels
+                .as_ref()
+                .is_some_and(|levels| levels.values().any(|&level| !in_range(level)))
+        {
+            return Err("a mix level must be between 0 and 1".to_owned());
+        }
+        let mut state = lock(&self.state);
+        let settings = &mut state.settings;
+        let known: Vec<String> = settings
+            .channel_keys()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        if let Some(levels) = &patch.levels
+            && let Some(unknown) = levels.keys().find(|id| !known.contains(id))
+        {
+            return Err(format!("there is no channel \"{unknown}\""));
+        }
+        let index = settings
+            .mixes
+            .iter()
+            .position(|m| m.id == patch.id)
+            .ok_or("there is no such mix")?;
+        if let Some(outputs) = &patch.outputs {
+            let mut chosen: Vec<&MixDevice> = Vec::new();
+            for output in outputs {
+                if output.device_id.trim().is_empty() {
+                    return Err("choose a device for each output".to_owned());
+                }
+                if chosen
+                    .iter()
+                    .any(|o| o.device_id.eq_ignore_ascii_case(&output.device_id))
+                {
+                    continue;
+                }
+                if let Some(other) = settings.mixes.iter().enumerate().find_map(|(at, m)| {
+                    (at != index
+                        && m.outputs
+                            .iter()
+                            .any(|o| o.device_id.eq_ignore_ascii_case(&output.device_id)))
+                    .then_some(&m.name)
+                }) {
+                    let name = output.device_name.as_deref().unwrap_or("That device");
+                    return Err(format!(
+                        "{name} already plays {other}. A cable carries one mix: Windows would add the two together. Pick another cable."
+                    ));
+                }
+                chosen.push(output);
+            }
+            if chosen.len() > MAX_MIX_DEVICES {
+                return Err(format!("a mix plays on at most {MAX_MIX_DEVICES} outputs"));
+            }
+            let others: usize = settings
+                .mixes
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| *at != index)
+                .map(|(_, m)| m.outputs.len())
+                .sum();
+            if others + chosen.len() > MAX_MIX_OUTPUTS {
+                return Err(format!(
+                    "yap plays at most {MAX_MIX_OUTPUTS} mix outputs between all mixes"
+                ));
+            }
+        }
+        let user_mix = &mut settings.mixes[index];
+        if let Some(name) = patch.name.as_deref().map(str::trim)
+            && !name.is_empty()
+        {
+            user_mix.name = name.chars().take(40).collect();
+        }
+        if let Some(muted) = patch.muted {
+            user_mix.muted = muted;
+        }
+        if let Some(mic) = patch.mic {
+            user_mix.mic = mic;
+        }
+        if let Some(levels) = patch.levels {
+            user_mix.levels.extend(levels);
+        }
+        if let Some(outputs) = patch.outputs {
+            user_mix.outputs = outputs;
+            user_mix.sanitize();
+        }
+        let settings = state.settings.clone();
+        drop(state);
+        self.apply_sends();
+        self.save(&settings);
+        Ok(())
+    }
+
+    /// The outputs the user's mixes should play on while audio runs, or
+    /// `None` while another request holds the channels (starting the second
+    /// input can take a moment): never waits.
+    pub fn try_wanted_outputs(&self) -> Option<Vec<WantedOutput>> {
+        let state = match self.state.try_lock() {
+            Ok(state) => state,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        let wanted = state
+            .settings
+            .mixes
+            .iter()
+            .filter_map(|user_mix| Some((user_mix, state.slot(&user_mix.id)?)))
+            .flat_map(|(user_mix, slot)| {
+                user_mix.outputs.iter().map(move |output| WantedOutput {
+                    key: crate::sounds::key(&format!(
+                        "mix:{}:{}",
+                        user_mix.id,
+                        output.device_id.to_lowercase()
+                    )),
+                    mix_id: user_mix.id.clone(),
+                    slot,
+                    device_id: output.device_id.clone(),
+                    muted: user_mix.muted,
+                })
+            })
+            .collect();
+        Some(wanted)
+    }
+
+    /// Keeps what the audio controller found for each output; an output it
+    /// did not mention is not running. Empty while audio is stopped. Never
+    /// waits: false when the channels are busy, to try again later.
+    pub fn try_report_outputs(&self, reports: &[OutputReport]) -> bool {
+        let mut state = match self.state.try_lock() {
+            Ok(state) => state,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        state.outputs = reports.to_vec();
+        true
     }
 
     fn stop_input(&self) {
@@ -802,6 +1435,328 @@ mod tests {
             })
             .unwrap();
         assert!(bus.channel(mix::SECOND_INPUT).is_none());
+    }
+
+    #[test]
+    fn each_channel_and_the_mic_have_a_level_in_each_mix() {
+        // A file from before the mixes keeps the routing it had: the stream
+        // hears everything, the monitor all but app groups.
+        let path = temp_file("mixes");
+        std::fs::write(
+            &path,
+            r#"{"version":1,"groups":[{"id":"apps","name":"App audio"},{"id":"group-1","name":"Music"}],
+                "input2":{"enabled":true,"deviceId":"mic-2"}}"#,
+        )
+        .unwrap();
+        let bus = new_bus();
+        let channels = Channels::with_bus(Some(path.clone()), bus);
+        assert_eq!(channels.mic(), MicMix::default());
+        assert_eq!(bus.mic_mix(), MixLevels::BOTH);
+        let list = channels.list();
+        let mixes: Vec<(f32, f32, bool)> = list
+            .iter()
+            .map(|c| (c.stream, c.monitor, c.monitored))
+            .collect();
+        assert_eq!(
+            mixes,
+            [
+                (1.0, 1.0, true),
+                (1.0, 0.0, false),
+                (1.0, 0.0, false),
+                (1.0, 1.0, true)
+            ]
+        );
+        let music = group_key(Some("group-1"));
+        assert_eq!(bus.channel(music).unwrap().mix(), MixLevels::STREAM);
+        assert_eq!(
+            bus.channel(mix::SECOND_INPUT).unwrap().mix(),
+            MixLevels::BOTH
+        );
+        assert_eq!(bus.channel(mix::SOUNDBOARD).unwrap().mix(), MixLevels::BOTH);
+        // Nothing set yet: nothing new is written for the old routing.
+        assert_eq!(channels.settings().groups[1].strip.stream, None);
+
+        // Music in the headphones only, the soundboard heard by the stream
+        // only, and the voice out of the monitor.
+        channels
+            .set(ChannelPatch {
+                id: "group-1".into(),
+                stream: Some(0.0),
+                monitor: Some(0.8),
+                ..ChannelPatch::default()
+            })
+            .unwrap();
+        channels
+            .set(ChannelPatch {
+                id: "soundboard".into(),
+                monitor: Some(0.0),
+                ..ChannelPatch::default()
+            })
+            .unwrap();
+        channels
+            .set(ChannelPatch {
+                id: MIC_ID.into(),
+                monitor: Some(0.25),
+                ..ChannelPatch::default()
+            })
+            .unwrap();
+        let wanted = MixLevels {
+            stream: 0.0,
+            monitor: 0.8,
+        };
+        assert_eq!(bus.channel(music).unwrap().mix(), wanted);
+        assert_eq!(
+            bus.channel(mix::SOUNDBOARD).unwrap().mix(),
+            MixLevels {
+                stream: 1.0,
+                monitor: 0.0
+            }
+        );
+        assert_eq!(
+            bus.mic_mix(),
+            MixLevels {
+                stream: 1.0,
+                monitor: 0.25
+            }
+        );
+        let list = channels.list();
+        assert!(!list[0].monitored && list[2].monitored);
+        assert_eq!((list[2].stream, list[2].monitor), (0.0, 0.8));
+
+        // Out of range, or the mic with anything but its mix levels: refused.
+        for bad in [
+            ChannelPatch {
+                id: "apps".into(),
+                stream: Some(1.5),
+                ..ChannelPatch::default()
+            },
+            ChannelPatch {
+                id: "apps".into(),
+                monitor: Some(f32::NAN),
+                ..ChannelPatch::default()
+            },
+            ChannelPatch {
+                id: MIC_ID.into(),
+                muted: Some(true),
+                ..ChannelPatch::default()
+            },
+        ] {
+            assert!(channels.set(bad).is_err());
+        }
+
+        // Saved, and loaded again onto a fresh mix.
+        let bus = new_bus();
+        let reopened = Channels::with_bus(Some(path.clone()), bus);
+        assert_eq!(reopened.settings(), channels.settings());
+        assert_eq!(bus.channel(music).unwrap().mix(), wanted);
+        assert_eq!(bus.mic_mix().monitor, 0.25);
+        assert_eq!(bus.channel(mix::SOUNDBOARD).unwrap().mix().monitor, 0.0);
+
+        // A hand-edited file with levels out of range is made safe.
+        std::fs::write(
+            &path,
+            r#"{"mic":{"stream":7,"monitor":-1},"soundboard":{"stream":-3,"monitor":2}}"#,
+        )
+        .unwrap();
+        let channels = Channels::with_bus(Some(path), new_bus());
+        let settings = channels.settings();
+        assert_eq!(
+            settings.mic,
+            MicMix {
+                stream: 1.0,
+                monitor: 0.0
+            }
+        );
+        assert_eq!(
+            settings.soundboard.mix(Kind::Soundboard),
+            MixLevels {
+                stream: 0.0,
+                monitor: 1.0
+            }
+        );
+    }
+
+    fn device(id: &str) -> MixDevice {
+        MixDevice {
+            device_id: id.to_owned(),
+            device_name: Some(id.to_uppercase()),
+        }
+    }
+
+    #[test]
+    fn the_users_mixes_have_levels_and_outputs_and_are_kept() {
+        let path = temp_file("user-mixes");
+        let bus = new_bus();
+        let channels = Channels::with_bus(Some(path.clone()), bus);
+        assert!(channels.mixes().is_empty());
+        // No mixes: the file has none of their fields, as before.
+        channels
+            .set(ChannelPatch {
+                id: "apps".into(),
+                level: Some(0.5),
+                ..ChannelPatch::default()
+            })
+            .unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("mixes"));
+
+        // A new mix has the voice alone.
+        let chat = channels.add_mix(" Chat ").unwrap();
+        assert_eq!(chat, "mix-1");
+        let recording = channels.add_mix("Recording").unwrap();
+        let apps = bus.channel(mix::APPS).unwrap();
+        assert_eq!((bus.mic_send(0), apps.send(0)), (1.0, 0.0));
+        assert_eq!(channels.mixes()[0].name, "Chat");
+
+        // The recording takes the apps at half and the voice at 80 %.
+        channels
+            .set_mix(MixPatch {
+                id: recording.clone(),
+                mic: Some(0.8),
+                levels: Some(BTreeMap::from([("apps".to_owned(), 0.5)])),
+                outputs: Some(vec![device("cable-b"), device("CABLE-B")]),
+                ..MixPatch::default()
+            })
+            .unwrap();
+        assert_eq!((bus.mic_send(1), apps.send(1)), (0.8, 0.5));
+        assert_eq!(apps.send(0), 0.0, "the chat mix is untouched");
+        assert_eq!(channels.mixes()[1].outputs.len(), 1, "a device once");
+
+        // A cable carries one mix.
+        let shared = channels
+            .set_mix(MixPatch {
+                id: chat.clone(),
+                outputs: Some(vec![device("cable-a"), device("Cable-B")]),
+                ..MixPatch::default()
+            })
+            .unwrap_err();
+        assert!(shared.contains("one mix"), "{shared}");
+        for bad in [
+            MixPatch {
+                id: chat.clone(),
+                mic: Some(1.5),
+                ..MixPatch::default()
+            },
+            MixPatch {
+                id: chat.clone(),
+                levels: Some(BTreeMap::from([("nope".to_owned(), 0.5)])),
+                ..MixPatch::default()
+            },
+            MixPatch {
+                id: "mix-9".into(),
+                ..MixPatch::default()
+            },
+            MixPatch {
+                id: chat.clone(),
+                outputs: Some(vec![device(" ")]),
+                ..MixPatch::default()
+            },
+        ] {
+            assert!(channels.set_mix(bad).is_err());
+        }
+        channels
+            .set_mix(MixPatch {
+                id: chat.clone(),
+                outputs: Some(vec![device("cable-a")]),
+                muted: Some(true),
+                ..MixPatch::default()
+            })
+            .unwrap();
+
+        // The audio controller is asked for each output, in its mix's slot.
+        let wanted = channels.try_wanted_outputs().unwrap();
+        assert_eq!(wanted.len(), 2);
+        assert_eq!((wanted[0].slot, wanted[0].muted), (0, true));
+        assert_eq!(
+            (wanted[1].slot, wanted[1].device_id.as_str()),
+            (1, "cable-b")
+        );
+        assert_ne!(wanted[0].key, wanted[1].key);
+        assert_eq!(
+            channels.try_wanted_outputs().unwrap(),
+            wanted,
+            "stable keys"
+        );
+
+        // What it found shows only while audio runs.
+        let report = OutputReport {
+            mix_id: recording.clone(),
+            device_id: "CABLE-B".into(),
+            running: true,
+            latency_ms: Some(12.0),
+            recording_id: Some("cable-b-recording".into()),
+            ..OutputReport::default()
+        };
+        assert!(channels.try_report_outputs(&[report]));
+        assert!(!channels.mixes()[1].outputs[0].running);
+        let seat = micchain_core::mix::Seat::on(bus, 48_000);
+        let output = &channels.mixes()[1].outputs[0];
+        assert!(output.running && output.latency_ms == Some(12.0));
+        assert_eq!(output.device_name.as_deref(), Some("CABLE-B"));
+        assert_eq!(output.recording_id.as_deref(), Some("cable-b-recording"));
+        drop(seat);
+
+        // A group the recording hears takes its level when it joins, and
+        // loses it when it goes.
+        let music = channels.add_group("Music").unwrap();
+        channels
+            .set_mix(MixPatch {
+                id: recording.clone(),
+                levels: Some(BTreeMap::from([(music.clone(), 1.0)])),
+                ..MixPatch::default()
+            })
+            .unwrap();
+        assert_eq!(bus.channel(group_key(Some(&music))).unwrap().send(1), 1.0);
+        channels.remove_group(&music).unwrap();
+        assert!(!channels.mixes()[1].levels.contains_key(&music));
+
+        // Saved, and loaded again onto a fresh bus with the same levels.
+        let fresh = new_bus();
+        let reopened = Channels::with_bus(Some(path.clone()), fresh);
+        assert_eq!(reopened.settings(), channels.settings());
+        assert_eq!(fresh.mic_send(1), 0.8);
+        assert_eq!(fresh.channel(mix::APPS).unwrap().send(1), 0.5);
+
+        // Removing a mix frees its slot; the next mix starts from nothing.
+        channels.remove_mix(&chat).unwrap();
+        assert!(channels.remove_mix(&chat).is_err());
+        assert_eq!(bus.mic_send(0), 0.0, "a free slot hears nothing");
+        let third = channels.add_mix("Stream two").unwrap();
+        assert_eq!(third, "mix-1");
+        assert_eq!((bus.mic_send(0), apps.send(0)), (1.0, 0.0));
+        channels.add_mix("Three").unwrap();
+        channels.add_mix("Four").unwrap();
+        assert!(channels.add_mix("Five").is_err());
+        assert!(channels.add_mix("  ").is_err());
+    }
+
+    #[test]
+    fn a_hand_edited_file_of_mixes_is_made_safe() {
+        let path = temp_file("bad-mixes");
+        std::fs::write(
+            &path,
+            r#"{"mixes":[
+                {"id":"a","name":"","mic":3,"levels":{"apps":-1},"outputs":[{"deviceId":"c1"},{"deviceId":""}]},
+                {"id":"a","name":"Duplicate"},
+                {"id":"b","outputs":[{"deviceId":"C1"},{"deviceId":"c2"}]},
+                {"id":"c"},{"id":"d"},{"id":"e"}]}"#,
+        )
+        .unwrap();
+        let channels = Channels::with_bus(Some(path), new_bus());
+        let mixes = channels.settings().mixes;
+        let ids: Vec<&str> = mixes.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c", "d"]);
+        assert_eq!((mixes[0].name.as_str(), mixes[0].mic), ("Mix", 1.0));
+        assert_eq!(mixes[0].levels["apps"], 0.0);
+        assert_eq!(
+            mixes[0].outputs,
+            [MixDevice {
+                device_id: "c1".into(),
+                device_name: None
+            }]
+        );
+        // The device the first mix plays on is not the second's too.
+        assert_eq!(mixes[1].outputs.len(), 1);
+        assert_eq!(mixes[1].outputs[0].device_id, "c2");
     }
 
     #[test]
