@@ -41,6 +41,9 @@ keeps running in the notification area after you close the window.
 - **Monitoring** on a second device (use headphones), a mute for the processed
   output, chain and per-effect bypass, and versioned JSON presets you can save,
   load, import and export.
+- **Sound check** records 10 seconds of your processed mic and plays it back,
+  so you hear yourself as others do (Settings › Audio, the setup guide, or
+  Ctrl+K).
 - **Input channels**: a mic on one input of an interface with two (or more)
   inputs is heard in both ears. yap takes **Mono · Input 1** by default; pick
   another input, **Mono · Both mixed** or **Stereo** from the status menu at

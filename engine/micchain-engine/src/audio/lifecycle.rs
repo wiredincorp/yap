@@ -119,6 +119,9 @@ pub(super) struct Lifecycle {
     stalls: u32,
     /// The error names a stuck device, and stays until a run proves it works.
     stuck: bool,
+    /// A sound check needs a monitor to play on, so one runs even while the
+    /// user has monitoring off.
+    monitor_forced: bool,
 }
 
 impl Lifecycle {
@@ -210,6 +213,17 @@ impl Lifecycle {
         self.clear_monitor_error();
     }
 
+    /// Runs the monitor while `on` even if the settings turn it off: a sound
+    /// check plays its recording there.
+    pub fn force_monitor(&mut self, on: bool) {
+        self.monitor_forced = on;
+    }
+
+    /// Whether a monitor should run: the user's choice, or a sound check.
+    pub fn monitor_wanted(&self, settings: &AudioSettings) -> bool {
+        settings.monitor_enabled || self.monitor_forced
+    }
+
     #[cfg(test)]
     pub fn monitor_action<'a>(
         &self,
@@ -236,7 +250,7 @@ impl Lifecycle {
         now: Instant,
     ) -> MonitorAction<'a> {
         let Some(main_render) =
-            main_render.filter(|_| settings.enabled && settings.monitor_enabled)
+            main_render.filter(|_| settings.enabled && self.monitor_wanted(settings))
         else {
             return MonitorAction::Stop;
         };
@@ -583,6 +597,54 @@ mod tests {
                 now
             ),
             MonitorAction::Attach(Some("listen-cable"))
+        );
+    }
+
+    #[test]
+    fn a_sound_check_runs_the_monitor_while_monitoring_is_off() {
+        let settings = AudioSettings {
+            enabled: true,
+            monitor_enabled: false,
+            muted: false,
+            render_device_id: Some("cable".into()),
+            ..AudioSettings::default()
+        };
+        let mut lifecycle = Lifecycle::default();
+        let now = Instant::now();
+        let defaults = DefaultEndpoints {
+            capture: None,
+            render: Some("speakers".into()),
+        };
+        assert_eq!(
+            lifecycle.monitor_action(&settings, Some(&defaults), Some("cable"), None, now),
+            MonitorAction::Stop
+        );
+        lifecycle.force_monitor(true);
+        assert!(lifecycle.monitor_wanted(&settings));
+        assert_eq!(
+            lifecycle.monitor_action(&settings, Some(&defaults), Some("cable"), None, now),
+            MonitorAction::Attach(Some("speakers")),
+            "the Windows default output"
+        );
+        // Never into yap's own output while it is heard. (While it is muted
+        // the monitor may share it; the sound check refuses a cable itself.)
+        let same = DefaultEndpoints {
+            capture: None,
+            render: Some("cable".into()),
+        };
+        assert_eq!(
+            lifecycle.monitor_action(&settings, Some(&same), Some("cable"), None, now),
+            MonitorAction::Stop
+        );
+        lifecycle.force_monitor(false);
+        let attached = Some(MonitorStream {
+            endpoint: "speakers",
+            failed: false,
+        });
+        assert_eq!(
+            lifecycle.monitor_action(&settings, Some(&defaults), Some("cable"), attached, now),
+            MonitorAction::Stop,
+            "and off again after"
         );
     }
 

@@ -83,6 +83,18 @@ public sealed partial class MainWindow
                     OnMuteClicked(this, new RoutedEventArgs());
                 }, Keywords: "silence sound volume"));
             }
+            if (_state?.Status == AudioStatus.Running && SoundCheckFlow.Supported(_engine?.Info.Capabilities))
+            {
+                commands.Add(new("Sound check", "Audio", "\uE720", () =>
+                {
+                    ShowSettingsTab(AudioTab);
+                    DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                    {
+                        SettingsSoundCheck.StartBringIntoView();
+                        _ = SettingsSoundCheck.StartAsync();
+                    });
+                }, "Record 10 seconds of your mic with its effects, then hear it back", "test listen record playback hear myself"));
+            }
             if (MonitorButton.IsEnabled)
             {
                 var monitoring = MonitorButton.IsChecked == true;

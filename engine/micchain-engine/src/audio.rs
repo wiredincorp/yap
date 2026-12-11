@@ -38,9 +38,11 @@ mod headphones;
 mod lifecycle;
 pub use gain_lock::GainLockState;
 use gain_lock::{EventEffect, GainLockKeeper, Plan};
+mod sound_check;
 use headphones::HeadphonePath;
 pub use headphones::HeadphoneState;
 use micchain_core::gain_lock::LockEvent;
+pub use sound_check::SoundCheckState;
 pub mod reconnect;
 use lifecycle::{
     DefaultEndpoints, Lifecycle, MainAction, MainStreams, MonitorAction, MonitorStream,
@@ -132,7 +134,22 @@ enum Command {
     AsioPanelClosed,
     /// Reopen the streams, so the input tries its ASIO driver again.
     RetryAsio(oneshot::Sender<AudioState>),
+    /// Start, stop or look at the sound check.
+    SoundCheck(
+        SoundCheckRequest,
+        oneshot::Sender<Result<SoundCheckState, String>>,
+    ),
     Shutdown(oneshot::Sender<()>),
+}
+
+/// What a `soundCheck.*` request asks for.
+#[derive(Debug, Clone, Copy)]
+pub enum SoundCheckRequest {
+    /// Record this many seconds of the processed microphone, then play them
+    /// on the monitor.
+    Start(f32),
+    Stop,
+    State,
 }
 
 #[derive(Debug)]
@@ -201,6 +218,15 @@ impl AudioHandle {
     /// into. Each call keeps the check going for a few seconds more.
     pub async fn check_cable(&self) -> Option<Result<CableHearing, String>> {
         self.ask(Command::CheckCable).await
+    }
+
+    /// Starts, stops or reports the sound check: a few seconds of the
+    /// processed microphone, recorded and then played on the monitor.
+    pub async fn sound_check(
+        &self,
+        request: SoundCheckRequest,
+    ) -> Option<Result<SoundCheckState, String>> {
+        self.ask(|reply| Command::SoundCheck(request, reply)).await
     }
 
     /// Opens the control panel of the ASIO driver the input uses, or tried.
@@ -343,6 +369,7 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
         own_commands,
         gain_lock: GainLockKeeper::new(gain_lock_events),
         gain_lock_publish_at: None,
+        sound_check: sound_check::SoundCheck::default(),
     };
     tokio::spawn(controller.run(
         inbox,
@@ -393,6 +420,7 @@ struct Controller {
     gain_lock: GainLockKeeper,
     /// When to tell clients about levels the gain lock put back.
     gain_lock_publish_at: Option<Instant>,
+    sound_check: sound_check::SoundCheck,
 }
 
 impl Controller {
@@ -458,6 +486,9 @@ impl Controller {
                     }
                     Some(Command::AsioPanel(reply)) => {
                         let _ = reply.send(self.asio_panel());
+                    }
+                    Some(Command::SoundCheck(request, reply)) => {
+                        let _ = reply.send(self.sound_check_request(request).await);
                     }
                     Some(Command::AsioPanelClosed) => {
                         let declined = self
@@ -598,10 +629,13 @@ impl Controller {
                         info!("audio has run long enough that its devices work again");
                         self.publish_state();
                     }
+                    if self.running.is_some() {
+                        self.tick_sound_check().await;
+                    }
                     let Some(running) = &mut self.running else { continue };
                     running.drop_retired();
                     self.meters.publish(Some(&running.stats()));
-                    if self.settings.monitor_enabled
+                    if self.lifecycle.monitor_wanted(&self.settings)
                         || running.monitor_info().is_some()
                         || self.lifecycle.monitor_error.is_some()
                     {
@@ -1266,9 +1300,77 @@ impl Controller {
         }
     }
 
+    async fn sound_check_request(
+        &mut self,
+        request: SoundCheckRequest,
+    ) -> Result<SoundCheckState, String> {
+        let bus = micchain_core::mix::Bus::get();
+        match request {
+            SoundCheckRequest::Start(seconds) => {
+                if self.running.is_none() {
+                    return Err("start audio to run a sound check".to_owned());
+                }
+                bus.start_check(seconds)?;
+                self.sound_check.started();
+                info!("sound check: recording {seconds} s");
+            }
+            SoundCheckRequest::Stop => {
+                if bus.check().phase.is_active() {
+                    bus.stop_check()?;
+                }
+                self.sound_check.stopped();
+                self.lifecycle.force_monitor(false);
+                if self.running.is_some() {
+                    self.reconcile_monitor().await;
+                }
+            }
+            SoundCheckRequest::State => {}
+        }
+        Ok(self.sound_check.state(&bus.check()))
+    }
+
+    /// Moves a sound check along: turns a monitor on for its playback when
+    /// the user has none, plays the take once it can, and turns that monitor
+    /// off again when the take is done.
+    async fn tick_sound_check(&mut self) {
+        let bus = micchain_core::mix::Bus::get();
+        let status = bus.check();
+        if !self.sound_check.is_live(&status) && !self.sound_check.wants_monitor() {
+            return;
+        }
+        if status.phase == micchain_core::sound_check::Phase::Recorded
+            && self.sound_check.is_live(&status)
+        {
+            self.lifecycle.force_monitor(true);
+            self.reconcile_monitor().await;
+        }
+        let Some(running) = &self.running else { return };
+        let render = &running.info().render;
+        let monitor = running.monitor_info().map(|info| sound_check::MonitorView {
+            name: &info.device_name,
+            ready: !running.monitor_failed(),
+            into_cable: info.device_id == render.device_id && render.cable_recording.is_some(),
+        });
+        match self.sound_check.step(&status, monitor, Instant::now()) {
+            sound_check::Step::Nothing => {}
+            sound_check::Step::Play => {
+                if let Err(error) = bus.play_check() {
+                    warn!("sound check: {error}");
+                }
+            }
+            sound_check::Step::Stop(reason) => {
+                info!("sound check stopped: {reason}");
+                let _ = bus.stop_check();
+                self.sound_check.failed(reason);
+            }
+        }
+        self.lifecycle
+            .force_monitor(self.sound_check.wants_monitor());
+    }
+
     async fn reconcile_monitor(&mut self) {
         if self.settings.enabled
-            && self.settings.monitor_enabled
+            && self.lifecycle.monitor_wanted(&self.settings)
             && self.settings.monitor_device_id.is_none()
             && let Some(running) = &self.running
         {
@@ -1342,6 +1444,8 @@ impl Controller {
     }
 
     async fn stop(&mut self) {
+        self.sound_check.stopped();
+        self.lifecycle.force_monitor(false);
         self.stop_monitor();
         self.lifecycle.stopped();
         self.meters.publish(None);

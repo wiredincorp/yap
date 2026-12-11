@@ -1963,6 +1963,13 @@ fn run_capture(
     let mut seat = keep_alive
         .is_none()
         .then(|| Seat::new(stream.info.sample_rate));
+    // What the monitor hears while a sound check plays back, in place of the
+    // live sound. Allocated here, before the stream starts.
+    let mut check_out = if seat.is_some() {
+        vec![0.0f32; scratch.len()]
+    } else {
+        Vec::new()
+    };
     // A loopback stream is paced by its keep-alive stream's periods.
     let wake = keep_alive.map_or(&stream.event, |keep| &keep.event);
     let in_channels = usize::from(stream.info.channels);
@@ -2051,13 +2058,23 @@ fn run_capture(
                     }
                     processor.process(stereo);
                     let timed = stamp.zip(now_100ns());
+                    // A sound check records the processed microphone alone,
+                    // and plays back on the monitor instead of it.
+                    let mut checking = false;
                     // The monitor hears the soundboard but not the apps, which
                     // the user already hears from the apps themselves.
                     if let Some(seat) = &mut seat {
+                        seat.record(stereo);
+                        checking = seat.check_playback(&mut check_out[..stereo.len()]);
                         seat.sounds(stereo);
                     }
                     if let Some(tap) = &mut tap {
-                        tap.feed.push(stereo, timed, &tap.shared);
+                        let heard = if checking {
+                            &check_out[..stereo.len()]
+                        } else {
+                            &*stereo
+                        };
+                        tap.feed.push(heard, timed, &tap.shared);
                     }
                     if let Some(seat) = &mut seat {
                         seat.apps(stereo);
@@ -2077,6 +2094,7 @@ fn run_capture(
     // Leaving the real-time loop: freeing here is fine.
     drop(tap);
     drop(seat);
+    drop(check_out);
     Ok(())
 }
 
@@ -2327,6 +2345,7 @@ fn asio_capture(
         tap: None,
         shared: Arc::clone(shared),
         stereo: vec![0.0; frames * ENGINE_CHANNELS],
+        check_out: vec![0.0; frames * ENGINE_CHANNELS],
         // The driver's input latency covers the buffer itself, so the first
         // frame of each buffer was captured this long before it arrives.
         latency_100ns: (f64::from(latencies.0.max(0)) * 1e7 / rate) as u64,
@@ -2495,6 +2514,8 @@ struct AsioCapture {
     tap: Option<Box<Tap>>,
     shared: Arc<Shared>,
     stereo: Vec<f32>,
+    /// What the monitor hears while a sound check plays back.
+    check_out: Vec<f32>,
     latency_100ns: u64,
     seat: Seat,
 }
@@ -2528,9 +2549,13 @@ impl asio::Process for AsioCapture {
         }
         self.processor.process(stereo);
         let timed = now.map(|now| (now.saturating_sub(self.latency_100ns), now));
+        self.seat.record(stereo);
+        let check_out = &mut self.check_out[..stereo.len()];
+        let checking = self.seat.check_playback(check_out);
         self.seat.sounds(stereo);
         if let Some(tap) = &mut self.tap {
-            tap.feed.push(stereo, timed, &tap.shared);
+            let heard = if checking { &*check_out } else { &*stereo };
+            tap.feed.push(heard, timed, &tap.shared);
         }
         self.seat.apps(stereo);
         self.feed.push(stereo, timed, &self.shared);

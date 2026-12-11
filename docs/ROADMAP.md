@@ -93,7 +93,7 @@ says what it trades.
 
 | # | Feature | Needs | Notes |
 |---|---|---|---|
-| F1 | **Sound check**: record 10 seconds of the processed mic and play it back. | Engine, app | Lets you hear noise reduction and presets as others hear you. It fits the setup guide's mic step. Small. |
+| F1 | **Sound check**: record 10 seconds of the processed mic and play it back. | Engine, app | **Built:** the audio thread copies the processed mic into a take allocated before it starts, then plays it to the monitor in place of the live sound; with monitoring off, a monitor opens on the default output for the playback. In the setup guide's mic step, Settings › Audio and Ctrl+K. |
 | F2 | **Meter target band and gain hint**: a speaking-level band on the input meter, and "talk for 5 seconds" to suggest a gain. | App (engine for the hint) | Most bad audio is gain that is wrong before any effect. Small. |
 | F3 | **Global hotkeys**: mute, push-to-talk, monitor on or off, soundboard pads. | App | Works in games and full-screen apps. This is the alternative to a Stream Deck plugin. |
 | F4 | **Gain lock**: stop other apps changing the Windows mic level. | App | Chat apps with automatic gain fight the chain. **Built**: an opt-in setting (off by default); the engine watches the input's `IAudioEndpointVolume` notifications and restores the held level. |
@@ -108,7 +108,7 @@ says what it trades.
 2. **Delay visibility**: L1 and L2, cheap now that plugin latency is live.
    L2 is built.
 3. **Sound check and gain help** (F1, F2): they pair with noise reduction and
-   the setup guide.
+   the setup guide. Sound check is built.
 4. **Fast monitor and ASIO buffer** (L3, L4), as settings.
 5. **Hotkeys and gain lock** (F3, F4).
 6. **Separate monitor and stream mix** (F5), then channels (F6). This is the
