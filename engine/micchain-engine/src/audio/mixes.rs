@@ -2,7 +2,9 @@
 //! each output a mix names plays on its device in shared mode, fed from the
 //! same capture thread as the monitor (`Passthrough::attach_mix_output`).
 //! An output that fails is retried every [`RETRY_INTERVAL`]; its failure
-//! never touches the main output or the monitor.
+//! never touches the main output or the monitor. Every output follows yap's
+//! mute and output gain, so muting yap silences each cable an app may use as
+//! a microphone.
 //!
 //! A cable carries one mix until yap's own driver (M6): the channels side
 //! refuses a device for two mixes, and this side refuses yap's main output
@@ -115,15 +117,18 @@ pub struct MixOutputs {
 impl MixOutputs {
     /// Brings the running path's mix outputs in line with the user's mixes
     /// and tells `channels` how each is doing. Opening an output blocks for
-    /// as long as Windows takes, like attaching the monitor. Returns whether
-    /// what clients see changed.
-    pub fn reconcile(&mut self, running: &mut Passthrough, channels: &Channels) -> bool {
+    /// as long as Windows takes, like attaching the monitor. Clients poll the
+    /// mixes while they show them, so nothing is published.
+    pub fn reconcile(&mut self, running: &mut Passthrough, channels: &Channels) {
         let now = Instant::now();
         // The channels side may be busy starting the second input; then
         // this waits for the next tick rather than holding up the controller.
         let Some(wanted) = channels.try_wanted_outputs() else {
-            return false;
+            return;
         };
+        if wanted.is_empty() && self.reported.is_empty() && running.mix_outputs().is_empty() {
+            return;
+        }
         let main = running.info().render.device_id.clone();
         let monitor = running.monitor_info().map(|info| info.device_id.clone());
         let attached: Vec<Attached> = running.mix_outputs().iter().map(Attached::from).collect();
@@ -192,21 +197,19 @@ impl MixOutputs {
                 }
             })
             .collect();
-        self.report(channels, reports)
+        self.report(channels, reports);
     }
 
     /// Audio stopped: no output plays, and nothing waits to be retried.
-    pub fn stopped(&mut self, channels: &Channels) -> bool {
+    pub fn stopped(&mut self, channels: &Channels) {
         self.errors.clear();
-        self.report(channels, Vec::new())
+        self.report(channels, Vec::new());
     }
 
-    fn report(&mut self, channels: &Channels, reports: Vec<OutputReport>) -> bool {
-        if reports == self.reported || !channels.try_report_outputs(&reports) {
-            return false;
+    fn report(&mut self, channels: &Channels, reports: Vec<OutputReport>) {
+        if reports != self.reported && channels.try_report_outputs(&reports) {
+            self.reported = reports;
         }
-        self.reported = reports;
-        true
     }
 }
 

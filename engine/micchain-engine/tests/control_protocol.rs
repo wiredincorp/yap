@@ -930,6 +930,88 @@ async fn audio_start_streams_or_explains_why_it_cannot() {
     server.stop().await;
 }
 
+/// A mix plays on a second output while audio runs, and never on yap's main
+/// one. Runs without ASIO, muted: yap's mute silences the mix as well. Skipped
+/// on a machine without two outputs that open.
+#[tokio::test]
+async fn a_mix_plays_on_its_own_output_and_never_on_the_main_one() {
+    let _devices = AUDIO_DEVICES.lock().await;
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    client
+        .request(json!({ "id": 1, "method": "audio.configure", "params": {
+            "muted": true, "enginePreset": "custom", "asio": false
+        } }))
+        .await;
+    let listed = client
+        .request(json!({ "id": 2, "method": "devices.list" }))
+        .await;
+    let started = client
+        .request(json!({ "id": 3, "method": "audio.start" }))
+        .await;
+    let main = started["result"]["streams"]["render"]["deviceId"].clone();
+    let other = listed["result"]["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|device| {
+            device["flow"] == "render" && device["id"] != main && !device["mixFormat"].is_null()
+        })
+        .cloned();
+    if let (true, Some(other)) = (started["result"]["status"] == "running", other) {
+        let reply = client
+            .request(json!({ "id": 4, "method": "mixes.add", "params": { "name": "Recording" } }))
+            .await;
+        let mix = reply["result"]["id"].as_str().unwrap().to_owned();
+        client
+            .request(json!({ "id": 5, "method": "mixes.set", "params": {
+                "id": mix, "outputs": [{ "deviceId": main }, { "deviceId": other["id"] }] } }))
+            .await;
+        let mut outputs = Value::Null;
+        for attempt in 0..100 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let list = client
+                .request(json!({ "id": 10 + attempt, "method": "channels.list" }))
+                .await;
+            outputs = list["result"]["mixes"][0]["outputs"].clone();
+            let settled = |output: &Value| {
+                output["error"].is_string()
+                    || (output["running"] == true && output["latencyMs"].is_number())
+            };
+            if outputs.as_array().unwrap().iter().all(settled) {
+                break;
+            }
+        }
+        eprintln!("mix outputs: {outputs}");
+        assert_eq!(outputs[0]["running"], false, "{outputs}");
+        assert!(
+            outputs[0]["error"]
+                .as_str()
+                .is_some_and(|why| why.contains("main output")),
+            "{outputs}"
+        );
+        // The second one plays, or says why Windows would not open it.
+        assert!(
+            outputs[1]["running"] == true || outputs[1]["error"].is_string(),
+            "{outputs}"
+        );
+        // Removing the mix stops its outputs and leaves the stream running.
+        let removed = client
+            .request(json!({ "id": 200, "method": "mixes.remove", "params": { "id": mix } }))
+            .await;
+        assert_eq!(removed["result"]["mixes"], json!([]));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let state = client
+            .request(json!({ "id": 201, "method": "audio.getState" }))
+            .await;
+        assert_eq!(state["result"]["status"], "running", "{state}");
+    }
+    client
+        .request(json!({ "id": 202, "method": "audio.stop" }))
+        .await;
+    server.stop().await;
+}
+
 /// `audio.delay` takes the footer's delay apart. Without audio it says so;
 /// with audio the parts add up to the path's delay. Runs without ASIO, muted.
 #[tokio::test]

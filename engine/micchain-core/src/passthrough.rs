@@ -563,7 +563,22 @@ impl Drop for Monitor {
 struct MixOutput {
     id: u64,
     slot: usize,
+    /// Its mix is muted, apart from yap's own mute.
+    muted: bool,
     stream: Monitor,
+}
+
+/// Gives an output of one of the user's mixes the main output's gain and
+/// mute. Muting yap (or letting go of push to talk) has to silence every
+/// output an app may use as a microphone, not only the main one.
+fn follow_main(output: &Shared, main: &Shared, muted: bool) {
+    output
+        .gain_bits
+        .store(main.gain_bits.load(Ordering::Relaxed), Ordering::Relaxed);
+    output.muted.store(
+        muted || main.muted.load(Ordering::Relaxed),
+        Ordering::Relaxed,
+    );
 }
 
 /// How an output of one of the user's mixes is doing.
@@ -1018,16 +1033,26 @@ impl Passthrough {
         true
     }
 
-    /// Sets the output gain (linear). Takes effect within one render period,
-    /// ramped to avoid clicks.
+    /// Sets the output gain (linear), for the outputs of the user's mixes
+    /// too. Takes effect within one render period, ramped to avoid clicks.
     pub fn set_gain(&self, gain: f32) {
         self.shared
             .gain_bits
             .store(gain.max(0.0).to_bits(), Ordering::Relaxed);
+        self.mixes_follow_main();
     }
 
+    /// Mutes the main output and every output of the user's mixes. Unmuting
+    /// leaves a mix silent that is muted itself.
     pub fn set_muted(&self, muted: bool) {
         self.shared.muted.store(muted, Ordering::Relaxed);
+        self.mixes_follow_main();
+    }
+
+    fn mixes_follow_main(&self) {
+        for output in &self.mix_outputs {
+            follow_main(&output.stream.shared, &self.shared, output.muted);
+        }
     }
 
     /// Changes which capture channels the path takes, from the next capture
@@ -1074,7 +1099,9 @@ impl Passthrough {
     /// Opens `device` as an output of the user's mix in `slot` (see
     /// [`crate::mix::MAX_MIXES`]), known by `id`; replaces an output with
     /// that ID. Like the monitor it plays in shared mode, and its failure
-    /// never affects the main output. At most [`MAX_MIX_OUTPUTS`] at once.
+    /// never affects the main output. It has the main output's gain and mute,
+    /// and is silent as well while its own mix is `muted`. At most
+    /// [`MAX_MIX_OUTPUTS`] at once.
     pub fn attach_mix_output(
         &mut self,
         id: u64,
@@ -1091,7 +1118,10 @@ impl Passthrough {
                 "yap plays at most {MAX_MIX_OUTPUTS} mix outputs at once"
             )));
         }
-        let (output, feed) = self.open_output(Some(device), 1.0, muted, "mix")?;
+        // Silent until it follows the main output, so it never plays a moment
+        // of sound while yap is muted.
+        let (output, feed) = self.open_output(Some(device), 1.0, true, "mix")?;
+        follow_main(&output.shared, &self.shared, muted);
         let tap = MixTap {
             id,
             slot,
@@ -1109,6 +1139,7 @@ impl Passthrough {
         self.mix_outputs.push(MixOutput {
             id,
             slot,
+            muted,
             stream: output,
         });
         Ok(())
@@ -1143,10 +1174,12 @@ impl Passthrough {
             .collect()
     }
 
-    /// Mutes or unmutes the mix output `id`, ramped like the main output.
-    pub fn set_mix_output_muted(&self, id: u64, muted: bool) {
-        if let Some(output) = self.mix_outputs.iter().find(|output| output.id == id) {
-            output.stream.shared.muted.store(muted, Ordering::Relaxed);
+    /// Mutes or unmutes the mix output `id`, ramped like the main output. It
+    /// stays silent while the main output is muted.
+    pub fn set_mix_output_muted(&mut self, id: u64, muted: bool) {
+        if let Some(output) = self.mix_outputs.iter_mut().find(|output| output.id == id) {
+            output.muted = muted;
+            follow_main(&output.stream.shared, &self.shared, muted);
         }
     }
 
@@ -4412,6 +4445,27 @@ mod tests {
             &[0.6, 0.6, 0.4, 0.4, 0.2, 0.2, 0.0, 0.0],
         );
         assert_eq!(replay.wake(Wake::Endpoint, 0), [0.0; 8]);
+    }
+
+    #[test]
+    fn a_mix_output_follows_yaps_mute_and_gain_and_its_own_mute() {
+        let state = |shared: &Shared| {
+            (
+                shared.muted.load(Ordering::Relaxed),
+                f32::from_bits(shared.gain_bits.load(Ordering::Relaxed)),
+            )
+        };
+        let mix = Shared::new(1.0, true);
+        // yap's mute silences the mix whatever the mix's own mute says.
+        for (main, own, silent) in [
+            (false, false, false),
+            (true, false, true),
+            (false, true, true),
+            (true, true, true),
+        ] {
+            follow_main(&mix, &Shared::new(0.5, main), own);
+            assert_eq!(state(&mix), (silent, 0.5), "yap {main}, mix {own}");
+        }
     }
 
     /// The cable check compares what yap plays with what arrives on the

@@ -373,10 +373,41 @@ public sealed record ChannelInfo(string Id, ChannelKind Kind, string Name, float
 public sealed record MicMix(float Stream, float Monitor);
 
 /// <summary>
-/// The channels, whether audio runs, the ID of a group just added, and (engines with "mixes.v1")
-/// the mic's level in each mix.
+/// The channels, whether audio runs, the ID of a group or mix just added, (engines with
+/// "mixes.v1") the mic's level in each mix, and (engines with "mixes.user.v1") the user's own mixes.
 /// </summary>
-public sealed record ChannelList(IReadOnlyList<ChannelInfo> Channels, bool Running, string? Id = null, MicMix? Mic = null);
+public sealed record ChannelList(IReadOnlyList<ChannelInfo> Channels, bool Running, string? Id = null, MicMix? Mic = null,
+    IReadOnlyList<UserMixInfo>? Mixes = null);
+
+/// <summary>
+/// One of the user's own mixes, besides the stream and the monitor (engines with "mixes.user.v1"):
+/// the mic's level in it and each channel's by channel ID (0 to 1; a channel not listed is not in
+/// it), whether it is muted, and the outputs it plays on.
+/// </summary>
+public sealed record UserMixInfo(string Id, string Name, bool Muted, float Mic,
+    IReadOnlyDictionary<string, float> Levels, IReadOnlyList<MixOutputInfo> Outputs);
+
+/// <summary>
+/// An output of a user's mix: whether it plays now, why not, its measured delay, and for a virtual
+/// cable the recording device apps pick to hear the mix.
+/// </summary>
+public sealed record MixOutputInfo(string DeviceId, string? DeviceName, bool Running, string? Error = null,
+    float? LatencyMs = null, string? Recording = null);
+
+/// <summary>A device a user's mix plays on, by ID, with its name for when it is missing.</summary>
+public sealed record MixDevice(string DeviceId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeviceName = null);
+
+/// <summary>
+/// A change to one of the user's mixes; null fields are left alone. <paramref name="Levels"/>
+/// changes only the channels it names; <paramref name="Outputs"/> replaces the list.
+/// </summary>
+public sealed record MixPatch(string Id,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Muted = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Mic = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<string, double>? Levels = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<MixDevice>? Outputs = null);
 
 /// <summary>Each channel's peak since the last look, by ID: for meters.</summary>
 public sealed record ChannelLevels(IReadOnlyDictionary<string, float> Levels);
@@ -603,6 +634,7 @@ internal sealed record ErrorBody(string Code, string Message);
 [JsonSerializable(typeof(ChannelLevels))]
 [JsonSerializable(typeof(ChannelPatch))]
 [JsonSerializable(typeof(ChannelGroupRequest))]
+[JsonSerializable(typeof(MixPatch))]
 [JsonSerializable(typeof(AsioPanel))]
 [JsonSerializable(typeof(CableHearing))]
 [JsonSerializable(typeof(DelayBreakdown))]
