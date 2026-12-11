@@ -196,13 +196,19 @@ public sealed class ChainEditor : UserControl
     /// <summary>What the connected engine can run, so Add effect offers only what works.</summary>
     public void SetEngineCapabilities(IReadOnlyCollection<string>? capabilities)
     {
-        _capabilities = capabilities;
+        // Inline noise suppression's delay is counted for the mic only, so only the mic chain offers it.
+        _capabilities = _inlineChain ? capabilities : capabilities?.Where(c => c != NoiseGuide.InlineCapability).ToArray();
         _browser.SetCapabilities(capabilities);
         RefreshVoiceChecks();
     }
 
-    /// <summary>What the connected engine can run; see <see cref="SetEngineCapabilities"/>.</summary>
+    /// <summary>
+    /// What the connected engine can run; the noise suppression editor offers inline mode only where it works,
+    /// and gate editors offer "Voice only" only where the engine has it.
+    /// </summary>
     private IReadOnlyCollection<string>? _capabilities;
+    /// <summary>The mic chain: inline noise suppression's delay is reported for it.</summary>
+    private readonly bool _inlineChain;
     /// <summary>The mic and voice-channel chains offer a gate that opens only for a voice.</summary>
     private readonly bool _voiceChain;
 
@@ -303,6 +309,7 @@ public sealed class ChainEditor : UserControl
             _ => "Built-in effect",
         };
         _slotInList = target != ChainTarget.Mic;
+        _inlineChain = target == ChainTarget.Mic;
         _voiceChain = target is ChainTarget.Mic or ChainTarget.Voice;
         _browser = new EffectBrowser(builtInsOnly: target != ChainTarget.Mic, noiseSuppression: target is ChainTarget.Mic or ChainTarget.Voice);
         HorizontalContentAlignment = HorizontalAlignment.Stretch; VerticalContentAlignment = VerticalAlignment.Stretch;
@@ -364,7 +371,7 @@ public sealed class ChainEditor : UserControl
         _add.Click += (_, _) => OpenBrowser();
         header.Children.Add(_add); Grid.SetColumn(_add, 3);
         AutomationProperties.SetAutomationId(_pluginLatency, "PluginChainLatency");
-        ToolTipService.SetToolTip(_pluginLatency, "Delay reported by the active plugins");
+        ToolTipService.SetToolTip(_pluginLatency, "Delay the effects add: inline noise suppression and what the active plugins report");
         _pluginLatency.Visibility = Visibility.Collapsed;
         var heading = new StackPanel { Children = { header, _pluginLatency } };
         _listPanel.Children.Add(heading);
@@ -729,7 +736,7 @@ public sealed class ChainEditor : UserControl
         _statusRate = state.Streams?.SampleRate;
         // A plugin that stopped or reloaded may come back with other values: read them again.
         if (_hintPluginId is { } hinted && _pluginStatus.GetValueOrDefault(hinted)?.Loaded != true) { _hintPluginId = null; _hintParameters = null; }
-        var latency =PluginPresentation.ChainLatency(state.PluginLatencySamples, state.Streams?.SampleRate);
+        var latency = PluginPresentation.ChainLatency(state.PluginLatencySamples, state.EffectLatencySamples, state.Streams?.SampleRate);
         _pluginLatency.Text = latency ?? "";
         _pluginLatency.Visibility = latency is null ? Visibility.Collapsed : Visibility.Visible;
         foreach (var model in _effects.Where(model => model.IsPlugin)) { UpdateRowStatus(model); }
@@ -928,7 +935,7 @@ public sealed class ChainEditor : UserControl
         EffectKind.Gate => (value.RangeDb > -100
             ? $"Threshold {value.ThresholdDb:0} dB · {value.RangeDb:0} dB range"
             : $"Threshold {value.ThresholdDb:0} dB") + (value.VoiceAware ? " · voice only" : ""),
-        EffectKind.NoiseSuppression => value.RangeDb <= -99.5f ? "Full" : $"Up to {-value.RangeDb:0} dB",
+        EffectKind.NoiseSuppression => NoiseGuide.Summary(value),
         EffectKind.Compressor => value.Mix < 99.5f
             ? $"{value.Ratio:0.#}:1 · {value.ThresholdDb:0} dB · {value.Mix:0}% mix"
             : $"{value.Ratio:0.#}:1 · {value.ThresholdDb:0} dB",
@@ -945,12 +952,12 @@ public sealed class ChainEditor : UserControl
         return dyn ? $"{countText} · dynamic" : countText;
     }
 
-    /// <summary>The delay this effect adds to the audio right now, in milliseconds. Built-in effects add none.</summary>
+    /// <summary>The delay this effect adds to the audio right now, in milliseconds: a plugin's reported latency, or inline noise suppression's.</summary>
     private double DelayMs(Model model) =>
         model.IsPlugin
             ? PluginPresentation.EffectDelayMs(_pluginStatus.GetValueOrDefault(model.Value.Plugin!.Id), _statusRate ?? _activeSampleRate,
                 model.Value.Enabled, _bypass.IsChecked == true)
-            : 0;
+            : NoiseGuide.DelayMs(model.Value, _bypass.IsChecked == true);
 
     private void UpdateDelays()
     {
@@ -1324,7 +1331,7 @@ public sealed class ChainEditor : UserControl
             UpdateAnalysisPolling();
             return;
         }
-        var editor = new EffectEditorView(selected.Value, EffectName(selected.Value), value => UpdateEffect(selected, value), _activeSampleRate);
+        var editor = new EffectEditorView(selected.Value, EffectName(selected.Value), value => UpdateEffect(selected, value), _activeSampleRate, _capabilities);
         editor.SetHighContrast(_highContrast);
         selected.Editor = editor;
         RefreshVoiceChecks();
@@ -1639,7 +1646,7 @@ public sealed class ChainEditor : UserControl
         name.VerticalAlignment = VerticalAlignment.Center;
         heading.Children.Add(name); Grid.SetColumn(name, 1);
         panel.Children.Add(heading);
-        var editor = new EffectEditorView(model.Value, EffectName(model.Value), value => UpdateEffect(model, value), _activeSampleRate);
+        var editor = new EffectEditorView(model.Value, EffectName(model.Value), value => UpdateEffect(model, value), _activeSampleRate, _capabilities);
         editor.SetHighContrast(_highContrast);
         model.Editor = editor;
         RefreshVoiceChecks();

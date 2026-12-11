@@ -230,6 +230,12 @@ pub struct EffectConfig {
     pub range_db: f32,
     /// How long the gate stays open after the level falls, in ms.
     pub hold_ms: f32,
+    /// Noise suppression runs RNNoise inline: more removal between words for
+    /// about 20 ms of delay (see [`crate::denoise::inline_delay_samples`]).
+    /// Off, the default, adds no delay. Left out of the JSON when off, so
+    /// chains and presets without it read and write as before.
+    #[serde(skip_serializing_if = "is_false")]
+    pub inline: bool,
     /// Gate only: open only while RNNoise hears a voice, so a cough, a
     /// keyboard or a door doesn't open it. The voice probability comes from
     /// the nearest noise suppression before the gate, or else from the
@@ -263,11 +269,16 @@ impl Default for EffectConfig {
             mix: 100.0,
             range_db: -100.0,
             hold_ms: 0.0,
+            inline: false,
             voice_aware: false,
             bands: None,
             plugin: None,
         }
     }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -350,6 +361,21 @@ impl ChainConfig {
             }
         }
         Ok(())
+    }
+
+    /// Delay the built-in effects add at `sample_rate`, in samples: today only
+    /// noise suppression in inline mode. Plugins report their own.
+    pub fn effect_latency_samples(&self, sample_rate: u32) -> u32 {
+        if self.bypassed {
+            return 0;
+        }
+        self.effects
+            .iter()
+            .filter(|effect| {
+                effect.enabled && effect.kind == EffectKind::NoiseSuppression && effect.inline
+            })
+            .map(|_| crate::denoise::inline_delay_samples(sample_rate))
+            .sum()
     }
 
     /// Prepares a chain with no plugin nodes; plugin stages pass audio through.
@@ -502,10 +528,12 @@ impl ChainConfig {
                     EffectKind::NoiseSuppression => {
                         let mut state = Suppressor::new(sample_rate);
                         state.set_range_db(config.range_db);
+                        state.set_inline(config.inline);
                         let idx = denoisers.len() as u8;
                         last_denoiser = Some(idx);
                         denoisers.push(DenoiseSlot {
                             range_db: config.range_db,
+                            inline: config.inline,
                             state,
                             heard: wet[index],
                         });
@@ -1228,6 +1256,7 @@ pub struct PreparedChain(Box<PreparedChainData>);
 #[derive(Clone)]
 struct DenoiseSlot {
     range_db: f32,
+    inline: bool,
     state: Box<Suppressor>,
     /// Wet share heard at the end of the last block. It runs once per block,
     /// outside the chain's crossfade, so a change of amount ramps from here.
@@ -1351,13 +1380,26 @@ struct PreparedChainData {
 
 impl PreparedChain {
     /// What runs once at each position (a plugin slot, or `u8::MAX` for a
-    /// noise suppressor), so two chains can be compared.
+    /// noise suppressor, `u8::MAX - 1` in inline mode), so two chains can be
+    /// compared. Switching inline mode moves the voice by 20 ms, so it counts
+    /// as a new layout and the whole chain crossfades.
     fn plugin_layout(&self) -> impl Iterator<Item = Option<u8>> + '_ {
         self.0.stages[..self.0.count]
             .iter()
             .map(|stage| match stage {
                 Stage::Plugin(slot) => Some(*slot),
-                Stage::Denoise(_) => Some(u8::MAX),
+                Stage::Denoise(slot) => Some(
+                    if self
+                        .0
+                        .denoisers
+                        .get(usize::from(*slot))
+                        .is_some_and(|d| d.inline)
+                    {
+                        u8::MAX - 1
+                    } else {
+                        u8::MAX
+                    },
+                ),
                 _ => None,
             })
     }
@@ -1371,6 +1413,7 @@ impl PreparedChain {
         for (new, old) in self.0.denoisers.iter_mut().zip(live.0.denoisers.iter_mut()) {
             std::mem::swap(&mut new.state, &mut old.state);
             new.state.set_range_db(new.range_db);
+            new.state.set_inline(new.inline);
             old.state.freeze_from(&new.state);
             new.heard = old.heard;
         }
@@ -1407,10 +1450,16 @@ impl PreparedChain {
         let blend = (target < 1.0 || denoiser.heard < 1.0) && data.dry.len() >= frames * 2;
         let (dry_left, dry_right) = data.dry.split_at_mut(data.dry.len() / 2);
         if blend {
-            dry_left[..frames].copy_from_slice(left);
-            dry_right[..frames].copy_from_slice(right);
+            // The voice the filter saw: in inline mode, held back as the wet is.
+            denoiser.state.process_keeping_dry(
+                left,
+                right,
+                &mut dry_left[..frames],
+                &mut dry_right[..frames],
+            );
+        } else {
+            denoiser.state.process(left, right);
         }
-        denoiser.state.process(left, right);
         meter.reduction_db = meter.reduction_db.max(denoiser.state.reduction_db());
         if blend {
             // It runs once per block, outside the crossfade: ramp the amount.
@@ -2058,15 +2107,23 @@ impl ChainProcessor {
     }
 
     /// The first stage of the live chain that adds delay: a plugin whose
-    /// node reports latency.
+    /// node reports latency, or noise suppression in inline mode.
     pub fn first_slow_stage(&self) -> Option<usize> {
         let data = &self.active.0;
-        data.stages[..data.count].iter().position(|stage| {
-            matches!(stage, Stage::Plugin(slot)
-                if self.nodes.get(usize::from(*slot))
+        data.stages[..data.count]
+            .iter()
+            .position(|stage| match stage {
+                Stage::Plugin(slot) => self
+                    .nodes
+                    .get(usize::from(*slot))
                     .and_then(Option::as_ref)
-                    .is_some_and(|node| node.latency() > 0))
-        })
+                    .is_some_and(|node| node.latency() > 0),
+                Stage::Denoise(slot) => data
+                    .denoisers
+                    .get(usize::from(*slot))
+                    .is_some_and(|denoiser| denoiser.inline),
+                _ => false,
+            })
     }
 
     /// `early` is `(stage, buffer)`: the block is copied into the buffer just
@@ -2391,6 +2448,104 @@ mod tests {
         };
         assert!(config.prepare(48_000).is_ok());
     }
+
+    #[test]
+    fn inline_noise_suppression_reports_its_delay() {
+        let mut config = chain(EffectKind::NoiseSuppression);
+        assert_eq!(
+            config.effect_latency_samples(48_000),
+            0,
+            "no delay by default"
+        );
+        config.effects[0].inline = true;
+        assert_eq!(config.effect_latency_samples(48_000), 960);
+        assert_eq!(
+            config.effect_latency_samples(96_000),
+            crate::denoise::inline_delay_samples(96_000)
+        );
+        config.effects.push(config.effects[0].clone());
+        assert_eq!(
+            config.effect_latency_samples(48_000),
+            1920,
+            "each one adds its own"
+        );
+        config.effects[1].enabled = false;
+        assert_eq!(
+            config.effect_latency_samples(48_000),
+            960,
+            "a bypassed one adds none"
+        );
+        config.bypassed = true;
+        assert_eq!(config.effect_latency_samples(48_000), 0);
+        // Inline means nothing to other effects.
+        let mut gate = chain(EffectKind::Gate);
+        gate.effects[0].inline = true;
+        assert_eq!(gate.effect_latency_samples(48_000), 0);
+    }
+
+    #[test]
+    fn chains_without_inline_mode_read_and_write_as_before() {
+        let saved = r#"{"bypassed":false,"effects":[{"kind":"noiseSuppression","rangeDb":-24.0}]}"#;
+        let config: ChainConfig = serde_json::from_str(saved).unwrap();
+        assert!(!config.effects[0].inline, "zero delay unless asked");
+        let written = serde_json::to_value(&config).unwrap();
+        assert!(written["effects"][0].get("inline").is_none(), "{written}");
+
+        let inline: ChainConfig = serde_json::from_str(
+            r#"{"bypassed":false,"effects":[{"kind":"noiseSuppression","inline":true}]}"#,
+        )
+        .unwrap();
+        assert!(inline.effects[0].inline);
+        assert_eq!(
+            serde_json::to_value(&inline).unwrap()["effects"][0]["inline"],
+            true
+        );
+    }
+
+    #[test]
+    fn switching_inline_mode_keeps_noise_suppression_running() {
+        let zero = chain(EffectKind::NoiseSuppression);
+        let mut inline = zero.clone();
+        inline.effects[0].inline = true;
+        // One chain switches mode three times; the other stays as it was.
+        let mut switched = ChainProcessor::new(zero.prepare(48_000).unwrap(), 48_000);
+        let mut reference = ChainProcessor::new(zero.prepare(48_000).unwrap(), 48_000);
+        let input = stereo_noise(48_000 * 3);
+        let switches = [100, 130, 160];
+        let (mut settled, mut switched_energy, mut reference_energy) = (0.0, 0.0, 0.0);
+        for (index, block) in input.chunks(960).enumerate() {
+            match index {
+                100 | 160 => switched.replace(inline.prepare(48_000).unwrap()),
+                130 => switched.replace(zero.prepare(48_000).unwrap()),
+                _ => {}
+            }
+            let (mut a, mut b) = (block.to_vec(), block.to_vec());
+            switched.process(&mut a);
+            reference.process(&mut b);
+            match index {
+                50..100 => settled += rms(&b) / 50.0,
+                100..250 => {
+                    switched_energy += rms(&a).powi(2);
+                    reference_energy += rms(&b).powi(2);
+                }
+                _ => {}
+            }
+            // Each switch crossfades: no burst of noise, no restart.
+            if switches.iter().any(|&at| (at..at + 3).contains(&index)) {
+                assert!(
+                    rms(&a) < 2.0 * settled,
+                    "block {index}: {:.1}x the settled floor",
+                    rms(&a) / settled
+                );
+            }
+        }
+        assert!(
+            switched_energy < 1.1 * reference_energy,
+            "{:.1} dB over the chain that never switched",
+            10.0 * (switched_energy / reference_energy).log10()
+        );
+    }
+
     #[test]
     fn gain_bypass_and_order_are_observable() {
         let mut c = chain(EffectKind::Gain);
@@ -2878,6 +3033,43 @@ mod tests {
         let mut early = vec![9.0f32; data.len()];
         assert!(!processor.process_with_monitor(&mut data, MonitorTap::FullChain, &mut early));
         assert!(early.iter().all(|&v| v == 9.0));
+    }
+
+    #[test]
+    fn skipping_slow_effects_skips_inline_noise_suppression() {
+        let mut config = ChainConfig {
+            bypassed: false,
+            effects: vec![
+                EffectConfig {
+                    kind: EffectKind::Gain,
+                    gain_db: 6.0206,
+                    ..Default::default()
+                },
+                EffectConfig {
+                    kind: EffectKind::NoiseSuppression,
+                    ..Default::default()
+                },
+            ],
+        };
+        let processor = ChainProcessor::new(config.prepare(48_000).unwrap(), 48_000);
+        assert_eq!(processor.first_slow_stage(), None, "no delay by default");
+
+        config.effects[1].inline = true;
+        let mut processor = ChainProcessor::new(config.prepare(48_000).unwrap(), 48_000);
+        assert_eq!(processor.first_slow_stage(), Some(1));
+        let input = sine(0..2_000);
+        let mut data = input.clone();
+        let mut early = vec![9.0f32; input.len()];
+        assert!(processor.process_with_monitor(&mut data, MonitorTap::SkipSlow, &mut early));
+        // The monitor hears the gain before noise suppression, undelayed.
+        for (index, (heard, sent)) in early.iter().zip(&input).enumerate() {
+            assert!((heard - sent * 2.0).abs() < 1e-4, "{index}: {heard} {sent}");
+        }
+
+        // Turned off, it is not in the way.
+        config.effects[1].enabled = false;
+        let processor = ChainProcessor::new(config.prepare(48_000).unwrap(), 48_000);
+        assert_eq!(processor.first_slow_stage(), None);
     }
 
     #[test]

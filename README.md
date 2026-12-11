@@ -24,7 +24,8 @@ keeps running in the notification area after you close the window.
 - **Built-in effects:** high-pass, gate, parametric EQ (up to 8 bands you drag
   on the response curve), compressor, gain and sample-peak limiter. Each has a
   graphical editor with sliders and exact values, docked or in its own window.
-- **Noise suppression** removes fans, hum and room noise with no added delay
+- **Noise suppression** removes fans, hum and room noise with no added delay,
+  or, if you choose, a little more of it for about 20 ms of delay
   ([how](docs/NOISE-SUPPRESSION.md)). The gate can open only for a voice, so
   a cough or a keyboard doesn't open it.
 - **VST3 and VST2 plugins** run in the same chain. A plugin's own interface opens inside

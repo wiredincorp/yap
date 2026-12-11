@@ -89,6 +89,8 @@ internal sealed class EffectEditorView : UserControl
 
     private double? _viewport;
     private double? _activeSampleRate;
+    /// <summary>What the connected engine can run, for choices only newer engines have.</summary>
+    private readonly IReadOnlyCollection<string>? _capabilities;
     private int _columns;
     private bool _updating;
     private bool _dragging;
@@ -137,8 +139,10 @@ internal sealed class EffectEditorView : UserControl
         (EqShape.TiltShelf, "Tilt shelf"),
     ];
 
-    public EffectEditorView(EffectConfig value, string label, Action<EffectConfig> changed, double? sampleRate)
+    public EffectEditorView(EffectConfig value, string label, Action<EffectConfig> changed, double? sampleRate,
+        IReadOnlyCollection<string>? capabilities = null)
     {
+        _capabilities = capabilities;
         _value = value;
         _label = label;
         _changed = changed;
@@ -469,9 +473,20 @@ internal sealed class EffectEditorView : UserControl
 
             case EffectKind.NoiseSuppression:
                 AddKnob("Most removed", v => v.RangeDb, -100, 0, 1, -100, false, false, n => n <= -99.5 ? "All" : $"{-n:0} dB", (v, n) => v with { RangeDb = n }, TeOrange);
-                DeckHeader(PillRow("Strength", NoiseGuide.Strengths.Select(strength =>
+                var strengthRow = PillRow("Strength", NoiseGuide.Strengths.Select(strength =>
                     (strength.Name, (string?)strength.Hint, (Func<EffectConfig, EffectConfig>)(v => v with { RangeDb = strength.RangeDb }),
-                     (Func<EffectConfig, bool>)(v => Math.Abs(v.RangeDb - strength.RangeDb) < 0.5f))).ToList(), "Noise suppression strength"));
+                     (Func<EffectConfig, bool>)(v => Math.Abs(v.RangeDb - strength.RangeDb) < 0.5f))).ToList(), "Noise suppression strength");
+                // Delay against removal is the user's call: the choice says what each side costs.
+                if (NoiseGuide.InlineOffered(_capabilities, _value))
+                {
+                    DeckHeaderLines([strengthRow], [PillRow("Mode", NoiseGuide.Modes.Select(mode =>
+                        (mode.Name, (string?)mode.Hint, (Func<EffectConfig, EffectConfig>)(v => v with { Inline = mode.Inline }),
+                         (Func<EffectConfig, bool>)(v => v.Inline == mode.Inline))).ToList(), "Noise suppression mode")]);
+                }
+                else
+                {
+                    DeckHeader(strengthRow);
+                }
                 body.Children.Add(_knobDeck);
                 break;
         }

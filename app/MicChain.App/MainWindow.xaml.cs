@@ -1002,11 +1002,12 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _input.Push(20 * Math.Log10(Math.Max(meters.InputPeak, 1e-7)));
         PushSetupGuideMeter(meters.InputPeak);
         _output.Push(20 * Math.Log10(Math.Max(meters.OutputPeak, 1e-7)));
-        // The measured delay leaves out the plugins' own, which they report.
-        var plugins = _state.Streams is { SampleRate: > 0 } streams ? _state.PluginLatencySamples * 1000.0 / streams.SampleRate : 0;
-        var total = meters.LatencyMs + plugins;
-        ShowRoutingMeters(meters, total, plugins);
-        ShowStreamMeters(meters, total, plugins);
+        // The measured delay leaves out the plugins' own, which they report,
+        // and inline noise suppression's, which the engine reports.
+        var (plugins, effects) = PluginPresentation.AddedDelayMs(_state);
+        var total = meters.LatencyMs + plugins + effects;
+        ShowRoutingMeters(meters, total, plugins, effects);
+        ShowStreamMeters(meters, total, plugins, effects);
     });
 
     /// <summary>

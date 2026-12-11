@@ -191,7 +191,7 @@ public sealed record PassthroughInfo(StreamInfo Capture, StreamInfo Render, int 
 public sealed record AudioState(AudioStatus Status, string? Error, AudioSettings Settings, PassthroughInfo? Streams, string? MonitorError = null,
     IReadOnlyList<PluginStatus>? Plugins = null, string? PluginsSuspended = null, uint PluginLatencySamples = 0,
     IReadOnlyList<DeviceFallback>? DeviceFallbacks = null, HeadphoneState? Headphones = null,
-    GainLockState? GainLock = null);
+    GainLockState? GainLock = null, uint EffectLatencySamples = 0);
 
 /// <summary>
 /// How one plugin effect in the chain is doing. <paramref name="Quarantined"/>: the instance
@@ -436,6 +436,13 @@ public sealed record EffectConfig
     /// <summary>How long the gate stays open after the level falls, in ms.</summary>
     public float HoldMs { get; init; }
     /// <summary>
+    /// Noise suppression runs RNNoise inline: more removal around words for about
+    /// 20 ms of delay. Off (the default) adds no delay, and is left out of the
+    /// JSON so engines without inline mode read the chain as before.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Inline { get; init; }
+    /// <summary>
     /// Gate only: open only while RNNoise hears a voice, from the noise
     /// suppression before the gate or else the gate's own voice check. Engines
     /// with "chain.voiceGate.v1". Left out when off, so older engines and
@@ -461,11 +468,12 @@ public sealed record EffectConfig
         && ThresholdDb.Equals(other.ThresholdDb) && Ratio.Equals(other.Ratio) && AttackMs.Equals(other.AttackMs)
         && ReleaseMs.Equals(other.ReleaseMs) && CeilingDb.Equals(other.CeilingDb) && Plugin == other.Plugin
         && SlopeDb.Equals(other.SlopeDb) && KneeDb.Equals(other.KneeDb) && Mix.Equals(other.Mix)
-        && RangeDb.Equals(other.RangeDb) && HoldMs.Equals(other.HoldMs) && VoiceAware == other.VoiceAware
+        && RangeDb.Equals(other.RangeDb) && HoldMs.Equals(other.HoldMs) && Inline == other.Inline
+        && VoiceAware == other.VoiceAware
         && (Bands is null ? other.Bands is null : other.Bands is not null && Bands.SequenceEqual(other.Bands));
 
     public override int GetHashCode() =>
-        HashCode.Combine(Kind, Enabled, GainDb, FrequencyHz, Q, ThresholdDb, Ratio,
+        HashCode.Combine(Kind, Enabled, GainDb, FrequencyHz, Q, ThresholdDb, HashCode.Combine(Ratio, Inline),
             HashCode.Combine(AttackMs, ReleaseMs, CeilingDb, Plugin, Bands?.Count, SlopeDb, KneeDb, HashCode.Combine(Mix, VoiceAware)));
 
     /// <summary>The bands an equalizer runs, with older single-bell settings expressed as one band.</summary>

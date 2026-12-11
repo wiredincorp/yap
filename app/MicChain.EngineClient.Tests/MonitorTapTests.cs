@@ -57,6 +57,21 @@ public sealed class MonitorTapTests
     }
 
     [Fact]
+    public void Inline_noise_suppression_is_a_slow_effect_and_the_default_mode_is_not()
+    {
+        var noise = new EffectConfig { Kind = EffectKind.NoiseSuppression };
+        var zero = new ChainConfig(false, [Gain, noise, Plugin("verb", "Room")]);
+        Assert.Equal("Room", MonitorTapChoice.FirstSlowEffect(zero, Plugins, 48_000)?.Name);
+
+        var inline = zero with { Effects = [Gain, noise with { Inline = true }, Plugin("verb", "Room")] };
+        var slow = MonitorTapChoice.FirstSlowEffect(inline, Plugins, 48_000);
+        Assert.Equal("Noise suppression", slow?.Name);
+        Assert.Equal(22, slow!.Value.SkippedMs, 3);
+        Assert.Equal(22, MonitorTapChoice.ChainDelayMs(inline, Plugins, 48_000), 3);
+        Assert.Contains("before Noise suppression, about 22 ms sooner", MonitorTapChoice.Describe(MonitorTap.SkipSlow, inline, Plugins, 48_000));
+    }
+
+    [Fact]
     public void Each_choice_says_what_it_trades_and_that_the_stream_keeps_every_effect()
     {
         Assert.Equal("You hear every effect, with the same delay as your stream. Skip slow effects or Mic only is quicker, but you hear fewer effects.",

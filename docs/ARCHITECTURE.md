@@ -341,11 +341,11 @@ docs/                      This document
   virtual cable and a sound check's recording always get the whole chain.
   `micOnly` copies the block before any effect. `skipSlow` copies it just
   before the first plugin stage whose node reports latency (read on the
-  audio thread, so it follows live latency changes); with no such plugin the
-  monitor hears the whole chain. While a chain update with a new plugin
-  layout fades in, the copy comes from the incoming chain alone. The
-  monitor's mix (below) starts from the copy in place of the processed mic.
-  The capture thread reads the
+  audio thread, so it follows live latency changes) or the first noise
+  suppressor in inline mode; with neither the monitor hears the whole chain.
+  While a chain update with a new plugin layout fades in, the copy comes
+  from the incoming chain alone. The monitor's mix (below) starts from the
+  copy in place of the processed mic. The capture thread reads the
   setting from an atomic once per buffer and copies into a buffer allocated
   before the stream starts, only while a monitor is attached, so changing it
   reopens nothing.
