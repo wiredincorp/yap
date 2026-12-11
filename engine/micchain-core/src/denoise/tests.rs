@@ -734,12 +734,17 @@ fn compare_modes_on_a_recording() {
             // The level of each 20 ms of speech against the clean voice's,
             // which leaves phase out.
             let (mut level, mut count) = (0.0, 0.0);
-            for frame in 50..output.len().min(input.len()) / window {
-                if active[frame] {
-                    let at = frame * window..(frame + 1) * window;
-                    level += 20.0 * (rms(&output[at.clone()]) / rms(&clean[at])).log10();
-                    count += 1.0;
-                }
+            let frames = output.len().min(input.len()) / window;
+            for (frame, _) in active
+                .iter()
+                .enumerate()
+                .take(frames)
+                .skip(50)
+                .filter(|(_, a)| **a)
+            {
+                let at = frame * window..(frame + 1) * window;
+                level += 20.0 * (rms(&output[at.clone()]) / rms(&clean[at])).log10();
+                count += 1.0;
             }
             let mut pause = (0.0, 0.0);
             for i in rate..output.len().min(input.len()) {

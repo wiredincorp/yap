@@ -72,11 +72,14 @@ delay. [NOISE-SUPPRESSION.md](NOISE-SUPPRESSION.md) explains how it works.
   back 20 ms so RNNoise's gains line up with it (no fast path); the delay is
   reported as `effectLatencySamples` and added to the footer's latency. The
   zero-delay mode stays the default.
-- **DeepFilterNet "High quality"**
-  ([MIT or Apache-2.0](https://github.com/rikorose/deepfilternet)), only if
-  RNNoise falls short in practice. It removes noise that overlaps the voice
-  better, but costs more CPU, needs model files and adds at least about
-  20 ms.
+- **DeepFilterNet "High quality"**: **built**
+  ([MIT or Apache-2.0](https://github.com/rikorose/deepfilternet)). It removes
+  noise that overlaps the voice better, but costs more CPU, needs model files
+  and adds at least about 20 ms. *How: noise suppression's third **Mode**
+  (`highQuality`) runs DeepFilterNet3 from `deep-filter-rt`, model embedded,
+  on a service thread fed through lock-free rings; 55 ms of delay and about
+  2.5% of one core, with inline RNNoise held back as long playing while the
+  model loads or if the service falls behind.*
 
 ## 2. Low-latency work
 
@@ -122,8 +125,8 @@ says what it trades.
 6. **Separate monitor and stream mix** (F5), then channels (F6). This is the
    largest engine change. It starts with a design note (ADR), because the
    mixer must swap into the audio thread without allocating.
-7. **DeepFilterNet "High quality"**, more mixes and per-app routing, if still
-   wanted. M6 whenever signing is solved.
+7. **DeepFilterNet "High quality"** (built), more mixes and per-app routing,
+   if still wanted. M6 whenever signing is solved.
 
 ## Open questions
 

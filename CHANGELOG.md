@@ -73,6 +73,14 @@
   themselves. The footer's delay and its **Delay** list count the extra
   delay, and the effect's row shows "+20 ms". Chains and presets saved before
   keep no delay.
+- A third **Mode**, **High quality · +55 ms**, runs DeepFilterNet3 instead of
+  RNNoise. It removes more of the noise under your voice (hiss most of all),
+  but uses more CPU (about 2.5% of one core instead of 1%) and delays your
+  voice by 55 ms, your monitor too unless **Monitor hears** skips slow
+  effects. The model is built into yap: nothing to download. While it loads,
+  or if your PC falls behind, More removal plays in its place, so the sound
+  never drops out. No delay stays the default; try High quality by ear if
+  the other modes leave too much noise.
 
 ## 1.2.0-a
 
