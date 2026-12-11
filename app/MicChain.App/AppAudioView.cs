@@ -9,8 +9,9 @@ namespace MicChain.App;
 /// <summary>
 /// App audio: other apps' sound sent into the mic, such as music or a game
 /// for a stream. Each app that plays sound gets a switch and a volume; the
-/// engine keeps the choice and follows the app when it restarts. It goes to
-/// the mic only: the monitor would echo what the user already hears.
+/// engine keeps the choice and follows the app when it restarts. By default it
+/// goes to the mic only (the monitor would echo what the user already hears);
+/// each group's level in each mix is set on the Channels page.
 /// </summary>
 internal sealed class AppAudioView : UserControl
 {
@@ -54,7 +55,7 @@ internal sealed class AppAudioView : UserControl
         ToolTipService.SetToolTip(refresh, "Look for apps that play sound");
         refresh.Click += async (_, _) => await RefreshAsync();
         var header = MixerPages.Header(MixerPages.Switcher(MixerPage.AppAudio, choose), refresh);
-        var intro = TextStyles.Text("Send an app's sound into your mic, such as music or a game for your stream. Listeners hear it; your monitor doesn't, so it doesn't echo.", TextStyles.SecondaryCaption, wrap: true);
+        var intro = TextStyles.Text("Send an app's sound into your mic, such as music or a game for your stream. Listeners hear it; your monitor doesn't unless you turn it up on Channels, so it doesn't echo.", TextStyles.SecondaryCaption, wrap: true);
         var body = new StackPanel { Spacing = 12 };
         body.Children.Add(intro);
         body.Children.Add(_note);

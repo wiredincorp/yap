@@ -2204,9 +2204,9 @@ fn run_capture(
                         .then_some(early);
                     let timed = stamp.zip(now_100ns());
                     // A sound check records the processed microphone alone,
-                    // and plays back on the monitor instead of it. The monitor
-                    // hears the soundboard and the second input but not the
-                    // apps, which the user already hears from the apps themselves.
+                    // and plays back on the monitor instead of it. The seat
+                    // makes the monitor's mix and the stream's: the mic and
+                    // each channel at their level in each.
                     match &mut seat {
                         Some(seat) => {
                             seat.record(stereo);

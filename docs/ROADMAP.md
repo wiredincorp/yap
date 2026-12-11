@@ -25,7 +25,8 @@ plugin marketplaces, macOS and a Stream Deck plugin. Already decided:
 - **App audio** (Ctrl+3): per-app capture through process loopback, mixed into
   the mic. **Soundboard** (Ctrl+2). **What you hear** (Ctrl+4): a second
   chain for everything you hear. **Channels** (Ctrl+5): soundboard, app
-  groups and a second input, each with a level, mute, meter and chain (F6).
+  groups and a second input, each with a level, mute, meter and chain (F6),
+  and a level in the stream and in what you hear, as has the mic (F5).
 - **Audio engine**:
   - WASAPI shared mode uses `IAudioClient3` periods, and its threads run under
     MMCSS.
@@ -105,8 +106,8 @@ says what it trades.
 | F2 | **Meter target band and gain hint**: a speaking-level band on the input meter, and "talk for 5 seconds" to suggest a gain. | App (engine for the hint) | Most bad audio is gain that is wrong before any effect. Small. **Built**: the engine's `level.check` keeps the input meter's 50 ms peaks for 5 s on the control side, and the app turns the speaking peak into a suggestion (`GainHint`) from the input meter, Ctrl+K and the setup guide. |
 | F3 | **Global hotkeys**: mute, push-to-talk, monitor on or off, soundboard pads. | App | Works in games and full-screen apps. This is the alternative to a Stream Deck plugin. **Built**: Settings › Hotkeys (none set by default) registers each key with `RegisterHotKey` on a thread of its own and polls only the push-to-talk key for its release; a key another app holds, a duplicate or one of yap's own shortcuts is named under its row. They work while yap's window is open. |
 | F4 | **Gain lock**: stop other apps changing the Windows mic level. | App | Chat apps with automatic gain fight the chain. **Built**: an opt-in setting (off by default); the engine watches the input's `IAudioEndpointVolume` notifications and restores the held level. |
-| F5 | **Separate monitor and stream mix**: what you hear and what they hear, with separate levels for the mic, app audio and the soundboard. | Engine, app | Music can go to the stream without echoing in your headphones, or the reverse. README lists this as a limitation. |
-| F6 | **Channels**: app groups, the soundboard and a second input, each with a level, mute, meter and optionally its own chain. | Engine, app | **Built** ahead of F5, with fixed routing ([ADR 0001](adr/0001-mixer-channels.md)). Headphone EQ is now "effects on what you hear". |
+| F5 | **Separate monitor and stream mix**: what you hear and what they hear, with separate levels for the mic, app audio and the soundboard. | Engine, app | Music can go to the stream without echoing in your headphones, or the reverse. **Built** ([ADR 0002](adr/0002-monitor-and-stream-mix.md)): the mic and each F6 channel have a Stream and a You hear level on Channels; the levels are atomics the audio thread ramps, and the monitor mix has a buffer made in advance. Defaults keep the old routing. |
+| F6 | **Channels**: app groups, the soundboard and a second input, each with a level, mute, meter and optionally its own chain. | Engine, app | **Built** ahead of F5, with fixed routing ([ADR 0001](adr/0001-mixer-channels.md)); F5 replaced that routing with per-mix levels. Headphone EQ is now "effects on what you hear". |
 | F7 | **More mixes** (for example, chat and a recording), each to one or more devices. | Engine, app, a cable per mix until M6 | Only if F5 and F6 aren't enough. |
 | F8 | **Per-app routing**: take an app off the speakers and into a channel. | App (undocumented Windows API) or driver | Today the app is captured by loopback and still plays on its own device. |
 
@@ -119,9 +120,9 @@ says what it trades.
    the setup guide. Sound check is built.
 4. **Fast monitor and ASIO buffer** (L3, L4), as settings. Both are built.
 5. **Hotkeys and gain lock** (F3, F4). Both are built.
-6. **Separate monitor and stream mix** (F5), then channels (F6). This is the
-   largest engine change. It starts with a design note (ADR), because the
-   mixer must swap into the audio thread without allocating.
+6. **Separate monitor and stream mix** (F5), then channels (F6). Both are
+   built: channels first, then the two mixes on top of them
+   ([ADR 0002](adr/0002-monitor-and-stream-mix.md)).
 7. **DeepFilterNet "High quality"**, more mixes and per-app routing, if still
    wanted. M6 whenever signing is solved.
 

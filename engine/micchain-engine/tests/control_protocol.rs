@@ -724,6 +724,75 @@ async fn channels_have_levels_mutes_meters_and_chains_of_their_own() {
     server.stop().await;
 }
 
+#[tokio::test]
+async fn the_mic_and_each_channel_have_a_level_in_the_stream_and_the_monitor() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    let hello = client
+        .request(json!({ "id": 1, "method": "engine.hello" }))
+        .await;
+    let capabilities = hello["result"]["capabilities"].as_array().unwrap();
+    assert!(capabilities.contains(&json!("mixes.v1")));
+
+    // The defaults are the routing yap had before the mixes.
+    let reply = client
+        .request(json!({ "id": 2, "method": "channels.list" }))
+        .await;
+    let result = &reply["result"];
+    assert_eq!(result["mic"], json!({ "stream": 1.0, "monitor": 1.0 }));
+    let channels = result["channels"].as_array().unwrap();
+    let mixes: Vec<(f64, f64)> = channels
+        .iter()
+        .map(|c| {
+            (
+                c["stream"].as_f64().unwrap(),
+                c["monitor"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(mixes, [(1.0, 1.0), (1.0, 0.0), (1.0, 1.0)]);
+
+    // App audio in the monitor only; the voice out of the monitor.
+    let reply = client
+        .request(json!({ "id": 3, "method": "channels.set", "params": { "id": "apps", "stream": 0, "monitor": 0.5 } }))
+        .await;
+    let apps = &reply["result"]["channels"][1];
+    assert_eq!(
+        (apps["stream"].as_f64(), apps["monitor"].as_f64()),
+        (Some(0.0), Some(0.5))
+    );
+    assert_eq!(apps["monitored"], true);
+    let reply = client
+        .request(
+            json!({ "id": 4, "method": "channels.set", "params": { "id": "mic", "monitor": 0 } }),
+        )
+        .await;
+    assert_eq!(
+        reply["result"]["mic"],
+        json!({ "stream": 1.0, "monitor": 0.0 })
+    );
+
+    for (id, params) in [
+        (5, json!({ "id": "apps", "stream": 2 })),
+        (6, json!({ "id": "mic", "level": 0.5 })),
+        (7, json!({ "id": "mic", "monitor": -0.1 })),
+    ] {
+        let refused = client
+            .request(json!({ "id": id, "method": "channels.set", "params": params }))
+            .await;
+        assert_eq!(refused["error"]["code"], "invalid_params", "{params}");
+    }
+
+    // Back to the defaults, for the other tests in this process.
+    client
+        .request(json!({ "id": 8, "method": "channels.set", "params": { "id": "apps", "stream": 1, "monitor": 0 } }))
+        .await;
+    client
+        .request(json!({ "id": 9, "method": "channels.set", "params": { "id": "mic", "stream": 1, "monitor": 1 } }))
+        .await;
+    server.stop().await;
+}
+
 /// Opens the machine's real default devices, muted so nothing is audible.
 /// On a machine without audio devices the engine must report that instead.
 #[tokio::test]

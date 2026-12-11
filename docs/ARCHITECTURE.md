@@ -359,9 +359,8 @@ docs/                      This document
   audio thread, so it follows live latency changes) or the first noise
   suppressor in inline mode; with neither the monitor hears the whole chain.
   While a chain update with a new plugin layout fades in, the copy comes
-  from the incoming chain alone. The channels the monitor hears (the
-  soundboard and the second input) are mixed into the copy as they are into
-  the stream. The capture thread reads the
+  from the incoming chain alone. The monitor's mix (below) starts from the
+  copy in place of the processed mic. The capture thread reads the
   setting from an atomic once per buffer and copies into a buffer allocated
   before the stream starts, only while a monitor is attached, so changing it
   reopens nothing.
@@ -379,9 +378,16 @@ docs/                      This document
 - Channels (engines with `channels.v1`): soundboard clips, app groups and an
   optional second input are channels on the mix bus, each with a level, mute,
   meter and its own chain of built-in effects. They are added after the mic
-  chain; the soundboard and second input are heard in the monitor, app audio
-  is not. Settings are in `channels.json`. Design, real-time handover and
+  chain. Settings are in `channels.json`. Design, real-time handover and
   protocol: [ADR 0001](adr/0001-mixer-channels.md).
+- Monitor and stream mixes (engines with `mixes.v1`): the mic and each
+  channel have a level in the stream (the main output) and in the monitor,
+  0 to 1, after the channel's own level. The defaults are the old fixed
+  routing: everything in the stream; the mic, soundboard and second input in
+  the monitor, app groups not. Levels are atomics the audio thread ramps
+  across a piece; the monitor's mix has a buffer made with the bus's player.
+  Saved in `channels.json` (`stream`/`monitor` per channel, `mic`). Design:
+  [ADR 0002](adr/0002-monitor-and-stream-mix.md).
 - Global hotkeys live in the app, not the engine, and need no protocol
   change: they send the same `audio.configure` (mute, monitor) and soundboard
   requests as the buttons. `GlobalHotkeys` registers them with
