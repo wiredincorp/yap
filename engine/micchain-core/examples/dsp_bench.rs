@@ -235,6 +235,68 @@ fn main() {
         }
     }
 
+    // 2b'. High quality noise suppression. The audio thread's share (inline
+    // RNNoise, the delay and the handover) runs on a copy without the
+    // service, so only that is timed. The model's share runs on the service
+    // thread: timed through the same stream, per 10 ms of audio, at 48 kHz
+    // and at 44.1 kHz (with the conversions to and from 48 kHz).
+    {
+        let rate = 48_000u32;
+        let frames = 480;
+        let cfg_hq = ChainConfig {
+            bypassed: false,
+            effects: vec![EffectConfig {
+                kind: EffectKind::NoiseSuppression,
+                high_quality: true,
+                ..Default::default()
+            }],
+        };
+        let mut proc_hq = ChainProcessor::new(cfg_hq.prepare(rate).unwrap().clone(), rate);
+        let mut block = make_signal(frames, 0.1);
+        bench(
+            "stage_noise_suppression_high_quality_audio_thread_10ms_48k",
+            2000,
+            || {
+                proc_hq.process(black_box(&mut block));
+            },
+        );
+        let started = Instant::now();
+        let model = micchain_core::denoise::deep::load_model().expect("the model loads");
+        println!(
+            "{:<48} {:>10.1} ms",
+            "deepfilternet_model_load",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        for rate in [48_000u32, 44_100] {
+            let frames = rate as usize / 100;
+            let mut stream = micchain_core::denoise::deep::Stream::new(model.clone(), rate);
+            let mut state = 0x2545_F491_4F6C_DD1Du64;
+            let source: Vec<f32> = (0..frames * 100)
+                .map(|i| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    let noise = (state >> 40) as f32 / (1u64 << 24) as f32 * 0.02 - 0.01;
+                    noise + 0.1 * (i as f32 * 220.0 / rate as f32 * std::f32::consts::TAU).sin()
+                })
+                .collect();
+            let mut offset = 0;
+            bench(
+                &format!("deepfilternet_service_10ms_{:.1}k", rate as f32 / 1000.0),
+                1000,
+                || {
+                    stream
+                        .incoming
+                        .extend_from_slice(&source[offset..offset + frames]);
+                    offset = (offset + frames) % source.len();
+                    stream.run();
+                    black_box(&stream.outgoing);
+                    stream.outgoing.clear();
+                },
+            );
+        }
+    }
+
     // 2c. A voice-aware gate with no noise suppression before it: it runs
     // its own copy of RNNoise's analysis.
     for voice_aware in [false, true] {

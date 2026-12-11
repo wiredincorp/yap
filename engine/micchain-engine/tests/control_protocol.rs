@@ -437,6 +437,13 @@ async fn input_channels_switch_without_reopening_the_input_and_are_saved() {
             .contains(&json!("chain.noiseSuppression.inline.v1")),
         "{hello}"
     );
+    assert!(
+        hello["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("chain.noiseSuppression.highQuality.v1")),
+        "{hello}"
+    );
     client
         .request(json!({ "id": 2, "method": "audio.configure", "params": { "muted": true } }))
         .await;
@@ -1502,9 +1509,10 @@ async fn the_level_check_listens_for_five_seconds_while_audio_runs() {
     server.stop().await;
 }
 
-/// Inline noise suppression holds the voice back about 20 ms; the state
-/// reports that delay at the running rate, and nothing without inline mode.
-/// Skipped without audio devices. Never uses ASIO.
+/// Inline noise suppression holds the voice back about 20 ms, and high
+/// quality mode about 55 ms; the state reports that delay at the running
+/// rate, and nothing without either. Skipped without audio devices. Never
+/// uses ASIO.
 #[tokio::test]
 async fn inline_noise_suppression_reports_its_delay() {
     let _devices = AUDIO_DEVICES.lock().await;
@@ -1547,8 +1555,27 @@ async fn inline_noise_suppression_reports_its_delay() {
         (effect["ms"].as_f64().unwrap() - ms).abs() < 0.01,
         "{delay}"
     );
+
+    // High quality wins over inline, and is saved alongside it.
+    let high = client
+        .request(json!({ "id": 6, "method": "chain.set", "params": { "bypassed": false, "effects": [{ "kind": "noiseSuppression", "inline": true, "highQuality": true }] } }))
+        .await;
+    assert_eq!(
+        high["result"]["settings"]["chain"]["effects"][0]["highQuality"], true,
+        "{high}"
+    );
+    let samples = high["result"]["effectLatencySamples"].as_u64().unwrap();
+    let ms = samples as f64 * 1000.0 / rate as f64;
+    assert!((54.9..55.1).contains(&ms), "{ms:.2} ms at {rate} Hz");
+    let delay = client
+        .request(json!({ "id": 7, "method": "audio.delay" }))
+        .await;
+    assert!(
+        (delay["result"]["effects"][0]["ms"].as_f64().unwrap() - ms).abs() < 0.01,
+        "{delay}"
+    );
     client
-        .request(json!({ "id": 6, "method": "audio.stop" }))
+        .request(json!({ "id": 8, "method": "audio.stop" }))
         .await;
     server.stop().await;
 }
