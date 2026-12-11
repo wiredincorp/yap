@@ -507,6 +507,12 @@ impl PluginManager {
             .sum()
     }
 
+    /// The latency instance `id` reports, in samples at the running rate,
+    /// while it is loaded.
+    pub fn latency_samples(&self, id: &str) -> Option<u32> {
+        self.loaded.get(id).map(|loaded| loaded.latency_samples)
+    }
+
     /// The running path stopped; its nodes are gone.
     pub fn stopped(&mut self) {
         self.installed.clear();

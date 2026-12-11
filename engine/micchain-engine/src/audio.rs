@@ -34,6 +34,7 @@ use crate::settings::{
 };
 use crate::{info, warn};
 
+pub mod delay;
 mod gain_lock;
 mod headphones;
 mod lifecycle;
@@ -129,6 +130,8 @@ enum Command {
     Diagnostics(oneshot::Sender<String>),
     /// Listen to the output cable's recording side for a few seconds more.
     CheckCable(oneshot::Sender<Result<CableHearing, String>>),
+    /// Where the running path's delay comes from.
+    Delay(oneshot::Sender<Result<delay::DelayBreakdown, String>>),
     /// Start measuring the input level (true), or say how a check went.
     CheckLevel(bool, oneshot::Sender<Result<LevelReading, String>>),
     /// Open the control panel of the input's ASIO driver.
@@ -221,6 +224,12 @@ impl AudioHandle {
     /// into. Each call keeps the check going for a few seconds more.
     pub async fn check_cable(&self) -> Option<Result<CableHearing, String>> {
         self.ask(Command::CheckCable).await
+    }
+
+    /// Where the running path's delay comes from: the input buffer, the
+    /// pacing margin, each effect, the output buffer and the device or cable.
+    pub async fn delay(&self) -> Option<Result<delay::DelayBreakdown, String>> {
+        self.ask(Command::Delay).await
     }
 
     /// "Talk for 5 seconds": `start` begins measuring the input level; every
@@ -495,6 +504,9 @@ impl Controller {
                             None => Err("audio is not running".to_owned()),
                         };
                         let _ = reply.send(result);
+                    }
+                    Some(Command::Delay(reply)) => {
+                        let _ = reply.send(self.delay());
                     }
                     Some(Command::CheckLevel(start, reply)) => {
                         let now = Instant::now();
@@ -841,6 +853,16 @@ impl Controller {
             settings,
             streams: self.running.as_ref().map(|running| running.info().clone()),
         }
+    }
+
+    fn delay(&self) -> Result<delay::DelayBreakdown, String> {
+        let running = self.running.as_ref().ok_or("audio is not running")?;
+        Ok(delay::breakdown(
+            running.delay(),
+            running.info(),
+            &self.settings.chain,
+            |id| self.plugins.latency_samples(id),
+        ))
     }
 
     async fn diagnostics(&mut self) -> String {

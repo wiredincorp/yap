@@ -217,6 +217,74 @@ pub struct PassthroughStats {
     pub chain_updates: u64,
 }
 
+/// Where [`PassthroughStats::latency_ms`] comes from, split into parts that
+/// add up to it. Read without resetting anything, so any client may ask.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PathDelay {
+    /// The same figure as [`PassthroughStats::latency_ms`].
+    pub path_ms: f32,
+    /// Whether `path_ms` is a measurement rather than a buffer estimate.
+    pub measured: bool,
+    /// Input buffer: a capture packet filling up, the driver and the wake-up.
+    pub input_ms: f32,
+    /// Pacing margin: audio kept beyond the worst case the pacing has seen.
+    pub margin_ms: f32,
+    /// Output buffer: what waits in yap's queue and the output's Windows
+    /// buffer, apart from the margin.
+    pub output_buffer_ms: f32,
+    /// After the Windows buffer: the output device's mixer, driver and
+    /// hardware, or on a virtual cable, the time to its recording side.
+    pub output_ms: f32,
+    /// The output is a virtual cable, so `output_ms` is the cable's share.
+    pub cable: bool,
+    /// On a cable, `output_ms` was corrected by recording its other side;
+    /// otherwise it is an estimate of one cable period.
+    pub cable_measured: bool,
+}
+
+impl PathDelay {
+    /// Splits a path delay into parts that add up to `path_ms`. Measured
+    /// parts are taken as they are, the margin as far as the rest leaves room
+    /// for it, and the output buffer is what remains. Before the delay is
+    /// measured, `path_ms` is the buffer estimate: one capture packet
+    /// (`packet_ms`) plus what is queued, and the pacing has added no margin.
+    pub fn split(path_ms: f32, measured: bool, parts: DelayParts) -> Self {
+        let path_ms = path_ms.max(0.0);
+        let (input, output, margin) = if measured {
+            (parts.input_ms, parts.output_ms, parts.margin_ms)
+        } else {
+            (parts.packet_ms, 0.0, 0.0)
+        };
+        let input_ms = input.clamp(0.0, path_ms);
+        let output_ms = output.clamp(0.0, path_ms - input_ms);
+        let margin_ms = margin.clamp(0.0, path_ms - input_ms - output_ms);
+        Self {
+            path_ms,
+            measured,
+            input_ms,
+            margin_ms,
+            output_buffer_ms: (path_ms - input_ms - output_ms - margin_ms).max(0.0),
+            output_ms,
+            cable: parts.cable,
+            cable_measured: parts.cable && parts.cable_measured,
+        }
+    }
+}
+
+/// The parts of a path's delay the stream threads measured, for
+/// [`PathDelay::split`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DelayParts {
+    pub input_ms: f32,
+    pub output_ms: f32,
+    pub margin_ms: f32,
+    /// One capture packet, for the estimate before anything is measured.
+    pub packet_ms: f32,
+    pub cable: bool,
+    pub cable_measured: bool,
+}
+
 /// What a check of the cable's recording side has found so far. Counts only
 /// grow while audio runs, so a client compares two answers.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1019,6 +1087,41 @@ impl Passthrough {
             cable_missed: shared.cable_missed.load(Ordering::Relaxed),
         }
     }
+
+    /// Where the path's delay comes from. Unlike [`Passthrough::stats`] it
+    /// resets nothing, so it can be read alongside the meters.
+    pub fn delay(&self) -> PathDelay {
+        let shared = &self.shared;
+        let rate = self.info.sample_rate as f32;
+        let frames_to_ms = |frames: u32| frames as f32 * 1000.0 / rate;
+        let measured = f32::from_bits(shared.delay_bits.load(Ordering::Relaxed));
+        let packet_ms = frames_to_ms(self.info.capture.period_frames);
+        let path_ms = if measured > 0.0 {
+            measured
+        } else {
+            packet_ms
+                + frames_to_ms(shared.buffered_frames.load(Ordering::Relaxed))
+                + frames_to_ms(shared.render_padding_frames.load(Ordering::Relaxed))
+        };
+        PathDelay::split(
+            path_ms,
+            measured > 0.0,
+            DelayParts {
+                input_ms: f32::from_bits(shared.input_delay_bits.load(Ordering::Relaxed)),
+                output_ms: f32::from_bits(shared.output_delay_bits.load(Ordering::Relaxed)),
+                margin_ms: frames_to_ms(margin_frames(self.info.sample_rate, self.margin_ms)),
+                packet_ms,
+                cable: self.info.render.cable_recording.is_some(),
+                cable_measured: shared.cable_measured.load(Ordering::Relaxed),
+            },
+        )
+    }
+}
+
+/// Frames the pacing keeps beyond the worst case it has seen.
+fn margin_frames(rate: u32, margin_ms: Option<f32>) -> u32 {
+    let margin = margin_ms.unwrap_or(DEFAULT_MARGIN_MS).clamp(0.0, 50.0);
+    (margin * rate as f32 / 1000.0) as u32
 }
 
 /// Counts one judgement of the cable meter.
@@ -1074,7 +1177,6 @@ const DEFAULT_MARGIN_MS: f32 = 1.0;
 impl BufferPlan {
     fn new(capture: &StreamInfo, render: &StreamInfo, margin_ms: Option<f32>) -> Self {
         let rate = capture.sample_rate;
-        let margin = margin_ms.unwrap_or(DEFAULT_MARGIN_MS).clamp(0.0, 50.0);
         Self {
             // One capture packet that can still be on its way, the period the
             // endpoint takes next, and one more: some endpoints take two
@@ -1083,7 +1185,7 @@ impl BufferPlan {
             start_fill: capture.period_frames + 2 * render.period_frames + rate / 200,
             headroom: 2 * capture.period_frames.max(render.period_frames),
             packet: capture.period_frames,
-            margin: (margin * rate as f32 / 1000.0) as u32,
+            margin: margin_frames(rate, margin_ms),
         }
     }
 }
@@ -3683,6 +3785,90 @@ mod tests {
         let plan = BufferPlan::new(&info(48_000, 240), &info(48_000, 480), Some(2.0));
         assert_eq!(plan.start_fill, 240 + 960 + 240);
         assert_eq!((plan.headroom, plan.margin), (960, 96));
+    }
+
+    #[test]
+    fn a_measured_delay_splits_into_parts_that_add_up_to_it() {
+        let parts = DelayParts {
+            input_ms: 3.0,
+            output_ms: 1.5,
+            margin_ms: 1.0,
+            packet_ms: 10.0,
+            cable: false,
+            cable_measured: true,
+        };
+        let delay = PathDelay::split(12.0, true, parts);
+        assert_eq!(
+            (
+                delay.input_ms,
+                delay.margin_ms,
+                delay.output_buffer_ms,
+                delay.output_ms
+            ),
+            (3.0, 1.0, 6.5, 1.5)
+        );
+        assert!(delay.measured);
+        assert!(
+            !delay.cable_measured,
+            "only a cable is measured on its other side"
+        );
+        let sum = delay.input_ms + delay.margin_ms + delay.output_buffer_ms + delay.output_ms;
+        assert!((sum - delay.path_ms).abs() < 1e-4);
+    }
+
+    #[test]
+    fn parts_never_add_up_to_more_than_the_delay() {
+        // Measurements from different moments can overlap; the later parts give way.
+        let parts = DelayParts {
+            input_ms: 4.0,
+            output_ms: 3.0,
+            margin_ms: 2.0,
+            cable: true,
+            ..DelayParts::default()
+        };
+        let delay = PathDelay::split(6.0, true, parts);
+        assert_eq!(
+            (
+                delay.input_ms,
+                delay.output_ms,
+                delay.margin_ms,
+                delay.output_buffer_ms
+            ),
+            (4.0, 2.0, 0.0, 0.0)
+        );
+        assert!(delay.cable && !delay.cable_measured);
+    }
+
+    #[test]
+    fn before_a_measurement_the_estimate_is_a_packet_plus_the_queue() {
+        let parts = DelayParts {
+            input_ms: 9.0,
+            output_ms: 9.0,
+            margin_ms: 1.0,
+            packet_ms: 10.0,
+            cable: true,
+            cable_measured: true,
+        };
+        let delay = PathDelay::split(25.0, false, parts);
+        assert!(!delay.measured);
+        assert_eq!(
+            (
+                delay.input_ms,
+                delay.margin_ms,
+                delay.output_buffer_ms,
+                delay.output_ms
+            ),
+            (10.0, 0.0, 15.0, 0.0)
+        );
+        assert!(delay.cable_measured);
+    }
+
+    #[test]
+    fn the_margin_in_frames_follows_the_rate_and_the_limits() {
+        assert_eq!(margin_frames(48_000, None), 48);
+        assert_eq!(margin_frames(44_100, Some(2.0)), 88);
+        assert_eq!(margin_frames(48_000, Some(500.0)), 2400);
+        assert_eq!(margin_frames(48_000, Some(-1.0)), 0);
     }
 
     #[test]

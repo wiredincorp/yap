@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Delay
+
+- **Where the delay comes from**: click the footer's delay (the output
+  button) and its menu starts with **Delay**, which lists the input buffer,
+  the pacing margin, each plugin and noise suppression, the output buffer, and
+  the output device or the virtual cable. Hover a line for what it is.
+  Figures worked out from buffer sizes rather than measured say "estimate",
+  and the total says "about". The list also says what the total leaves out:
+  Windows' rate conversion, the receiving app's own buffer, and the virtual
+  cable until the delay has been measured.
+
 ## 1.2.0-a
 
 This release adds noise suppression, mixer channels (app groups, the

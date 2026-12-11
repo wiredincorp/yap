@@ -182,6 +182,14 @@ public sealed class EngineConnection : IAsyncDisposable
         RequestAsync("cable.check", EngineJsonContext.Default.CableHearing, token);
 
     /// <summary>
+    /// Where the running path's delay comes from: input buffer, pacing margin, each effect,
+    /// output buffer and the output device or cable. Needs "audio.delay.v1" and running audio;
+    /// the engine answers with an error while audio is stopped.
+    /// </summary>
+    public Task<DelayBreakdown> GetDelayAsync(CancellationToken token = default) =>
+        RequestAsync("audio.delay", EngineJsonContext.Default.DelayBreakdown, token);
+
+    /// <summary>
     /// "Talk for 5 seconds": with <paramref name="start"/>, the engine starts measuring the
     /// microphone's level (audio must run); every call says how far it is, or what it found.
     /// It only measures and changes nothing. Needs "level.check.v1".
