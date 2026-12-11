@@ -1271,6 +1271,7 @@ impl Controller {
             asio: options.asio,
             asio_driver: self.settings.asio_driver.clone(),
             asio_long_buffer: options.asio_long_buffer,
+            asio_buffer: self.settings.asio_buffer,
             margin_ms: Some(options.margin_ms),
             cable_delay: match options.cable_delay {
                 settings::CableDelay::Estimate => CableDelay::Estimate,
@@ -1560,6 +1561,7 @@ mod tests {
             asio_driver: asio.then(|| "Audient USB Audio ASIO Driver".into()),
             asio_fallback: None,
             asio_tried: None,
+            asio_buffer: None,
             exclusive_fallback: None,
             cable_recording: None,
         }

@@ -413,6 +413,16 @@
           <ComboBox x:Name="AsioDriverChoice" MinWidth="240" MaxWidth="360" HorizontalAlignment="Stretch" DisplayMemberPath="Label" SelectedValuePath="Value" SelectionChanged="OnAudioSettingChanged" AutomationProperties.Name="ASIO driver for the input"/>
          </local:SettingRow>
         </StackPanel>
+        <StackPanel x:Name="AsioBufferRow" Visibility="Collapsed">
+         <Border Style="{StaticResource SettingsDividerStyle}"/>
+         <local:SettingRow x:Name="AsioBufferSetting" Title="ASIO buffer">
+          <ComboBox x:Name="AsioBufferChoice" MinWidth="240" MaxWidth="360" HorizontalAlignment="Stretch" DisplayMemberPath="Label" SelectionChanged="OnAudioSettingChanged" AutomationProperties.Name="ASIO buffer size"/>
+         </local:SettingRow>
+         <StackPanel x:Name="AsioBufferHint" Visibility="Collapsed" Spacing="8" Margin="16,0,16,14">
+          <TextBlock x:Name="AsioBufferHintText" Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="Wrap"/>
+          <Button x:Name="AsioBufferStepUp" Click="OnAsioBufferStepUpClicked"/>
+         </StackPanel>
+        </StackPanel>
         <Border x:Name="AsioStatusPill" Visibility="Collapsed" Margin="16,0,16,12" CornerRadius="8" Padding="10,6" Background="{ThemeResource SegmentTrackBrush}">
          <TextBlock x:Name="AsioStatus" Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="Wrap"/>
         </Border>
