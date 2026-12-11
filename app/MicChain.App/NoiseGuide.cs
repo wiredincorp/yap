@@ -21,6 +21,43 @@ public static class NoiseGuide
     /// <summary>The engine capability that adds noise suppression.</summary>
     public const string Capability = "chain.noiseSuppression.v1";
 
+    /// <summary>The engine capability that adds inline mode.</summary>
+    public const string InlineCapability = "chain.noiseSuppression.inline.v1";
+
+    /// <summary>
+    /// A choice of how noise suppression trades delay for removal. The engine
+    /// reports inline mode's exact delay at the running rate.
+    /// </summary>
+    public sealed record Mode(string Name, bool Inline, string Hint);
+
+    /// <summary>No delay first: it is the default and the safe choice for anyone who monitors.</summary>
+    public static readonly IReadOnlyList<Mode> Modes =
+    (Mode[])[
+        new("No delay", false, "Adds no delay, so what you hear of yourself stays in time. A little less noise is removed just after each word"),
+        new("More removal · +20 ms", true, "Inline: removes more noise just after each word and keeps word starts whole, but your voice reaches everyone about 20 ms later, and your monitor too unless Monitor hears skips slow effects. Best if you don't listen to yourself"),
+    ];
+
+    /// <summary>
+    /// Whether the editor offers the delay choice: the engine must run inline
+    /// mode. A chain already set to inline still shows it, so it can be turned off.
+    /// </summary>
+    public static bool InlineOffered(IReadOnlyCollection<string>? capabilities, EffectConfig value) =>
+        value.Inline || capabilities?.Contains(InlineCapability) == true;
+
+    /// <summary>The chain row's summary: the strength, and More removal when inline. The row's delay mark shows the 20 ms.</summary>
+    public static string Summary(EffectConfig value) =>
+        (value.RangeDb <= -99.5f ? "Full" : $"Up to {-value.RangeDb:0} dB") + (value.Inline ? " · More removal" : string.Empty);
+
+    /// <summary>The delay inline mode adds, as the engine counts it at 48 kHz (960 samples).</summary>
+    public const double InlineDelayMs = 20;
+
+    /// <summary>
+    /// The delay a noise suppressor adds while audio passes through it: inline mode's
+    /// 20 ms, or none. Off, or in a bypassed chain, it adds nothing.
+    /// </summary>
+    public static double DelayMs(EffectConfig value, bool chainBypassed) =>
+        value is { Kind: EffectKind.NoiseSuppression, Inline: true, Enabled: true } && !chainBypassed ? InlineDelayMs : 0;
+
     /// <summary>
     /// Whether Add effect offers a built-in: noise suppression is for the mic
     /// chain only, and needs an engine new enough to run it.
@@ -54,11 +91,13 @@ public static class NoiseGuide
     public static string Describe(EffectConfig value)
     {
         if (!value.Enabled) { return "Bypassed: your voice and the room pass through unchanged."; }
-        const string Orange = " Orange is the noise being taken away. It adds no delay.";
+        var orange = " Orange is the noise being taken away." + (value.Inline
+            ? " Inline: your voice is about 20 ms later, for more removal around words."
+            : " It adds no delay.");
         if (value.RangeDb > -0.5f) { return "Set to remove nothing, so your voice passes unchanged. Turn up Most removed to lower the noise."; }
         return value.RangeDb <= -99.5f
-            ? "Removes steady noise like fans, hum and air conditioning, while you talk and between words." + Orange
-            : $"Turns steady noise down by up to {-value.RangeDb:0} dB, so a little of the room stays and your voice sounds natural." + Orange;
+            ? "Removes steady noise like fans, hum and air conditioning, while you talk and between words." + orange
+            : $"Turns steady noise down by up to {-value.RangeDb:0} dB, so a little of the room stays and your voice sounds natural." + orange;
     }
 
     /// <summary>The live readout: how much noise is being taken away right now.</summary>

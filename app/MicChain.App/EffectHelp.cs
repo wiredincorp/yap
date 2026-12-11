@@ -21,7 +21,7 @@ public static class EffectHelp
         EffectKind.Compressor => "Evens out loud and quiet speech. Sound above the threshold is turned down by the ratio.",
         EffectKind.Limiter => "Raises your level and holds every peak under the max level, so you never clip.",
         EffectKind.Plugin => "A VST3 or VST2 plugin. Use its own view, or the parameter list for yap's controls.",
-        EffectKind.NoiseSuppression => "Removes steady background noise, like fans, hum and air conditioning, while you talk and between words. It adds no delay.",
+        EffectKind.NoiseSuppression => "Removes steady background noise, like fans, hum and air conditioning, while you talk and between words. It adds no delay unless you choose More removal.",
         _ => "",
     };
 
@@ -122,6 +122,7 @@ public static class EffectHelp
             new("Orange", "The noise being taken away, live"),
             new("Strength", "Light and Medium keep a little of the room; Full removes all the noise it can"),
             new("Most removed", "Set exactly how far the noise is turned down"),
+            new("Mode", "No delay keeps your voice in time; More removal clears more noise around words for about 20 ms of delay"),
         ],
         _ => [],
     };

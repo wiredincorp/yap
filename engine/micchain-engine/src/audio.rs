@@ -98,6 +98,10 @@ pub struct AudioState {
     /// Sum of the latencies the loaded plugins report, in samples at the
     /// running rate. Not compensated; reported once processing is set up.
     pub plugin_latency_samples: u32,
+    /// Delay the built-in effects add, in samples at the running rate: noise
+    /// suppression in inline mode. Not in the measured latency, like plugin
+    /// latency; 0 while stopped.
+    pub effect_latency_samples: u32,
     /// Saved devices that are not the ones in use, with why. Empty when every
     /// saved device was found.
     pub device_fallbacks: Vec<DeviceFallback>,
@@ -840,6 +844,11 @@ impl Controller {
             plugins: self.plugins.statuses(&self.settings.chain),
             plugins_suspended: self.plugins.suspended().map(str::to_owned),
             plugin_latency_samples: self.plugins.chain_latency_samples(&self.settings.chain),
+            effect_latency_samples: self.running.as_ref().map_or(0, |running| {
+                self.settings
+                    .chain
+                    .effect_latency_samples(running.info().sample_rate)
+            }),
             status: match (&self.running, self.settings.enabled) {
                 (Some(_), _) => AudioStatus::Running,
                 (None, true) => AudioStatus::Recovering,
