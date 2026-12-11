@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use micchain_core::asio::BufferChoice;
 use micchain_core::chain::{ChainConfig, MonitorTap};
 use micchain_core::dsp::InputChannels;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -127,6 +128,11 @@ pub struct AudioSettings {
     /// adds delay; some prefer it for the driver's own timing. A choice
     /// between delay and stability, so it is the user's to make.
     pub asio_long_buffer: bool,
+    /// Which of the ASIO driver's buffer sizes the input asks for: the
+    /// smallest, the one its control panel is set to, or the largest. Less
+    /// delay against fewer clicks, so it is the user's choice. Absent in
+    /// older files, which get `balanced`: the size yap always used.
+    pub asio_buffer: BufferChoice,
     pub monitor_enabled: bool,
     pub monitor_device_id: Option<String>,
     /// Where the monitor hears the chain from: the whole chain (the default,
@@ -359,6 +365,7 @@ impl Default for AudioSettings {
             asio: true,
             asio_driver: None,
             asio_long_buffer: false,
+            asio_buffer: BufferChoice::Balanced,
             monitor_enabled: false,
             monitor_device_id: None,
             monitor_tap: MonitorTap::FullChain,
@@ -393,6 +400,7 @@ pub struct AudioSettingsPatch {
     #[serde(deserialize_with = "present")]
     pub asio_driver: Option<Option<String>>,
     pub asio_long_buffer: Option<bool>,
+    pub asio_buffer: Option<BufferChoice>,
     pub monitor_enabled: Option<bool>,
     #[serde(deserialize_with = "present")]
     pub monitor_device_id: Option<Option<String>>,
@@ -513,6 +521,9 @@ impl AudioSettings {
         if let Some(long_buffer) = patch.asio_long_buffer {
             self.asio_long_buffer = long_buffer;
         }
+        if let Some(buffer) = patch.asio_buffer {
+            self.asio_buffer = buffer;
+        }
         if let Some(enabled) = patch.monitor_enabled {
             self.monitor_enabled = enabled;
         }
@@ -554,6 +565,9 @@ impl AudioSettings {
             if self.capture_device_id != before.capture_device_id
                 || self.render_device_id != before.render_device_id
                 || self.asio_driver != before.asio_driver
+                // A new size is only ever given to a stopped driver: the
+                // path is stopped and opened again.
+                || self.asio_buffer != before.asio_buffer
                 || self.engine() != options_before
             {
                 PatchEffect::Streams
@@ -1028,6 +1042,43 @@ mod tests {
         assert_eq!(settings.asio_driver, None);
         settings.apply(patch(r#"{"asioDriver": ""}"#)).unwrap();
         assert_eq!(settings.asio_driver, None);
+    }
+
+    #[test]
+    fn an_asio_buffer_choice_reopens_the_input_and_keeps_the_preset() {
+        let mut settings = AudioSettings::default();
+        assert_eq!(settings.asio_buffer, BufferChoice::Balanced);
+        assert_eq!(
+            settings
+                .apply(patch(r#"{"asioBuffer": "lowest"}"#))
+                .unwrap(),
+            PatchEffect::Streams,
+            "a new size is only given to a stopped driver"
+        );
+        assert_eq!(settings.asio_buffer, BufferChoice::Lowest);
+        // Like the driver, the buffer is a device choice: Auto stays Auto.
+        assert_eq!(settings.preset(), EnginePreset::Auto);
+        assert_eq!(
+            settings
+                .apply(patch(r#"{"asioBuffer": "lowest"}"#))
+                .unwrap(),
+            PatchEffect::Nothing
+        );
+        // The mute button sends everything but the buffer: it stays.
+        settings.apply(patch(r#"{"muted": false}"#)).unwrap();
+        assert_eq!(settings.asio_buffer, BufferChoice::Lowest);
+        assert!(serde_json::from_str::<AudioSettingsPatch>(r#"{"asioBuffer": "huge"}"#).is_err());
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["asioBuffer"], "lowest");
+    }
+
+    #[test]
+    fn a_settings_file_from_before_the_asio_buffer_keeps_the_panels_size() {
+        let old =
+            r#"{"version":1,"asio":true,"asioDriver":null,"asioLongBuffer":false,"enabled":true}"#;
+        let settings: AudioSettings = serde_json::from_str(old).unwrap();
+        assert_eq!(settings.asio_buffer, BufferChoice::Balanced);
+        assert!(settings.asio);
     }
 
     #[test]

@@ -116,6 +116,7 @@ mod tests {
             asio_driver: None,
             asio_fallback: None,
             asio_tried: None,
+            asio_buffer: None,
             exclusive_fallback: None,
             cable_recording: None,
         }
