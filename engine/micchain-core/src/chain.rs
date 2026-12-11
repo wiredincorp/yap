@@ -2812,7 +2812,11 @@ mod tests {
 
     #[test]
     fn the_monitor_tap_round_trips_through_its_bits_and_its_name() {
-        for tap in [MonitorTap::FullChain, MonitorTap::SkipSlow, MonitorTap::MicOnly] {
+        for tap in [
+            MonitorTap::FullChain,
+            MonitorTap::SkipSlow,
+            MonitorTap::MicOnly,
+        ] {
             assert_eq!(MonitorTap::from_bits(tap.to_bits()), tap);
         }
         assert_eq!(MonitorTap::from_bits(99), MonitorTap::FullChain);

@@ -1265,18 +1265,22 @@ mod tests {
         assert_eq!(settings.monitor_tap, MonitorTap::SkipSlow);
         assert_eq!(settings.preset(), EnginePreset::Auto);
         assert_eq!(
-            settings.apply(patch(r#"{"monitorTap":"skipSlow"}"#)).unwrap(),
+            settings
+                .apply(patch(r#"{"monitorTap":"skipSlow"}"#))
+                .unwrap(),
             PatchEffect::Nothing
         );
         settings
             .apply(patch(r#"{"monitorTap":"micOnly"}"#))
             .unwrap();
         save(&path, &settings).unwrap();
-        assert!(fs::read_to_string(&path).unwrap().contains(r#""monitorTap": "micOnly""#));
-        assert_eq!(load(&path), (settings, None));
         assert!(
-            serde_json::from_str::<AudioSettingsPatch>(r#"{"monitorTap":"fastest"}"#).is_err()
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains(r#""monitorTap": "micOnly""#)
         );
+        assert_eq!(load(&path), (settings, None));
+        assert!(serde_json::from_str::<AudioSettingsPatch>(r#"{"monitorTap":"fastest"}"#).is_err());
     }
 
     #[test]

@@ -372,14 +372,18 @@ async fn the_monitor_tap_is_advertised_and_changes_without_touching_the_streams(
     );
     for (id, tap) in [(2, "skipSlow"), (3, "micOnly"), (4, "fullChain")] {
         let reply = client
-            .request(json!({ "id": id, "method": "audio.configure", "params": { "monitorTap": tap } }))
+            .request(
+                json!({ "id": id, "method": "audio.configure", "params": { "monitorTap": tap } }),
+            )
             .await;
         assert_eq!(reply["result"]["settings"]["monitorTap"], tap, "{reply}");
         // Neither the preset nor anything else moved with it.
         assert_eq!(reply["result"]["settings"]["enginePreset"], "auto");
     }
     let reply = client
-        .request(json!({ "id": 5, "method": "audio.configure", "params": { "monitorTap": "fastest" } }))
+        .request(
+            json!({ "id": 5, "method": "audio.configure", "params": { "monitorTap": "fastest" } }),
+        )
         .await;
     assert!(reply["error"].is_object(), "{reply}");
     server.stop().await;

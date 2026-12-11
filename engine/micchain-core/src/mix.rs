@@ -1615,10 +1615,18 @@ mod tests {
         });
         assert_eq!(firsts, 1);
         // The stream: the processed microphone and every channel.
-        assert!(block.iter().all(|&s| (s - 0.875).abs() < 1e-6), "{}", block[0]);
+        assert!(
+            block.iter().all(|&s| (s - 0.875).abs() < 1e-6),
+            "{}",
+            block[0]
+        );
         // The monitor: the early microphone and the monitored channel only.
         assert_eq!(heard.len(), block.len());
-        assert!(heard.iter().all(|&s| (s - 0.3125).abs() < 1e-6), "{}", heard[0]);
+        assert!(
+            heard.iter().all(|&s| (s - 0.3125).abs() < 1e-6),
+            "{}",
+            heard[0]
+        );
         bus.detach(10);
         bus.detach(11);
 
