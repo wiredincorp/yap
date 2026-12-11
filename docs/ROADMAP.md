@@ -1,6 +1,6 @@
 # Roadmap: plan for review
 
-Status: **proposal**, except noise reduction (section 1), the meter target band and gain hint (F2) and global hotkeys (F3), which are built.
+Status: **proposal**, except noise reduction (section 1), including the voice-aware gate, the meter target band and gain hint (F2) and global hotkeys (F3), which are built.
 Scope and order are the user's call (see [Open questions](#open-questions)).
 
 This plan covers yap's own features. It leaves out vendor hardware controls,
@@ -62,8 +62,12 @@ delay. [NOISE-SUPPRESSION.md](NOISE-SUPPRESSION.md) explains how it works.
 - **Placement**: **built**. Add effect puts it right after the high-pass and
   before any gate, compressor or limiter (`EffectPlacement` in the app).
   Existing chains don't move.
-- **Voice-aware gate**: feed RNNoise's voice probability to the gate, so a
-  cough or a keyboard doesn't open it.
+- **Voice-aware gate**: **built**. Feed RNNoise's voice probability to the
+  gate, so a cough or a keyboard doesn't open it. *How: the gate's opt-in
+  **Voice only** choice (`voiceAware`) opens it only within 200 ms of a 10 ms
+  frame RNNoise scores 0.8 or more, read from the nearest noise suppression
+  before it, or else from the gate's own copy of RNNoise's analysis; no
+  delay, and the first word after a pause opens about 20 ms late.*
 - **Inline mode** as a setting: more removal for about 20 ms of delay, for
   users who don't monitor themselves. The zero-delay mode stays the default.
 - **DeepFilterNet "High quality"**

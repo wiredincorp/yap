@@ -1,7 +1,7 @@
 use super::*;
 
 /// Repeatable pink noise (Paul Kellet's filter), like a fan.
-fn fan_noise(frames: usize, level: f64) -> Vec<f64> {
+pub(crate) fn fan_noise(frames: usize, level: f64) -> Vec<f64> {
     let mut state = 0x9E37_79B9_7F4A_7C15u64;
     let mut white = move || {
         state ^= state << 13;
@@ -205,4 +205,143 @@ fn rnnoise_port_matches_the_original() {
             db(gain)
         );
     }
+}
+
+/// Repeatable white noise in -1 to 1.
+fn white_noise(frames: usize, seed: u64) -> Vec<f64> {
+    let mut state = seed | 1;
+    (0..frames)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+        })
+        .collect()
+}
+
+/// A sung vowel at 48 kHz: glottal pulses at `pitch_hz` with a little
+/// vibrato, through three formant resonators, peaking at `peak`. "Ah" is
+/// (730, 1090, 2440) Hz, "ee" (270, 2290, 3010) Hz.
+pub(crate) fn vowel(frames: usize, pitch_hz: f64, formants: [f64; 3], peak: f64) -> Vec<f64> {
+    let rate = ANALYSIS_RATE;
+    let mut phase = 0.0;
+    let source: Vec<f64> = (0..frames)
+        .map(|i| {
+            let t = i as f64 / rate;
+            phase += pitch_hz * (1.0 + 0.03 * (2.0 * PI * 5.0 * t).sin()) / rate;
+            phase -= phase.floor();
+            let pulse = if phase < 0.4 {
+                (PI * phase / 0.4).sin()
+            } else {
+                0.0
+            };
+            pulse - 0.4
+        })
+        .collect();
+    let mut out = vec![0.0; frames];
+    for (formant, bandwidth) in formants.into_iter().zip([90.0, 110.0, 170.0]) {
+        let r = (-PI * bandwidth / rate).exp();
+        let theta = 2.0 * PI * formant / rate;
+        let (a1, a2) = (-2.0 * r * theta.cos(), r * r);
+        let (mut y1, mut y2) = (0.0, 0.0);
+        for (out, &x) in out.iter_mut().zip(&source) {
+            let y = x - a1 * y1 - a2 * y2;
+            (y2, y1) = (y1, y);
+            *out += y * (1.0 - r);
+        }
+    }
+    let top = out.iter().fold(0.0f64, |a, b| a.max(b.abs()));
+    // A 10 ms rise, like a spoken vowel.
+    out.iter()
+        .enumerate()
+        .map(|(i, v)| v / top * peak * (i as f64 / 480.0).min(1.0))
+        .collect()
+}
+
+/// A cough: a loud burst of pink noise that dies away over about 250 ms.
+pub(crate) fn cough(peak: f64) -> Vec<f64> {
+    fan_noise(12_000, 1.0)
+        .iter()
+        .enumerate()
+        .map(|(i, v)| v * peak * 10.0 * (-(i as f64) / 3_840.0).exp())
+        .collect()
+}
+
+/// Key clicks: 3 ms ticks of noise every 120 ms for `frames`.
+pub(crate) fn key_clicks(frames: usize, peak: f64) -> Vec<f64> {
+    let noise = white_noise(frames, 0x1234_5678_9ABC_DEF1);
+    (0..frames)
+        .map(|i| {
+            let since = i % 5_760;
+            if since < 150 {
+                noise[i] * peak * (-(since as f64) / 30.0).exp()
+            } else {
+                0.0
+            }
+        })
+        .collect()
+}
+
+/// Voice probabilities of each 10 ms frame of `signal` at 48 kHz.
+fn probabilities(signal: &[f64]) -> Vec<f32> {
+    let mut detector = VoiceDetector::new(48_000);
+    let mut found = Vec::new();
+    for &sample in signal {
+        if detector.push(sample as f32) {
+            found.push(detector.probability());
+        }
+    }
+    found
+}
+
+#[test]
+fn the_voice_check_tells_a_voice_from_a_cough_a_hiss_and_keys() {
+    let room = fan_noise(48_000 * 2, 0.003);
+    let with_room = |sound: &[f64]| -> Vec<f64> {
+        let mut signal = vec![0.0; 24_000];
+        signal.extend_from_slice(sound);
+        signal.resize(room.len(), 0.0);
+        signal.iter().zip(&room).map(|(a, b)| a + b).collect()
+    };
+    // Frame 50 is the first with the sound in it.
+    for (pitch, formants) in [
+        (120.0, [730.0, 1090.0, 2440.0]),
+        (200.0, [270.0, 2290.0, 3010.0]),
+    ] {
+        let voice = probabilities(&with_room(&vowel(28_800, pitch, formants, 0.3)));
+        let first = voice.iter().position(|&p| p >= VOICED);
+        assert!(
+            first.is_some_and(|frame| (50..=52).contains(&frame)),
+            "{pitch} Hz vowel: voiced from frame {first:?}"
+        );
+        assert!(voice[55..105].iter().all(|&p| p >= VOICED), "{voice:?}");
+    }
+    let hiss: Vec<f64> = white_noise(12_000, 7)
+        .iter()
+        .enumerate()
+        .map(|(i, v)| v * 0.3 * (-(i as f64) / 3_840.0).exp())
+        .collect();
+    for (name, sound) in [
+        ("cough", cough(0.3)),
+        ("hiss", hiss),
+        ("keys", key_clicks(72_000, 0.4)),
+    ] {
+        let heard = probabilities(&with_room(&sound));
+        let top = heard[5..].iter().fold(0.0f32, |a, &b| a.max(b));
+        assert!(top < VOICED, "{name} sounded like a voice: {top:.2}");
+    }
+}
+
+#[test]
+fn the_suppressor_reports_the_voice_it_hears() {
+    let mut suppressor = Suppressor::new(48_000);
+    suppressor.set_range_db(-100.0);
+    let mut signal = fan_noise(24_000, 0.003);
+    signal.extend(vowel(24_000, 150.0, [730.0, 1090.0, 2440.0], 0.3));
+    let (quiet, talking) = signal.split_at(24_000);
+    run(&mut suppressor, quiet);
+    assert!(suppressor.voice() < 0.5, "{}", suppressor.voice());
+    run(&mut suppressor, talking);
+    assert!(suppressor.voice() >= VOICED, "{}", suppressor.voice());
 }

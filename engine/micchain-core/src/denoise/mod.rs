@@ -56,6 +56,11 @@ const COEFF_STEP: usize = 16;
 /// Smallest change of any band's gain, in dB, worth a new filter.
 const REDESIGN_DB: f32 = 0.5;
 
+/// RNNoise voice probability from which a frame counts as a voice. Speech
+/// passes it within a frame or two of starting; in our tests a cough peaked
+/// at 0.74, a hiss at 0.67 and key clicks at 0.53.
+pub const VOICED: f32 = 0.8;
+
 /// Removes steady background noise from a voice with almost no delay.
 #[derive(Clone)]
 pub struct Suppressor {
@@ -67,11 +72,9 @@ pub struct Suppressor {
     frozen: bool,
 
     // Analysis on a 48 kHz side copy.
-    converter: RateConverter,
-    frame: Box<[f32; FRAME_SIZE]>,
-    fill: usize,
-    analyzer: Box<Analyzer>,
-    rnn_gains: [f32; NB_BANDS],
+    detector: VoiceDetector,
+    /// Voice probability of the last block; see [`Suppressor::voice`].
+    voice: f32,
 
     // Fast path at the device rate.
     hop: usize,
@@ -130,11 +133,8 @@ impl Suppressor {
             floor: 0.0,
             floor_changed: false,
             frozen: false,
-            converter: RateConverter::new(rate),
-            frame: Box::new([0.0; FRAME_SIZE]),
-            fill: 0,
-            analyzer: Box::new(Analyzer::new()),
-            rnn_gains: [1.0; NB_BANDS],
+            detector: VoiceDetector::build(rate),
+            voice: 0.0,
             hop,
             since_hop: 0,
             recent: vec![0.0; taps].into_boxed_slice(),
@@ -193,6 +193,7 @@ impl Suppressor {
         }
         self.history_pos = live.history_pos;
         self.reduction_db = live.reduction_db;
+        self.voice = live.voice;
         self.frozen = true;
     }
 
@@ -201,10 +202,19 @@ impl Suppressor {
         self.reduction_db
     }
 
+    /// How likely the last block held a voice, 0 to 1: RNNoise's voice
+    /// probability, the highest of the 10 ms frames that ended in the block,
+    /// or the last frame's when none did. A voice-aware gate after this
+    /// effect reads it (see [`crate::chain`]).
+    pub fn voice(&self) -> f32 {
+        self.voice
+    }
+
     /// Processes planar stereo in place. When both sides are the same, as
     /// with a mono mic, the filter runs once.
     pub fn process(&mut self, left: &mut [f64], right: &mut [f64]) {
         let same = left == right;
+        let mut voice: Option<f32> = None;
         for index in 0..left.len().min(right.len()) {
             let mono = if same {
                 left[index] as f32
@@ -212,7 +222,10 @@ impl Suppressor {
                 (0.5 * (left[index] + right[index])) as f32
             };
             if !self.frozen {
-                self.analyze(mono);
+                if self.detector.push(mono) {
+                    let p = self.detector.probability();
+                    voice = Some(voice.map_or(p, |v| v.max(p)));
+                }
                 self.fast_path(mono);
                 self.advance_fade();
             }
@@ -245,20 +258,8 @@ impl Suppressor {
                 right[index] = left[index];
             }
         }
-    }
-
-    /// Feeds the 48 kHz analysis; every 10 ms RNNoise updates its gains.
-    fn analyze(&mut self, mono: f32) {
-        let mut out = [0.0f32; MAX_CONVERTED];
-        let produced = self.converter.push(mono, &mut out);
-        for &sample in &out[..produced] {
-            // RNNoise expects 16-bit PCM levels.
-            self.frame[self.fill] = sample * 32768.0;
-            self.fill += 1;
-            if self.fill == FRAME_SIZE {
-                self.fill = 0;
-                self.analyzer.analyze(&self.frame, &mut self.rnn_gains);
-            }
+        if let Some(voice) = voice {
+            self.voice = voice;
         }
     }
 
@@ -300,7 +301,7 @@ impl Suppressor {
                 } else {
                     0.9 * *noise + 0.1 * level[band]
                 };
-            } else if self.rnn_gains[band] < NOISE_ONLY {
+            } else if self.detector.gains[band] < NOISE_ONLY {
                 // An unbiased average: tracking dips faster than rises would
                 // put the estimate under the mean, and ordinary swings of the
                 // noise would then look like speech.
@@ -318,7 +319,7 @@ impl Suppressor {
                 0.0
             };
             self.fast_gains[band] = fresh.max(self.fast_gains[band] * FAST_RELEASE);
-            gains[band] = self.rnn_gains[band]
+            gains[band] = self.detector.gains[band]
                 .max(self.fast_gains[band])
                 .max(self.floor);
         }
@@ -352,6 +353,65 @@ impl Suppressor {
             }
         }
         self.fade_pos += 1;
+    }
+}
+
+/// RNNoise's analysis on its own: a 48 kHz side copy of the input, its band
+/// gains and its voice probability, updated every 10 ms. The suppressor runs
+/// one; a voice-aware gate with no noise suppression before it runs its own.
+/// Everything is allocated in [`VoiceDetector::new`]; [`VoiceDetector::push`]
+/// does not allocate, lock or block.
+#[derive(Clone)]
+pub struct VoiceDetector {
+    converter: RateConverter,
+    frame: Box<[f32; FRAME_SIZE]>,
+    fill: usize,
+    analyzer: Box<Analyzer>,
+    gains: [f32; NB_BANDS],
+    probability: f32,
+}
+
+impl VoiceDetector {
+    /// A detector for audio at `sample_rate`.
+    pub fn new(sample_rate: u32) -> Box<Self> {
+        Box::new(Self::build(f64::from(sample_rate.max(8_000))))
+    }
+
+    fn build(rate: f64) -> Self {
+        Self {
+            converter: RateConverter::new(rate),
+            frame: Box::new([0.0; FRAME_SIZE]),
+            fill: 0,
+            analyzer: Box::new(Analyzer::new()),
+            gains: [1.0; NB_BANDS],
+            probability: 0.0,
+        }
+    }
+
+    /// Takes one mono sample at the device rate. Returns true when a 10 ms
+    /// frame finished, so the gains and [`VoiceDetector::probability`] are new.
+    #[inline]
+    pub fn push(&mut self, mono: f32) -> bool {
+        let mut out = [0.0f32; MAX_CONVERTED];
+        let produced = self.converter.push(mono, &mut out);
+        let mut analyzed = false;
+        for &sample in &out[..produced] {
+            // RNNoise expects 16-bit PCM levels.
+            self.frame[self.fill] = sample * 32768.0;
+            self.fill += 1;
+            if self.fill == FRAME_SIZE {
+                self.fill = 0;
+                self.probability = self.analyzer.analyze(&self.frame, &mut self.gains);
+                analyzed = true;
+            }
+        }
+        analyzed
+    }
+
+    /// How likely the last 10 ms frame held a voice, 0 to 1. A near-silent
+    /// frame counts as no voice.
+    pub fn probability(&self) -> f32 {
+        self.probability
     }
 }
 
@@ -569,4 +629,4 @@ fn windowed_sinc(taps: usize, cutoff: f64) -> Box<[f32]> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

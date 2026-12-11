@@ -43,6 +43,16 @@ fn live_processing_and_swaps_do_not_allocate() {
         })
         .to_vec(),
     };
+    // Voice-aware gates: one with its own voice check before the suppressor,
+    // one that hears the suppressor's after it.
+    let mut config = config;
+    let voice_gate = EffectConfig {
+        kind: EffectKind::Gate,
+        voice_aware: true,
+        ..Default::default()
+    };
+    config.effects.insert(0, voice_gate.clone());
+    config.effects.insert(7, voice_gate);
     let prepared = config.prepare(48_000).unwrap();
     let mut processor = ChainProcessor::new(prepared.clone(), 48_000);
     // A prepared chain is boxed, so its copies are made here, before tracking.
