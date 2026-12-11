@@ -44,14 +44,14 @@ public static class AsioBufferAdvice
     {
         if (sizes is null)
         {
-            return
+            return (AsioBufferOption[])
             [
                 new(AsioBuffer.Lowest, "Lowest: the driver's smallest"),
                 new(AsioBuffer.Balanced, "Balanced: as set in its control panel"),
                 new(AsioBuffer.Safe, "Safe: the driver's largest"),
             ];
         }
-        return
+        return (AsioBufferOption[])
         [
             new(AsioBuffer.Lowest, $"Lowest · {Size(sizes.Min, sampleRate)}"),
             new(AsioBuffer.Balanced, $"Balanced · {Size(sizes.Preferred, sampleRate)}"),
