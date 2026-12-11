@@ -126,6 +126,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
         CableCard.CheckHearing = CheckCableHearingAsync;
         SettingsSoundCheck.Engine = () => _engine;
         _guideSoundCheck.Engine = () => _engine;
+        CableCard.DismissedRateHint = _preferences.RateHintDismissed;
+        CableCard.RateHintDismissed += (_, key) => { _preferences = _preferences with { RateHintDismissed = key }; SavePreferences(); };
         CableCard.StatusChanged += (_, _) => { UpdateCableHint(); UpdateCableSwitch(); };
         CableHint.Closed += (_, e) =>
         {
@@ -379,7 +381,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         // The open stream's device covers "Windows default" as well as an explicit choice.
         var input = state.Streams?.Capture.DeviceId ?? state.Settings.CaptureDeviceId ?? _defaultCaptureId;
         CableCard.SetAudio(_engine is not null, CurrentRenderId, state.Status != AudioStatus.Stopped, state.Settings.Muted,
-            input, state.Status == AudioStatus.Stopped ? null : state.Error);
+            input, state.Status == AudioStatus.Stopped ? null : state.Error, state.Streams, state.Settings.LowLatency);
     }
 
     /// <summary>Tells both sound check panels whether audio runs, which a check needs.</summary>

@@ -20,7 +20,7 @@
   <!-- These tests run against the real engine binary. -->
   <ItemGroup><Compile Include="..\MicChain.App\LayoutPolicy.cs" Link="LayoutPolicy.cs"/><Compile Include="..\MicChain.App\UiPreferences.cs" Link="UiPreferences.cs"/><Compile Include="..\MicChain.App\FooterLayout.cs" Link="FooterLayout.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\EffectResponse.cs" Link="EffectResponse.cs"/><Compile Include="..\MicChain.App\EffectAmount.cs" Link="EffectAmount.cs"/><Compile Include="..\MicChain.App\PluginCatalog.cs" Link="PluginCatalog.cs"/></ItemGroup>
-  <ItemGroup><Compile Include="..\MicChain.App\CableSetup.cs" Link="CableSetup.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="..\MicChain.App\CableSetup.cs" Link="CableSetup.cs"/><Compile Include="..\MicChain.App\RateMatch.cs" Link="RateMatch.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\AppUpdate.cs" Link="AppUpdate.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\CableRouting.cs" Link="CableRouting.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\InputChannelChoices.cs" Link="InputChannelChoices.cs"/></ItemGroup>

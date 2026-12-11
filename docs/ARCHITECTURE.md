@@ -144,7 +144,10 @@ to the cable's playback endpoint. Other apps select the cable's recording
 endpoint as their microphone. yap identifies installed cables by device name,
 sets one up in a single step (enable, match formats where the cable copies
 without converting, reset levels, route) and keeps checking it; it uses actual
-Windows device names. No cable is bundled.
+Windows device names. When the microphone, the cable's two sides and the
+48 kHz most apps use differ, the card names each conversion and its cost
+(`RateMatch`). It never changes a Windows format for that; its only button
+switches yap's output to a cable that already matches. No cable is bundled.
 
 | Candidate | License | Notes |
 |---|---|---|

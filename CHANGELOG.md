@@ -52,6 +52,14 @@
   when you turn the lock on, and only while yap's microphone is on. To change
   the level yourself, turn the lock off first. It is off by default. The line
   under the switch says what it holds and how often it has put it back.
+- When your microphone, the virtual cable and what other apps receive run at
+  different sample rates, the cable card now says so: it lists the rate at
+  each step and explains the cost. Every conversion adds a little delay and
+  costs some quality, and a converted output can't use yap's shortest buffer
+  or exclusive mode. It names the devices to set to 48 kHz in Windows sound
+  settings; yap never changes Windows formats itself. When another cable
+  already runs at your microphone's rate, a button switches yap to it. **Hide**
+  keeps the hint away until the rates change.
 - When a microphone or output keeps stopping a few seconds after it starts, yap
   now names it and says to unplug it and plug it back in, or switch it off and
   on. Its driver is stuck, and choosing another input doesn't fix that. This
