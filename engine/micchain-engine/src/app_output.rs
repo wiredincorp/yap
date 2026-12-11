@@ -536,7 +536,11 @@ impl AppOutput {
     /// Puts every moved app that runs back on the Windows default, and stops
     /// moving apps: the engine is exiting.
     pub fn restore_all(&self, apps: &[AppView]) {
-        lock(&self.state).stopping = true;
+        {
+            let mut state = lock(&self.state);
+            state.stopping = true;
+            state.retry.clear();
+        }
         let apps: Vec<AppView> = apps
             .iter()
             .map(|app| AppView {
@@ -544,7 +548,6 @@ impl AppOutput {
                 ..app.clone()
             })
             .collect();
-        lock(&self.state).retry.clear();
         self.sync(&apps);
     }
 }

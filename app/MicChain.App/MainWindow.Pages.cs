@@ -33,6 +33,8 @@ public sealed partial class MainWindow : IMixerHost
         _soundboardView = new SoundboardView(this, SoundboardStore.Load(SoundboardStore.DefaultFolder), ShowPage);
         SoundboardHost.Content = _soundboardView;
         _appAudioView = new AppAudioView(this, ShowPage);
+        _appAudioView.ShowDevices(_devices);
+        _appAudioView.ShowState(_state);
         AppAudioHost.Content = _appAudioView;
         _channelsView = new ChannelsView(this, ShowPage, level => _soundboardView?.SetVolume(level))
         {

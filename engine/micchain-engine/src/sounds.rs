@@ -632,7 +632,9 @@ impl AppAudio {
 
     /// Puts every app yap took off the speakers back; the engine is exiting.
     pub fn restore_outputs(&self) {
-        self.output.restore_all(&self.output_views());
+        if self.output.active() {
+            self.output.restore_all(&self.output_views());
+        }
     }
 
     /// Each routed or moved app: whether it should be off the speakers now

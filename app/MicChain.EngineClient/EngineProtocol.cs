@@ -300,14 +300,38 @@ internal sealed record SoundVolumeRequest(double Volume);
 /// <paramref name="Enabled"/>, its sound goes into the microphone whenever it runs and
 /// audio does; <paramref name="Capturing"/> says it does now. <paramref name="Path"/> is the
 /// executable, for its icon, when the engine has seen it. Engines with "apps.audio.v1".
+/// With "apps.output.v1", <paramref name="OffSpeakers"/> says the user marked it to leave the
+/// speakers while it is captured, <paramref name="SpeakersOff"/> that it plays to the quiet
+/// output now, and <paramref name="OutputError"/> why its output couldn't be changed.
 /// </summary>
 public sealed record AppAudioInfo(string Exe, string Name, bool Running, bool Active, bool Enabled, float Gain,
-    bool Capturing, string? Error, float Level, string? Path = null, string? Group = null);
+    bool Capturing, string? Error, float Level, string? Path = null, string? Group = null,
+    bool OffSpeakers = false, bool SpeakersOff = false, string? OutputError = null);
 
-public sealed record AppAudioList(IReadOnlyList<AppAudioInfo> Apps);
+/// <summary>The apps, and with "apps.output.v1" the setting that takes them off the speakers.</summary>
+public sealed record AppAudioList(IReadOnlyList<AppAudioInfo> Apps, AppOutputState? Output = null);
+
+/// <summary>
+/// Taking apps off the speakers (engines with "apps.output.v1"): while <paramref name="Enabled"/>,
+/// each app marked off the speakers is sent to the quiet output (<paramref name="DeviceId"/>, a
+/// device nobody listens to) while it is captured, so it is heard only through its channel. It
+/// uses Windows' undocumented per-app output setting: <paramref name="Available"/> turns false,
+/// with <paramref name="Error"/>, when Windows no longer offers it. <paramref name="Problem"/> says
+/// why nothing moves while it is on (no device, a missing one, or one that is heard).
+/// <paramref name="Moved"/> lists the apps off the speakers now.
+/// </summary>
+public sealed record AppOutputState(bool Enabled, string? DeviceId, string? DeviceName, bool Available,
+    string? Problem, string? Error, IReadOnlyList<string> Moved);
 
 internal sealed record AppAudioRequest(string Exe, string? Name, bool? Enabled, double? Gain,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Group = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Group = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? OffSpeakers = null);
+
+/// <summary>A change to <see cref="AppOutputState"/>; null fields stay. An empty device clears it.</summary>
+public sealed record AppOutputPatch(
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Enabled = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeviceId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeviceName = null);
 
 /// <summary>What a channel of the mixer carries. Engines with "channels.v1".</summary>
 public enum ChannelKind
@@ -551,6 +575,7 @@ internal sealed record ErrorBody(string Code, string Message);
 [JsonSerializable(typeof(SoundVolumeRequest))]
 [JsonSerializable(typeof(AppAudioList))]
 [JsonSerializable(typeof(AppAudioRequest))]
+[JsonSerializable(typeof(AppOutputPatch))]
 [JsonSerializable(typeof(ChannelList))]
 [JsonSerializable(typeof(ChannelLevels))]
 [JsonSerializable(typeof(ChannelPatch))]
