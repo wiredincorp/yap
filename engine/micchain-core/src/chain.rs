@@ -6,7 +6,7 @@
 //! queue so the audio thread never frees them. The live path performs no
 //! allocation, locking or destruction.
 use crate::analysis::{AnalysisTap, Telemetry};
-use crate::denoise::Suppressor;
+use crate::denoise::{Suppressor, VOICED, VoiceDetector};
 use crate::dsp::db_to_gain;
 use rtrb::Producer;
 use serde::{Deserialize, Serialize};
@@ -91,6 +91,11 @@ pub const MAX_BLOCK_FRAMES: usize = 1024;
 
 /// Fade length used when a chain is replaced, in milliseconds.
 const FADE_MS: u32 = 5;
+
+/// How long a voice-aware gate may still open after the last frame that
+/// sounded like a voice, in milliseconds. It bridges the dips between words,
+/// so only the first word after a pause waits for the voice check.
+pub const VOICE_GRACE_MS: f32 = 200.0;
 
 /// Frames of input a plugin stage keeps, so the untouched share of a plugin
 /// set below full amount lines up with the plugin's reported latency. A
@@ -225,6 +230,12 @@ pub struct EffectConfig {
     pub range_db: f32,
     /// How long the gate stays open after the level falls, in ms.
     pub hold_ms: f32,
+    /// Gate only: open only while RNNoise hears a voice, so a cough, a
+    /// keyboard or a door doesn't open it. The voice probability comes from
+    /// the nearest noise suppression before the gate, or else from the
+    /// gate's own copy of RNNoise's analysis. It adds no delay.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub voice_aware: bool,
     /// Bands of an [`EffectKind::Equalizer`]; empty is flat. `None` means the
     /// single bell described by `frequency_hz`, `gain_db` and `q`, which is
     /// how presets saved before multi-band EQ describe it.
@@ -252,6 +263,7 @@ impl Default for EffectConfig {
             mix: 100.0,
             range_db: -100.0,
             hold_ms: 0.0,
+            voice_aware: false,
             bands: None,
             plugin: None,
         }
@@ -360,6 +372,9 @@ impl ChainConfig {
         let mut filters = Vec::new();
         let mut eqs = Vec::new();
         let mut denoisers = Vec::new();
+        let mut detectors = Vec::new();
+        // The last noise suppressor that runs, for voice-aware gates after it.
+        let mut last_denoiser = None;
         let mut wet = [1.0f64; MAX_EFFECTS];
         let mut delays = Vec::new();
         let mut delay_of = [NO_DELAY; MAX_EFFECTS];
@@ -427,6 +442,16 @@ impl ChainConfig {
                         Stage::Eq(idx)
                     }
                     EffectKind::Gate => Stage::Gate {
+                        voice: match (config.voice_aware, last_denoiser) {
+                            (false, _) => VoiceSource::Off,
+                            (true, Some(denoiser)) => VoiceSource::Denoiser(denoiser),
+                            (true, None) => {
+                                detectors.push(VoiceDetector::new(sample_rate));
+                                VoiceSource::Own(detectors.len() as u8 - 1)
+                            }
+                        },
+                        grace: (f64::from(VOICE_GRACE_MS) * rate / 1000.0) as u32,
+                        voiced_left: 0,
                         threshold: f64::from(db_to_gain(config.threshold_db)),
                         attack: smoothing(config.attack_ms),
                         release: smoothing(config.release_ms),
@@ -478,6 +503,7 @@ impl ChainConfig {
                         let mut state = Suppressor::new(sample_rate);
                         state.set_range_db(config.range_db);
                         let idx = denoisers.len() as u8;
+                        last_denoiser = Some(idx);
                         denoisers.push(DenoiseSlot {
                             range_db: config.range_db,
                             state,
@@ -504,6 +530,7 @@ impl ChainConfig {
             filters: filters.into_boxed_slice(),
             eqs: eqs.into_boxed_slice(),
             denoisers: denoisers.into_boxed_slice(),
+            detectors: detectors.into_boxed_slice(),
             count: self.effects.len(),
             meters: [StageMeter::default(); MAX_EFFECTS],
             wet,
@@ -1128,6 +1155,12 @@ enum Stage {
         /// Frames the gate stays open after the level falls.
         hold: u32,
         held: u32,
+        /// Where a voice-aware gate hears whether someone is talking.
+        voice: VoiceSource,
+        /// Frames a voiced frame lets the gate open for; see [`VOICE_GRACE_MS`].
+        grace: u32,
+        /// Frames left of that.
+        voiced_left: u32,
     },
     Compressor {
         threshold_db: f64,
@@ -1151,6 +1184,18 @@ enum Stage {
         gain: f64,
         drive: f64,
     },
+}
+
+/// Where a gate hears whether someone is talking.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VoiceSource {
+    /// A plain gate: the level alone opens it.
+    Off,
+    /// The noise suppressor at this index of `PreparedChainData::denoisers`,
+    /// which runs earlier in the chain on the same block.
+    Denoiser(u8),
+    /// The gate's own detector, at this index of `PreparedChainData::detectors`.
+    Own(u8),
 }
 
 #[inline]
@@ -1287,6 +1332,9 @@ struct PreparedChainData {
     filters: Box<[Cascade]>,
     eqs: Box<[Equalizer]>,
     denoisers: Box<[DenoiseSlot]>,
+    /// Voice detectors of voice-aware gates with no noise suppression before
+    /// them. Like suppressors, they move to each new chain in order.
+    detectors: Box<[Box<VoiceDetector>]>,
     count: usize,
     meters: [StageMeter; MAX_EFFECTS],
     /// Wet share of each stage, 0 to 1 (the effect's amount); 1 is fully
@@ -1325,6 +1373,9 @@ impl PreparedChain {
             new.state.set_range_db(new.range_db);
             old.state.freeze_from(&new.state);
             new.heard = old.heard;
+        }
+        for (new, old) in self.0.detectors.iter_mut().zip(live.0.detectors.iter_mut()) {
+            std::mem::swap(new, old);
         }
         // A plugin's dry path follows its node slot, wherever the plugin moved.
         for new in self.0.delays.iter_mut() {
@@ -1436,6 +1487,7 @@ impl PreparedChain {
                         open,
                         envelope,
                         held,
+                        voiced_left,
                         ..
                     },
                     Stage::Gate {
@@ -1443,6 +1495,7 @@ impl PreparedChain {
                         open: old_open,
                         envelope: old_envelope,
                         held: old_held,
+                        voiced_left: old_voiced,
                         ..
                     },
                 ) => {
@@ -1450,6 +1503,7 @@ impl PreparedChain {
                     *open = *old_open;
                     *envelope = *old_envelope;
                     *held = *old_held;
+                    *voiced_left = *old_voiced;
                 }
                 (Stage::Compressor { envelope, .. }, Stage::Compressor { envelope: old, .. }) => {
                     *envelope = *old;
@@ -1521,6 +1575,9 @@ impl PreparedChain {
                     floor,
                     hold,
                     held,
+                    voice,
+                    grace,
+                    voiced_left,
                 } => {
                     let thresh = *threshold;
                     let close_thresh = thresh * 0.5;
@@ -1534,16 +1591,44 @@ impl PreparedChain {
                     let mut h = *held;
                     let mut in_peak = 0.0f64;
                     let mut min_gain = f64::INFINITY;
+                    // A voice-aware gate opens only within `grace` frames of a
+                    // frame that sounded like a voice; a plain one always may.
+                    let aware = *voice != VoiceSource::Off;
+                    let grace_len = *grace;
+                    let mut voiced_for = *voiced_left;
+                    let mut own = None;
+                    match *voice {
+                        VoiceSource::Off => {}
+                        // The suppressor already ran on this block.
+                        VoiceSource::Denoiser(slot) => {
+                            if data
+                                .denoisers
+                                .get(usize::from(slot))
+                                .is_some_and(|denoiser| denoiser.state.voice() >= VOICED)
+                            {
+                                voiced_for = grace_len;
+                            }
+                        }
+                        VoiceSource::Own(slot) => own = data.detectors.get_mut(usize::from(slot)),
+                    }
                     for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                        if let Some(detector) = own.as_deref_mut()
+                            && detector.push((0.5 * (*l + *r)) as f32)
+                            && detector.probability() >= VOICED
+                        {
+                            voiced_for = grace_len;
+                        }
+                        let voiced = !aware || voiced_for > 0;
+                        voiced_for = voiced_for.saturating_sub(1);
                         let p = l.abs().max(r.abs());
                         in_peak = in_peak.max(p);
                         let detector = if p > env { att } else { rel };
                         env = p + detector * (env - p);
                         // 6 dB hysteresis prevents chatter near the threshold.
-                        if env >= thresh {
+                        if env >= thresh && voiced {
                             is_open = true;
                             h = hold_len;
-                        } else if env < close_thresh {
+                        } else if env < close_thresh || !voiced {
                             if h > 0 {
                                 h -= 1;
                             } else {
@@ -1561,6 +1646,7 @@ impl PreparedChain {
                     *open = is_open;
                     *envelope = env;
                     *held = h;
+                    *voiced_left = voiced_for;
                     meter.input = meter.input.max(in_peak as f32);
                     if min_gain < f64::INFINITY {
                         let reduction = (-20.0 * min_gain.max(1e-5).log10()) as f32;
@@ -2884,5 +2970,184 @@ mod tests {
         limiter.effects[0].ceiling_db = -1.0;
         assert!((settle(&limiter, 0.1) - (-20.0 + 12.0)).abs() < 0.05);
         assert!((settle(&limiter, 0.5) + 1.0).abs() < 0.05);
+    }
+
+    /// Room tone, a cough at 0.5 s, then a vowel from 1.5 s to 2.1 s, as
+    /// interleaved stereo at 48 kHz, with where the cough and the vowel are.
+    fn cough_then_vowel() -> (Vec<f32>, std::ops::Range<usize>, std::ops::Range<usize>) {
+        use crate::denoise::tests::{cough, fan_noise, vowel};
+        let mut mono = fan_noise(48_000 * 5 / 2, 0.003);
+        let cough = cough(0.3);
+        for (out, add) in mono[24_000..].iter_mut().zip(&cough) {
+            *out += add;
+        }
+        let vowel = vowel(28_800, 140.0, [730.0, 1090.0, 2440.0], 0.3);
+        for (out, add) in mono[72_000..].iter_mut().zip(&vowel) {
+            *out += add;
+        }
+        let stereo = mono.iter().flat_map(|&v| [v as f32, v as f32]).collect();
+        (
+            stereo,
+            24_000..24_000 + cough.len(),
+            72_000..72_000 + vowel.len(),
+        )
+    }
+
+    fn gate_chain(voice_aware: bool, suppressor_first: bool) -> ChainConfig {
+        let mut effects = Vec::new();
+        if suppressor_first {
+            // Removes nothing, so only its voice check matters here.
+            effects.push(EffectConfig {
+                kind: EffectKind::NoiseSuppression,
+                range_db: 0.0,
+                ..Default::default()
+            });
+        }
+        effects.push(EffectConfig {
+            kind: EffectKind::Gate,
+            threshold_db: -40.0,
+            attack_ms: 1.0,
+            release_ms: 50.0,
+            voice_aware,
+            ..Default::default()
+        });
+        ChainConfig {
+            bypassed: false,
+            effects,
+        }
+    }
+
+    /// Output level against input level over `frames`, in dB.
+    fn gate_change_db(input: &[f32], output: &[f32], frames: std::ops::Range<usize>) -> f32 {
+        let range = frames.start * 2..frames.end * 2;
+        20.0 * (rms(&output[range.clone()]) / rms(&input[range])).log10()
+    }
+
+    fn run_in_device_blocks(config: &ChainConfig, data: &mut [f32]) {
+        let mut processor = ChainProcessor::new(config.prepare(48_000).unwrap(), 48_000);
+        for block in data.chunks_mut(960) {
+            processor.process(block);
+        }
+    }
+
+    #[test]
+    fn a_voice_aware_gate_stays_shut_for_a_cough_and_opens_for_a_voice() {
+        let (input, cough, vowel) = cough_then_vowel();
+        // A plain gate opens for the cough.
+        let mut plain = input.clone();
+        run_in_device_blocks(&gate_chain(false, false), &mut plain);
+        assert!(gate_change_db(&input, &plain, cough.clone()) > -1.0);
+
+        // Its own voice check, and the one of a suppressor before it.
+        for suppressor_first in [false, true] {
+            let mut output = input.clone();
+            run_in_device_blocks(&gate_chain(true, suppressor_first), &mut output);
+            let coughed = gate_change_db(&input, &output, cough.clone());
+            assert!(
+                coughed < -30.0,
+                "{suppressor_first}: the cough came through at {coughed:.1} dB"
+            );
+            // The voice check needs a frame or two: from 30 ms in, all of it.
+            let spoken = gate_change_db(&input, &output, vowel.start + 1_440..vowel.end);
+            assert!(
+                spoken > -0.5,
+                "{suppressor_first}: the voice lost {spoken:.1} dB"
+            );
+            // It opened soon after the vowel started, so only its very start is cut.
+            let start = gate_change_db(&input, &output, vowel.start + 960..vowel.start + 1_440);
+            assert!(
+                start > -3.0,
+                "{suppressor_first}: 20-30 ms in: {start:.1} dB"
+            );
+        }
+    }
+
+    #[test]
+    fn a_voice_aware_gate_hears_the_nearest_suppressor_before_it() {
+        let gate = EffectConfig {
+            kind: EffectKind::Gate,
+            voice_aware: true,
+            ..Default::default()
+        };
+        let suppressor = EffectConfig {
+            kind: EffectKind::NoiseSuppression,
+            ..Default::default()
+        };
+        let config = ChainConfig {
+            bypassed: false,
+            effects: vec![
+                gate.clone(),
+                suppressor.clone(),
+                gate.clone(),
+                EffectConfig {
+                    enabled: false,
+                    ..suppressor.clone()
+                },
+                gate.clone(),
+                suppressor,
+                EffectConfig {
+                    voice_aware: false,
+                    ..gate.clone()
+                },
+                gate,
+            ],
+        };
+        let prepared = config.prepare(48_000).unwrap();
+        let sources: Vec<_> = prepared.0.stages[..config.effects.len()]
+            .iter()
+            .filter_map(|stage| match stage {
+                Stage::Gate { voice, .. } => Some(*voice),
+                _ => None,
+            })
+            .collect();
+        // No suppressor before the first, so it runs its own; a switched-off
+        // suppressor doesn't count.
+        assert!(
+            sources
+                == [
+                    VoiceSource::Own(0),
+                    VoiceSource::Denoiser(0),
+                    VoiceSource::Denoiser(0),
+                    VoiceSource::Off,
+                    VoiceSource::Denoiser(1),
+                ]
+        );
+        assert_eq!(prepared.0.detectors.len(), 1);
+    }
+
+    #[test]
+    fn voice_aware_is_off_unless_asked_and_saved_only_when_on() {
+        let old: EffectConfig =
+            serde_json::from_str(r#"{"kind":"gate","thresholdDb":-40,"holdMs":20}"#).unwrap();
+        assert!(!old.voice_aware);
+        assert!(!serde_json::to_string(&old).unwrap().contains("voiceAware"));
+        let aware = EffectConfig {
+            voice_aware: true,
+            ..old
+        };
+        let saved = serde_json::to_string(&aware).unwrap();
+        assert!(saved.contains(r#""voiceAware":true"#));
+        assert_eq!(serde_json::from_str::<EffectConfig>(&saved).unwrap(), aware);
+    }
+
+    #[test]
+    fn editing_a_voice_aware_gate_keeps_it_open_through_a_word() {
+        let (input, _, vowel) = cough_then_vowel();
+        let config = gate_chain(true, false);
+        let mut processor = ChainProcessor::new(config.prepare(48_000).unwrap(), 48_000);
+        let mut output = input.clone();
+        for (index, block) in output.chunks_mut(960).enumerate() {
+            // Drag the threshold through the vowel, as a user would: a new
+            // chain every block, so a restarted voice check would never
+            // finish a frame and the gate would close.
+            if index * 480 > vowel.start + 4_800 {
+                let mut edited = config.clone();
+                edited.effects[0].threshold_db = -40.0 - (index % 8) as f32;
+                processor.replace(edited.prepare(48_000).unwrap());
+            }
+            processor.process(block);
+        }
+        let spoken = gate_change_db(&input, &output, vowel.start + 1_440..vowel.end);
+        assert!(spoken > -0.5, "the voice lost {spoken:.1} dB");
     }
 }

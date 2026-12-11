@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Voice-aware gate
+
+- The gate can open **only for a voice**: set its new **Opens for** choice to
+  **Voice only**, and a cough, a keyboard or a door no longer opens it. It
+  uses noise suppression's voice check when noise suppression comes before
+  the gate, at no extra cost. Without it, the gate runs its own voice check
+  (about 0.5% of one core) and its description says so. It adds no delay; the
+  trade is that the first word after a pause opens about 20 ms late. Gates
+  open for any sound until you choose otherwise, and saved chains and presets
+  don't change.
+
 ### Delay
 
 - **Where the delay comes from**: click the footer's delay (the output
