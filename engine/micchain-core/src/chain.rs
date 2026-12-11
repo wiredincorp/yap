@@ -92,6 +92,11 @@ pub const MAX_BLOCK_FRAMES: usize = 1024;
 /// Fade length used when a chain is replaced, in milliseconds.
 const FADE_MS: u32 = 5;
 
+/// Frames of input a plugin stage keeps, so the untouched share of a plugin
+/// set below full amount lines up with the plugin's reported latency. A
+/// plugin whose latency (plus one block) doesn't fit runs fully wet.
+const DRY_DELAY_FRAMES: usize = 1 << 15;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EffectKind {
@@ -210,7 +215,10 @@ pub struct EffectConfig {
     pub slope_db: f32,
     /// Compressor soft knee in dB; 0 is a hard knee.
     pub knee_db: f32,
-    /// Compressor wet share in percent; below 100 blends in the dry signal.
+    /// How much of the effect is heard, in percent: below 100 blends the
+    /// untouched input back in (parallel processing). The compressor applies
+    /// it inside its gain computer; other effects blend after processing, and
+    /// a plugin's untouched share is delayed by the plugin's latency.
     pub mix: f32,
     /// Gate attenuation while closed, or the most noise suppression takes
     /// away, in dB; -100 removes all it can.
@@ -352,11 +360,18 @@ impl ChainConfig {
         let mut filters = Vec::new();
         let mut eqs = Vec::new();
         let mut denoisers = Vec::new();
+        let mut wet = [1.0f64; MAX_EFFECTS];
+        let mut delays = Vec::new();
+        let mut delay_of = [NO_DELAY; MAX_EFFECTS];
         if !self.bypassed {
             let rate = sample_rate as f64;
-            for (slot, config) in stages.iter_mut().zip(&self.effects) {
+            for (index, (slot, config)) in stages.iter_mut().zip(&self.effects).enumerate() {
                 if !config.enabled {
                     continue;
+                }
+                // The compressor blends inside its gain computer.
+                if config.kind != EffectKind::Compressor {
+                    wet[index] = f64::from(config.mix) / 100.0;
                 }
                 let smoothing = |ms: f32| (-1.0 / (f64::from(ms) * rate / 1000.0)).exp();
                 *slot = match config.kind {
@@ -366,7 +381,11 @@ impl ChainConfig {
                         .and_then(&slot_of)
                         .filter(|slot| *slot < MAX_EFFECTS)
                     {
-                        Some(slot) => Stage::Plugin(slot as u8),
+                        Some(slot) => {
+                            delay_of[index] = delays.len() as u8;
+                            delays.push(DryDelay::new(slot as u8));
+                            Stage::Plugin(slot as u8)
+                        }
                         None => Stage::Bypass,
                     },
                     EffectKind::Gain => Stage::Gain(f64::from(db_to_gain(config.gain_db))),
@@ -462,12 +481,24 @@ impl ChainConfig {
                         denoisers.push(DenoiseSlot {
                             range_db: config.range_db,
                             state,
+                            heard: wet[index],
                         });
                         Stage::Denoise(idx)
                     }
                 };
             }
         }
+        // Built-in stages below full amount keep their input here to blend
+        // it back; a chain without any needs no buffer.
+        let dry = if stages
+            .iter()
+            .zip(wet)
+            .any(|(stage, wet)| wet < 1.0 && !matches!(stage, Stage::Bypass | Stage::Plugin(_)))
+        {
+            touched(MAX_BLOCK_FRAMES * 2)
+        } else {
+            Box::default()
+        };
         Ok(PreparedChain(Box::new(PreparedChainData {
             stages,
             filters: filters.into_boxed_slice(),
@@ -475,6 +506,10 @@ impl ChainConfig {
             denoisers: denoisers.into_boxed_slice(),
             count: self.effects.len(),
             meters: [StageMeter::default(); MAX_EFFECTS],
+            wet,
+            dry,
+            delays: delays.into_boxed_slice(),
+            delay_of,
         })))
     }
 }
@@ -1149,6 +1184,101 @@ pub struct PreparedChain(Box<PreparedChainData>);
 struct DenoiseSlot {
     range_db: f32,
     state: Box<Suppressor>,
+    /// Wet share heard at the end of the last block. It runs once per block,
+    /// outside the chain's crossfade, so a change of amount ramps from here.
+    heard: f64,
+}
+
+/// No [`DryDelay`] for a stage.
+const NO_DELAY: u8 = u8::MAX;
+
+/// A zeroed buffer whose pages are already committed, so the audio thread
+/// never takes a page fault on first use.
+fn touched<T: Copy + Default>(len: usize) -> Box<[T]> {
+    let mut buffer = vec![T::default(); len].into_boxed_slice();
+    for index in (0..len).step_by(512) {
+        // SAFETY: in bounds; volatile so the zero store isn't elided.
+        unsafe { std::ptr::write_volatile(buffer.as_mut_ptr().add(index), T::default()) };
+    }
+    buffer
+}
+
+/// The untouched input of a plugin stage, kept so a plugin set below full
+/// amount can blend it back delayed by the plugin's latency (an undelayed
+/// blend would comb-filter). Every plugin stage keeps one, so its history is
+/// ready the moment the amount drops below 100%; it moves to each new chain
+/// on the audio thread, like a noise suppressor.
+#[derive(Clone)]
+struct DryDelay {
+    /// The plugin node slot this belongs to.
+    slot: u8,
+    /// Interleaved stereo, [`DRY_DELAY_FRAMES`] frames.
+    ring: Box<[f32]>,
+    /// Next frame to write.
+    write: usize,
+    /// Frames written so far, up to the ring's length.
+    filled: usize,
+    /// Wet share heard at the end of the last block.
+    heard: f64,
+}
+
+impl DryDelay {
+    fn new(slot: u8) -> Self {
+        Self {
+            slot,
+            ring: touched(DRY_DELAY_FRAMES * 2),
+            write: 0,
+            filled: 0,
+            heard: 1.0,
+        }
+    }
+
+    /// Keeps `block` (interleaved) as the newest input.
+    fn push(&mut self, block: &[f32]) {
+        let frames = block.len() / 2;
+        let mut start = self.write;
+        let mut rest = block;
+        while !rest.is_empty() {
+            let take = (DRY_DELAY_FRAMES - start).min(rest.len() / 2);
+            self.ring[start * 2..(start + take) * 2].copy_from_slice(&rest[..take * 2]);
+            rest = &rest[take * 2..];
+            start = (start + take) % DRY_DELAY_FRAMES;
+        }
+        self.write = start;
+        self.filled = (self.filled + frames).min(DRY_DELAY_FRAMES);
+    }
+
+    /// Blends the input pushed `latency` frames before each frame of `block`
+    /// (the plugin's output) back in, ramping the wet share to `target`.
+    fn blend(&mut self, block: &mut [f32], latency: usize, target: f64) {
+        let frames = block.len() / 2;
+        // Not enough history yet (a plugin just added) or more latency than
+        // the ring holds: stay fully wet rather than blend in silence.
+        let target = if latency + frames > self.filled || latency + frames > DRY_DELAY_FRAMES {
+            1.0
+        } else {
+            target
+        };
+        if self.heard >= 1.0 && target >= 1.0 {
+            return;
+        }
+        // `write` is just past this block; its first frame went in at `first`.
+        let first = (self.write + DRY_DELAY_FRAMES - frames) % DRY_DELAY_FRAMES;
+        let mut read = (first + DRY_DELAY_FRAMES - latency) % DRY_DELAY_FRAMES;
+        let step = (target - self.heard) / frames.max(1) as f64;
+        let mut wet = self.heard;
+        for frame in block.as_chunks_mut::<2>().0 {
+            wet += step;
+            let dry = [self.ring[read * 2], self.ring[read * 2 + 1]];
+            let w = wet as f32;
+            *frame = [
+                dry[0] + (frame[0] - dry[0]) * w,
+                dry[1] + (frame[1] - dry[1]) * w,
+            ];
+            read = (read + 1) % DRY_DELAY_FRAMES;
+        }
+        self.heard = target;
+    }
 }
 
 #[derive(Clone)]
@@ -1159,6 +1289,16 @@ struct PreparedChainData {
     denoisers: Box<[DenoiseSlot]>,
     count: usize,
     meters: [StageMeter; MAX_EFFECTS],
+    /// Wet share of each stage, 0 to 1 (the effect's amount); 1 is fully
+    /// processed. The compressor's lives in its stage.
+    wet: [f64; MAX_EFFECTS],
+    /// The input of a built-in stage below full amount, planar: left in the
+    /// first half, right in the second. Empty when no stage needs it.
+    dry: Box<[f64]>,
+    /// Dry paths of the plugin stages; see [`DryDelay`].
+    delays: Box<[DryDelay]>,
+    /// Index into `delays` for each stage, or [`NO_DELAY`].
+    delay_of: [u8; MAX_EFFECTS],
 }
 
 impl PreparedChain {
@@ -1184,6 +1324,13 @@ impl PreparedChain {
             std::mem::swap(&mut new.state, &mut old.state);
             new.state.set_range_db(new.range_db);
             old.state.freeze_from(&new.state);
+            new.heard = old.heard;
+        }
+        // A plugin's dry path follows its node slot, wherever the plugin moved.
+        for new in self.0.delays.iter_mut() {
+            if let Some(old) = live.0.delays.iter_mut().find(|old| old.slot == new.slot) {
+                std::mem::swap(new, old);
+            }
         }
     }
 
@@ -1205,9 +1352,46 @@ impl PreparedChain {
         deinterleave_to_f64(block, left, right);
         let meter = &mut data.meters[index];
         meter.input = meter.input.max(block_peak(left, right) as f32);
+        let target = data.wet[index];
+        let blend = (target < 1.0 || denoiser.heard < 1.0) && data.dry.len() >= frames * 2;
+        let (dry_left, dry_right) = data.dry.split_at_mut(data.dry.len() / 2);
+        if blend {
+            dry_left[..frames].copy_from_slice(left);
+            dry_right[..frames].copy_from_slice(right);
+        }
         denoiser.state.process(left, right);
         meter.reduction_db = meter.reduction_db.max(denoiser.state.reduction_db());
+        if blend {
+            // It runs once per block, outside the crossfade: ramp the amount.
+            let step = (target - denoiser.heard) / frames.max(1) as f64;
+            let mut wet = denoiser.heard;
+            for (index, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
+                wet += step;
+                *l = dry_left[index] + (*l - dry_left[index]) * wet;
+                *r = dry_right[index] + (*r - dry_right[index]) * wet;
+            }
+        }
+        denoiser.heard = target;
         interleave_from_f64(left, right, block);
+    }
+
+    /// Runs the plugin at stage `index` on an interleaved block, blending its
+    /// latency-aligned input back in when it is set below full amount.
+    fn run_plugin_stage(
+        &mut self,
+        index: usize,
+        slot: u8,
+        nodes: &mut [Option<Box<dyn PluginNode>>; MAX_EFFECTS],
+        block: &mut [f32],
+    ) {
+        let data = &mut *self.0;
+        let Some(dry) = data.delays.get_mut(usize::from(data.delay_of[index])) else {
+            run_plugin(nodes, slot, block);
+            return;
+        };
+        dry.push(block);
+        let latency = run_plugin(nodes, slot, block);
+        dry.blend(block, latency, data.wet[index]);
     }
 
     fn same_plugin_layout(&self, other: &Self) -> bool {
@@ -1284,8 +1468,22 @@ impl PreparedChain {
         right: &mut [f64],
     ) {
         let data = &mut *self.0;
+        let frames = left.len();
         for index in range {
             let meter = &mut data.meters[index];
+            let wet = data.wet[index];
+            // Stages that run once never blend here; disabled ones have no amount.
+            let blend = wet < 1.0
+                && data.dry.len() >= frames * 2
+                && !matches!(
+                    data.stages[index],
+                    Stage::Bypass | Stage::Plugin(_) | Stage::Denoise(_)
+                );
+            let (dry_left, dry_right) = data.dry.split_at_mut(data.dry.len() / 2);
+            if blend {
+                dry_left[..frames].copy_from_slice(left);
+                dry_right[..frames].copy_from_slice(right);
+            }
             match &mut data.stages[index] {
                 // Stages that run once are not part of a segment; an outgoing
                 // chain's passes audio through while it fades.
@@ -1460,6 +1658,12 @@ impl PreparedChain {
                     }
                 }
             }
+            if blend {
+                for (index, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
+                    *l = dry_left[index] + (*l - dry_left[index]) * wet;
+                    *r = dry_right[index] + (*r - dry_right[index]) * wet;
+                }
+            }
         }
     }
 
@@ -1533,6 +1737,13 @@ pub trait PluginNode: Send {
     /// Processes interleaved stereo in place. Called on the audio thread with
     /// at most [`MAX_BLOCK_FRAMES`] frames; must not allocate, lock or block.
     fn process(&mut self, stereo: &mut [f32]);
+
+    /// Frames the output trails the input, as last reported. Read on the audio
+    /// thread after each block to line up the dry share of a plugin set below
+    /// full amount; must be cheap and lock-free.
+    fn latency(&self) -> u32 {
+        0
+    }
 }
 
 /// Something the audio thread no longer needs and must not free itself.
@@ -1756,7 +1967,8 @@ impl ChainProcessor {
         while start < self.active.0.count {
             match self.active.0.stages[start] {
                 Stage::Plugin(slot) => {
-                    run_plugin(&mut self.nodes, slot, block);
+                    self.active
+                        .run_plugin_stage(start, slot, &mut self.nodes, block);
                     start += 1;
                     continue;
                 }
@@ -1822,7 +2034,7 @@ fn run(
         match chain.0.stages[start] {
             Stage::Plugin(slot) => {
                 if plugins {
-                    run_plugin(nodes, slot, block);
+                    chain.run_plugin_stage(start, slot, nodes, block);
                 }
                 start += 1;
                 continue;
@@ -1846,16 +2058,23 @@ fn run(
     }
 }
 
-fn run_plugin(nodes: &mut [Option<Box<dyn PluginNode>>; MAX_EFFECTS], slot: u8, block: &mut [f32]) {
-    if let Some(node) = nodes.get_mut(usize::from(slot)).and_then(Option::as_mut) {
-        node.process(block);
-        // A misbehaving plugin must not poison the stages after it.
-        for sample in block.iter_mut() {
-            if !sample.is_finite() {
-                *sample = 0.0;
-            }
+/// Runs the node in `slot`, if any, and returns the latency it reports.
+fn run_plugin(
+    nodes: &mut [Option<Box<dyn PluginNode>>; MAX_EFFECTS],
+    slot: u8,
+    block: &mut [f32],
+) -> usize {
+    let Some(node) = nodes.get_mut(usize::from(slot)).and_then(Option::as_mut) else {
+        return 0;
+    };
+    node.process(block);
+    // A misbehaving plugin must not poison the stages after it.
+    for sample in block.iter_mut() {
+        if !sample.is_finite() {
+            *sample = 0.0;
         }
     }
+    node.latency() as usize
 }
 
 #[cfg(test)]
@@ -2368,6 +2587,124 @@ mod tests {
         processor.process(&mut data);
         assert!((data[data.len() - 1] - 0.25).abs() < 1e-6);
         assert_eq!(processor.leaked(), 0);
+    }
+
+    /// Test node: delays by `latency` frames (and reports it), inverting.
+    struct DelayInvert {
+        latency: usize,
+        line: std::collections::VecDeque<f32>,
+    }
+    impl DelayInvert {
+        fn boxed(latency: usize) -> Box<dyn PluginNode> {
+            Box::new(Self {
+                latency,
+                line: std::iter::repeat_n(0.0, latency * 2).collect(),
+            })
+        }
+    }
+    impl PluginNode for DelayInvert {
+        fn process(&mut self, stereo: &mut [f32]) {
+            for sample in stereo {
+                self.line.push_back(*sample);
+                *sample = -self.line.pop_front().unwrap();
+            }
+        }
+        fn latency(&self) -> u32 {
+            self.latency as u32
+        }
+    }
+
+    #[test]
+    fn a_built_in_below_full_amount_blends_its_input_back() {
+        let mut c = chain(EffectKind::Gain);
+        c.effects[0].gain_db = 6.0206;
+        c.effects[0].mix = 50.0;
+        let mut data = vec![0.25; 64];
+        run(&c, &mut data);
+        // Half of the doubled signal plus half of the untouched one.
+        assert!(data.iter().all(|v| (v - 0.375).abs() < 1e-4), "{}", data[0]);
+        // The compressor still applies its own mix exactly once.
+        let mut compressor = chain(EffectKind::Compressor);
+        compressor.effects[0].mix = 0.0;
+        let mut data = vec![0.5; 64];
+        run(&compressor, &mut data);
+        assert!(data.iter().all(|v| (v - 0.5).abs() < 1e-6));
+        // A disabled effect ignores its amount.
+        c.effects[0].enabled = false;
+        let mut data = vec![0.25; 64];
+        run(&c, &mut data);
+        assert!(data.iter().all(|v| *v == 0.25));
+    }
+
+    #[test]
+    fn a_plugin_below_full_amount_blends_its_input_delayed_by_its_latency() {
+        // An inverting plugin with 300 frames of latency, half wet: with the
+        // dry share lined up, the two cancel exactly; unaligned, they wouldn't.
+        let mut c = chain(EffectKind::Gain);
+        c.effects.push(plugin("p1"));
+        c.effects[1].mix = 50.0;
+        let (mut processor, _) = with_node(&c, DelayInvert::boxed(300));
+        let mut warm: Vec<f32> = (0..4_800)
+            .flat_map(|i| {
+                let v = (i as f32 * 0.05).sin() * 0.5;
+                [v, -v]
+            })
+            .collect();
+        processor.process(&mut warm);
+        let mut data: Vec<f32> = (4_800..9_600)
+            .flat_map(|i| {
+                let v = (i as f32 * 0.05).sin() * 0.5;
+                [v, -v]
+            })
+            .collect();
+        processor.process(&mut data);
+        let peak = data.iter().fold(0.0f32, |peak, v| peak.max(v.abs()));
+        assert!(peak < 1e-5, "{peak}");
+    }
+
+    #[test]
+    fn a_plugin_stays_fully_wet_until_it_has_enough_history() {
+        let mut c = chain(EffectKind::Gain);
+        c.effects.push(plugin("p1"));
+        c.effects[1].mix = 0.0;
+        let (mut processor, _) = with_node(&c, DelayInvert::boxed(100));
+        // The first block has no input 100 frames back: blending in silence
+        // would drop the level, so it is all plugin (silent while the plugin's
+        // delay fills, then the inverted input).
+        let mut data = vec![0.5; 128 * 2];
+        processor.process(&mut data);
+        assert!(data[..200].iter().all(|v| *v == 0.0));
+        assert!(data[200..].iter().all(|v| *v == -0.5));
+        let mut data = vec![0.5; 400 * 2];
+        processor.process(&mut data);
+        // Then it ramps over a block to the untouched input.
+        assert!(
+            (data[data.len() - 1] - 0.5).abs() < 1e-6,
+            "{}",
+            data[data.len() - 1]
+        );
+        let mut data = vec![0.5; 64 * 2];
+        processor.process(&mut data);
+        assert!(data.iter().all(|v| (v - 0.5).abs() < 1e-6));
+    }
+
+    #[test]
+    fn changing_a_plugins_amount_ramps_and_keeps_its_history() {
+        let mut c = chain(EffectKind::Gain);
+        c.effects.push(plugin("p1"));
+        let (node, _) = scale(0.0);
+        let (mut processor, _) = with_node(&c, node);
+        let mut warm = vec![1.0; 480 * 2];
+        processor.process(&mut warm);
+        assert!(warm.iter().all(|v| *v == 0.0));
+        c.effects[1].mix = 0.0;
+        processor.replace(c.prepare_with(48_000, |_| Some(3)).unwrap());
+        let mut data = vec![1.0; 480 * 2];
+        processor.process(&mut data);
+        // From silence to the untouched input in steps, not at once.
+        assert!(data[0] < 0.01, "{}", data[0]);
+        assert!(data.windows(4).all(|w| (w[2] - w[0]).abs() < 0.01));
+        assert!((data[data.len() - 1] - 1.0).abs() < 1e-6);
     }
 
     #[test]

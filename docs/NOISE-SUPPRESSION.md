@@ -8,6 +8,26 @@ It runs on the mic chain only. The headphone chain doesn't offer it, and an
 older engine without the `chain.noiseSuppression.v1` capability isn't offered
 it either.
 
+Ctrl+K › *Turn noise suppression off* switches off every suppressor in the
+mic chain. When any is off, Ctrl+K offers *Turn noise suppression on*, which
+switches them all back on, or adds one at full strength when the chain has
+none. It applies the same way as flipping the effect's own switch.
+## Where Add effect puts it
+
+Other effects are added at the end of the chain. Noise suppression goes where
+it works best, and yap says where it went:
+
+- Right after the high-pass, so the rumble is gone first.
+- Before the gate, compressor and limiter. They react to level: a compressor
+  in front would raise the noise between words, and a gate would chop up the
+  noise the effect listens to.
+- With no high-pass, it goes before the first gate, compressor or limiter.
+  With none of those either, it goes at the end. Plugins don't count either
+  way, since yap can't tell what they do.
+
+This only chooses where a new effect lands. Effects already in the chain
+don't move, and you can move noise suppression anywhere afterwards.
+
 ## How it works without delay
 
 RNNoise, the usual open-source suppressor, works on 10 ms frames with a 10 ms

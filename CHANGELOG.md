@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Effect amount
+
+- Every effect now has an **amount**: how much of it you hear, from 0% (your
+  voice untouched) to 100%. Below 100% yap blends your untouched voice back in,
+  like a mix knob on a mixer slot. Plugins work too: yap delays the
+  untouched share by the plugin's own delay, so the two line up instead of
+  sounding hollow.
+- Scroll over an effect in the sidebar to change its amount in 5% steps, or
+  hold Shift for 1% steps. It doesn't select the effect. With an effect
+  selected, + and − do the same. The row shows the amount while you change
+  it, and a thin bar under it stays while the amount is below 100%. Ctrl and
+  the wheel scroll the list. **Full amount** in the row's menu puts it back to 100%.
+- The compressor's **Mix** knob is the same setting, and editors' curves show
+  the blended sound.
+
 ### Noise suppression
 
 - New built-in effect: **Noise suppression** removes steady background noise,
@@ -11,6 +26,12 @@
   seconds, with the noise it takes away in orange. It works on the mic chain
   only. See [docs/NOISE-SUPPRESSION.md](docs/NOISE-SUPPRESSION.md).
 - The **Noisy room** starter preset now uses noise suppression.
+- Ctrl+K › **Turn noise suppression on** or **off** switches it in the mic
+  chain. When the chain has none, it adds one at full strength.
+- Adding **Noise suppression** puts it right after the high-pass and before
+  the gate, compressor and limiter, where it works best, instead of at the end
+  of the chain. yap says where it went. Effects already in your chain don't
+  move.
 
 ### Audio
 
@@ -60,6 +81,15 @@
   on its look-ahead or a higher-quality mode, yap's delay readout shows the
   new delay straight away. Before, it kept the old value until the chain was
   rebuilt.
+- A plugin that delays your mic by more than about 2 ms shows how much, such
+  as **+12 ms**, on its row in the chain, and the figure follows the plugin as
+  it changes. Built-in effects add no delay, so their rows never show one.
+- When such a plugin has its own low-latency mode that yap can find, such as
+  **Zero latency**, **Lookahead** or **Linear phase**, its pane says which
+  setting to change and what it costs. For a switch or a lookahead, one click
+  changes it.
+- A plugin that is switched off, or a bypassed chain, no longer counts towards
+  the plugin delay in the mixer and the footer. It never delayed the audio.
 
 ## 1.1.0-a
 
