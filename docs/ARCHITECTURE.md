@@ -319,6 +319,21 @@ docs/                      This document
   with two inputs, "as it is" puts it in the left ear only. Settings files
   from before this field get the same default; a saved `captureChannel`
   still selects that input.
+- ASIO buffer (engines with `asio.buffer.v1`): `asioBuffer` is `lowest`,
+  `balanced` (the default) or `safe`: the driver's smallest, preferred and
+  largest buffer from `getBufferSize`. Balanced is the size set in the
+  interface's control panel, the only one yap asked for before, and settings
+  files without the field get it. The size is given only to `createBuffers`
+  of a stream that is not running: a changed choice reopens the path (stop,
+  `disposeBuffers`, then a new stream), and a running driver is never reset
+  or resized. Some drivers (Focusrite) adopt a requested size for every
+  program. A driver that refuses the size is not used and `asioFallback`
+  says so. Whenever the input opens a driver, `streams.capture.asioBuffer`
+  carries `{min, preferred, max, granularity, choice, frames, stepUp}`;
+  `stepUp` is the next choice that is a longer buffer and would still be
+  used (not declined as longer than Windows' period). The app counts the
+  input's gaps (driver overload messages) and underruns from the meters,
+  ignores a stream's first 5 s, and after 3 in 30 s suggests `stepUp`.
 - Gain lock (engines with `audio.gainLock.v1`): `gainLock` (default false)
   keeps other apps from moving the Windows level of the input. While it is on
   and the microphone path is enabled, a control-side thread in the engine
@@ -367,6 +382,17 @@ docs/                      This document
   chain; the soundboard and second input are heard in the monitor, app audio
   is not. Settings are in `channels.json`. Design, real-time handover and
   protocol: [ADR 0001](adr/0001-mixer-channels.md).
+- Global hotkeys live in the app, not the engine, and need no protocol
+  change: they send the same `audio.configure` (mute, monitor) and soundboard
+  requests as the buttons. `GlobalHotkeys` registers them with
+  `RegisterHotKey` (`MOD_NOREPEAT`) on a thread of its own with a message
+  loop; there is no keyboard hook. Push-to-talk needs the key's release,
+  which `WM_HOTKEY` does not report, so while that key is down the thread
+  reads `GetAsyncKeyState` every 15 ms. A press that comes during another
+  engine request is kept (`HotkeyIntent`) and sent after it, so a release is
+  not lost. Keys are stored in ui.json as `Hotkeys` text ("Ctrl+Alt+M") by
+  action; there are none until the user sets one, and they work while the
+  window is open.
 - The engine publishes `audio.state` on changes and `audio.meters` at 20 Hz
   while running. Meter fields: captureFrames, renderFrames, captureGlitches,
   droppedFrames, underruns, underrunFrames, bufferedFrames, inputPeak,

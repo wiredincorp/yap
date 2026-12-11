@@ -68,6 +68,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         Root.KeyboardAccelerators.Add(escape);
         SetUpPalette();
         SetUpPages();
+        SetUpHotkeys();
         SetUpSetupGuide();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
@@ -171,7 +172,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         EffectsEditor.BrowserVisibilityChanged += (_, _) => { UpdateNotices(); UpdateFooterPresets(); };
         // Every Settings page is one column of the same width, centred. An explicit
         // width keeps a page whose content is narrower (Plugins) from drifting off centre.
-        foreach (var (scroll, body) in new (ScrollViewer, FrameworkElement)[] { (SettingsScroll, SettingsBody), (AudioScroll, AudioSettingsBody), (PluginsScroll, PluginSettingsBody) })
+        foreach (var (scroll, body) in new (ScrollViewer, FrameworkElement)[] { (SettingsScroll, SettingsBody), (AudioScroll, AudioSettingsBody), (HotkeysScroll, HotkeysHost), (PluginsScroll, PluginSettingsBody) })
         {
             scroll.SizeChanged += (_, e) => body.Width = Math.Max(0, Math.Min(SettingsColumnWidth, e.NewSize.Width - 32));
         }
@@ -251,6 +252,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             _busy = false;
             RestoreEngineControls();
             QueuePendingChain();
+            QueueHotkeyIntent();
         }
     }
 
@@ -276,6 +278,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             _busy = false;
             RestoreEngineControls();
             QueuePendingChain();
+            QueueHotkeyIntent();
         }
     }
 
@@ -596,6 +599,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             AsioLongBuffer: SupportsAsioChoice(_engine) ? AsioLongBuffer.IsOn : null,
             InputChannels: inputChannels,
             GainLock: SupportsGainLock(_engine) ? GainLock.IsOn : null,
+            AsioBuffer: SupportsAsioBuffer(_engine) ? SelectedAsioBuffer() ?? _state?.Settings.AsioBuffer : null,
             MonitorTap: SupportsMonitorTap(_engine) ? MonitorTapChoice.At(MonitorTapChoiceBox.SelectedIndex) : null);
     }
 
@@ -700,6 +704,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         EngineCustom.Visibility = auto ? Visibility.Collapsed : Visibility.Visible;
         EngineTuning.Visibility = presets ? Visibility.Visible : Visibility.Collapsed;
         AsioLongBufferRow.Visibility = SupportsAsioChoice(_engine) ? Visibility.Visible : Visibility.Collapsed;
+        ShowAsioBuffer(_state, select: false);
         UpdateGainCheck();
         ShowGainLock();
         ShowMonitorTap();
@@ -803,6 +808,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             ShowMonitorTap();
             MonitorTapChoiceBox.SelectedIndex = MonitorTapChoice.IndexOf(state.Settings.MonitorTap);
             FillAsioDrivers(state.Settings.AsioDriver);
+            ShowAsioBuffer(state, select: true);
             EnginePresetChoice.SelectedIndex = state.Settings.EnginePreset == EnginePreset.Custom ? 1 : 0;
             MarginMs.Value = state.Settings.MarginMs;
             CableDelayChoice.SelectedIndex = state.Settings.CableDelay == CableDelay.Measure ? 1 : 0;
@@ -1008,6 +1014,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         var total = meters.LatencyMs + plugins + effects;
         ShowRoutingMeters(meters, total, plugins, effects);
         ShowStreamMeters(meters, total, plugins, effects);
+        WatchAsioDropouts(meters);
     });
 
     /// <summary>
@@ -1296,6 +1303,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         var selected = sender.SelectedItem;
         SettingsScroll.Visibility = selected == AppearanceTab ? Visibility.Visible : Visibility.Collapsed;
         AudioScroll.Visibility = selected == AudioTab ? Visibility.Visible : Visibility.Collapsed;
+        HotkeysScroll.Visibility = selected == HotkeysTab ? Visibility.Visible : Visibility.Collapsed;
         PluginsScroll.Visibility = selected == PluginsTab ? Visibility.Visible : Visibility.Collapsed;
         AboutScroll.Visibility = selected == AboutButton ? Visibility.Visible : Visibility.Collapsed;
         if (selected == PluginsTab) { _ = RefreshPluginCompatibilityAsync(); }
@@ -2100,6 +2108,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
         EffectsEditor.CloseEditors();
         _headphoneView?.Editor.CloseEditors();
         _appearance.Close();
+        _hotkeys?.Dispose();
+        _pushToTalkTail?.Stop();
         await _lifetime.CancelAsync();
         await DisconnectAsync();
     }

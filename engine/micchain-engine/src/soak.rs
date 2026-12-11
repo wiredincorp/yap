@@ -41,6 +41,7 @@ pub struct SoakOptions {
     pub asio_driver: Option<String>,
     /// Use ASIO even when its buffer adds delay.
     pub asio_long_buffer: bool,
+    pub asio_buffer: micchain_core::asio::BufferChoice,
     /// Reserve beyond the worst case seen; `None` is what the app uses.
     pub margin_ms: Option<f32>,
     /// How the delay to a virtual cable is worked out. Measuring needs sound
@@ -124,6 +125,7 @@ pub fn run(options: &SoakOptions) -> Result<SoakReport, String> {
             asio: options.asio,
             asio_driver: options.asio_driver.clone(),
             asio_long_buffer: options.asio_long_buffer,
+            asio_buffer: options.asio_buffer,
             margin_ms: options.margin_ms,
             cable_delay: options.cable_delay,
             gain: 1.0,

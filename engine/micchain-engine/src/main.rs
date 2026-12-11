@@ -43,6 +43,7 @@ SOAK OPTIONS:
     --no-asio            Use WASAPI even when the input device has an ASIO driver
     --asio-driver <NAME> Record through this registered ASIO driver (ASIO4ALL, FlexASIO...)
     --asio-long-buffer   Use ASIO even when its buffer adds delay over Windows' period
+    --asio-buffer <SIZE> lowest, balanced (the driver panel's size) or safe
     --measure-cable      Measure the delay to a virtual cable from its recording side
                          (needs --audible: the cable must carry sound)
     --margin-ms <MS>     Reserve kept beyond the worst case seen (default: 1)
@@ -132,6 +133,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
                     asio: true,
                     asio_driver: None,
                     asio_long_buffer: false,
+                    asio_buffer: Default::default(),
                     margin_ms: None,
                     cable_delay: CableDelay::Estimate,
                     capture_device: None,
@@ -155,6 +157,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
             | "--no-asio"
             | "--asio-driver"
             | "--asio-long-buffer"
+            | "--asio-buffer"
             | "--measure-cable"
             | "--margin-ms" => {
                 let options = soak
@@ -170,6 +173,14 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
                         options.asio_driver = Some(value("an ASIO driver name")?);
                     }
                     "--asio-long-buffer" => options.asio_long_buffer = true,
+                    "--asio-buffer" => {
+                        options.asio_buffer = match value("lowest, balanced or safe")?.as_str() {
+                            "lowest" => micchain_core::asio::BufferChoice::Lowest,
+                            "balanced" => micchain_core::asio::BufferChoice::Balanced,
+                            "safe" => micchain_core::asio::BufferChoice::Safe,
+                            _ => return Err("--asio-buffer is lowest, balanced or safe".into()),
+                        };
+                    }
                     "--measure-cable" => options.cable_delay = CableDelay::Measure,
                     "--margin-ms" => {
                         options.margin_ms = Some(

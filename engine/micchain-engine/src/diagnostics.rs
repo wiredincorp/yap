@@ -339,6 +339,17 @@ fn stream_line(out: &mut String, what: &str, stream: &StreamInfo) {
     if let Some(driver) = &stream.asio_driver {
         notes.push(format!("ASIO {driver}"));
     }
+    if let Some(buffer) = &stream.asio_buffer {
+        notes.push(format!(
+            "ASIO buffer {:?} {} (driver {}/{}/{}, step {})",
+            buffer.choice,
+            buffer.frames,
+            buffer.min,
+            buffer.preferred,
+            buffer.max,
+            buffer.granularity
+        ));
+    }
     if let Some(reason) = &stream.asio_fallback {
         notes.push(format!("ASIO not used: {reason}"));
     }
