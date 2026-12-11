@@ -12,10 +12,12 @@
 //! allocated on the control side and moved in boxed; whatever the audio thread
 //! is done with goes back through a ring to be freed there.
 //!
-//! The monitor hears the channels marked `monitored` (the soundboard and the
-//! second input), so the user hears what they play and what they say. App
-//! groups go to the main output only: the user already hears those apps, and a
-//! second, later copy would echo.
+//! There are two mixes: the stream (the main output) and the monitor (what
+//! the user hears). The microphone and each channel have a level in each, so
+//! music can go to the stream without echoing in the headphones, or the
+//! reverse. By default the monitor hears the soundboard and the second input
+//! but not app groups: the user already hears those apps, and a second, later
+//! copy would echo. See `docs/adr/0002-monitor-and-stream-mix.md`.
 //!
 //! The bus also carries the sound check (see [`crate::sound_check`]): the
 //! player copies the processed microphone into a take, before the channels
@@ -99,11 +101,81 @@ struct Source {
     ceiling: usize,
 }
 
+/// How much of a sound each mix hears, linear, 0 to 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MixLevels {
+    /// The stream: the main output, which other apps hear as a microphone.
+    pub stream: f32,
+    /// The monitor: what the user hears.
+    pub monitor: f32,
+}
+
+impl MixLevels {
+    /// In both mixes: the microphone, the soundboard and the second input.
+    pub const BOTH: Self = Self {
+        stream: 1.0,
+        monitor: 1.0,
+    };
+    /// In the stream only: app groups, which the user already hears.
+    pub const STREAM: Self = Self {
+        stream: 1.0,
+        monitor: 0.0,
+    };
+
+    /// Each level made finite and kept within 0 to 1.
+    pub fn clamped(self) -> Self {
+        let clamp = |level: f32| {
+            if level.is_finite() {
+                level.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        Self {
+            stream: clamp(self.stream),
+            monitor: clamp(self.monitor),
+        }
+    }
+}
+
+/// Mix levels the control side stores and the audio thread loads, as `f32` bits.
+struct MixControls {
+    stream: AtomicU32,
+    monitor: AtomicU32,
+}
+
+impl MixControls {
+    fn new(levels: MixLevels) -> Self {
+        let levels = levels.clamped();
+        Self {
+            stream: AtomicU32::new(levels.stream.to_bits()),
+            monitor: AtomicU32::new(levels.monitor.to_bits()),
+        }
+    }
+
+    fn store(&self, levels: MixLevels) {
+        let levels = levels.clamped();
+        self.stream
+            .store(levels.stream.to_bits(), Ordering::Relaxed);
+        self.monitor
+            .store(levels.monitor.to_bits(), Ordering::Relaxed);
+    }
+
+    fn load(&self) -> MixLevels {
+        MixLevels {
+            stream: f32::from_bits(self.stream.load(Ordering::Relaxed)),
+            monitor: f32::from_bits(self.monitor.load(Ordering::Relaxed)),
+        }
+    }
+}
+
 /// What the control side sets on a channel and reads back from it.
 struct ChannelControls {
     /// Linear, as `f32` bits.
     gain: AtomicU32,
     muted: AtomicBool,
+    /// Its level in each mix, after `gain`.
+    mix: MixControls,
     /// The highest peak after the level since the last read, as `f32` bits.
     peak: AtomicU32,
 }
@@ -133,6 +205,15 @@ impl ChannelHandle {
         self.controls.muted.load(Ordering::Relaxed)
     }
 
+    /// Sets how much of the channel each mix hears (0 to 1), after its level.
+    pub fn set_mix(&self, levels: MixLevels) {
+        self.controls.mix.store(levels);
+    }
+
+    pub fn mix(&self) -> MixLevels {
+        self.controls.mix.load()
+    }
+
     /// The highest peak since the last call, linear, after the level and mute.
     pub fn take_peak(&self) -> f32 {
         f32::from_bits(self.controls.peak.swap(0, Ordering::Relaxed))
@@ -146,7 +227,6 @@ type PendingChain = Box<Option<ChainUpdate>>;
 /// A channel as the audio thread holds it.
 struct Channel {
     key: u64,
-    monitored: bool,
     controls: Arc<ChannelControls>,
     /// What plays into it during one piece, then its chain's output.
     buffer: Box<[f32]>,
@@ -158,6 +238,8 @@ struct Channel {
     pending: Option<PendingChain>,
     /// The level reached at the end of the last piece, so changes ramp.
     level: f32,
+    /// The mix levels reached at the end of the last piece, likewise.
+    sent: MixLevels,
     /// Frames since something last played into it.
     quiet: usize,
     /// Something played into it in this piece.
@@ -215,6 +297,8 @@ pub struct Bus {
     retired: Mutex<Consumer<Retired>>,
     player: Mutex<Option<Player>>,
     channels: Mutex<Vec<ChannelEntry>>,
+    /// The microphone's level in each mix.
+    mic: MixControls,
     /// The running path's sample rate, or 0 while no path holds the player.
     rate: AtomicU32,
     /// What plays: each slot's clip key (0 for none) and how far it is, 0 to 1.
@@ -297,21 +381,23 @@ fn has_effects(chain: &ChainConfig) -> bool {
     !chain.bypassed && chain.effects.iter().any(|effect| effect.enabled)
 }
 
-fn new_channel(key: u64, monitored: bool, gain: f32) -> (Box<Channel>, ChannelHandle) {
+fn new_channel(key: u64, mix: MixLevels, gain: f32) -> (Box<Channel>, ChannelHandle) {
+    let mix = mix.clamped();
     let controls = Arc::new(ChannelControls {
         gain: AtomicU32::new(gain.to_bits()),
         muted: AtomicBool::new(false),
+        mix: MixControls::new(mix),
         peak: AtomicU32::new(0),
     });
     let channel = Box::new(Channel {
         key,
-        monitored,
         controls: Arc::clone(&controls),
         buffer: vec![0.0; CHANNEL_FRAMES * ENGINE_CHANNELS].into_boxed_slice(),
         processor: None,
         chain_rate: 0,
         pending: None,
         level: gain,
+        sent: mix,
         quiet: usize::MAX / 2,
         fed: false,
         sounding: false,
@@ -339,8 +425,8 @@ impl Bus {
         let (graveyard, retired) = RingBuffer::new(RETIRED);
         let mut channels = Vec::with_capacity(MAX_CHANNELS);
         let mut entries = Vec::with_capacity(MAX_CHANNELS);
-        for (key, monitored) in [(SOUNDBOARD, true), (APPS, false)] {
-            let (channel, handle) = new_channel(key, monitored, 1.0);
+        for (key, mix) in [(SOUNDBOARD, MixLevels::BOTH), (APPS, MixLevels::STREAM)] {
+            let (channel, handle) = new_channel(key, mix, 1.0);
             channels.push(channel);
             entries.push(ChannelEntry {
                 handle,
@@ -360,8 +446,11 @@ impl Bus {
                 channels,
                 check: None,
                 rate: 0,
+                heard: vec![0.0; CHANNEL_FRAMES * ENGINE_CHANNELS].into_boxed_slice(),
+                mic: MixLevels::BOTH,
             })),
             channels: Mutex::new(entries),
+            mic: MixControls::new(MixLevels::BOTH),
             rate: AtomicU32::new(0),
             slots: std::array::from_fn(|_| AtomicU64::new(0)),
             progress: std::array::from_fn(|_| AtomicU32::new(0)),
@@ -563,16 +652,26 @@ impl Bus {
             .map(|entry| entry.handle.clone())
     }
 
-    /// Adds channel `key`, or returns it when it is there. A `monitored`
-    /// channel is heard on the monitor as well as the main output.
-    pub fn add_channel(&self, key: u64, monitored: bool) -> Result<ChannelHandle, String> {
+    /// The microphone's level in each mix.
+    pub fn set_mic_mix(&self, levels: MixLevels) {
+        self.mic.store(levels);
+    }
+
+    pub fn mic_mix(&self) -> MixLevels {
+        self.mic.load()
+    }
+
+    /// Adds channel `key`, heard in each mix at `mix`, or returns it (with
+    /// its mix levels as they are) when it is there. A new channel has its
+    /// levels before the audio thread sees it, so no mix hears it by mistake.
+    pub fn add_channel(&self, key: u64, mix: MixLevels) -> Result<ChannelHandle, String> {
         if let Some(handle) = self.channel(key) {
             return Ok(handle);
         }
         if lock(&self.channels).len() >= MAX_CHANNELS {
             return Err(format!("yap mixes at most {MAX_CHANNELS} channels"));
         }
-        let (channel, handle) = new_channel(key, monitored, 1.0);
+        let (channel, handle) = new_channel(key, mix, 1.0);
         self.send(Command::AddChannel(channel))?;
         lock(&self.channels).push(ChannelEntry {
             handle: handle.clone(),
@@ -672,6 +771,10 @@ pub struct Player {
     check: Option<Box<Take>>,
     channels: Vec<Box<Channel>>,
     rate: u32,
+    /// The monitor's mix of one piece, made with the player.
+    heard: Box<[f32]>,
+    /// The microphone's mix levels reached at the end of the last piece.
+    mic: MixLevels,
 }
 
 impl Player {
@@ -866,37 +969,77 @@ impl Player {
         self.end_check(bus, Phase::Stopped);
     }
 
-    /// Mixes the channels into `stereo`, the processed microphone. The
-    /// monitored channels go in first; `monitor` then gets each piece, and the
-    /// rest go in after it. With `early` (the microphone as the monitor hears
-    /// it, as long as `stereo`), the monitored channels go into it as well and
-    /// `monitor` gets its pieces instead.
+    /// Makes the two mixes from `stereo`, the processed microphone, and the
+    /// channels, a piece at a time. The monitor's mix of each piece goes to
+    /// `monitor` (`true` with the first); then the stream's mix replaces
+    /// `stereo`. With `early` (the microphone as the monitor hears it, as long
+    /// as `stereo`), the monitor's mix starts from it instead.
     fn mix(
         &mut self,
         bus: &Bus,
         stereo: &mut [f32],
-        mut early: Option<&mut [f32]>,
+        early: Option<&[f32]>,
         monitor: &mut dyn FnMut(&[f32], bool),
     ) {
         self.take_commands(bus);
+        let mic = bus.mic.load().clamped();
         let mut first = true;
         const PIECE: usize = CHANNEL_FRAMES * ENGINE_CHANNELS;
         for (index, piece) in stereo.chunks_mut(PIECE).enumerate() {
-            self.render(piece.len());
-            self.add(piece, true);
-            match early.as_deref_mut() {
-                Some(early) => {
-                    let at = index * PIECE;
-                    let heard = &mut early[at..at + piece.len()];
-                    self.add(heard, true);
-                    monitor(heard, first);
+            let len = piece.len();
+            self.render(len);
+            let targets = self.mix_targets();
+
+            // What you hear: the microphone (or its early copy) and each
+            // channel at its monitor level.
+            let heard = &mut self.heard[..len];
+            let source = match early {
+                Some(early) => &early[index * PIECE..index * PIECE + len],
+                None => &*piece,
+            };
+            copy_ramped(heard, source, self.mic.monitor, mic.monitor);
+            for (channel, target) in self.channels.iter().zip(&targets) {
+                if channel.sounding {
+                    add_ramped(
+                        heard,
+                        &channel.buffer[..len],
+                        channel.sent.monitor,
+                        target.monitor,
+                    );
                 }
-                None => monitor(piece, first),
             }
-            self.add(piece, false);
+            monitor(heard, first);
+
+            // What the stream hears, in place.
+            scale_ramped(piece, self.mic.stream, mic.stream);
+            for (channel, target) in self.channels.iter().zip(&targets) {
+                if channel.sounding {
+                    add_ramped(
+                        piece,
+                        &channel.buffer[..len],
+                        channel.sent.stream,
+                        target.stream,
+                    );
+                }
+            }
+
+            self.mic = mic;
+            for (channel, target) in self.channels.iter_mut().zip(targets) {
+                channel.sent = target;
+            }
             first = false;
         }
         self.report(bus);
+    }
+
+    /// Each channel's mix levels as the control side last set them, in the
+    /// channels' order. A fixed array: nothing is allocated.
+    fn mix_targets(&self) -> [MixLevels; MAX_CHANNELS] {
+        let mut targets = [MixLevels::STREAM; MAX_CHANNELS];
+        for (target, channel) in targets.iter_mut().zip(&self.channels) {
+            *target = channel.controls.mix.load().clamped();
+        }
+        targets
     }
 
     /// Fills each channel's buffer with `len` samples: what plays into it,
@@ -985,17 +1128,6 @@ impl Player {
                 .controls
                 .peak
                 .fetch_max(peak.to_bits(), Ordering::Relaxed);
-        }
-    }
-
-    /// Adds the channels that are (or are not) `monitored` to `piece`.
-    fn add(&self, piece: &mut [f32], monitored: bool) {
-        for channel in &self.channels {
-            if channel.sounding && channel.monitored == monitored {
-                for (out, &sample) in piece.iter_mut().zip(channel.buffer.iter()) {
-                    *out += sample;
-                }
-            }
         }
     }
 
@@ -1104,6 +1236,96 @@ fn mix_source(source: &mut Source, stereo: &mut [f32]) -> bool {
     true
 }
 
+/// The gain for each frame of a piece of `frames`, moving in a straight line
+/// from `start` (the last piece's end) to `end`.
+fn ramp(start: f32, end: f32, frames: usize) -> impl Iterator<Item = f32> {
+    let step = (end - start) / frames.max(1) as f32;
+    (1..=frames).map(move |n| {
+        if n == frames {
+            end
+        } else {
+            start + step * n as f32
+        }
+    })
+}
+
+/// Writes `from` into `into` at a gain ramping from `start` to `end`. At a
+/// steady 1 it is a copy, at a steady 0 silence.
+fn copy_ramped(into: &mut [f32], from: &[f32], start: f32, end: f32) {
+    if start == end {
+        if end == 1.0 {
+            into.copy_from_slice(from);
+        } else if end == 0.0 {
+            into.fill(0.0);
+        } else {
+            for (out, &sample) in into.iter_mut().zip(from) {
+                *out = sample * end;
+            }
+        }
+        return;
+    }
+    let frames = into.len() / ENGINE_CHANNELS;
+    let pairs = into
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(from.as_chunks::<2>().0);
+    for ((out, sample), gain) in pairs.zip(ramp(start, end, frames)) {
+        out[0] = sample[0] * gain;
+        out[1] = sample[1] * gain;
+    }
+}
+
+/// Scales `buffer` in place by a gain ramping from `start` to `end`. A steady
+/// 1 leaves it as it is, bit for bit.
+fn scale_ramped(buffer: &mut [f32], start: f32, end: f32) {
+    if start == end {
+        if end != 1.0 {
+            for sample in buffer.iter_mut() {
+                *sample *= end;
+            }
+        }
+        return;
+    }
+    let frames = buffer.len() / ENGINE_CHANNELS;
+    for (frame, gain) in buffer
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(ramp(start, end, frames))
+    {
+        frame[0] *= gain;
+        frame[1] *= gain;
+    }
+}
+
+/// Adds `from` into `into` at a gain ramping from `start` to `end`. A steady
+/// 0 adds nothing and costs nothing; a steady 1 is a plain add.
+fn add_ramped(into: &mut [f32], from: &[f32], start: f32, end: f32) {
+    if start == end {
+        if end == 1.0 {
+            for (out, &sample) in into.iter_mut().zip(from) {
+                *out += sample;
+            }
+        } else if end != 0.0 {
+            for (out, &sample) in into.iter_mut().zip(from) {
+                *out += sample * end;
+            }
+        }
+        return;
+    }
+    let frames = into.len() / ENGINE_CHANNELS;
+    let pairs = into
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(from.as_chunks::<2>().0);
+    for ((out, sample), gain) in pairs.zip(ramp(start, end, frames)) {
+        out[0] += sample[0] * gain;
+        out[1] += sample[1] * gain;
+    }
+}
+
 fn fade_frames(rate: u32) -> usize {
     ((rate * FADE_MS / 1000) as usize).max(1)
 }
@@ -1167,17 +1389,18 @@ impl Seat {
         }
     }
 
-    /// Mixes the channels into the processed block. `monitor` gets the block
-    /// (in pieces, `true` with the first) once the monitored channels are in
-    /// and before the others are; without the player it gets the block as it is.
+    /// Makes the two mixes of the processed block and the channels. `monitor`
+    /// gets the monitor's mix (in pieces, `true` with the first); the block
+    /// becomes the stream's mix. Without the player the monitor gets the
+    /// block as it is, and the block stays as it is.
     pub fn mix(&mut self, stereo: &mut [f32], monitor: impl FnMut(&[f32], bool)) {
         self.mix_heard(stereo, None, monitor);
     }
 
-    /// Like [`Seat::mix`], but the monitor hears `early` (the microphone from
-    /// an earlier point of the chain, as long as `stereo`) in place of the
-    /// processed block, with the same monitored channels mixed in. The block
-    /// itself, which the stream hears, is mixed as [`Seat::mix`] mixes it.
+    /// Like [`Seat::mix`], but the monitor's mix starts from `early` (the
+    /// microphone from an earlier point of the chain, as long as `stereo`)
+    /// in place of the processed block. The block itself, which the stream
+    /// hears, is mixed as [`Seat::mix`] mixes it.
     pub fn mix_heard(
         &mut self,
         stereo: &mut [f32],
@@ -1186,7 +1409,7 @@ impl Seat {
     ) {
         self.claim();
         match &mut self.player {
-            Some(player) => player.mix(self.bus, stereo, early, &mut monitor),
+            Some(player) => player.mix(self.bus, stereo, early.as_deref(), &mut monitor),
             None => monitor(early.map_or(&*stereo, |early| &*early), true),
         }
     }
@@ -1550,8 +1773,11 @@ mod tests {
     fn the_second_input_is_monitored_and_groups_can_come_and_go() {
         let bus = new_bus();
         let mut seat = Seat::on(bus, 48_000);
-        let input2 = bus.add_channel(SECOND_INPUT, true).unwrap();
-        assert_eq!(bus.add_channel(SECOND_INPUT, true).unwrap().key, input2.key);
+        let input2 = bus.add_channel(SECOND_INPUT, MixLevels::BOTH).unwrap();
+        assert_eq!(
+            bus.add_channel(SECOND_INPUT, MixLevels::BOTH).unwrap().key,
+            input2.key
+        );
         let (mut voice, _) = bus.attach_to(10, 48_000, SECOND_INPUT, 10).unwrap();
         // 10 ms is 480 frames: a shorter cushion than an app's.
         voice.push(&vec![0.25f32; 600 * 2]);
@@ -1562,7 +1788,7 @@ mod tests {
 
         // A group of its own; a sound in a group that goes away falls back to
         // the default group rather than going silent.
-        let group = bus.add_channel(100, false).unwrap();
+        let group = bus.add_channel(100, MixLevels::STREAM).unwrap();
         group.set_gain(0.5);
         let (mut app, _) = bus.attach_to(11, 48_000, 100, 40).unwrap();
         app.push(&vec![0.5f32; 4_000 * 2]);
@@ -1588,16 +1814,16 @@ mod tests {
 
         // At most eight channels.
         for key in 200..205 {
-            bus.add_channel(key, false).unwrap();
+            bus.add_channel(key, MixLevels::STREAM).unwrap();
         }
-        assert!(bus.add_channel(300, false).is_err());
+        assert!(bus.add_channel(300, MixLevels::STREAM).is_err());
     }
 
     #[test]
     fn an_early_tap_reaches_the_monitor_with_the_monitored_channels_and_the_stream_is_unchanged() {
         let bus = new_bus();
         let mut seat = Seat::on(bus, 48_000);
-        bus.add_channel(SECOND_INPUT, true).unwrap();
+        bus.add_channel(SECOND_INPUT, MixLevels::BOTH).unwrap();
         let (mut voice, _) = bus.attach_to(10, 48_000, SECOND_INPUT, 40).unwrap();
         let (mut app, _) = bus.attach_to(11, 48_000, APPS, 40).unwrap();
         // More than one piece, so each piece of the early copy is used in turn.
@@ -1644,6 +1870,149 @@ mod tests {
         assert!(block.iter().all(|&s| s == 0.5));
         drop(idle);
         held.mix(&mut block, |_, _| {});
+    }
+
+    /// Runs a block of `frames` with the processed microphone at `mic`:
+    /// what the stream and the monitor get.
+    fn run_mic(seat: &mut Seat, frames: usize, mic: f32) -> (Vec<f32>, Vec<f32>) {
+        run_with(seat, None, frames, mic)
+    }
+
+    /// Like [`run_mic`], first giving `app` as much sound as the block takes.
+    fn run_with(
+        seat: &mut Seat,
+        app: Option<&mut SourceInput>,
+        frames: usize,
+        mic: f32,
+    ) -> (Vec<f32>, Vec<f32>) {
+        if let Some(app) = app {
+            app.push(&vec![0.25f32; frames * 2]);
+        }
+        let mut block = vec![mic; frames * 2];
+        let mut heard = Vec::with_capacity(frames * 2);
+        seat.mix(&mut block, |piece, _| heard.extend_from_slice(piece));
+        (block, heard)
+    }
+
+    fn all_near(samples: &[f32], value: f32) -> bool {
+        samples.iter().all(|&s| (s - value).abs() < 1e-6)
+    }
+
+    #[test]
+    fn each_mix_has_its_own_level_for_the_mic_and_every_channel() {
+        let bus = new_bus();
+        let mut seat = Seat::on(bus, 48_000);
+        // The defaults are the fixed routing: the stream hears everything,
+        // the monitor the mic and the soundboard but no app group.
+        assert_eq!(bus.mic_mix(), MixLevels::BOTH);
+        assert_eq!(bus.channel(SOUNDBOARD).unwrap().mix(), MixLevels::BOTH);
+        assert_eq!(bus.channel(APPS).unwrap().mix(), MixLevels::STREAM);
+
+        let (mut app, _) = bus.attach(3, 48_000).unwrap();
+        app.push(&vec![0.25f32; 2_000 * 2]);
+        let clip = Clip {
+            rate: 48_000,
+            samples: vec![0.125f32; 48_000 * 2].into(),
+        };
+        bus.play(1, &clip, 0, 48_000, 1.0).unwrap();
+        // Past the clip's fade-in.
+        run_with(&mut seat, Some(&mut app), 512, 0.5);
+        let (stream, heard) = run_with(&mut seat, Some(&mut app), 256, 0.5);
+        assert!(all_near(&stream, 0.875), "{}", stream[0]);
+        assert!(all_near(&heard, 0.625), "{}", heard[0]);
+
+        // Music to the monitor only, the soundboard to the stream at half,
+        // and the voice out of the monitor: each mix on its own.
+        let apps = bus.channel(APPS).unwrap();
+        apps.set_mix(MixLevels {
+            stream: 0.0,
+            monitor: 1.0,
+        });
+        bus.channel(SOUNDBOARD).unwrap().set_mix(MixLevels {
+            stream: 0.5,
+            monitor: 1.0,
+        });
+        bus.set_mic_mix(MixLevels {
+            stream: 1.0,
+            monitor: 0.0,
+        });
+        // The change ramps over one block, so it never clicks.
+        let (stream, heard) = run_with(&mut seat, Some(&mut app), 256, 0.5);
+        assert!(
+            stream[0] > 0.8 && stream[0] < 0.875,
+            "ramping: {}",
+            stream[0]
+        );
+        assert!((stream[511] - 0.5625).abs() < 1e-6, "{}", stream[511]);
+        assert!((heard[511] - 0.375).abs() < 1e-6, "{}", heard[511]);
+        let (stream, heard) = run_with(&mut seat, Some(&mut app), 256, 0.5);
+        assert!(all_near(&stream, 0.5625), "{}", stream[0]);
+        assert!(all_near(&heard, 0.375), "{}", heard[0]);
+
+        // The voice out of the stream; levels outside 0 to 1 are clamped.
+        bus.set_mic_mix(MixLevels {
+            stream: -1.0,
+            monitor: f32::NAN,
+        });
+        assert_eq!(
+            bus.mic_mix(),
+            MixLevels {
+                stream: 0.0,
+                monitor: 0.0
+            }
+        );
+        apps.set_mix(MixLevels {
+            stream: 3.0,
+            monitor: 0.5,
+        });
+        assert_eq!(apps.mix().stream, 1.0);
+        run_with(&mut seat, Some(&mut app), 256, 0.5);
+        let (stream, heard) = run_with(&mut seat, Some(&mut app), 256, 0.5);
+        assert!(all_near(&stream, 0.3125), "{}", stream[0]);
+        assert!(all_near(&heard, 0.25), "{}", heard[0]);
+
+        // The channel's own level still comes first, and the meter reads it
+        // before either mix.
+        apps.set_gain(0.5);
+        run_with(&mut seat, Some(&mut app), 256, 0.0);
+        apps.take_peak();
+        let (stream, heard) = run_with(&mut seat, Some(&mut app), 256, 0.0);
+        assert!(all_near(&stream, 0.1875), "{}", stream[0]);
+        assert!(all_near(&heard, 0.1875), "{}", heard[0]);
+        assert!((apps.take_peak() - 0.125).abs() < 1e-6);
+
+        // A channel added with its levels is heard only where they say, from
+        // its first block.
+        bus.add_channel(
+            SECOND_INPUT,
+            MixLevels {
+                stream: 0.0,
+                monitor: 1.0,
+            },
+        )
+        .unwrap();
+        let (mut voice, _) = bus.attach_to(10, 48_000, SECOND_INPUT, 40).unwrap();
+        voice.push(&vec![0.5f32; 2_000 * 2]);
+        bus.detach(3);
+        bus.stop(None).unwrap();
+        run_mic(&mut seat, 256, 0.0);
+        let (stream, heard) = run_mic(&mut seat, 256, 0.0);
+        assert!(all_near(&stream, 0.0), "{}", stream[0]);
+        assert!(all_near(&heard, 0.5), "{}", heard[0]);
+    }
+
+    #[test]
+    fn ramps_end_on_their_target() {
+        let mut buffer = vec![1.0f32; 8];
+        scale_ramped(&mut buffer, 1.0, 0.0);
+        assert_eq!(buffer, [0.75, 0.75, 0.5, 0.5, 0.25, 0.25, 0.0, 0.0]);
+        let mut into = vec![0.0f32; 8];
+        add_ramped(&mut into, &[1.0; 8], 0.0, 1.0);
+        assert_eq!(into, [0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0]);
+        copy_ramped(&mut into, &[2.0; 8], 0.5, 0.5);
+        assert_eq!(into, [1.0; 8]);
+        copy_ramped(&mut into, &[2.0; 8], 0.0, 0.0);
+        assert_eq!(into, [0.0; 8]);
     }
 
     #[test]
