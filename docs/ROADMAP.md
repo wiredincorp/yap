@@ -1,6 +1,6 @@
 # Roadmap: plan for review
 
-Status: **proposal**, except noise reduction, which is built (section 1).
+Status: **proposal**, except noise reduction (section 1) and the meter target band and gain hint (F2), which are built.
 Scope and order are the user's call (see [Open questions](#open-questions)).
 
 This plan covers yap's own features. It leaves out vendor hardware controls,
@@ -95,7 +95,7 @@ says what it trades.
 | # | Feature | Needs | Notes |
 |---|---|---|---|
 | F1 | **Sound check**: record 10 seconds of the processed mic and play it back. | Engine, app | **Built:** the audio thread copies the processed mic into a take allocated before it starts, then plays it to the monitor in place of the live sound; with monitoring off, a monitor opens on the default output for the playback. In the setup guide's mic step, Settings › Audio and Ctrl+K. |
-| F2 | **Meter target band and gain hint**: a speaking-level band on the input meter, and "talk for 5 seconds" to suggest a gain. | App (engine for the hint) | Most bad audio is gain that is wrong before any effect. Small. |
+| F2 | **Meter target band and gain hint**: a speaking-level band on the input meter, and "talk for 5 seconds" to suggest a gain. | App (engine for the hint) | Most bad audio is gain that is wrong before any effect. Small. **Built**: the engine's `level.check` keeps the input meter's 50 ms peaks for 5 s on the control side, and the app turns the speaking peak into a suggestion (`GainHint`) from the input meter, Ctrl+K and the setup guide. |
 | F3 | **Global hotkeys**: mute, push-to-talk, monitor on or off, soundboard pads. | App | Works in games and full-screen apps. This is the alternative to a Stream Deck plugin. |
 | F4 | **Gain lock**: stop other apps changing the Windows mic level. | App | Chat apps with automatic gain fight the chain. **Built**: an opt-in setting (off by default); the engine watches the input's `IAudioEndpointVolume` notifications and restores the held level. |
 | F5 | **Separate monitor and stream mix**: what you hear and what they hear, with separate levels for the mic, app audio and the soundboard. | Engine, app | Music can go to the stream without echoing in your headphones, or the reverse. README lists this as a limitation. |

@@ -63,6 +63,18 @@
   of the chain. yap says where it went. Effects already in your chain don't
   move.
 
+### Mic level
+
+- The input meter shows a shaded **target band**, −18 to −10 dB: where your
+  voice should peak when you talk normally, before any effect.
+- **Talk for 5 seconds**: click the input meter (or Ctrl+K › **Check your mic
+  level**) and talk as you normally do. yap measures your level and suggests
+  turning your mic up or down by about so many dB, or says it's good. It also
+  says when your mic clips before yap, when a compressor would help more than
+  gain, and when the room between words is loud. It only suggests: you change
+  the gain on your interface, in Windows, or with a Gain effect. The setup
+  guide's mic step has the same check.
+
 ### Audio
 
 - New in **Settings › Audio**: **Lock the Windows mic level**. Chat apps with

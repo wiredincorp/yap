@@ -74,6 +74,8 @@ keeps running in the notification area after you close the window.
   and yap puts the level back whenever another app changes it, while yap's
   microphone is on. Off by default; turn it off to change the level yourself.
 - **Meters** with real ballistics: instant attack, steady release, peak hold.
+  The input meter shows a target band for your speaking level; click it and
+  talk for 5 seconds for a suggested mic gain.
 - **A clean, adaptive window.** Routing, presets and Settings share one toolbar
   with the title bar. The effect list sits beside a glass editor pane; drag
   effects to reorder them and drag the divider to resize. On narrow windows yap

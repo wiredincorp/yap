@@ -204,6 +204,8 @@ public sealed partial class MainWindow
                 FooterHeadphoneGuidance().Route ?? "Headphone EQ", "headphone eq listen music toggle"));
         }
 
+        commands.Add(new("Check your mic level", "Input", "", () => DispatcherQueue.TryEnqueue(OpenGainCheck),
+            $"Talk for {GainHint.CheckSeconds} seconds and get a gain suggestion", "gain level meter loud quiet input volume talk clip"));
         commands.Add(new("Virtual microphone", "Settings", "", () =>
         {
             ShowSettingsTab(AudioTab);

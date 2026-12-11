@@ -86,6 +86,22 @@ public sealed class EngineIntegrationTests
     }
 
     [Fact]
+    public async Task The_level_check_answers_and_needs_running_audio()
+    {
+        await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
+        Assert.Contains("level.check.v1", engine.Info.Capabilities ?? []);
+
+        var idle = await engine.CheckLevelAsync(start: false);
+        Assert.False(idle.Measuring);
+        Assert.Null(idle.SpeechPeakDb);
+        Assert.Null(idle.Error);
+
+        // Audio starts stopped in a new engine, so a check has nothing to listen to.
+        var refused = await Assert.ThrowsAsync<EngineException>(() => engine.CheckLevelAsync(start: true));
+        Assert.Contains("not running", refused.Message);
+    }
+
+    [Fact]
     public async Task The_engine_exits_when_its_last_client_leaves()
     {
         var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());

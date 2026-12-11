@@ -6,6 +6,7 @@ pub mod audio;
 pub mod channels;
 pub mod compat;
 pub mod diagnostics;
+pub mod level_check;
 pub mod log;
 pub mod pipe;
 pub mod protocol;

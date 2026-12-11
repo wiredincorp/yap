@@ -23,6 +23,11 @@ public sealed class LevelMeter : UserControl
     private readonly Grid _track = new() { Height = 10, CornerRadius = new(5), VerticalAlignment = VerticalAlignment.Center };
     private readonly Rectangle _fill = new() { HorizontalAlignment = HorizontalAlignment.Left };
     private readonly Rectangle _hold = new() { Width = 2, HorizontalAlignment = HorizontalAlignment.Left, Opacity = 0 };
+    // The speaking-level target band (GainHint): shaded where the bar is empty, and its
+    // edges drawn over the bar so they still show while it fills.
+    private readonly Rectangle _band = new() { HorizontalAlignment = HorizontalAlignment.Left, Visibility = Visibility.Collapsed };
+    private readonly Rectangle _bandLow = new() { Width = 1, HorizontalAlignment = HorizontalAlignment.Left, Visibility = Visibility.Collapsed };
+    private readonly Rectangle _bandHigh = new() { Width = 1, HorizontalAlignment = HorizontalAlignment.Left, Visibility = Visibility.Collapsed };
     private readonly RectangleGeometry _clip = new();
     private readonly TranslateTransform _holdPosition = new();
     private readonly TextBlock _value = TextStyles.Text("", TextStyles.SecondaryCaption);
@@ -56,7 +61,10 @@ public sealed class LevelMeter : UserControl
         root.Children.Add(name);
         _value.TextAlignment = TextAlignment.Right;
         _value.VerticalAlignment = VerticalAlignment.Center;
+        _track.Children.Add(_band);
         _track.Children.Add(_fill);
+        _track.Children.Add(_bandLow);
+        _track.Children.Add(_bandHigh);
         _track.Children.Add(_hold);
         _fill.Clip = _clip;
         _hold.RenderTransform = _holdPosition;
@@ -88,6 +96,33 @@ public sealed class LevelMeter : UserControl
             _root.ColumnDefinitions[2].Width = new(value ? 32 : 36);
             _track.Height = value ? 7 : 10;
             _track.CornerRadius = new(value ? 3.5 : 5);
+        }
+    }
+
+    /// <summary>
+    /// Shows the speaking-level target band: where the peaks should sit when you talk
+    /// normally. For input meters; output depends on the effects.
+    /// </summary>
+    public bool ShowsTarget
+    {
+        get => _band.Visibility == Visibility.Visible;
+        set
+        {
+            var visibility = value ? Visibility.Visible : Visibility.Collapsed;
+            _band.Visibility = _bandLow.Visibility = _bandHigh.Visibility = visibility;
+            TargetHelp = value ? GainHint.BandHelp : null;
+            UpdateTrackSize();
+        }
+    }
+
+    /// <summary>The meter's tooltip and help text; <see cref="ShowsTarget"/> sets the band's.</summary>
+    public string? TargetHelp
+    {
+        get => ToolTipService.GetToolTip(this) as string;
+        set
+        {
+            ToolTipService.SetToolTip(this, value);
+            AutomationProperties.SetHelpText(this, value ?? "");
         }
     }
 
@@ -152,6 +187,13 @@ public sealed class LevelMeter : UserControl
         _fill.Width = width;
         _fill.Height = height;
         _hold.Height = height;
+        var low = width * Position(GainHint.TargetLowDb);
+        var high = width * Position(GainHint.TargetHighDb);
+        _band.Margin = new(low, 0, 0, 0);
+        _band.Width = Math.Max(0, high - low);
+        _band.Height = _bandLow.Height = _bandHigh.Height = height;
+        _bandLow.Margin = new(low, 0, 0, 0);
+        _bandHigh.Margin = new(Math.Max(0, high - 1), 0, 0, 0);
         _lastClipWidth = -1;
         _lastHoldX = -1;
     }
@@ -205,6 +247,10 @@ public sealed class LevelMeter : UserControl
         brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(255, 255, 77, 77), Offset = Position(-2.5) });
         brush.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(255, 255, 77, 77), Offset = 1 });
         _fill.Fill = brush;
+        var band = light ? Windows.UI.Color.FromArgb(255, 74, 140, 0) : Windows.UI.Color.FromArgb(255, 166, 255, 0);
+        _band.Fill = new SolidColorBrush(band) { Opacity = light ? 0.22 : 0.18 };
+        var edge = new SolidColorBrush(light ? Windows.UI.Color.FromArgb(255, 30, 30, 30) : Windows.UI.Color.FromArgb(255, 240, 240, 240)) { Opacity = 0.55 };
+        _bandLow.Fill = _bandHigh.Fill = edge;
         _hold.Fill = new SolidColorBrush(light ? Windows.UI.Color.FromArgb(255, 30, 30, 30) : Windows.UI.Color.FromArgb(255, 240, 240, 240));
     }
 }
