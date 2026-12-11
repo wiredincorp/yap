@@ -65,11 +65,12 @@ from [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) at commit
 `d375b2d`, unpacked and otherwise unchanged; upstream licenses the weights
 like its code, MIT OR Apache-2.0.
 
-Used only at build time (procedural macros and the build script, not shipped):
+Used only at build time (procedural macros and build scripts, not shipped):
 proc-macro2, quote, syn, serde_derive, tokio-macros, windows-implement,
 windows-interface, cc, find-msvc-tools, shlex, const-random-macro, derive-new,
 pastey, prost-derive, rustversion, zerocopy-derive (MIT OR Apache-2.0, or MIT),
-tiny-keccak (CC0-1.0, inside const-random-macro), and
+autocfg (Apache-2.0 OR MIT), minijinja (Apache-2.0, in tract-linalg's build
+script), tiny-keccak (CC0-1.0, inside const-random-macro), and
 unicode-ident ((MIT OR Apache-2.0) AND Unicode-3.0). `cc` compiles the engine's
 own small C file (`src/host/guard.c`) with the MSVC compiler.
 
