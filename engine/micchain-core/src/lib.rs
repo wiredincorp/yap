@@ -14,6 +14,7 @@ mod com;
 pub mod denoise;
 pub mod devices;
 pub mod dsp;
+pub mod gain_lock;
 pub mod mix;
 pub mod pacing;
 pub mod passthrough;

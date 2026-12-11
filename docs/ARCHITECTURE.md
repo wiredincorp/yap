@@ -316,6 +316,22 @@ docs/                      This document
   with two inputs, "as it is" puts it in the left ear only. Settings files
   from before this field get the same default; a saved `captureChannel`
   still selects that input.
+- Gain lock (engines with `audio.gainLock.v1`): `gainLock` (default false)
+  keeps other apps from moving the Windows level of the input. While it is on
+  and the microphone path is enabled, a control-side thread in the engine
+  (`micchain_core::gain_lock`, never an audio thread) registers an
+  `IAudioEndpointVolumeCallback` on the input endpoint the path uses and puts
+  the held level back when another app changes it: at once for the first
+  change, then at most every 100 ms while an app keeps moving it. yap's own
+  changes carry a context GUID, so their notifications are not answered;
+  differences under 0.5% (Windows rounds the level through dB) and mute are
+  left alone. The held level is saved as `gainLockLevel`
+  (`{deviceId, level}`, 0 to 1): the engine reads it from the input when the
+  lock starts without one, and clears it when `gainLock` is turned on or off,
+  so turning the lock on holds the level of that moment. A held level is used
+  only on the input it was taken on; another input gets its own. Audio state
+  carries `gainLock: {deviceId, level, restores, lastRestoredFrom, error}`;
+  restores are published at most twice a second.
 - The headphone path captures a spare virtual cable by loopback, runs the
   headphone chain (built-in effects only) and plays on the headphones. With
   `headphones.routeWindowsOutput`, the engine makes the cable the Windows

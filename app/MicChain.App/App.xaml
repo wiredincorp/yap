@@ -151,6 +151,16 @@
                 <Setter Property="Foreground" Value="{ThemeResource EffectIconBrush}"/>
             </Style>
 
+            <!-- An effect row's amount bar: a faint track, filled in the effect colour. -->
+            <Style x:Key="AmountTrackStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource SegmentTrackBrush}"/>
+                <Setter Property="CornerRadius" Value="1.5"/>
+            </Style>
+            <Style x:Key="AmountFillStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource EffectIconBrush}"/>
+                <Setter Property="CornerRadius" Value="1.5"/>
+            </Style>
+
             <!-- Quiet glyphs, such as a list row's chevron; follows the element's own theme. -->
             <Style x:Key="TertiaryIconStyle" TargetType="FontIcon">
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>

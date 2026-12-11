@@ -33,11 +33,15 @@ use crate::settings::{
 };
 use crate::{info, warn};
 
+mod gain_lock;
 mod headphones;
 mod lifecycle;
+pub use gain_lock::GainLockState;
+use gain_lock::{EventEffect, GainLockKeeper, Plan};
 mod sound_check;
 use headphones::HeadphonePath;
 pub use headphones::HeadphoneState;
+use micchain_core::gain_lock::LockEvent;
 pub use sound_check::SoundCheckState;
 pub mod reconnect;
 use lifecycle::{
@@ -59,6 +63,10 @@ const CABLE_CHECK_SPAN: Duration = Duration::from_secs(5);
 
 /// Plugin state edited in an editor is saved at most this often.
 const PLUGIN_SAVE_INTERVAL: Duration = Duration::from_secs(2);
+
+/// While an app keeps moving the input level and the gain lock keeps putting
+/// it back, clients hear about it at most this often.
+const GAIN_LOCK_PUBLISH_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,6 +101,8 @@ pub struct AudioState {
     pub device_fallbacks: Vec<DeviceFallback>,
     /// The headphone path, which runs independently of the microphone.
     pub headphones: HeadphoneState,
+    /// The gain lock, which holds the Windows level of the input.
+    pub gain_lock: GainLockState,
 }
 
 enum Command {
@@ -312,6 +322,7 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
     let own_commands = commands.downgrade();
     let (failures, failure_inbox) = mpsc::unbounded_channel();
     let (headphone_failures, headphone_failure_inbox) = mpsc::unbounded_channel();
+    let (gain_lock_events, gain_lock_inbox) = mpsc::unbounded_channel();
     let (enabled_tx, enabled) = watch::channel(settings.enabled || settings.headphones.enabled);
     let descriptor = config.meters.descriptor();
     let analysis = config.analysis.descriptor();
@@ -356,12 +367,15 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
         enabled_tx,
         plugin_state_dirty: false,
         own_commands,
+        gain_lock: GainLockKeeper::new(gain_lock_events),
+        gain_lock_publish_at: None,
         sound_check: sound_check::SoundCheck::default(),
     };
     tokio::spawn(controller.run(
         inbox,
         failure_inbox,
         headphone_failure_inbox,
+        gain_lock_inbox,
         config.device_changes,
     ));
     Ok(AudioHandle {
@@ -403,6 +417,9 @@ struct Controller {
     /// For work that finishes on another thread, such as an ASIO panel.
     /// Weak, so the controller still ends when every handle is gone.
     own_commands: mpsc::WeakSender<Command>,
+    gain_lock: GainLockKeeper,
+    /// When to tell clients about levels the gain lock put back.
+    gain_lock_publish_at: Option<Instant>,
     sound_check: sound_check::SoundCheck,
 }
 
@@ -412,6 +429,7 @@ impl Controller {
         mut inbox: mpsc::Receiver<Command>,
         mut failures: mpsc::UnboundedReceiver<(u64, AudioError)>,
         mut headphone_failures: mpsc::UnboundedReceiver<(u64, AudioError)>,
+        mut gain_lock_events: mpsc::UnboundedReceiver<(u64, LockEvent)>,
         device_changes: Arc<Notify>,
     ) {
         let mut meters = tokio::time::interval(METER_INTERVAL);
@@ -431,10 +449,14 @@ impl Controller {
         }
         // Puts Windows' output back if the engine stopped without doing so.
         self.sync_windows_output().await;
+        // The microphone reconcile above starts it too; this covers a path
+        // that is off.
+        self.reconcile_gain_lock().await;
 
         loop {
             let retry_at = self.lifecycle.retry_at;
             let headphone_retry_at = self.headphones.retry_at;
+            let gain_lock_publish_at = self.gain_lock_publish_at;
             tokio::select! {
                 command = inbox.recv() => match command {
                     Some(Command::SetChain(chain, reply)) => {
@@ -535,6 +557,13 @@ impl Controller {
                 }
                 Some((generation, error)) = headphone_failures.recv() => {
                     self.headphones_failed(generation, error).await;
+                }
+                Some((generation, event)) = gain_lock_events.recv() => {
+                    self.gain_lock_event(generation, event);
+                }
+                () = async { tokio::time::sleep_until(gain_lock_publish_at.unwrap()).await }, if gain_lock_publish_at.is_some() => {
+                    self.gain_lock_publish_at = None;
+                    self.publish_state();
                 }
                 () = async { tokio::time::sleep_until(headphone_retry_at.unwrap()).await }, if headphone_retry_at.is_some() => {
                     let before = self.state();
@@ -727,6 +756,9 @@ impl Controller {
     async fn shut_down(&mut self) {
         self.stop().await;
         self.headphones_off().await;
+        if let Some(lock) = self.gain_lock.stop() {
+            let _ = tokio::task::spawn_blocking(move || drop(lock)).await;
+        }
         let mut chain = self.settings.chain.clone();
         self.plugins.refresh_states(&mut chain).await;
         self.settings.chain = chain;
@@ -773,6 +805,7 @@ impl Controller {
             monitor_error: self.lifecycle.monitor_error.clone(),
             device_fallbacks: self.fallbacks.clone(),
             headphones: self.headphones.state(&self.settings.headphones),
+            gain_lock: self.gain_lock.state().clone(),
             settings,
             streams: self.running.as_ref().map(|running| running.info().clone()),
         }
@@ -875,6 +908,7 @@ impl Controller {
                 }
             }
         }
+        self.reconcile_gain_lock().await;
         self.save_settings();
         Ok(self.publish_and_return_state())
     }
@@ -931,6 +965,7 @@ impl Controller {
             if self.settings.headphones.enabled {
                 self.reconcile_headphones().await;
             }
+            self.reconcile_gain_lock().await;
         }
         self.save_settings();
         self.publish_state();
@@ -952,6 +987,74 @@ impl Controller {
         // playback source selected for headphones.
         if self.settings.headphones.enabled {
             self.reconcile_headphones().await;
+        }
+        // And it may now record from a different input.
+        self.reconcile_gain_lock().await;
+    }
+
+    /// Runs the gain lock on the input the microphone path uses, while the
+    /// lock is on and the path is meant to run; stops it otherwise.
+    async fn reconcile_gain_lock(&mut self) {
+        let endpoint = if self.settings.gain_lock && self.settings.enabled {
+            self.gain_lock_endpoint().await
+        } else {
+            None
+        };
+        let plan = self
+            .gain_lock
+            .plan(gain_lock::wanted(&self.settings, endpoint.as_deref()));
+        if plan == Plan::Keep {
+            return;
+        }
+        if let Some(lock) = self.gain_lock.stop() {
+            // Dropping joins the lock's thread, which unregisters from Windows.
+            let _ = tokio::task::spawn_blocking(move || drop(lock)).await;
+            info!("gain lock stopped");
+        }
+        if let Plan::Start { device_id, target } = plan {
+            match target {
+                Some(level) => info!("gain lock holding {:.0}% on {device_id}", level * 100.0),
+                None => info!("gain lock holding the current level on {device_id}"),
+            }
+            self.gain_lock.start(device_id, target);
+            if let Some(error) = &self.gain_lock.state().error {
+                warn!("gain lock: {error}");
+            }
+        }
+    }
+
+    /// The Windows input the microphone path records from: the running one,
+    /// else the saved one, else the Windows default.
+    async fn gain_lock_endpoint(&mut self) -> Option<String> {
+        if let Some(running) = &self.running
+            && !running.info().capture.device_id.is_empty()
+        {
+            return Some(running.info().capture.device_id.clone());
+        }
+        if let Some(id) = self.effective_settings().capture_device_id {
+            return Some(id);
+        }
+        self.refresh_defaults().await;
+        self.defaults
+            .as_ref()
+            .and_then(|defaults| defaults.capture.clone())
+    }
+
+    fn gain_lock_event(&mut self, generation: u64, event: LockEvent) {
+        if let LockEvent::Failed(error) = &event {
+            warn!("gain lock: {error}");
+        }
+        match self.gain_lock.event(generation, event, &mut self.settings) {
+            EventEffect::Ignore => {}
+            EventEffect::Publish => self.publish_state(),
+            EventEffect::PublishSoon => {
+                self.gain_lock_publish_at
+                    .get_or_insert_with(|| Instant::now() + GAIN_LOCK_PUBLISH_INTERVAL);
+            }
+            EventEffect::SaveAndPublish => {
+                self.save_settings();
+                self.publish_state();
+            }
         }
     }
 
