@@ -65,6 +65,28 @@ public enum EnginePreset
     [JsonStringEnumMemberName("custom")] Custom,
 }
 
+/// <summary>
+/// Which of the ASIO driver's buffer sizes the input asks for. Smaller is less delay; too small
+/// and the input clicks. Engines with "asio.buffer.v1".
+/// </summary>
+public enum AsioBuffer
+{
+    /// <summary>The driver's smallest size.</summary>
+    [JsonStringEnumMemberName("lowest")] Lowest,
+    /// <summary>The size the interface's own control panel is set to; the default.</summary>
+    [JsonStringEnumMemberName("balanced")] Balanced,
+    /// <summary>The driver's largest size.</summary>
+    [JsonStringEnumMemberName("safe")] Safe,
+}
+
+/// <summary>
+/// The input's ASIO buffer: the sizes the driver offers (in samples; a <paramref name="Granularity"/>
+/// of -1 means powers of two), the <paramref name="Choice"/> and the <paramref name="Frames"/> it
+/// asked for, and the next choice that is a longer buffer, if any.
+/// </summary>
+public sealed record AsioBufferState(int Min, int Preferred, int Max, int Granularity, AsioBuffer Choice, int Frames,
+    AsioBuffer? StepUp = null);
+
 /// <summary>How the delay to a virtual cable is worked out.</summary>
 public enum CableDelay
 {
@@ -100,7 +122,8 @@ public sealed record AudioSettings(bool Enabled, string? CaptureDeviceId, string
     EnginePreset? EnginePreset = null, float MarginMs = 1, CableDelay CableDelay = CableDelay.Estimate,
     string? CaptureDeviceName = null, string? RenderDeviceName = null, string? MonitorDeviceName = null,
     string? AsioDriver = null, bool AsioLongBuffer = false, HeadphoneSettings? Headphones = null,
-    InputChannels InputChannels = InputChannels.Mono, bool GainLock = false, HeldLevel? GainLockLevel = null);
+    InputChannels InputChannels = InputChannels.Mono, bool GainLock = false, HeldLevel? GainLockLevel = null,
+    AsioBuffer AsioBuffer = AsioBuffer.Balanced);
 
 /// <summary>The Windows level (0 to 1) the gain lock holds on input <paramref name="DeviceId"/>.</summary>
 public sealed record HeldLevel(string DeviceId, float Level);
@@ -143,7 +166,8 @@ public sealed record DeviceFallback(string Role, string? SavedName, bool Ambiguo
 /// only to engines with "audio.engine.v1", and <paramref name="InputChannels"/> only to engines
 /// with "audio.inputChannels.v1". Without <paramref name="InputChannels"/>, a changed
 /// <paramref name="CaptureChannel"/> means that input alone, and null every input.
-/// Send <paramref name="GainLock"/> only to engines with "audio.gainLock.v1".
+/// Send <paramref name="GainLock"/> only to engines with "audio.gainLock.v1", and
+/// <paramref name="AsioBuffer"/> only to engines with "asio.buffer.v1".
 /// </summary>
 public sealed record AudioConfiguration(string? CaptureDeviceId, string? RenderDeviceId,
     int? CaptureChannel, float GainDb, bool Muted, bool LowLatency, bool MonitorEnabled = false, string? MonitorDeviceId = null,
@@ -156,18 +180,20 @@ public sealed record AudioConfiguration(string? CaptureDeviceId, string? RenderD
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AsioDriver = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AsioLongBuffer = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] InputChannels? InputChannels = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? GainLock = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? GainLock = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AsioBuffer? AsioBuffer = null);
 
 /// <param name="Exclusive">yap has the endpoint to itself, without the Windows mixer.</param>
 /// <param name="AsioDriver">The ASIO driver the input runs on, if any.</param>
 /// <param name="AsioFallback">Why the input's ASIO driver was not used.</param>
 /// <param name="AsioTried">The ASIO driver that was tried and not used.</param>
+/// <param name="AsioBuffer">The ASIO driver's buffer sizes, whenever the input opened one.</param>
 /// <param name="CableRecording">For a virtual cable, the endpoint ID of its recording side.</param>
 /// <param name="ExclusiveFallback">Why exclusive mode was asked for but the stream is shared.</param>
 public sealed record StreamInfo(string DeviceId, string DeviceName, int SampleRate, int Channels,
     int PeriodFrames, int BufferFrames, float StreamLatencyMs, bool NativeFormat, bool Exclusive = false,
     string? AsioDriver = null, string? AsioFallback = null, string? CableRecording = null, string? ExclusiveFallback = null,
-    string? AsioTried = null);
+    string? AsioTried = null, AsioBufferState? AsioBuffer = null);
 
 public sealed record PassthroughInfo(StreamInfo Capture, StreamInfo Render, int SampleRate, int TargetBufferFrames);
 

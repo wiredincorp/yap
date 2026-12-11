@@ -13,6 +13,21 @@
   Windows' rate conversion, the receiving app's own buffer, and the virtual
   cable until the delay has been measured.
 
+### ASIO buffer
+
+- **ASIO buffer** under Settings › Audio engine: once your input runs on an
+  ASIO driver, pick **Lowest** (the driver's smallest buffer), **Balanced**
+  (the size set in the interface's own control panel) or **Safe** (the
+  driver's largest). Each shows its size and delay. Balanced is the default
+  and is what yap always used, so nothing changes until you pick another.
+- yap stops the input before it changes the size and opens it again with the
+  new one; it never changes a driver while it streams. Some interfaces then
+  use the new size in every app, as if it was set in their control panel.
+- yap watches for dropouts on the ASIO input. If they keep coming (three
+  within half a minute), it suggests one step up, says how much delay that
+  adds, and offers a button to use it.
+- The soak tool takes `--asio-buffer lowest|balanced|safe`.
+
 ## 1.2.0-a
 
 This release adds noise suppression, mixer channels (app groups, the

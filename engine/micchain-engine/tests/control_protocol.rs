@@ -300,6 +300,7 @@ async fn audio_starts_out_stopped_with_default_settings() {
             "asio": true,
             "asioDriver": null,
             "asioLongBuffer": false,
+            "asioBuffer": "balanced",
             "exclusiveCapture": false,
             "exclusiveRender": false,
             "monitorEnabled": false,
@@ -350,6 +351,42 @@ async fn the_engine_preset_is_advertised_and_custom_options_are_kept() {
 
     let reply = client
         .request(json!({ "id": 3, "method": "audio.configure", "params": { "marginMs": 80 } }))
+        .await;
+    assert!(reply["error"].is_object(), "{reply}");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn the_asio_buffer_choice_is_advertised_kept_and_checked() {
+    // Audio stays off: no driver is opened, so no interface's buffer changes.
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    let hello = client
+        .request(json!({ "id": 1, "method": "engine.hello" }))
+        .await;
+    assert!(
+        hello["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("asio.buffer.v1")),
+        "{hello}"
+    );
+    let reply = client
+        .request(
+            json!({ "id": 2, "method": "audio.configure", "params": { "asioBuffer": "lowest" } }),
+        )
+        .await;
+    let settings = &reply["result"]["settings"];
+    assert_eq!(settings["asioBuffer"], "lowest", "{reply}");
+    assert_eq!(
+        settings["enginePreset"], "auto",
+        "a device choice, like the driver"
+    );
+    assert_eq!(reply["result"]["status"], "stopped");
+    let reply = client
+        .request(
+            json!({ "id": 3, "method": "audio.configure", "params": { "asioBuffer": "tiny" } }),
+        )
         .await;
     assert!(reply["error"].is_object(), "{reply}");
     server.stop().await;

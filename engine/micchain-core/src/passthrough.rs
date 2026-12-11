@@ -112,6 +112,10 @@ pub struct PassthroughConfig {
     /// adds delay in exchange for the driver's own timing. Off, such a driver
     /// is not used and `StreamInfo::asio_fallback` says why.
     pub asio_long_buffer: bool,
+    /// Which of the ASIO driver's buffer sizes the input asks for. Any but
+    /// `Balanced` (the size the interface's own panel is set to) may change
+    /// that setting for every program on some interfaces; see [`asio_buffer`].
+    pub asio_buffer: asio::BufferChoice,
     /// Audio kept in reserve beyond the worst case seen, in milliseconds.
     /// `None` uses the default; only diagnostics set it.
     pub margin_ms: Option<f32>,
@@ -150,6 +154,11 @@ pub struct StreamInfo {
     /// be offered next to `asio_fallback`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asio_tried: Option<String>,
+    /// The ASIO driver's buffer sizes and the one asked for, whenever the
+    /// driver was opened: while the input runs on it, and when it was then
+    /// declined (for example because the chosen size was too long).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asio_buffer: Option<asio::BufferState>,
     /// Why exclusive mode was asked for but not used; the stream is shared.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exclusive_fallback: Option<String>,
@@ -589,6 +598,7 @@ impl Passthrough {
             let asio = AsioChoice {
                 driver: config.asio_driver.clone(),
                 long_buffer: config.asio_long_buffer,
+                buffer: config.asio_buffer,
             };
             spawn_stream_thread("micchain-capture", move || {
                 capture_thread(
@@ -1761,6 +1771,7 @@ fn open_stream(
                 asio_driver: None,
                 asio_fallback: None,
                 asio_tried: None,
+                asio_buffer: None,
                 exclusive_fallback,
                 cable_recording: None,
             },
@@ -1934,6 +1945,8 @@ struct AsioChoice {
     driver: Option<String>,
     /// Accept a buffer that is no shorter than Windows' period.
     long_buffer: bool,
+    /// Which of the driver's buffer sizes to ask for.
+    buffer: asio::BufferChoice,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1949,6 +1962,7 @@ fn capture_thread(
 ) {
     let mut asio_fallback = None;
     let mut asio_tried = None;
+    let mut asio_buffer = None;
     if mode.asio {
         match asio_route(device_id.as_deref(), asio.driver.as_deref()) {
             Ok(None) => {}
@@ -1957,7 +1971,8 @@ fn capture_thread(
                 match asio_capture(
                     route,
                     channels,
-                    asio.long_buffer,
+                    &asio,
+                    &mut asio_buffer,
                     &shared,
                     &ready,
                     &go,
@@ -1995,6 +2010,7 @@ fn capture_thread(
     };
     stream.info.asio_fallback = asio_fallback;
     stream.info.asio_tried = asio_tried;
+    stream.info.asio_buffer = asio_buffer;
     // SAFETY: COM call on the thread that owns the client.
     let service: Result<IAudioCaptureClient, _> = unsafe { stream.client.GetService() };
     let keep_alive = if mode.loopback {
@@ -2301,16 +2317,38 @@ fn first_input(endpoint_name: &str, inputs: &[asio::ChannelEntry]) -> usize {
     named.unwrap_or_else(|| number.map_or(0, |n| n.saturating_sub(1)))
 }
 
-/// The buffer size the interface is set to in its own control panel.
+/// The buffer size to ask the driver for. `Balanced`, the default, is the
+/// size the interface is set to in its own control panel.
 ///
-/// Asking for any other size changes the setting for every program: a
+/// Asking for any other size can change the setting for every program: a
 /// Focusrite driver adopts it globally, and when that happened while another
 /// program recorded through Windows, its Windows recording began repeating
-/// small chunks (0.5% too many samples) until the device was reset. So the
-/// owner of the interface picks the size, in the vendor's panel.
-fn asio_buffer(info: &asio::DriverInfo) -> i32 {
-    let min = info.min_buffer.max(1);
-    info.preferred_buffer.clamp(min, info.max_buffer.max(min))
+/// small chunks (0.5% too many samples) until the device was reset. So yap
+/// asks for another size only when the user chooses one, and only while its
+/// own stream is stopped: the size is given to `createBuffers` of a stream
+/// that is not running, never changed under a running one.
+///
+/// Its step up is left out when that size would itself be declined as
+/// longer than Windows' period: the suggestion is for a size that runs.
+fn asio_buffer(
+    info: &asio::DriverInfo,
+    choice: &AsioChoice,
+    windows_period_100ns: i64,
+) -> asio::BufferState {
+    let sizes = asio::BufferSizes::of(info);
+    let mut state = asio::BufferState::new(sizes, choice.buffer);
+    if let Some(up) = state.step_up
+        && long_buffer_refusal(
+            sizes.frames(up),
+            info.sample_rate,
+            windows_period_100ns,
+            choice.long_buffer,
+        )
+        .is_some()
+    {
+        state.step_up = None;
+    }
+    state
 }
 
 /// Why a driver buffer of `frames` at `rate` is not used, or `None` when it
@@ -2327,8 +2365,8 @@ fn long_buffer_refusal(
     (!allowed && windows_period_100ns > 0 && buffer_100ns >= windows_period_100ns).then(|| {
         format!(
             "its buffer of {frames} samples ({:.1} ms) is no shorter than Windows' {:.0} ms, \
-             so it would add delay. Choose a smaller buffer in its control panel, or allow \
-             longer ASIO buffers under Audio engine, Custom",
+             so it would add delay. Choose a smaller ASIO buffer under Audio engine or in its \
+             control panel, or allow longer ASIO buffers under Audio engine, Custom",
             buffer_100ns as f64 / 1e4,
             windows_period_100ns as f64 / 1e4,
         )
@@ -2375,6 +2413,15 @@ fn asio_inputs(
     Ok(wanted.into_iter().map(|input| input as i32).collect())
 }
 
+/// How a buffer choice is named to the user.
+fn choice_name(choice: asio::BufferChoice) -> &'static str {
+    match choice {
+        asio::BufferChoice::Lowest => "Lowest",
+        asio::BufferChoice::Balanced => "Balanced",
+        asio::BufferChoice::Safe => "Safe",
+    }
+}
+
 /// Plays no part; used to check that a driver accepts the buffers.
 struct Idle;
 
@@ -2385,10 +2432,12 @@ impl asio::Process for Idle {
 /// Runs the capture side on an ASIO driver. `Err` means the driver could not
 /// be used and nothing has been reported yet, so WASAPI can take over. Once
 /// the stream is announced, failures go to `on_failure` like any other.
+#[allow(clippy::too_many_arguments)]
 fn asio_capture(
     route: AsioRoute,
     channels: InputChannels,
-    long_buffer: bool,
+    choice: &AsioChoice,
+    buffer: &mut Option<asio::BufferState>,
     shared: &Arc<Shared>,
     ready: &mpsc::Sender<Result<StreamInfo, AudioError>>,
     go: &mpsc::Receiver<CaptureStart>,
@@ -2403,8 +2452,11 @@ fn asio_capture(
             "the ASIO driver reports an unusable rate of {rate} Hz"
         ));
     }
-    let frames = asio_buffer(&info);
-    if let Some(reason) = long_buffer_refusal(frames, rate, route.windows_period_100ns, long_buffer)
+    let state = asio_buffer(&info, choice, route.windows_period_100ns);
+    *buffer = Some(state);
+    let frames = state.frames;
+    if let Some(reason) =
+        long_buffer_refusal(frames, rate, route.windows_period_100ns, choice.long_buffer)
     {
         return Err(reason);
     }
@@ -2422,8 +2474,18 @@ fn asio_capture(
         outputs: Vec::new(),
     };
     // A driver that refuses these buffers does so now, while WASAPI can
-    // still take over.
-    let latencies = asio::AsioStream::create(driver, &config, Box::new(Idle))?.latencies;
+    // still take over. The trial stream is never started, so dropping it
+    // only disposes of its buffers.
+    let latencies = asio::AsioStream::create(driver, &config, Box::new(Idle))
+        .map_err(|error| match choice.buffer {
+            asio::BufferChoice::Balanced => error,
+            other => format!(
+                "it did not accept the {} buffer of {frames} samples ({error}); \
+                 choose Balanced under Audio engine",
+                choice_name(other)
+            ),
+        })?
+        .latencies;
     let driver = asio::Driver::open(&route.entry)?;
     let period = config.frames as u32;
     let _ = ready.send(Ok(StreamInfo {
@@ -2439,6 +2501,7 @@ fn asio_capture(
         asio_driver: Some(route.entry.name.clone()),
         asio_fallback: None,
         asio_tried: None,
+        asio_buffer: Some(state),
         exclusive_fallback: None,
         cable_recording: None,
     }));
@@ -3538,6 +3601,7 @@ mod tests {
             asio_driver: None,
             asio_fallback: None,
             asio_tried: None,
+            asio_buffer: None,
             exclusive_fallback: None,
             cable_recording: None,
         }
@@ -3568,6 +3632,60 @@ mod tests {
         assert_eq!(long_buffer_refusal(256, 48_000.0, 100_000, false), None);
         // A device that reports no period is not judged.
         assert_eq!(long_buffer_refusal(4096, 48_000.0, 0, false), None);
+    }
+
+    fn driver_info(min: i32, preferred: i32, max: i32) -> asio::DriverInfo {
+        asio::DriverInfo {
+            name: "Fake ASIO".into(),
+            version: 1,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            sample_rate: 48_000.0,
+            min_buffer: min,
+            max_buffer: max,
+            preferred_buffer: preferred,
+            granularity: -1,
+            input_latency: 0,
+            output_latency: 0,
+        }
+    }
+
+    fn choosing(buffer: asio::BufferChoice, long_buffer: bool) -> AsioChoice {
+        AsioChoice {
+            driver: None,
+            long_buffer,
+            buffer,
+        }
+    }
+
+    #[test]
+    fn the_chosen_asio_buffer_is_the_drivers_own_size() {
+        let info = driver_info(16, 64, 4096);
+        let period = 100_000; // Windows' 10 ms
+        let lowest = asio_buffer(&info, &choosing(asio::BufferChoice::Lowest, false), period);
+        assert_eq!(lowest.frames, 16);
+        assert_eq!(lowest.step_up, Some(asio::BufferChoice::Balanced));
+        // Balanced is the panel's size: what yap always asked for.
+        let balanced = asio_buffer(&info, &choosing(asio::BufferChoice::Balanced, false), period);
+        assert_eq!(balanced.frames, 64);
+        let safe = asio_buffer(&info, &choosing(asio::BufferChoice::Safe, true), period);
+        assert_eq!((safe.frames, safe.step_up), (4096, None));
+    }
+
+    #[test]
+    fn no_step_up_is_offered_to_a_size_that_would_be_declined() {
+        let info = driver_info(16, 64, 4096);
+        let period = 100_000;
+        // 4096 samples is longer than Windows' period: ASIO would not be used.
+        let balanced = asio_buffer(&info, &choosing(asio::BufferChoice::Balanced, false), period);
+        assert_eq!(balanced.step_up, None);
+        // Allowed by the user, it is a step that runs.
+        let allowed = asio_buffer(&info, &choosing(asio::BufferChoice::Balanced, true), period);
+        assert_eq!(allowed.step_up, Some(asio::BufferChoice::Safe));
+        // A short largest size is always a step.
+        let short = driver_info(32, 64, 256);
+        let balanced = asio_buffer(&short, &choosing(asio::BufferChoice::Balanced, false), period);
+        assert_eq!(balanced.step_up, Some(asio::BufferChoice::Safe));
     }
 
     #[test]

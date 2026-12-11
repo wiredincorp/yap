@@ -595,7 +595,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
             AsioDriver: SupportsAsioChoice(_engine) ? AsioDriverChoice.SelectedValue as string ?? AudioNotices.AutomaticAsio : null,
             AsioLongBuffer: SupportsAsioChoice(_engine) ? AsioLongBuffer.IsOn : null,
             InputChannels: inputChannels,
-            GainLock: SupportsGainLock(_engine) ? GainLock.IsOn : null);
+            GainLock: SupportsGainLock(_engine) ? GainLock.IsOn : null,
+            AsioBuffer: SupportsAsioBuffer(_engine) ? SelectedAsioBuffer() ?? _state?.Settings.AsioBuffer : null);
     }
 
     /// <summary>Engines with "audio.gainLock.v1" can hold the Windows level of the input.</summary>
@@ -666,6 +667,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         EngineCustom.Visibility = auto ? Visibility.Collapsed : Visibility.Visible;
         EngineTuning.Visibility = presets ? Visibility.Visible : Visibility.Collapsed;
         AsioLongBufferRow.Visibility = SupportsAsioChoice(_engine) ? Visibility.Visible : Visibility.Collapsed;
+        ShowAsioBuffer(_state, select: false);
         UpdateGainCheck();
         ShowGainLock();
         SyncRouting();
@@ -766,6 +768,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             AsioLongBuffer.IsOn = state.Settings.AsioLongBuffer;
             GainLock.IsOn = state.Settings.GainLock;
             FillAsioDrivers(state.Settings.AsioDriver);
+            ShowAsioBuffer(state, select: true);
             EnginePresetChoice.SelectedIndex = state.Settings.EnginePreset == EnginePreset.Custom ? 1 : 0;
             MarginMs.Value = state.Settings.MarginMs;
             CableDelayChoice.SelectedIndex = state.Settings.CableDelay == CableDelay.Measure ? 1 : 0;
@@ -970,6 +973,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         var total = meters.LatencyMs + plugins;
         ShowRoutingMeters(meters, total, plugins);
         ShowStreamMeters(meters, total, plugins);
+        WatchAsioDropouts(meters);
     });
 
     /// <summary>
