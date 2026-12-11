@@ -1,6 +1,12 @@
 # Roadmap: plan for review
 
 Status: **proposal**, except noise reduction (section 1), including the voice-aware gate, the meter target band and gain hint (F2), global hotkeys (F3), more mixes (F7), the ASIO buffer (L4) and per-app routing (F8), which are built.
+
+**Shipped in yap 1.2.0-a**: noise suppression with its placement, voice-aware
+gate and inline mode; L1–L5; F1–F8. Not in 1.2.0-a: DeepFilterNet "High
+quality" (draft PR #29) and yap's own cable (L6/M6), which is left out for
+now because the driver can't be signed for end users yet.
+
 Scope and order are the user's call (see [Open questions](#open-questions)).
 
 This plan covers yap's own features. It leaves out vendor hardware controls,
@@ -94,7 +100,7 @@ it matters**.
 | L3 | **Built.** **Fast monitor.** A monitor setting: *Full chain* (today), *Skip slow effects* (the monitor taps before the first effect that adds delay), or *Mic only*. Default: *Full chain*. *How: Settings › Audio › Monitor hears sets `monitorTap`; the chain copies the block for the monitor just before the first plugin whose node reports latency (or before any effect), the monitored channels are mixed into that copy, and the stream keeps the whole chain.* | Engine (second tap point), app | You feel delay in your own headphones far more than the stream does. This keeps the stream's quality and makes the monitor quick. |
 | L4 | **Built.** **ASIO buffer size from yap.** It lists the driver's sizes (min, preferred, max) as *Lowest*, *Balanced* or *Safe*. Glitches are watched, and yap suggests one step up when they appear. *How: the `asioBuffer` setting (default `balanced`, the panel's size) is handed to `createBuffers` only after the input is stopped, the capture stream reports the driver's sizes and the next longer choice, and the app suggests it after three dropouts in 30 s.* | Engine, app | Today the buffer is set in the interface's own control panel. The audio is stopped before any change; never reset a streaming ASIO driver. |
 | L5 | **Rate mismatch hint.** When the mic, the cable and the receiving app run at different rates, yap says so and offers to match them (for example, set the cable to the mic's rate). | App | Every resampler adds delay and costs quality. Exclusive mode is already turned down for this case; this explains why. **Built:** the cable card lists each step's rate, says what the conversions cost and which devices to set to 48 kHz in Windows; its only button switches yap to another cable already at the mic's rate. |
-| L6 | **yap's own cable (M6).** A virtual mic with a small, fixed buffer in place of VB-CABLE's large one. | Driver, signing | This is often the largest single term. It is blocked on driver signing for end users. Until then, L1 names the cable's share, so users know it isn't yap's processing. |
+| L6 | **Left out for now** (not in 1.2.0-a). **yap's own cable (M6).** A virtual mic with a small, fixed buffer in place of VB-CABLE's large one. | Driver, signing | This is often the largest single term. It is blocked on driver signing for end users. Until then, L1 names the cable's share, so users know it isn't yap's processing. |
 
 A setting with speed against stability (L3, L4) gets a safe default and
 says what it trades.
@@ -125,7 +131,10 @@ says what it trades.
    built: channels first, then the two mixes on top of them
    ([ADR 0002](adr/0002-monitor-and-stream-mix.md)).
 7. **More mixes** (F7): built. **DeepFilterNet "High quality"**, if still
-   wanted. Per-app routing (F8) is built, opt-in. M6 whenever signing is solved.
+   wanted. Per-app routing (F8) is built, opt-in. M6 whenever signing is solved;
+   it is left out of 1.2.0-a for now.
+
+Everything built above shipped in yap 1.2.0-a.
 
 ## Open questions
 

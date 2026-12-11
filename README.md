@@ -44,6 +44,13 @@ keeps running in the notification area after you close the window.
   Settings › Audio trades effects for delay in your headphones only: the full
   chain, the effects before the first one that adds delay, or your mic alone.
   What others hear never changes.
+- **Where the delay comes from**: click the delay in the footer and its
+  **Delay** list splits it into the input buffer, the pacing margin, each
+  plugin and noise suppression, the output buffer and the virtual cable.
+  Plugins that add more than about 2 ms show it on their row.
+- **ASIO buffer** (Settings › Audio engine): pick **Lowest**, **Balanced**
+  (the interface's own setting, the default) or **Safe**. yap suggests one
+  step up if dropouts keep coming, and never changes it on its own.
 - A mute for the processed output, chain and per-effect bypass, and versioned
   JSON presets you can save, load, import and export.
 - **Sound check** records 10 seconds of your processed mic and plays it back,

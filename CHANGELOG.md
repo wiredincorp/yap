@@ -2,132 +2,22 @@
 
 ## Unreleased
 
-### App audio
-
-- **Take apps off your speakers**: an app you send into your mic used to keep
-  playing on your speakers too. Turn on **Take apps off your speakers** in
-  **App audio** (Ctrl+3), choose an output you don't listen to (a spare
-  virtual cable, say), and press the speaker button on an app. While that app
-  is in your mic, yap sends it to that output, so it reaches your listeners
-  through its channel only. It goes back to your speakers when its capture
-  stops, when you turn the setting or the button off, and when yap exits;
-  after a crash, the next time the app runs. Off until you turn it on.
-- It uses Windows' per-app output setting, which has no documented API (the
-  same one EarTrumpet uses). A Windows update can break it: yap then turns it
-  off, says so on the page, and keeps everything else running. Outputs you
-  hear, the cable your mic uses, and the outputs of your own mixes can't be
-  chosen.
-
-### Your own mixes
-
-- **Add mix** on **Channels** makes up to four mixes besides the stream and
-  what you hear, such as a chat without the music and a recording with
-  everything. The mic and every channel get a level in each mix. A new mix
-  has your voice alone and plays nowhere until you pick an output.
-- Each mix plays on up to four outputs, usually a virtual cable that a
-  recorder or chat app uses as its mic; its card names the recording device to
-  pick there and shows the delay. Each mix needs a cable of its own: Windows
-  adds together what plays to one device, so you can't pick a cable that
-  already carries the stream, your monitor or another mix.
-- **Mute** and push to talk silence every mix as well as the stream, so no app
-  hears you while yap is muted. Each mix also has its own mute. Mixes play
-  while yap's audio runs.
-
-### Monitor and stream mixes
-
-- **What you hear and what the stream hears** are now two mixes. On
-  **Channels**, the mic and every channel (each app group, the soundboard and
-  the second input) have a **Stream** level and a **You hear** level, after
-  the channel's own level. Send music to the stream without it echoing in
-  your headphones, preview a sound in your headphones only, or take your own
-  voice out of your monitor. Levels move smoothly, without clicks.
-- Nothing changes until you move a slider: the stream hears everything, and
-  your monitor hears your mic, the soundboard and the second input but not
-  app audio. Saved channels load with that routing.
-- Turning an app group up in **You hear** plays those apps twice (from the
-  app and, a little later, from yap); its tooltip says so.
-
-### Hotkeys
-
-- **Global hotkeys** in the new **Settings › Hotkeys**: mute or unmute,
-  **push to talk**, monitor on or off, stop all sounds, and a key for each
-  soundboard pad. They work in every app, games and full-screen apps
-  included, while yap's window is open (minimized is fine). None is set until
-  you set one: click a row's button and press the key. Push to talk unmutes
-  while the key is held and mutes again 200 ms after you let go, so the end
-  of a word isn't cut. A pad's menu has **Set a hotkey…** too.
-- A key that another app already uses, one already set for another action,
-  or one of yap's own shortcuts (Ctrl+K, Ctrl+, and Ctrl+1 to Ctrl+5) is
-  named under its row, and the key is left to its owner. A key that types
-  (a letter, a number, Space) needs Ctrl, Alt or Win, so it keeps typing in
-  other apps; function keys, Pause, Scroll Lock and the number pad can be
-  used on their own.
-
-### Voice-aware gate
-
-- The gate can open **only for a voice**: set its new **Opens for** choice to
-  **Voice only**, and a cough, a keyboard or a door no longer opens it. It
-  uses noise suppression's voice check when noise suppression comes before
-  the gate, at no extra cost. Without it, the gate runs its own voice check
-  (about 0.5% of one core) and its description says so. It adds no delay; the
-  trade is that the first word after a pause opens about 20 ms late. Gates
-  open for any sound until you choose otherwise, and saved chains and presets
-  don't change.
-
-### Delay
-
-- **Where the delay comes from**: click the footer's delay (the output
-  button) and its menu starts with **Delay**, which lists the input buffer,
-  the pacing margin, each plugin and noise suppression, the output buffer, and
-  the output device or the virtual cable. Hover a line for what it is.
-  Figures worked out from buffer sizes rather than measured say "estimate",
-  and the total says "about". The list also says what the total leaves out:
-  Windows' rate conversion, the receiving app's own buffer, and the virtual
-  cable until the delay has been measured.
-- **Fast monitor**: **Monitor hears** in Settings › Audio picks what your
-  headphones get. **Full chain** (the default, as before) is every effect,
-  with your stream's delay. **Skip slow effects** stops before the first
-  plugin that adds delay, such as a lookahead limiter, so you hear yourself
-  sooner without those effects. **Mic only** is your mic with no effects, the
-  quickest. Your stream, the cable and sound checks always get every effect.
-  The line under the menu says how much sooner you hear yourself and what you
-  leave out.
-
-### ASIO buffer
-
-- **ASIO buffer** under Settings › Audio engine: once your input runs on an
-  ASIO driver, pick **Lowest** (the driver's smallest buffer), **Balanced**
-  (the size set in the interface's own control panel) or **Safe** (the
-  driver's largest). Each shows its size and delay. Balanced is the default
-  and is what yap always used, so nothing changes until you pick another.
-- yap stops the input before it changes the size and opens it again with the
-  new one; it never changes a driver while it streams. Some interfaces then
-  use the new size in every app, as if it was set in their control panel.
-- yap watches for dropouts on the ASIO input. If they keep coming (three
-  within half a minute), it suggests one step up, says how much delay that
-  adds, and offers a button to use it.
-- The soak tool takes `--asio-buffer lowest|balanced|safe`.
-
-### Noise suppression
-
-- Noise suppression has a **Mode**: **No delay** (the default) or **More
-  removal · +20 ms**. More removal runs RNNoise inline: it clears more noise
-  just after each word and keeps word starts whole, but your voice reaches
-  everyone about 20 ms later, and your monitor too unless **Monitor hears**
-  is set to **Skip slow effects**. It suits people who don't listen to
-  themselves. The footer's delay and its **Delay** list count the extra
-  delay, and the effect's row shows "+20 ms". Chains and presets saved before
-  keep no delay.
-
 ## 1.2.0-a
 
-This release adds noise suppression, mixer channels (app groups, the
-soundboard and a second input, each with its own level and effects), a sound
-check that plays your processed voice back to you, an amount for every effect,
-and a lock for the Windows mic level. Plugins show the delay they add, the
-cable card explains sample rate mismatches, the footer's output controls are
-one button, and yap spots audio devices whose driver is stuck. Installed copies
-of 1.0.0-alpha.2 or later, including 1.1.0-a, update to it on their own.
+This release adds noise suppression, with a voice-aware gate and an optional
+inline mode, and mixer channels (app groups, the soundboard and a second
+input, each with its own level and effects). What you hear and what the stream
+hears are separate mixes, and you can add up to four mixes of your own, each
+on its own virtual cable. Apps you send into your mic can be taken off your
+speakers. Global hotkeys mute, push to talk, switch the monitor and play
+soundboard pads from any app. On the latency side, the footer lists where the
+delay comes from, plugins show the delay they add, a fast monitor skips slow
+effects in your headphones, and yap can set the ASIO buffer size. There is
+also a sound check that plays your processed voice back to you, an amount for
+every effect, a lock for the Windows mic level, a mic level check, a hint for
+sample rate mismatches, one footer button for the output, and yap spots audio
+devices whose driver is stuck. Installed copies of 1.0.0-alpha.2 or later,
+including 1.1.0-a, update to it on their own.
 
 ### Effect amount
 
@@ -170,11 +60,54 @@ of 1.0.0-alpha.2 or later, including 1.1.0-a, update to it on their own.
 - The soundboard channel's level is the soundboard volume, so existing
   settings keep their level. Channels are saved in `channels.json`; without
   it every channel is at 100 % with no effects.
-- The soundboard and the second input are heard in your monitor; app audio
-  goes to the stream only, as before.
 - The **Headphones** page is now **What you hear**, and headphone EQ is
   described as "effects on what you hear".
 - Design: [docs/adr/0001-mixer-channels.md](docs/adr/0001-mixer-channels.md).
+
+### Monitor and stream mixes
+
+- **What you hear and what the stream hears** are now two mixes. On
+  **Channels**, the mic and every channel (each app group, the soundboard and
+  the second input) have a **Stream** level and a **You hear** level, after
+  the channel's own level. Send music to the stream without it echoing in
+  your headphones, preview a sound in your headphones only, or take your own
+  voice out of your monitor. Levels move smoothly, without clicks.
+- Nothing changes until you move a slider: the stream hears everything, and
+  your monitor hears your mic, the soundboard and the second input but not
+  app audio. Saved channels load with that routing.
+- Turning an app group up in **You hear** plays those apps twice (from the
+  app and, a little later, from yap); its tooltip says so.
+
+### Your own mixes
+
+- **Add mix** on **Channels** makes up to four mixes besides the stream and
+  what you hear, such as a chat without the music and a recording with
+  everything. The mic and every channel get a level in each mix. A new mix
+  has your voice alone and plays nowhere until you pick an output.
+- Each mix plays on up to four outputs, usually a virtual cable that a
+  recorder or chat app uses as its mic; its card names the recording device to
+  pick there and shows the delay. Each mix needs a cable of its own: Windows
+  adds together what plays to one device, so you can't pick a cable that
+  already carries the stream, your monitor or another mix.
+- **Mute** and push to talk silence every mix as well as the stream, so no app
+  hears you while yap is muted. Each mix also has its own mute. Mixes play
+  while yap's audio runs.
+
+### App audio
+
+- **Take apps off your speakers**: an app you send into your mic used to keep
+  playing on your speakers too. Turn on **Take apps off your speakers** in
+  **App audio** (Ctrl+3), choose an output you don't listen to (a spare
+  virtual cable, say), and press the speaker button on an app. While that app
+  is in your mic, yap sends it to that output, so it reaches your listeners
+  through its channel only. It goes back to your speakers when its capture
+  stops, when you turn the setting or the button off, and when yap exits;
+  after a crash, the next time the app runs. Off until you turn it on.
+- It uses Windows' per-app output setting, which has no documented API (the
+  same one EarTrumpet uses). A Windows update can break it: yap then turns it
+  off, says so on the page, and keeps everything else running. Outputs you
+  hear, the cable your mic uses, and the outputs of your own mixes can't be
+  chosen.
 
 ### Noise suppression
 
@@ -191,6 +124,25 @@ of 1.0.0-alpha.2 or later, including 1.1.0-a, update to it on their own.
   the gate, compressor and limiter, where it works best, instead of at the end
   of the chain. yap says where it went. Effects already in your chain don't
   move.
+- Noise suppression has a **Mode**: **No delay** (the default) or **More
+  removal · +20 ms**. More removal runs RNNoise inline: it clears more noise
+  just after each word and keeps word starts whole, but your voice reaches
+  everyone about 20 ms later, and your monitor too unless **Monitor hears**
+  is set to **Skip slow effects**. It suits people who don't listen to
+  themselves. The footer's delay and its **Delay** list count the extra
+  delay, and the effect's row shows "+20 ms". Chains and presets saved before
+  keep no delay.
+
+### Voice-aware gate
+
+- The gate can open **only for a voice**: set its new **Opens for** choice to
+  **Voice only**, and a cough, a keyboard or a door no longer opens it. It
+  uses noise suppression's voice check when noise suppression comes before
+  the gate, at no extra cost. Without it, the gate runs its own voice check
+  (about 0.5% of one core) and its description says so. It adds no delay; the
+  trade is that the first word after a pause opens about 20 ms late. Gates
+  open for any sound until you choose otherwise, and saved chains and presets
+  don't change.
 
 ### Mic level
 
@@ -203,6 +155,41 @@ of 1.0.0-alpha.2 or later, including 1.1.0-a, update to it on their own.
   gain, and when the room between words is loud. It only suggests: you change
   the gain on your interface, in Windows, or with a Gain effect. The setup
   guide's mic step has the same check.
+
+### Hotkeys
+
+- **Global hotkeys** in the new **Settings › Hotkeys**: mute or unmute,
+  **push to talk**, monitor on or off, stop all sounds, and a key for each
+  soundboard pad. They work in every app, games and full-screen apps
+  included, while yap's window is open (minimized is fine). None is set until
+  you set one: click a row's button and press the key. Push to talk unmutes
+  while the key is held and mutes again 200 ms after you let go, so the end
+  of a word isn't cut. A pad's menu has **Set a hotkey…** too.
+- A key that another app already uses, one already set for another action,
+  or one of yap's own shortcuts (Ctrl+K, Ctrl+, and Ctrl+1 to Ctrl+5) is
+  named under its row, and the key is left to its owner. A key that types
+  (a letter, a number, Space) needs Ctrl, Alt or Win, so it keeps typing in
+  other apps; function keys, Pause, Scroll Lock and the number pad can be
+  used on their own.
+
+### Delay
+
+- **Where the delay comes from**: click the footer's delay (the output
+  button) and its menu starts with **Delay**, which lists the input buffer,
+  the pacing margin, each plugin and noise suppression, the output buffer, and
+  the output device or the virtual cable. Hover a line for what it is.
+  Figures worked out from buffer sizes rather than measured say "estimate",
+  and the total says "about". The list also says what the total leaves out:
+  Windows' rate conversion, the receiving app's own buffer, and the virtual
+  cable until the delay has been measured.
+- **Fast monitor**: **Monitor hears** in Settings › Audio picks what your
+  headphones get. **Full chain** (the default, as before) is every effect,
+  with your stream's delay. **Skip slow effects** stops before the first
+  plugin that adds delay, such as a lookahead limiter, so you hear yourself
+  sooner without those effects. **Mic only** is your mic with no effects, the
+  quickest. Your stream, the cable and sound checks always get every effect.
+  The line under the menu says how much sooner you hear yourself and what you
+  leave out.
 
 ### Audio
 
@@ -228,6 +215,21 @@ of 1.0.0-alpha.2 or later, including 1.1.0-a, update to it on their own.
   works the same for every driver, ASIO or not. yap then retries every 30
   seconds instead of every few, and starts again as soon as the device is
   plugged back in.
+
+### ASIO buffer
+
+- **ASIO buffer** under Settings › Audio engine: once your input runs on an
+  ASIO driver, pick **Lowest** (the driver's smallest buffer), **Balanced**
+  (the size set in the interface's own control panel) or **Safe** (the
+  driver's largest). Each shows its size and delay. Balanced is the default
+  and is what yap always used, so nothing changes until you pick another.
+- yap stops the input before it changes the size and opens it again with the
+  new one; it never changes a driver while it streams. Some interfaces then
+  use the new size in every app, as if it was set in their control panel.
+- yap watches for dropouts on the ASIO input. If they keep coming (three
+  within half a minute), it suggests one step up, says how much delay that
+  adds, and offers a button to use it.
+- The soak tool takes `--asio-buffer lowest|balanced|safe`.
 
 ### Footer
 
