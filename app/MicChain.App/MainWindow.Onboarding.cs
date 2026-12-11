@@ -173,6 +173,8 @@ public sealed partial class MainWindow
         row.Children.Add(_guideTestNote); Grid.SetColumn(_guideTestNote, 1);
         test.Children.Add(row);
         test.Children.Add(_guideQuiet);
+        // Once the mic is heard: talk for 5 seconds for a gain suggestion (GainHint).
+        test.Children.Add(_guideGainCheck);
         // Once yap hears the mic: hear yourself as others will.
         AutomationProperties.SetAutomationId(_guideSoundCheck, "SetupSoundCheck");
         test.Children.Add(_guideSoundCheck);
@@ -473,6 +475,9 @@ public sealed partial class MainWindow
             _guideMicProblem.Visibility = problem is null ? Visibility.Collapsed : Visibility.Visible;
             ShowGuideChannels(ready);
             if (_state?.Status != AudioStatus.Running) { _guideMeter.Reset(); }
+            var heard = _state?.Status == AudioStatus.Running ? Visibility.Visible : Visibility.Collapsed;
+            if (_guideGainCheck.Visibility != heard) { _guideGainCheck.Visibility = heard; }
+            UpdateGainCheck();
 
             // Your sound
             foreach (var radio in _guidePresets.Children.OfType<RadioButton>())
