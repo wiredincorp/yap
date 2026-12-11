@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Monitor and stream mixes
+
+- **What you hear and what the stream hears** are now two mixes. On
+  **Channels**, the mic and every channel (each app group, the soundboard and
+  the second input) have a **Stream** level and a **You hear** level, after
+  the channel's own level. Send music to the stream without it echoing in
+  your headphones, preview a sound in your headphones only, or take your own
+  voice out of your monitor. Levels move smoothly, without clicks.
+- Nothing changes until you move a slider: the stream hears everything, and
+  your monitor hears your mic, the soundboard and the second input but not
+  app audio. Saved channels load with that routing.
+- Turning an app group up in **You hear** plays those apps twice (from the
+  app and, a little later, from yap); its tooltip says so.
+
 ### Voice-aware gate
 
 - The gate can open **only for a voice**: set its new **Opens for** choice to

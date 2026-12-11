@@ -335,18 +335,30 @@ public enum InputBuffer
 /// (linear, 0 to 4), a mute, its own chain of built-in effects and its peak since the last look.
 /// <paramref name="Monitored"/> channels are heard on the monitor too. The second input also has
 /// its on switch, device, buffer, whether it records now and why not. Engines with "channels.v1".
+/// Engines with "mixes.v1" also give its level in the stream and in the monitor (0 to 1, after
+/// its own level): <paramref name="Stream"/> and <paramref name="Monitor"/>.
 /// </summary>
 public sealed record ChannelInfo(string Id, ChannelKind Kind, string Name, float Level, bool Muted, ChainConfig Chain,
     bool Monitored, float Peak, bool? Enabled = null, string? DeviceId = null, string? DeviceName = null,
-    InputBuffer? Buffer = null, int? BufferMs = null, bool? Running = null, string? Error = null);
+    InputBuffer? Buffer = null, int? BufferMs = null, bool? Running = null, string? Error = null,
+    float? Stream = null, float? Monitor = null);
 
-/// <summary>The channels, whether audio runs, and the ID of a group just added.</summary>
-public sealed record ChannelList(IReadOnlyList<ChannelInfo> Channels, bool Running, string? Id = null);
+/// <summary>The mic's level in the stream and in the monitor, 0 to 1. Engines with "mixes.v1".</summary>
+public sealed record MicMix(float Stream, float Monitor);
+
+/// <summary>
+/// The channels, whether audio runs, the ID of a group just added, and (engines with "mixes.v1")
+/// the mic's level in each mix.
+/// </summary>
+public sealed record ChannelList(IReadOnlyList<ChannelInfo> Channels, bool Running, string? Id = null, MicMix? Mic = null);
 
 /// <summary>Each channel's peak since the last look, by ID: for meters.</summary>
 public sealed record ChannelLevels(IReadOnlyDictionary<string, float> Levels);
 
-/// <summary>A change to one channel; null fields are left alone.</summary>
+/// <summary>
+/// A change to one channel; null fields are left alone. <paramref name="Stream"/> and
+/// <paramref name="Monitor"/> (0 to 1) need "mixes.v1"; the ID "mic" takes only those two.
+/// </summary>
 public sealed record ChannelPatch(string Id,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Level = null,
@@ -355,7 +367,9 @@ public sealed record ChannelPatch(string Id,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Enabled = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeviceId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeviceName = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] InputBuffer? Buffer = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] InputBuffer? Buffer = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Stream = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Monitor = null);
 
 internal sealed record ChannelGroupRequest(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Id = null,

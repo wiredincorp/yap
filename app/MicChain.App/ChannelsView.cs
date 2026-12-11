@@ -11,7 +11,9 @@ namespace MicChain.App;
 /// The Channels page: a strip for each sound yap mixes into the mic. The soundboard, each group
 /// of apps and the second input have a level, a mute, a meter and their own chain of built-in
 /// effects, edited here with the same chain editor as the Mic page. The mic and what you hear
-/// head the list as links to their own pages. Polls while it shows, like App audio.
+/// head the list as links to their own pages. With engines that have two mixes, the mic and
+/// each channel also have a level in the stream and in what you hear (the monitor).
+/// Polls while it shows, like App audio.
 /// </summary>
 internal sealed class ChannelsView : UserControl
 {
@@ -30,6 +32,9 @@ internal sealed class ChannelsView : UserControl
     private readonly TextBlock _micStatus = TextStyles.Text("", TextStyles.SecondaryCaption);
     private readonly TextBlock _hearStatus = TextStyles.Text("", TextStyles.SecondaryCaption);
     private IReadOnlyList<ChannelInfo> _channels = [];
+    private MicMix? _mic;
+    private MixSlider? _micStream, _micMonitor;
+    private FrameworkElement? _micMixes;
     private IReadOnlyList<AppAudioInfo> _apps = [];
     private DeviceList _devices = new([]);
     private AudioState? _state;
@@ -62,7 +67,19 @@ internal sealed class ChannelsView : UserControl
         public ComboBox? Device;
         public ComboBox? Buffer;
         public FrameworkElement? Settings;
+        public required MixSlider Stream;
+        public required MixSlider Monitor;
+        public required FrameworkElement Mixes;
         public required ChannelInfo Channel;
+    }
+
+    /// <summary>A level in one mix: a slider and its percentage, sent once the slider rests.</summary>
+    private sealed class MixSlider
+    {
+        public required Slider Slider;
+        public required TextBlock Text;
+        public required DispatcherTimer Send;
+        public required FrameworkElement Root;
     }
 
     private sealed record DeviceChoice(string Id, string Name);
@@ -78,7 +95,7 @@ internal sealed class ChannelsView : UserControl
         AutomationProperties.SetAutomationId(_addGroup, "AddAppGroup");
         _addGroup.Flyout = NameFlyout("New app group", "Add", "Music", async name => await RunAsync(engine => engine.AddChannelGroupAsync(name, _host.Lifetime), $"Added {name}. Pick it for an app on App audio."));
         var header = MixerPages.Header(MixerPages.Switcher(MixerPage.Channels, choose), _addGroup);
-        var intro = TextStyles.Text("Each sound yap mixes into your mic has its own level, mute, meter and effects. Effects on a channel run on it alone, before its level.", TextStyles.SecondaryCaption, wrap: true);
+        var intro = TextStyles.Text("Each sound yap mixes into your mic has its own level, mute, meter and effects. Effects on a channel run on it alone, before its level. Stream is how much of it other apps hear in your mic; You hear is how much of it is in your monitor.", TextStyles.SecondaryCaption, wrap: true);
         var body = new StackPanel { Spacing = 12 };
         body.Children.Add(intro);
         body.Children.Add(_note);
@@ -130,7 +147,7 @@ internal sealed class ChannelsView : UserControl
     public void ShowState(AudioState? state)
     {
         _state = state;
-        _micStatus.Text = ChannelStrips.MicStatus(state);
+        _micStatus.Text = ChannelStrips.MicStatus(state, _mic);
         _hearStatus.Text = ChannelStrips.HearStatus(state);
         if (_strips.TryGetValue("input2", out var input)) { FillDevices(input); }
     }
@@ -152,6 +169,8 @@ internal sealed class ChannelsView : UserControl
     }
 
     private bool Supported => _host.Engine?.Info.Capabilities?.Contains(ChannelStrips.Capability) == true;
+
+    private bool MixesSupported => _host.Engine?.Info.Capabilities?.Contains(ChannelStrips.MixCapability) == true;
 
     private async Task RefreshAsync()
     {
@@ -187,6 +206,7 @@ internal sealed class ChannelsView : UserControl
     private void Show(ChannelList list)
     {
         _channels = list.Channels;
+        _mic = list.Mic;
         _audioRunning = list.Running;
         Render();
     }
@@ -204,7 +224,9 @@ internal sealed class ChannelsView : UserControl
             _shown = key;
             _strips.Clear();
             _rows.Children.Clear();
-            _rows.Children.Add(LinkRow(MixerPages.Glyph(MixerPage.Effects), "Mic", _micStatus, "Mic effects", "Your voice and its effects, with plugins", MixerPage.Effects));
+            _micStream = NewMixSlider("Stream", "Mic in the stream", ChannelStrips.MixTip(null, monitor: false), level => SetAsync(new(ChannelStrips.MicId, Stream: level)));
+            _micMonitor = NewMixSlider("You hear", "Mic in what you hear", ChannelStrips.MixTip(null, monitor: true), level => SetAsync(new(ChannelStrips.MicId, Monitor: level)));
+            _rows.Children.Add(LinkRow(MixerPages.Glyph(MixerPage.Effects), "Mic", _micStatus, "Mic effects", "Your voice and its effects, with plugins", MixerPage.Effects, _micMixes = MixRow(_micStream, _micMonitor)));
             foreach (var channel in problem is null ? _channels : [])
             {
                 var strip = BuildStrip(channel);
@@ -217,14 +239,26 @@ internal sealed class ChannelsView : UserControl
         {
             if (_strips.TryGetValue(channel.Id, out var strip)) { Update(strip, channel); }
         }
-        _micStatus.Text = ChannelStrips.MicStatus(_state);
+        if (_micStream is { } micStream && _micMonitor is { } micMonitor && _micMixes is { } micMixes)
+        {
+            var mixes = problem is null && MixesSupported && _mic is not null;
+            micMixes.Visibility = mixes ? Visibility.Visible : Visibility.Collapsed;
+            if (_mic is { } mic) { ShowMix(micStream, mic.Stream); ShowMix(micMonitor, mic.Monitor); }
+        }
+        _micStatus.Text = ChannelStrips.MicStatus(_state, _mic);
         _hearStatus.Text = ChannelStrips.HearStatus(_state);
     }
 
-    /// <summary>The mic or what you hear: a strip that opens its own page.</summary>
-    private Grid LinkRow(string glyph, string name, TextBlock status, string action, string tip, MixerPage page)
+    /// <summary>The mic or what you hear: a strip that opens its own page, with an optional row under it.</summary>
+    private Grid LinkRow(string glyph, string name, TextBlock status, string action, string tip, MixerPage page, FrameworkElement? below = null)
     {
         var grid = RowGrid();
+        if (below is not null)
+        {
+            grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            grid.Children.Add(below); Grid.SetRow(below, 1); Grid.SetColumn(below, 1); Grid.SetColumnSpan(below, 5);
+        }
         grid.Children.Add(Icon(glyph));
         status.TextTrimming = TextTrimming.CharacterEllipsis;
         var text = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center, Children = { TextStyles.Text(name, TextStyles.BodyStrong), status } };
@@ -283,7 +317,7 @@ internal sealed class ChannelsView : UserControl
         // The level, its percentage and the meter, under the name.
         var gain = new Slider { Minimum = 0, Maximum = ChannelStrips.MaxPercent, StepFrequency = 1, SmallChange = 5, LargeChange = 10, IsThumbToolTipEnabled = false, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 320 };
         AutomationProperties.SetName(gain, $"{channel.Name} level");
-        ToolTipService.SetToolTip(gain, "Its level in your mic. Double-click for 100%.");
+        ToolTipService.SetToolTip(gain, "Its level, before the mixes. Double-click for 100%.");
         var gainText = TextStyles.Text("100%", TextStyles.SecondaryCaption);
         gainText.Width = 36;
         gainText.TextAlignment = TextAlignment.Right;
@@ -308,11 +342,23 @@ internal sealed class ChannelsView : UserControl
         levelRow.Children.Add(track); Grid.SetColumn(track, 2);
         grid.Children.Add(levelRow); Grid.SetRow(levelRow, 1); Grid.SetColumn(levelRow, 1); Grid.SetColumnSpan(levelRow, 5);
 
+        // Its level in each mix, under its own level.
+        Strip? built = null;
+        var stream = NewMixSlider("Stream", $"{channel.Name} in the stream", ChannelStrips.MixTip(channel.Kind, monitor: false),
+            level => SetAsync(new(built!.Channel.Id, Stream: level)));
+        var monitor = NewMixSlider("You hear", $"{channel.Name} in what you hear", ChannelStrips.MixTip(channel.Kind, monitor: true),
+            level => SetAsync(new(built!.Channel.Id, Monitor: level)));
+        var mixes = MixRow(stream, monitor);
+        grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        grid.Children.Add(mixes); Grid.SetRow(mixes, 2); Grid.SetColumn(mixes, 1); Grid.SetColumnSpan(mixes, 5);
+
         var strip = new Strip
         {
             Root = grid, Name = name, Status = status, Gain = gain, GainText = gainText, Level = level, Track = track,
             Mute = mute, MuteGlyph = muteGlyph, Effects = effects, EffectsText = effectsText, Channel = channel,
+            Stream = stream, Monitor = monitor, Mixes = mixes,
         };
+        built = strip;
         mute.Click += async (_, _) => await SetAsync(new(strip.Channel.Id, Muted: mute.IsChecked == true));
         effects.Click += (_, _) => OpenEditor(strip.Channel);
         gain.ValueChanged += (_, e) =>
@@ -406,7 +452,7 @@ internal sealed class ChannelsView : UserControl
         settings.Children.Add(device);
         settings.Children.Add(buffer); Grid.SetColumn(buffer, 1);
         grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        grid.Children.Add(settings); Grid.SetRow(settings, 2); Grid.SetColumn(settings, 1); Grid.SetColumnSpan(settings, 5);
+        grid.Children.Add(settings); Grid.SetRow(settings, 3); Grid.SetColumn(settings, 1); Grid.SetColumnSpan(settings, 5);
         (strip.Device, strip.Buffer, strip.Settings) = (device, buffer, settings);
         FillDevices(strip);
     }
@@ -450,6 +496,10 @@ internal sealed class ChannelsView : UserControl
             }
         }
         finally { _showing = false; }
+        var (stream, monitor) = ChannelStrips.Mix(channel);
+        ShowMix(strip.Stream, stream);
+        ShowMix(strip.Monitor, monitor);
+        strip.Mixes.Visibility = MixesSupported && channel.Stream is not null ? Visibility.Visible : Visibility.Collapsed;
         FillDevices(strip);
         strip.GainText.Text = $"{strip.Gain.Value:0}%";
         strip.Name.Text = channel.Name;
@@ -461,7 +511,7 @@ internal sealed class ChannelsView : UserControl
         strip.EffectsText.Text = count == 0 ? "Effects" : $"Effects · {count}";
         ToolTipService.SetToolTip(strip.Effects, ChannelStrips.Effects(channel.Chain));
         var on = channel.Enabled != false;
-        strip.Gain.IsEnabled = strip.Mute.IsEnabled = strip.Effects.IsEnabled = on;
+        strip.Gain.IsEnabled = strip.Mute.IsEnabled = strip.Effects.IsEnabled = strip.Stream.Slider.IsEnabled = strip.Monitor.Slider.IsEnabled = on;
         if (strip.Settings is { } settings) { settings.Visibility = on ? Visibility.Visible : Visibility.Collapsed; }
         strip.Root.Opacity = on ? 1 : 0.75;
         if (!on) { strip.Level.Width = 0; }
@@ -476,6 +526,62 @@ internal sealed class ChannelsView : UserControl
     }
 
     private Task SetAsync(ChannelPatch patch) => RunAsync(engine => engine.SetChannelAsync(patch, _host.Lifetime), null);
+
+    /// <summary>A labelled slider for one mix level, 0 to 100 %; <paramref name="send"/> gets the level once it rests.</summary>
+    private MixSlider NewMixSlider(string label, string name, string tip, Func<double, Task> send)
+    {
+        var slider = new Slider { Minimum = 0, Maximum = 100, StepFrequency = 1, SmallChange = 5, LargeChange = 10, IsThumbToolTipEnabled = false, VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetName(slider, name);
+        ToolTipService.SetToolTip(slider, tip);
+        var caption = TextStyles.Text(label, TextStyles.SecondaryCaption);
+        caption.VerticalAlignment = VerticalAlignment.Center;
+        var text = TextStyles.Text("100%", TextStyles.SecondaryCaption);
+        text.Width = 36;
+        text.TextAlignment = TextAlignment.Right;
+        text.VerticalAlignment = VerticalAlignment.Center;
+        var root = new Grid { ColumnSpacing = 8 };
+        root.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        root.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        root.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        root.Children.Add(caption);
+        root.Children.Add(slider); Grid.SetColumn(slider, 1);
+        root.Children.Add(text); Grid.SetColumn(text, 2);
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        timer.Tick += async (_, _) => { timer.Stop(); await send(ChannelStrips.MixLevel(slider.Value)); };
+        slider.ValueChanged += (_, e) =>
+        {
+            text.Text = $"{e.NewValue:0}%";
+            if (_showing) { return; }
+            // Sent once the slider rests, not on every step.
+            timer.Stop(); timer.Start();
+        };
+        slider.DoubleTapped += (_, _) => slider.Value = 100;
+        return new MixSlider { Slider = slider, Text = text, Send = timer, Root = root };
+    }
+
+    /// <summary>The Stream and You hear sliders side by side.</summary>
+    private static Grid MixRow(MixSlider stream, MixSlider monitor)
+    {
+        var row = new Grid { ColumnSpacing = 16, MaxWidth = 560, HorizontalAlignment = HorizontalAlignment.Left };
+        row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        row.Children.Add(stream.Root);
+        row.Children.Add(monitor.Root); Grid.SetColumn(monitor.Root, 1);
+        return row;
+    }
+
+    /// <summary>Shows a mix level, unless the user is moving its slider or a change waits to be sent.</summary>
+    private void ShowMix(MixSlider mix, float level)
+    {
+        var percent = ChannelStrips.MixPercent(level);
+        if (mix.Slider.FocusState == FocusState.Unfocused && !mix.Send.IsEnabled && Math.Abs(mix.Slider.Value - percent) >= 1)
+        {
+            _showing = true;
+            try { mix.Slider.Value = percent; }
+            finally { _showing = false; }
+        }
+        mix.Text.Text = $"{mix.Slider.Value:0}%";
+    }
 
     private async Task RunAsync(Func<EngineConnection, Task<ChannelList>> send, string? done)
     {

@@ -58,9 +58,13 @@ keeps running in the notification area after you close the window.
   in a group from **App audio**. The second input is off until you turn it on
   and pick a device; its buffer is **Steady · 40 ms** by default, and
   **Balanced** (25 ms) or **Quick** (15 ms) cut the delay at more risk of
-  clicks. The soundboard
-  and second input are heard in your monitor; app audio goes to the stream
-  only.
+  clicks.
+- **Two mixes**: what you hear and what the stream hears. On **Channels**,
+  the mic, each app group, the soundboard and the second input have a
+  **Stream** and a **You hear** level, so music can go to the stream without
+  echoing in your headphones, or a sound can play to you alone. By default
+  the stream hears everything and your monitor hears all but app audio, as
+  before.
 - **Effects on what you hear** (formerly Headphone EQ): a second effect chain
   for everything you hear (music, games, calls and your own monitor). Pick
   **What you hear** from the **Mic**
@@ -152,8 +156,7 @@ and stay so existing setups carry over.
   cable that is already installed. An unsigned WaveRT driver
   ([driver/](driver/README.md)) is in the repository but is not part of this release.
 - Plugin latency is reported but not compensated.
-- Monitoring plays the main output's mix (from earlier in the chain if you
-  choose); separate monitor and stream mixes are not built yet.
+
 - The installer and binaries are not code-signed.
 
 ## Build from source
