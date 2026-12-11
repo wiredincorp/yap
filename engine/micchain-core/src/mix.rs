@@ -16,6 +16,11 @@
 //! second input), so the user hears what they play and what they say. App
 //! groups go to the main output only: the user already hears those apps, and a
 //! second, later copy would echo.
+//!
+//! The bus also carries the sound check (see [`crate::sound_check`]): the
+//! player copies the processed microphone into a take, before the channels
+//! are mixed in, and later plays the take to the monitor in place of the live
+//! sound.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -24,6 +29,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::chain::{self, ChainConfig, ChainProcessor, ChainUpdate};
 use crate::dsp::ENGINE_CHANNELS;
+use crate::sound_check::{CheckStatus, Phase, Take};
 
 /// Clips that can play at once; the oldest stops for a new one past this.
 pub const MAX_VOICES: usize = 16;
@@ -172,6 +178,12 @@ enum Command {
     Stop(Option<u64>),
     Attach(Box<Source>),
     Detach(u64),
+    /// Record a sound check into this take, replacing any other.
+    CheckRecord(Box<Take>),
+    /// Play the recorded take to the monitor.
+    CheckPlay,
+    /// Stop the sound check and let its take go.
+    CheckStop,
     AddChannel(Box<Channel>),
     RemoveChannel(u64),
     Chain(u64, ChainMessage),
@@ -181,6 +193,7 @@ enum Retired {
     // Held only so they are freed on the control side.
     Voice(#[allow(dead_code)] Box<Voice>),
     Source(#[allow(dead_code)] Box<Source>),
+    Take(#[allow(dead_code)] Box<Take>),
     Channel(#[allow(dead_code)] Box<Channel>),
     Processor(#[allow(dead_code)] Box<ChainProcessor>),
     Update(#[allow(dead_code)] PendingChain),
@@ -207,6 +220,13 @@ pub struct Bus {
     /// What plays: each slot's clip key (0 for none) and how far it is, 0 to 1.
     slots: [AtomicU64; MAX_VOICES],
     progress: [AtomicU32; MAX_VOICES],
+    /// The sound check, as the player last left it: a [`Phase`] as bits,
+    /// frames recorded or played, the take's length and rate, and its peak.
+    check_phase: AtomicU32,
+    check_position: AtomicU64,
+    check_frames: AtomicU64,
+    check_rate: AtomicU32,
+    check_peak: AtomicU32,
 }
 
 /// An app's sound on its way in: the capture thread pushes interleaved stereo
@@ -338,12 +358,18 @@ impl Bus {
                 voices: Vec::with_capacity(MAX_VOICES),
                 sources: Vec::with_capacity(MAX_SOURCES),
                 channels,
+                check: None,
                 rate: 0,
             })),
             channels: Mutex::new(entries),
             rate: AtomicU32::new(0),
             slots: std::array::from_fn(|_| AtomicU64::new(0)),
             progress: std::array::from_fn(|_| AtomicU32::new(0)),
+            check_phase: AtomicU32::new(Phase::Idle.to_bits()),
+            check_position: AtomicU64::new(0),
+            check_frames: AtomicU64::new(0),
+            check_rate: AtomicU32::new(0),
+            check_peak: AtomicU32::new(0),
         }
     }
 
@@ -487,6 +513,48 @@ impl Bus {
         let _ = self.send(Command::Detach(key));
     }
 
+    /// Starts a sound check of `seconds` (see [`Take::new`]) at the running
+    /// rate, replacing any check under way. The whole take is allocated here,
+    /// before the audio thread sees it.
+    pub fn start_check(&self, seconds: f32) -> Result<(), String> {
+        let rate = self.rate().ok_or("start audio to run a sound check")?;
+        let take = Take::new(rate, seconds);
+        self.check_position.store(0, Ordering::Relaxed);
+        self.check_frames
+            .store(take.frames() as u64, Ordering::Relaxed);
+        self.check_rate.store(rate, Ordering::Relaxed);
+        self.check_peak.store(0, Ordering::Relaxed);
+        self.set_check(Phase::Recording);
+        self.send(Command::CheckRecord(Box::new(take)))
+            .inspect_err(|_| self.set_check(Phase::Stopped))
+    }
+
+    /// Plays the recorded take to the monitor. The audio thread ignores it
+    /// unless a full take waits ([`Phase::Recorded`]).
+    pub fn play_check(&self) -> Result<(), String> {
+        self.send(Command::CheckPlay)
+    }
+
+    /// Stops the sound check, if one runs.
+    pub fn stop_check(&self) -> Result<(), String> {
+        self.send(Command::CheckStop)
+    }
+
+    fn set_check(&self, phase: Phase) {
+        self.check_phase.store(phase.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Where the sound check is.
+    pub fn check(&self) -> CheckStatus {
+        self.collect();
+        CheckStatus {
+            phase: Phase::from_bits(self.check_phase.load(Ordering::Relaxed)),
+            position: self.check_position.load(Ordering::Relaxed),
+            frames: self.check_frames.load(Ordering::Relaxed),
+            rate: self.check_rate.load(Ordering::Relaxed),
+            peak: f32::from_bits(self.check_peak.load(Ordering::Relaxed)),
+        }
+    }
     /// The channel `key`, if there is one.
     pub fn channel(&self, key: u64) -> Option<ChannelHandle> {
         lock(&self.channels)
@@ -601,6 +669,7 @@ pub struct Player {
     retired: Producer<Retired>,
     voices: Vec<Box<Voice>>,
     sources: Vec<Box<Source>>,
+    check: Option<Box<Take>>,
     channels: Vec<Box<Channel>>,
     rate: u32,
 }
@@ -611,7 +680,7 @@ impl Player {
         let _ = retired.push(item);
     }
 
-    fn take_commands(&mut self) {
+    fn take_commands(&mut self, bus: &Bus) {
         while let Ok(command) = self.commands.pop() {
             match command {
                 Command::Play(voice) => {
@@ -649,6 +718,27 @@ impl Player {
                         Self::retire(&mut self.retired, Retired::Source(old));
                     }
                 }
+                Command::CheckRecord(take) => {
+                    if let Some(old) = self.check.take() {
+                        Self::retire(&mut self.retired, Retired::Take(old));
+                    }
+                    if take.rate() == self.rate {
+                        self.check = Some(take);
+                        bus.set_check(Phase::Recording);
+                    } else {
+                        Self::retire(&mut self.retired, Retired::Take(take));
+                        bus.set_check(Phase::Stopped);
+                    }
+                }
+                Command::CheckPlay => {
+                    if let Some(take) = &mut self.check
+                        && take.start_playing()
+                    {
+                        bus.check_position.store(0, Ordering::Relaxed);
+                        bus.set_check(Phase::Playing);
+                    }
+                }
+                Command::CheckStop => self.end_check(bus, Phase::Stopped),
                 Command::AddChannel(channel) => {
                     if let Some(index) = self.channels.iter().position(|c| c.key == channel.key) {
                         let old = std::mem::replace(&mut self.channels[index], channel);
@@ -721,7 +811,47 @@ impl Player {
         }
     }
 
-    fn set_rate(&mut self, rate: u32) {
+    /// Lets the sound check's take go, if there is one, ending in `phase`.
+    fn end_check(&mut self, bus: &Bus, phase: Phase) {
+        if let Some(take) = self.check.take() {
+            Self::retire(&mut self.retired, Retired::Take(take));
+            bus.set_check(phase);
+        }
+    }
+
+    /// Copies the processed block into a take that is recording.
+    fn record_check(&mut self, bus: &Bus, stereo: &[f32]) {
+        let Some(take) = &mut self.check else { return };
+        if take.is_playing() || take.is_full() {
+            return;
+        }
+        let full = take.record(stereo);
+        bus.check_position
+            .store(take.recorded() as u64, Ordering::Relaxed);
+        bus.check_peak
+            .store(take.peak().to_bits(), Ordering::Relaxed);
+        if full {
+            bus.set_check(Phase::Recorded);
+        }
+    }
+
+    /// Fills `out` from a take that is playing; false when none is.
+    fn play_check(&mut self, bus: &Bus, out: &mut [f32]) -> bool {
+        let Some(take) = &mut self.check else {
+            return false;
+        };
+        if !take.play(out) {
+            return false;
+        }
+        bus.check_position
+            .store(take.played() as u64, Ordering::Relaxed);
+        if take.finished() {
+            self.end_check(bus, Phase::Done);
+        }
+        true
+    }
+
+    fn set_rate(&mut self, bus: &Bus, rate: u32) {
         if self.rate == rate {
             return;
         }
@@ -732,13 +862,15 @@ impl Player {
         while let Some(voice) = self.voices.pop() {
             Self::retire(&mut self.retired, Retired::Voice(voice));
         }
+        // So was a sound check.
+        self.end_check(bus, Phase::Stopped);
     }
 
     /// Mixes the channels into `stereo`, the processed microphone. The
     /// monitored channels go in first; `monitor` then gets each piece, and the
     /// rest go in after it.
     fn mix(&mut self, bus: &Bus, stereo: &mut [f32], monitor: &mut dyn FnMut(&[f32], bool)) {
-        self.take_commands();
+        self.take_commands(bus);
         let mut first = true;
         for piece in stereo.chunks_mut(CHANNEL_FRAMES * ENGINE_CHANNELS) {
             self.render(piece.len());
@@ -991,9 +1123,30 @@ impl Seat {
         if let Ok(mut slot) = self.bus.player.try_lock()
             && let Some(mut player) = slot.take()
         {
-            player.set_rate(self.rate);
+            player.set_rate(self.bus, self.rate);
             self.bus.rate.store(self.rate, Ordering::Relaxed);
             self.player = Some(player);
+        }
+    }
+
+    /// Records the processed block into a sound check, if one is recording.
+    /// Call right after the effects, before [`Seat::mix`].
+    pub fn record(&mut self, stereo: &[f32]) {
+        self.claim();
+        if let Some(player) = &mut self.player {
+            player.take_commands(self.bus);
+            player.record_check(self.bus, stereo);
+        }
+    }
+
+    /// While a sound check plays, fills `out` (the same length as the
+    /// processed block) with it and returns true: the monitor then hears
+    /// `out` instead of the live sound. Call once per block, monitor or not,
+    /// so playback keeps time.
+    pub fn check_playback(&mut self, out: &mut [f32]) -> bool {
+        match &mut self.player {
+            Some(player) => player.play_check(self.bus, out),
+            None => false,
         }
     }
 
@@ -1017,6 +1170,7 @@ impl Drop for Seat {
             while let Some(voice) = player.voices.pop() {
                 Player::retire(&mut player.retired, Retired::Voice(voice));
             }
+            player.end_check(bus, Phase::Stopped);
             for (key, _) in bus.slots.iter().zip(&bus.progress) {
                 key.store(0, Ordering::Relaxed);
             }
@@ -1224,7 +1378,59 @@ mod tests {
         assert!((handle.take_peak() - 0.25).abs() < 1e-6);
         bus.detach(3);
 
+        // A sound check records the processed block, waits, then plays it
+        // to the monitor in place of the live sound.
+        assert_eq!(bus.check().phase, Phase::Idle);
+        bus.start_check(1.0).unwrap();
+        assert_eq!(bus.check().frames, 48_000);
+        let block = vec![0.25f32; 512 * 2];
+        let mut out = vec![0.0f32; 512 * 2];
+        let mut blocks = 0;
+        while bus.check().phase == Phase::Recording {
+            seat.record(&block);
+            assert!(
+                !seat.check_playback(&mut out),
+                "nothing plays while recording"
+            );
+            blocks += 1;
+            assert!(blocks <= 94, "48,000 frames take 94 blocks");
+        }
+        let status = bus.check();
+        assert_eq!(status.phase, Phase::Recorded);
+        assert_eq!(status.position, 48_000);
+        assert!((status.peak - 0.25).abs() < 1e-6);
+        assert!((status.seconds() - 1.0).abs() < 1e-9);
+        seat.record(&block);
+        assert!(!seat.check_playback(&mut out), "it waits for the monitor");
+        bus.play_check().unwrap();
+        seat.record(&block);
+        assert!(seat.check_playback(&mut out));
+        assert_eq!(bus.check().phase, Phase::Playing);
+        assert_eq!(bus.check().position, 512);
+        assert!((out[2 * 400] - 0.25).abs() < 1e-6);
+        blocks = 1;
+        while bus.check().phase == Phase::Playing {
+            seat.record(&block);
+            assert!(seat.check_playback(&mut out));
+            blocks += 1;
+            assert!(blocks <= 94);
+        }
+        assert_eq!(bus.check().phase, Phase::Done);
+        assert!(!seat.check_playback(&mut out), "the live sound is back");
+
+        // Stopping ends it early; so does audio stopping.
+        bus.start_check(1.0).unwrap();
+        seat.record(&block);
+        bus.stop_check().unwrap();
+        seat.record(&block);
+        assert_eq!(bus.check().phase, Phase::Stopped);
+        bus.start_check(1.0).unwrap();
+        seat.record(&block);
+        assert_eq!(bus.check().position, 512);
+
         drop(seat);
+        assert_eq!(bus.check().phase, Phase::Stopped);
+        assert!(bus.start_check(1.0).is_err(), "needs running audio");
         assert!(bus.rate().is_none());
         // The player is back for the next path.
         let seat = Seat::on(bus, 44_100);

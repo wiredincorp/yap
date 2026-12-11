@@ -28,6 +28,28 @@ public static class NoiseGuide
     public static bool Offered(EffectKind kind, bool headphones, IReadOnlyCollection<string>? capabilities) =>
         kind != EffectKind.NoiseSuppression || (!headphones && capabilities?.Contains(Capability) == true);
 
+    /// <summary>What the Ctrl+K toggle does to the mic chain.</summary>
+    public enum ToggleAction { Add, TurnOn, TurnOff }
+
+    /// <summary>
+    /// Off while every noise suppressor in the chain is on; otherwise on, which
+    /// switches on the ones that are off or adds one when there is none.
+    /// </summary>
+    public static ToggleAction Toggle(IEnumerable<EffectConfig> chain)
+    {
+        var suppressors = chain.Where(e => e.Kind == EffectKind.NoiseSuppression).ToList();
+        return suppressors.Count == 0 ? ToggleAction.Add
+            : suppressors.All(e => e.Enabled) ? ToggleAction.TurnOff : ToggleAction.TurnOn;
+    }
+
+    /// <summary>The toggle's title and detail in Ctrl+K.</summary>
+    public static (string Title, string Detail) ToggleText(ToggleAction action) => action switch
+    {
+        ToggleAction.TurnOff => ("Turn noise suppression off", "Hear the room as it is"),
+        ToggleAction.TurnOn => ("Turn noise suppression on", "Switch the noise suppressor in your chain back on"),
+        _ => ("Turn noise suppression on", "Add it to your mic chain at full strength"),
+    };
+
     /// <summary>What noise suppression does with these settings, under its level view.</summary>
     public static string Describe(EffectConfig value)
     {

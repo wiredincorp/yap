@@ -24,6 +24,11 @@ public sealed record UiPreferences
     /// <summary>The user closed the mixer's "other apps cannot hear yap yet" notice.</summary>
     public bool CableHintDismissed { get; set; }
     /// <summary>
+    /// The cable card's sample rate hint the user hid (<see cref="RateHint.Key"/>); null when none is.
+    /// It shows again when the rates or the cable change.
+    /// </summary>
+    public string? RateHintDismissed { get; set; }
+    /// <summary>
     /// The output yap used before it was sent to a virtual cable, so it can go
     /// back there: an endpoint id, "" for Windows default, null when unknown.
     /// </summary>

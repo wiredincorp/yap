@@ -182,6 +182,23 @@ public sealed class EngineConnection : IAsyncDisposable
         RequestAsync("cable.check", EngineJsonContext.Default.CableHearing, token);
 
     /// <summary>
+    /// Records <paramref name="seconds"/> of the processed microphone, then plays them on the
+    /// monitor (or the Windows default output) so you hear yourself as others do. Replaces a
+    /// check under way. Needs "soundCheck.v1" and running audio.
+    /// </summary>
+    public Task<SoundCheckState> StartSoundCheckAsync(double seconds = 10, CancellationToken token = default) =>
+        RequestAsync("soundCheck.start", EngineJsonContext.Default.SoundCheckState, token,
+            JsonSerializer.SerializeToElement(new SoundCheckStart(seconds), EngineJsonContext.Default.SoundCheckStart));
+
+    /// <summary>Stops the sound check, recording or playing.</summary>
+    public Task<SoundCheckState> StopSoundCheckAsync(CancellationToken token = default) =>
+        RequestAsync("soundCheck.stop", EngineJsonContext.Default.SoundCheckState, token);
+
+    /// <summary>Where the sound check is.</summary>
+    public Task<SoundCheckState> GetSoundCheckAsync(CancellationToken token = default) =>
+        RequestAsync("soundCheck.state", EngineJsonContext.Default.SoundCheckState, token);
+
+    /// <summary>
     /// Plays a soundboard sound (a WAV file) into the microphone, between two points in
     /// milliseconds; playing it again restarts it. Needs "soundboard.v1" and running audio.
     /// </summary>

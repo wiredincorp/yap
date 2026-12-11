@@ -37,8 +37,21 @@ public sealed class CableSetupCard : UserControl
     private readonly TextBlock _result = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
     private readonly HyperlinkButton _soundSettings = new() { Content = "Open Windows sound settings", Padding = new(0), Visibility = Visibility.Collapsed };
     private readonly Button _setupOptions = new() { Content = "Setup options", Style = TextStyles.Get("QuietButtonStyle"), Padding = new(10, 5, 10, 5), Visibility = Visibility.Collapsed };
+    private readonly StackPanel _rateHint = new() { Spacing = 6, Visibility = Visibility.Collapsed };
+    private readonly TextBlock _rateChain = TextStyles.Text("", TextStyles.Body, wrap: true);
+    private readonly TextBlock _rateCost = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
+    private readonly TextBlock _rateAdvice = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
+    private readonly Button _rateSwitch = new() { Visibility = Visibility.Collapsed };
     private string? _renderDeviceId, _inputDeviceId, _audioProblem;
-    private bool _running, _muted, _connected, _loaded;
+    private bool _running, _muted, _connected, _loaded, _lowLatency;
+    private MicChain.EngineClient.PassthroughInfo? _streams;
+
+    /// <summary>The rate hint the user hid (<see cref="RateHint.Key"/>); it shows again when the rates change.</summary>
+    public string? DismissedRateHint { get; set; }
+    /// <summary>The user hid the rate hint with this key.</summary>
+    public event EventHandler<string>? RateHintDismissed;
+    /// <summary>The rate hint shown now, or null.</summary>
+    public RateHint? RateHint { get; private set; }
     private CableRouting? _routing;
 
     internal void BindRouting(CableRouting routing)
@@ -121,6 +134,7 @@ public sealed class CableSetupCard : UserControl
         actions.Children.Add(again);
         actions.Children.Add(_setupOptions);
 
+        BuildRateHint();
         _checksExpander.Content = _passedChecks;
         AutomationProperties.SetAutomationId(_checksExpander, "CablePassedChecks");
         _primary.Click += async (_, _) => await RunAsync(Status?.Primary ?? CableAction.None);
@@ -140,6 +154,7 @@ public sealed class CableSetupCard : UserControl
         var root = new StackPanel { Spacing = 12 };
         root.Children.Add(header);
         root.Children.Add(_checks);
+        root.Children.Add(_rateHint);
         root.Children.Add(_appMicrophone);
         root.Children.Add(actions);
         root.Children.Add(_checksExpander);
@@ -152,10 +167,78 @@ public sealed class CableSetupCard : UserControl
     /// <summary>What the engine is doing now. Called whenever its state or the device list changes.</summary>
     /// <param name="inputDeviceId">The microphone yap listens to, with Windows default resolved.</param>
     /// <param name="audioProblem">The engine's error while audio cannot run, such as an unplugged input.</param>
-    public void SetAudio(bool connected, string? renderDeviceId, bool running, bool muted, string? inputDeviceId = null, string? audioProblem = null)
+    /// <param name="streams">The engine's open streams, for the rate hint; null while stopped.</param>
+    /// <param name="lowLatency">yap asks for the shortest buffers.</param>
+    public void SetAudio(bool connected, string? renderDeviceId, bool running, bool muted, string? inputDeviceId = null, string? audioProblem = null,
+        MicChain.EngineClient.PassthroughInfo? streams = null, bool lowLatency = false)
     {
         (_connected, _renderDeviceId, _running, _muted, _inputDeviceId, _audioProblem) = (connected, renderDeviceId, running, muted, inputDeviceId, audioProblem);
+        (_streams, _lowLatency) = (streams, lowLatency);
         Render();
+    }
+
+    private void BuildRateHint()
+    {
+        AutomationProperties.SetAutomationId(_rateHint, "CableRateHint");
+        AutomationProperties.SetAutomationId(_rateChain, "CableRateChain");
+        _rateChain.IsTextSelectionEnabled = true;
+        var icon = new FontIcon { Glyph = "", FontSize = 16, VerticalAlignment = VerticalAlignment.Top, Margin = new(0, 2, 0, 0) };
+        AutomationProperties.SetName(icon, "Sample rates differ");
+        var head = new Grid { ColumnSpacing = 12 };
+        head.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        var text = new StackPanel { Spacing = 4 };
+        text.Children.Add(TextStyles.Text("Sample rates differ", TextStyles.BodyStrong));
+        text.Children.Add(_rateChain);
+        text.Children.Add(_rateCost);
+        text.Children.Add(_rateAdvice);
+        head.Children.Add(icon);
+        head.Children.Add(text); Grid.SetColumn(text, 1);
+
+        // Switching cables is yap's own output setting; Windows formats stay the user's.
+        _rateSwitch.Click += async (_, _) =>
+        {
+            if (RateHint?.Switch is { } other) { await RunAsync(CableAction.Use, other); }
+        };
+        var sound = new HyperlinkButton { Content = "Open Windows sound settings", Padding = new(0), VerticalAlignment = VerticalAlignment.Center };
+        sound.Click += (_, _) => OpenLink("ms-settings:sound");
+        var hide = new Button { Content = "Hide", Style = TextStyles.Get("QuietButtonStyle"), Padding = new(10, 5, 10, 5) };
+        AutomationProperties.SetName(hide, "Hide the sample rate hint until the rates change");
+        hide.Click += (_, _) =>
+        {
+            if (RateHint is not { } hint) { return; }
+            DismissedRateHint = hint.Key;
+            RateHintDismissed?.Invoke(this, hint.Key);
+            Render();
+        };
+        var actions = new FlowPanel { Margin = new(28, 0, 0, 0) };
+        actions.Children.Add(_rateSwitch);
+        actions.Children.Add(sound);
+        actions.Children.Add(hide);
+        _rateHint.Children.Add(head);
+        _rateHint.Children.Add(actions);
+    }
+
+    private void RenderRateHint()
+    {
+        RateHint = Status?.Stage == CableStage.Routed && _running && _audioProblem is null
+            ? RateMatch.Evaluate(_streams, _lowLatency, Status.Cable, Cables) : null;
+        var show = RateHint is { } hint && hint.Key != DismissedRateHint;
+        _rateHint.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show || RateHint is not { } shown) { return; }
+        _rateChain.Text = shown.Chain;
+        _rateCost.Text = shown.Cost;
+        _rateAdvice.Text = shown.Switch is { } other
+            ? $"{other.Name} already runs at {RateMatch.Rate(_streams!.Capture.SampleRate)} on both sides. {shown.Advice}"
+            : shown.Advice;
+        _rateSwitch.Visibility = shown.Switch is null ? Visibility.Collapsed : Visibility.Visible;
+        if (shown.Switch is { } target)
+        {
+            var label = $"Use {target.Name}";
+            _rateSwitch.Content = label;
+            AutomationProperties.SetName(_rateSwitch, $"{label}, which matches your microphone's rate");
+            _rateSwitch.IsEnabled = !Busy && _connected;
+        }
     }
 
     /// <summary>Looks at Windows again. Safe to call often; only the latest look is shown.</summary>
@@ -197,6 +280,7 @@ public sealed class CableSetupCard : UserControl
         }
 
         UpdateBadge(Status);
+        RenderRateHint();
 
         _primary.Content = Status.PrimaryLabel;
         _primary.Visibility = Status.Primary == CableAction.None ? Visibility.Collapsed : Visibility.Visible;
