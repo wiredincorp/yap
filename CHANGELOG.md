@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 1.2.0-a
+
+This release adds noise suppression, mixer channels (app groups, the
+soundboard and a second input, each with its own level and effects), a sound
+check that plays your processed voice back to you, an amount for every effect,
+and a lock for the Windows mic level. Plugins show the delay they add, the
+cable card explains sample rate mismatches, the footer's output controls are
+one button, and yap spots audio devices whose driver is stuck. Installed copies
+of 1.0.0-alpha.2 or later, including 1.1.0-a, update to it on their own.
+
 ### Effect amount
 
 - Every effect now has an **amount**: how much of it you hear, from 0% (your
@@ -16,6 +26,7 @@
   the wheel scroll the list. **Full amount** in the row's menu puts it back to 100%.
 - The compressor's **Mix** knob is the same setting, and editors' curves show
   the blended sound.
+
 ### Sound check
 
 - New **Sound check**: yap records 10 seconds of your mic with its effects,
@@ -25,6 +36,7 @@
   the virtual cable. Afterwards it says if your voice was very quiet or
   reached full scale. Find it in the setup guide's microphone step, in
   **Settings › Audio**, and as **Sound check** in Ctrl+K.
+
 ### Channels
 
 - New **Channels** page (Ctrl+5): the soundboard, app audio and a second
@@ -94,7 +106,8 @@
   where yap sends its sound (the virtual cable, or your speakers or
   headphones), says whether other apps hear you, and shows the rate and
   delay. Its menu chooses the virtual mic or an output device; choosing a
-  device while the virtual mic is on turns it off. Alt+O opens it.
+  device while the virtual mic is on turns it off. Alt+O opens it. If you
+  rearranged the footer, the button takes the old output picker's place.
 - On the Headphones page, and in wide windows whenever headphone EQ is on,
   the footer has a headphone EQ button: on, off or not working, and what it
   plays from and to. Its menu turns it on and off, changes the source cable
