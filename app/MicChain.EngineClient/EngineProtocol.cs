@@ -243,6 +243,18 @@ public sealed record DelayBreakdown(float TotalMs, int SampleRate, float PathMs,
 public sealed record EffectDelay(EffectKind Kind, string Name, float Ms, string? Id = null);
 
 /// <summary>
+/// "Talk for 5 seconds": how loud the microphone was while you talked, before any effect.
+/// <paramref name="SpeechPeakDb"/> is the typical peak while talking and
+/// <paramref name="LoudestDb"/> the loudest, both in dBFS; the first is null when too little
+/// talking was heard. <paramref name="Progress"/> runs 0 to 1 while
+/// <paramref name="Measuring"/>. Engines with "level.check.v1".
+/// </summary>
+public sealed record LevelReading(bool Measuring, float Progress, uint VoicedMs, float? SpeechPeakDb,
+    float? LoudestDb, float? FloorDb, string? Error);
+
+internal sealed record LevelCheckRequest(bool Start);
+
+/// <summary>
 /// A sound check: a few seconds of the processed microphone, recorded and then played on the
 /// monitor, or on the Windows default output while monitoring is off. <paramref name="Phase"/> is
 /// idle, recording, waiting (for the monitor to open), playing, done or stopped;
@@ -521,6 +533,8 @@ internal sealed record ErrorBody(string Code, string Message);
 [JsonSerializable(typeof(AsioPanel))]
 [JsonSerializable(typeof(CableHearing))]
 [JsonSerializable(typeof(DelayBreakdown))]
+[JsonSerializable(typeof(LevelReading))]
+[JsonSerializable(typeof(LevelCheckRequest))]
 [JsonSerializable(typeof(SoundCheckState))]
 [JsonSerializable(typeof(SoundCheckStart))]
 [JsonSerializable(typeof(PluginParametersChanged))]
