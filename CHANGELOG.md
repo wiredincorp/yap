@@ -12,6 +12,14 @@
   and the total says "about". The list also says what the total leaves out:
   Windows' rate conversion, the receiving app's own buffer, and the virtual
   cable until the delay has been measured.
+- **Fast monitor**: **Monitor hears** in Settings › Audio picks what your
+  headphones get. **Full chain** (the default, as before) is every effect,
+  with your stream's delay. **Skip slow effects** stops before the first
+  plugin that adds delay, such as a lookahead limiter, so you hear yourself
+  sooner without those effects. **Mic only** is your mic with no effects, the
+  quickest. Your stream, the cable and sound checks always get every effect.
+  The line under the menu says how much sooner you hear yourself and what you
+  leave out.
 
 ## 1.2.0-a
 

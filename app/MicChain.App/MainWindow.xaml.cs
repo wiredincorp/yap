@@ -595,7 +595,41 @@ public sealed partial class MainWindow : Window, IPluginBridge
             AsioDriver: SupportsAsioChoice(_engine) ? AsioDriverChoice.SelectedValue as string ?? AudioNotices.AutomaticAsio : null,
             AsioLongBuffer: SupportsAsioChoice(_engine) ? AsioLongBuffer.IsOn : null,
             InputChannels: inputChannels,
-            GainLock: SupportsGainLock(_engine) ? GainLock.IsOn : null);
+            GainLock: SupportsGainLock(_engine) ? GainLock.IsOn : null,
+            MonitorTap: SupportsMonitorTap(_engine) ? MonitorTapChoice.At(MonitorTapChoiceBox.SelectedIndex) : null);
+    }
+
+    /// <summary>Engines with "audio.monitorTap.v1" can feed the monitor from earlier in the chain.</summary>
+    private static bool SupportsMonitorTap(EngineConnection? engine) =>
+        engine?.Info.Capabilities?.Contains("audio.monitorTap.v1") == true;
+
+    /// <summary>
+    /// Shows the monitor setting to engines that have it, and what the chosen one trades
+    /// for the chain as it runs now.
+    /// </summary>
+    private void ShowMonitorTap()
+    {
+        MonitorTapRow.Visibility = SupportsMonitorTap(_engine) ? Visibility.Visible : Visibility.Collapsed;
+        if (MonitorTapChoiceBox.ItemsSource is null)
+        {
+            // Filling the list is not a user change.
+            var filling = _fillingDevices;
+            _fillingDevices = true;
+            try
+            {
+                MonitorTapChoiceBox.ItemsSource = MonitorTapChoice.Choices.Select(choice => choice.Label).ToList();
+                MonitorTapChoiceBox.SelectedIndex = MonitorTapChoice.IndexOf(_state?.Settings.MonitorTap ?? MonitorTap.FullChain);
+            }
+            finally { _fillingDevices = filling; }
+        }
+        var tap = MonitorTapChoice.At(MonitorTapChoiceBox.SelectedIndex);
+        MonitorTapStatus.Text = MonitorTapChoice.Describe(tap, _state?.Settings.Chain, _state?.Plugins, _state?.Streams?.SampleRate);
+    }
+
+    private void OnMonitorTapChanged(object sender, SelectionChangedEventArgs e)
+    {
+        ShowMonitorTap();
+        AutoApplyAudio();
     }
 
     /// <summary>Engines with "audio.gainLock.v1" can hold the Windows level of the input.</summary>
@@ -668,6 +702,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         AsioLongBufferRow.Visibility = SupportsAsioChoice(_engine) ? Visibility.Visible : Visibility.Collapsed;
         UpdateGainCheck();
         ShowGainLock();
+        ShowMonitorTap();
         SyncRouting();
     }
 
@@ -765,6 +800,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
             Asio.IsOn = state.Settings.Asio;
             AsioLongBuffer.IsOn = state.Settings.AsioLongBuffer;
             GainLock.IsOn = state.Settings.GainLock;
+            ShowMonitorTap();
+            MonitorTapChoiceBox.SelectedIndex = MonitorTapChoice.IndexOf(state.Settings.MonitorTap);
             FillAsioDrivers(state.Settings.AsioDriver);
             EnginePresetChoice.SelectedIndex = state.Settings.EnginePreset == EnginePreset.Custom ? 1 : 0;
             MarginMs.Value = state.Settings.MarginMs;
