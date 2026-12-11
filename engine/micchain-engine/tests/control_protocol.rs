@@ -420,6 +420,13 @@ async fn input_channels_switch_without_reopening_the_input_and_are_saved() {
         hello["result"]["capabilities"]
             .as_array()
             .unwrap()
+            .contains(&json!("chain.voiceGate.v1")),
+        "{hello}"
+    );
+    assert!(
+        hello["result"]["capabilities"]
+            .as_array()
+            .unwrap()
             .contains(&json!("audio.gainLock.v1")),
         "{hello}"
     );
@@ -1137,6 +1144,30 @@ fn read_meters(name: &str) -> Value {
         json!({"captureFrames":values[0], "renderFrames":values[1],
             "outputPeak":f32::from_bits(values[8] as u32), "latencyMs":f32::from_bits(values[9] as u32)})
     }
+}
+
+/// The voice-aware gate option is kept with the chain and left out of a
+/// plain gate, so chains saved before it read the same.
+#[tokio::test]
+async fn a_voice_aware_gate_is_kept_with_the_chain() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    let chain = json!({
+        "bypassed": false,
+        "effects": [
+            { "kind": "noiseSuppression" },
+            { "kind": "gate", "thresholdDb": -40.0, "voiceAware": true },
+            { "kind": "gate", "thresholdDb": -50.0 }
+        ]
+    });
+    let set = client
+        .request(json!({ "id": 1, "method": "chain.set", "params": chain }))
+        .await;
+    let effects = set["result"]["settings"]["chain"]["effects"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{set}"));
+    assert_eq!(effects[1]["voiceAware"], true, "{set}");
+    assert!(effects[2].get("voiceAware").is_none(), "{set}");
 }
 
 /// A real plugin in the live chain, through the same requests the app sends.

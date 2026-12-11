@@ -235,6 +235,31 @@ fn main() {
         }
     }
 
+    // 2c. A voice-aware gate with no noise suppression before it: it runs
+    // its own copy of RNNoise's analysis.
+    for voice_aware in [false, true] {
+        let cfg_gate = ChainConfig {
+            bypassed: false,
+            effects: vec![EffectConfig {
+                voice_aware,
+                ..cfg_static.effects[2].clone()
+            }],
+        };
+        let mut proc_gate = ChainProcessor::new(cfg_gate.prepare(RATE).unwrap(), RATE);
+        bench(
+            if voice_aware {
+                "stage_gate_voice_aware_own_check_480f"
+            } else {
+                "stage_gate_480f"
+            },
+            5000,
+            || {
+                buf.copy_from_slice(&loud_src);
+                proc_gate.process(black_box(&mut buf));
+            },
+        );
+    }
+
     // 3. 8-band static EQ alone
     let cfg_eq = ChainConfig {
         bypassed: false,

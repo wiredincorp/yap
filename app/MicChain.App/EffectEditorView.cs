@@ -430,6 +430,11 @@ internal sealed class EffectEditorView : UserControl
                 AddKnob("Attack", v => v.AttackMs, 0.1, 200, 0.1, 10, true, false, FormatMs, (v, n) => v with { AttackMs = n }, TeCyan);
                 AddKnob("Hold", v => v.HoldMs, 0, 2000, 1, 0, false, false, FormatMs, (v, n) => v with { HoldMs = n }, TeCyan);
                 AddKnob("Release", v => v.ReleaseMs, 5, 2000, 1, 100, true, false, FormatMs, (v, n) => v with { ReleaseMs = n }, TeCyan);
+                // Shown once the chain says the engine runs it; see SetVoiceCheck.
+                DeckHeader(PillRow("Opens for", GateGuide.Modes.Select(mode =>
+                    (mode.Name, (string?)mode.Hint, (Func<EffectConfig, EffectConfig>)(v => v with { VoiceAware = mode.VoiceAware }),
+                     (Func<EffectConfig, bool>)(v => v.VoiceAware == mode.VoiceAware))).ToList(), "Gate opens for"));
+                SetVoiceHeader(_value.VoiceAware);
                 body.Children.Add(_knobDeck);
                 break;
 
@@ -597,6 +602,32 @@ internal sealed class EffectEditorView : UserControl
     /// </summary>
     private void DeckHeader(params FrameworkElement[] parts) => DeckHeaderLines(parts);
 
+    /// <summary>The choices above the knobs and the rule under them, once built.</summary>
+    private (UIElement Header, UIElement Rule)? _deckHeader;
+
+    /// <summary>Whether this gate offers "Voice only", and where its voice check comes from.</summary>
+    private bool _voiceOffered;
+    private GateGuide.VoiceCheck _voiceCheck = GateGuide.VoiceCheck.Own;
+
+    /// <summary>
+    /// The chain editor says whether the engine runs a voice-aware gate here,
+    /// and whether noise suppression before the gate lends it its voice check.
+    /// </summary>
+    public void SetVoiceCheck(bool offered, GateGuide.VoiceCheck check)
+    {
+        if (_value.Kind != EffectKind.Gate || (_voiceOffered == offered && _voiceCheck == check)) { return; }
+        _voiceOffered = offered;
+        _voiceCheck = check;
+        SetVoiceHeader(offered);
+        Draw();
+    }
+
+    private void SetVoiceHeader(bool visible)
+    {
+        if (_deckHeader is not ({ } header, { } rule)) { return; }
+        header.Visibility = rule.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     /// <summary>Like <see cref="DeckHeader"/>, with the choices on several lines.</summary>
     private void DeckHeaderLines(params FrameworkElement[][] lines)
     {
@@ -615,6 +646,7 @@ internal sealed class EffectEditorView : UserControl
             });
         }
         var rule = new Border { Height = 1, Margin = new(-12, 0, -12, 0), Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"] };
+        _deckHeader = (header, rule);
         _knobDeck.Child = null;
         _knobDeck.Child = new StackPanel { Spacing = 10, Children = { header, rule, _parameters } };
     }
@@ -1728,7 +1760,7 @@ internal sealed class EffectEditorView : UserControl
             title = "Level in → level out";
             description = _value.Kind switch
             {
-                EffectKind.Gate => EffectHelp.DescribeGate(_value),
+                EffectKind.Gate => EffectHelp.DescribeGate(_value) + GateGuide.Describe(_value, _voiceCheck),
                 EffectKind.Compressor => EffectHelp.DescribeCompressor(_value),
                 _ => "Drive pushes peaks into the ceiling. Drag vertically to set ceiling.",
             };

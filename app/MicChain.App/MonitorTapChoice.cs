@@ -11,7 +11,7 @@ public static class MonitorTapChoice
 {
     /// <summary>The choices, in the order the menu lists them.</summary>
     public static readonly IReadOnlyList<(MonitorTap Tap, string Label)> Choices =
-    [
+    ((MonitorTap Tap, string Label)[])[
         (MonitorTap.FullChain, "Full chain"),
         (MonitorTap.SkipSlow, "Skip slow effects"),
         (MonitorTap.MicOnly, "Mic only"),

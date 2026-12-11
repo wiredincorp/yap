@@ -77,6 +77,32 @@ is in everything yap sends, including your monitor, so inline mode suits
 people who don't listen to themselves. Switching modes crossfades the chain,
 like adding a plugin, and the suppressor keeps running.
 
+## Voice-aware gate
+
+RNNoise also scores each 10 ms frame for how likely it is to be a voice. A
+gate set to open for **Voice only** (`voiceAware` in the chain) reads that
+score, so a cough, a keyboard or a door doesn't open it:
+
+- The gate opens only when the level passes its threshold **and** a frame
+  in the last 200 ms scored 0.8 or more. The 200 ms bridge the dips between
+  words, so only the first word after a pause waits for the score.
+- With noise suppression switched on earlier in the chain, the gate reads
+  that suppressor's score, which costs nothing more. Without it, the gate
+  runs its own copy of RNNoise's analysis (the network only, without the
+  filter): about 0.5% of one core at 48 kHz (44 µs per 10 ms in
+  `dsp_bench`). Its description
+  says which it uses.
+- It adds no delay. The cost is that RNNoise needs its 10 ms frame and about
+  one more to be sure, so the first word after a pause opens about 20 ms
+  late. With the gate's usual attack that is a slightly softer start.
+- In our tests (`src/denoise/tests.rs`) a synthetic vowel scored 0.73 in its
+  first frame and 0.89 in the second, while a cough peaked at 0.74, a hiss at
+  0.67 and key clicks at 0.53. A real cough can score higher, and a cough in
+  the middle of a sentence passes, since the gate is already open then.
+
+The voice check moves to each new chain with the gate, like the suppressor
+itself, so editing the chain doesn't restart it.
+
 ## Range
 
 `rangeDb` limits how much is taken away. -100 (Full) removes all it can. Light
