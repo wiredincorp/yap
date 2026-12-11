@@ -5,6 +5,7 @@
 //! `docs/ARCHITECTURE.md`).
 
 pub mod analysis;
+pub mod app_output;
 pub mod apps;
 pub mod asio;
 pub mod cable;
