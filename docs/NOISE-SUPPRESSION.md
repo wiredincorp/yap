@@ -8,6 +8,10 @@ It runs on the mic chain only. The headphone chain doesn't offer it, and an
 older engine without the `chain.noiseSuppression.v1` capability isn't offered
 it either.
 
+Ctrl+K › *Turn noise suppression off* switches off every suppressor in the
+mic chain. When any is off, Ctrl+K offers *Turn noise suppression on*, which
+switches them all back on, or adds one at full strength when the chain has
+none. It applies the same way as flipping the effect's own switch.
 ## Where Add effect puts it
 
 Other effects are added at the end of the chain. Noise suppression goes where

@@ -495,6 +495,18 @@ public sealed class ChainEditor : UserControl
     /// </summary>
     public void Add(EffectConfig value) => AddEffect(value);
 
+    /// <summary>The chain's effects in order, as the draft holds them.</summary>
+    public IReadOnlyList<EffectConfig> Effects => _effects.Select(model => model.Value).ToList();
+
+    /// <summary>Turns every effect of <paramref name="kind"/> on or off, as its switch would.</summary>
+    public void SetEnabled(EffectKind kind, bool enabled)
+    {
+        foreach (var model in _effects.Where(m => m.Value.Kind == kind).ToList())
+        {
+            UpdateEffect(model, model.Value with { Enabled = enabled });
+        }
+    }
+
     /// <summary>The chain's effects in order, as search finds them.</summary>
     public IReadOnlyList<(string Name, string Summary, string Glyph)> EffectList =>
         _effects.Select(model => (EffectName(model.Value), Summary(model), EffectBrowser.Glyph(model.Value))).ToList();
