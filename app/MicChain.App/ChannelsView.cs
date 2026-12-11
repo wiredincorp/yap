@@ -34,8 +34,8 @@ internal sealed class ChannelsView : UserControl
     private readonly DispatcherTimer _meters = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly Dictionary<string, Strip> _strips = [];
     private readonly Dictionary<string, DispatcherTimer> _levelSends = [];
-    private readonly TextBlock _micStatus = TextStyles.Text("", TextStyles.SecondaryCaption);
-    private readonly TextBlock _hearStatus = TextStyles.Text("", TextStyles.SecondaryCaption);
+    private TextBlock _micStatus = TextStyles.Text("", TextStyles.SecondaryCaption);
+    private TextBlock _hearStatus = TextStyles.Text("", TextStyles.SecondaryCaption);
     private IReadOnlyList<ChannelInfo> _channels = [];
     private MicMix? _mic;
     private MixSlider? _micStream, _micMonitor;
@@ -262,6 +262,10 @@ internal sealed class ChannelsView : UserControl
             _mixCards.Clear();
             _micSends.Clear();
             _rows.Children.Clear();
+            // New lines for the new rows: the old ones still belong to the old rows, and XAML
+            // ends the app when an element gets a second parent.
+            _micStatus = TextStyles.Text("", TextStyles.SecondaryCaption);
+            _hearStatus = TextStyles.Text("", TextStyles.SecondaryCaption);
             _micStream = NewMixSlider("Stream", "Mic in the stream", ChannelStrips.MixTip(null, monitor: false), level => SetAsync(new(ChannelStrips.MicId, Stream: level)));
             _micMonitor = NewMixSlider("You hear", "Mic in what you hear", ChannelStrips.MixTip(null, monitor: true), level => SetAsync(new(ChannelStrips.MicId, Monitor: level)));
             foreach (var mix in problem is null ? _userMixes : [])
@@ -765,7 +769,7 @@ internal sealed class ChannelsView : UserControl
         card.OutputLines.Children.Clear();
         foreach (var output in mix.Outputs)
         {
-            var line = TextStyles.Text(UserMixes.OutputStatus(output, _audioRunning), TextStyles.SecondaryCaption);
+            var line = TextStyles.Text(UserMixes.OutputStatus(output, _devices.Devices, _audioRunning), TextStyles.SecondaryCaption);
             line.TextTrimming = TextTrimming.CharacterEllipsis;
             ToolTipService.SetToolTip(line, line.Text);
             card.OutputLines.Children.Add(line);
