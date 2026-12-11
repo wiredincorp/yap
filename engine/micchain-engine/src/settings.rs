@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use micchain_core::chain::ChainConfig;
+use micchain_core::chain::{ChainConfig, MonitorTap};
 use micchain_core::dsp::InputChannels;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -129,6 +129,11 @@ pub struct AudioSettings {
     pub asio_long_buffer: bool,
     pub monitor_enabled: bool,
     pub monitor_device_id: Option<String>,
+    /// Where the monitor hears the chain from: the whole chain (the default,
+    /// and what files from before it get), before the first effect that adds
+    /// delay, or the microphone alone. Less delay in the headphones for fewer
+    /// effects heard there; the stream always gets the whole chain.
+    pub monitor_tap: MonitorTap,
     /// `None` in files from before presets: the options then decide. Absent
     /// in a file means `None`, not the default of a fresh install.
     #[serde(default)]
@@ -356,6 +361,7 @@ impl Default for AudioSettings {
             asio_long_buffer: false,
             monitor_enabled: false,
             monitor_device_id: None,
+            monitor_tap: MonitorTap::FullChain,
             engine_preset: Some(EnginePreset::Auto),
             margin_ms: EngineOptions::AUTO.margin_ms,
             cable_delay: CableDelay::Estimate,
@@ -390,6 +396,7 @@ pub struct AudioSettingsPatch {
     pub monitor_enabled: Option<bool>,
     #[serde(deserialize_with = "present")]
     pub monitor_device_id: Option<Option<String>>,
+    pub monitor_tap: Option<MonitorTap>,
     pub engine_preset: Option<EnginePreset>,
     pub margin_ms: Option<f32>,
     pub cable_delay: Option<CableDelay>,
@@ -514,6 +521,10 @@ impl AudioSettings {
             if self.monitor_device_id != before.monitor_device_id {
                 self.monitor_device_name = None;
             }
+        }
+        // Taken live, like a level: the streams stay as they are.
+        if let Some(tap) = patch.monitor_tap {
+            self.monitor_tap = tap;
         }
         if let Some(gain_db) = patch.gain_db {
             self.gain_db = gain_db;
@@ -1230,6 +1241,42 @@ mod tests {
         settings.monitor_device_id = Some("headphones".into());
         save(&path, &settings).unwrap();
         assert_eq!(load(&path), (settings, None));
+    }
+
+    #[test]
+    fn the_monitor_hears_the_whole_chain_in_older_files_and_a_tap_survives_a_save() {
+        let path = temp_file("monitor-tap");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"{"version":1,"audio":{"monitorEnabled":true,"monitorDeviceId":"phones"}}"#,
+        )
+        .unwrap();
+        let (mut settings, problem) = load(&path);
+        assert!(problem.is_none());
+        assert_eq!(settings.monitor_tap, MonitorTap::FullChain);
+        assert!(settings.monitor_enabled);
+
+        // Taken live: the streams are not reopened for it.
+        let effect = settings
+            .apply(patch(r#"{"monitorTap":"skipSlow"}"#))
+            .unwrap();
+        assert_eq!(effect, PatchEffect::Levels);
+        assert_eq!(settings.monitor_tap, MonitorTap::SkipSlow);
+        assert_eq!(settings.preset(), EnginePreset::Auto);
+        assert_eq!(
+            settings.apply(patch(r#"{"monitorTap":"skipSlow"}"#)).unwrap(),
+            PatchEffect::Nothing
+        );
+        settings
+            .apply(patch(r#"{"monitorTap":"micOnly"}"#))
+            .unwrap();
+        save(&path, &settings).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains(r#""monitorTap": "micOnly""#));
+        assert_eq!(load(&path), (settings, None));
+        assert!(
+            serde_json::from_str::<AudioSettingsPatch>(r#"{"monitorTap":"fastest"}"#).is_err()
+        );
     }
 
     #[test]

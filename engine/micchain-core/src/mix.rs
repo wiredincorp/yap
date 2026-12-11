@@ -868,14 +868,31 @@ impl Player {
 
     /// Mixes the channels into `stereo`, the processed microphone. The
     /// monitored channels go in first; `monitor` then gets each piece, and the
-    /// rest go in after it.
-    fn mix(&mut self, bus: &Bus, stereo: &mut [f32], monitor: &mut dyn FnMut(&[f32], bool)) {
+    /// rest go in after it. With `early` (the microphone as the monitor hears
+    /// it, as long as `stereo`), the monitored channels go into it as well and
+    /// `monitor` gets its pieces instead.
+    fn mix(
+        &mut self,
+        bus: &Bus,
+        stereo: &mut [f32],
+        mut early: Option<&mut [f32]>,
+        monitor: &mut dyn FnMut(&[f32], bool),
+    ) {
         self.take_commands(bus);
         let mut first = true;
-        for piece in stereo.chunks_mut(CHANNEL_FRAMES * ENGINE_CHANNELS) {
+        const PIECE: usize = CHANNEL_FRAMES * ENGINE_CHANNELS;
+        for (index, piece) in stereo.chunks_mut(PIECE).enumerate() {
             self.render(piece.len());
             self.add(piece, true);
-            monitor(piece, first);
+            match early.as_deref_mut() {
+                Some(early) => {
+                    let at = index * PIECE;
+                    let heard = &mut early[at..at + piece.len()];
+                    self.add(heard, true);
+                    monitor(heard, first);
+                }
+                None => monitor(piece, first),
+            }
             self.add(piece, false);
             first = false;
         }
@@ -1153,11 +1170,24 @@ impl Seat {
     /// Mixes the channels into the processed block. `monitor` gets the block
     /// (in pieces, `true` with the first) once the monitored channels are in
     /// and before the others are; without the player it gets the block as it is.
-    pub fn mix(&mut self, stereo: &mut [f32], mut monitor: impl FnMut(&[f32], bool)) {
+    pub fn mix(&mut self, stereo: &mut [f32], monitor: impl FnMut(&[f32], bool)) {
+        self.mix_heard(stereo, None, monitor);
+    }
+
+    /// Like [`Seat::mix`], but the monitor hears `early` (the microphone from
+    /// an earlier point of the chain, as long as `stereo`) in place of the
+    /// processed block, with the same monitored channels mixed in. The block
+    /// itself, which the stream hears, is mixed as [`Seat::mix`] mixes it.
+    pub fn mix_heard(
+        &mut self,
+        stereo: &mut [f32],
+        early: Option<&mut [f32]>,
+        mut monitor: impl FnMut(&[f32], bool),
+    ) {
         self.claim();
         match &mut self.player {
-            Some(player) => player.mix(self.bus, stereo, &mut monitor),
-            None => monitor(stereo, true),
+            Some(player) => player.mix(self.bus, stereo, early, &mut monitor),
+            None => monitor(early.map_or(&*stereo, |early| &*early), true),
         }
     }
 }
@@ -1561,6 +1591,51 @@ mod tests {
             bus.add_channel(key, false).unwrap();
         }
         assert!(bus.add_channel(300, false).is_err());
+    }
+
+    #[test]
+    fn an_early_tap_reaches_the_monitor_with_the_monitored_channels_and_the_stream_is_unchanged() {
+        let bus = new_bus();
+        let mut seat = Seat::on(bus, 48_000);
+        bus.add_channel(SECOND_INPUT, true).unwrap();
+        let (mut voice, _) = bus.attach_to(10, 48_000, SECOND_INPUT, 40).unwrap();
+        let (mut app, _) = bus.attach_to(11, 48_000, APPS, 40).unwrap();
+        // More than one piece, so each piece of the early copy is used in turn.
+        let frames = CHANNEL_FRAMES + 100;
+        voice.push(&vec![0.25f32; 3_000 * 2]);
+        app.push(&vec![0.125f32; 3_000 * 2]);
+        // The processed microphone, and the microphone from earlier in the chain.
+        let mut block = vec![0.5f32; frames * 2];
+        let mut early = vec![0.0625f32; frames * 2];
+        let mut heard = Vec::new();
+        let mut firsts = 0;
+        seat.mix_heard(&mut block, Some(&mut early), |piece, first| {
+            heard.extend_from_slice(piece);
+            firsts += usize::from(first);
+        });
+        assert_eq!(firsts, 1);
+        // The stream: the processed microphone and every channel.
+        assert!(block.iter().all(|&s| (s - 0.875).abs() < 1e-6), "{}", block[0]);
+        // The monitor: the early microphone and the monitored channel only.
+        assert_eq!(heard.len(), block.len());
+        assert!(heard.iter().all(|&s| (s - 0.3125).abs() < 1e-6), "{}", heard[0]);
+        bus.detach(10);
+        bus.detach(11);
+
+        // Without a player, the monitor gets the early copy as it is.
+        let other = new_bus();
+        let mut held = Seat::on(other, 48_000);
+        let mut idle = Seat::on(other, 48_000);
+        let mut block = vec![0.5f32; 64];
+        let mut early = vec![0.25f32; 64];
+        let mut heard = Vec::new();
+        idle.mix_heard(&mut block, Some(&mut early), |piece, _| {
+            heard.extend_from_slice(piece)
+        });
+        assert!(heard.iter().all(|&s| s == 0.25));
+        assert!(block.iter().all(|&s| s == 0.5));
+        drop(idle);
+        held.mix(&mut block, |_, _| {});
     }
 
     #[test]
