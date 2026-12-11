@@ -1,34 +1,61 @@
 //! What yap adds to the processed microphone after the effects: soundboard
-//! clips and other apps' sound.
+//! clips, other apps' sound and a second input, each through a channel.
+//!
+//! A channel is a strip of the mixer: the soundboard, a group of apps or the
+//! second input. Each has a level, a mute, a meter and, optionally, its own
+//! chain of built-in effects. See `docs/adr/0001-mixer-channels.md`.
 //!
 //! The control side talks to one process-wide [`Bus`]. The audio thread that
-//! runs the chain holds the bus's [`Player`] through a [`Seat`] while it runs
-//! and mixes after the chain, so the effects never touch these sounds. Every
-//! buffer is allocated on the control side and moved in boxed; whatever the
-//! audio thread is done with goes back through a ring to be freed there.
+//! runs the microphone chain holds the bus's [`Player`] through a [`Seat`]
+//! while it runs and mixes the channels after the chain, so the microphone's
+//! effects never touch these sounds. Every buffer, chain and channel is
+//! allocated on the control side and moved in boxed; whatever the audio thread
+//! is done with goes back through a ring to be freed there.
 //!
-//! Soundboard clips go to every output, the monitor included, so the user
-//! hears what they play. Other apps' sound goes to the main output only: the
-//! user already hears those apps, and a second, later copy would echo.
+//! The monitor hears the channels marked `monitored` (the soundboard and the
+//! second input), so the user hears what they play and what they say. App
+//! groups go to the main output only: the user already hears those apps, and a
+//! second, later copy would echo.
+//!
+//! The bus also carries the sound check (see [`crate::sound_check`]): the
+//! player copies the processed microphone into a take, before the channels
+//! are mixed in, and later plays the take to the monitor in place of the live
+//! sound.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::chain::{self, ChainConfig, ChainProcessor, ChainUpdate};
 use crate::dsp::ENGINE_CHANNELS;
+use crate::sound_check::{CheckStatus, Phase, Take};
 
 /// Clips that can play at once; the oldest stops for a new one past this.
 pub const MAX_VOICES: usize = 16;
-/// Apps whose sound can be mixed in at once.
+/// Apps (and inputs) whose sound can be mixed in at once.
 pub const MAX_SOURCES: usize = 8;
+/// Channels at once: the soundboard, app groups and the second input.
+pub const MAX_CHANNELS: usize = 8;
+/// The soundboard's channel; always there.
+pub const SOUNDBOARD: u64 = 1;
+/// The app group an app joins unless it is put in another; always there.
+pub const APPS: u64 = 2;
+/// The second input's channel, while it is set up.
+pub const SECOND_INPUT: u64 = 3;
+
 const COMMANDS: usize = 64;
 const RETIRED: usize = 128;
+/// What a channel's chain hands back at most between two collections.
+const CHAIN_RETIRED: usize = 16;
+/// Frames a channel works on at once; longer blocks are mixed in pieces.
+const CHANNEL_FRAMES: usize = chain::MAX_BLOCK_FRAMES;
+/// A channel's chain keeps running this long after the channel goes quiet,
+/// so a reverb or a compressor's release is not cut off.
+const TAIL_MS: u32 = 1000;
 
 /// An app's sound is held this long before it plays, so the two clocks can drift.
-const SOURCE_TARGET_MS: u32 = 40;
-/// More than this waiting means the app's clock runs fast: skip back to the target.
-const SOURCE_CEILING_MS: u32 = 160;
+pub const SOURCE_TARGET_MS: u32 = 40;
 /// Fades at the edges of a clip and when it is stopped, so nothing clicks.
 const FADE_MS: u32 = 5;
 
@@ -59,11 +86,91 @@ struct Voice {
 
 struct Source {
     key: u64,
+    /// The channel it plays through.
+    channel: u64,
     rate: u32,
     ring: Consumer<f32>,
     gain: Arc<AtomicU32>,
     level: Arc<AtomicU32>,
     primed: bool,
+    /// Frames held back before it plays, so the clocks can drift.
+    target: usize,
+    /// More than this waiting means its clock runs fast: skip back to `target`.
+    ceiling: usize,
+}
+
+/// What the control side sets on a channel and reads back from it.
+struct ChannelControls {
+    /// Linear, as `f32` bits.
+    gain: AtomicU32,
+    muted: AtomicBool,
+    /// The highest peak after the level since the last read, as `f32` bits.
+    peak: AtomicU32,
+}
+
+/// The control side's view of a channel: its level, mute and meter.
+#[derive(Clone)]
+pub struct ChannelHandle {
+    pub key: u64,
+    controls: Arc<ChannelControls>,
+}
+
+impl ChannelHandle {
+    pub fn set_gain(&self, gain: f32) {
+        let gain = if gain.is_finite() { gain.max(0.0) } else { 0.0 };
+        self.controls.gain.store(gain.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn gain(&self) -> f32 {
+        f32::from_bits(self.controls.gain.load(Ordering::Relaxed))
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.controls.muted.store(muted, Ordering::Relaxed);
+    }
+
+    pub fn muted(&self) -> bool {
+        self.controls.muted.load(Ordering::Relaxed)
+    }
+
+    /// The highest peak since the last call, linear, after the level and mute.
+    pub fn take_peak(&self) -> f32 {
+        f32::from_bits(self.controls.peak.swap(0, Ordering::Relaxed))
+    }
+}
+
+/// A chain update that travels boxed, so the audio thread can take the
+/// update out and hand the empty box back instead of freeing it.
+type PendingChain = Box<Option<ChainUpdate>>;
+
+/// A channel as the audio thread holds it.
+struct Channel {
+    key: u64,
+    monitored: bool,
+    controls: Arc<ChannelControls>,
+    /// What plays into it during one piece, then its chain's output.
+    buffer: Box<[f32]>,
+    processor: Option<Box<ChainProcessor>>,
+    /// The rate the chain was made for. At any other it is left out until
+    /// the control side sends one for the new rate.
+    chain_rate: u32,
+    /// An edit waiting for the chain's crossfade to finish.
+    pending: Option<PendingChain>,
+    /// The level reached at the end of the last piece, so changes ramp.
+    level: f32,
+    /// Frames since something last played into it.
+    quiet: usize,
+    /// Something played into it in this piece.
+    fed: bool,
+    /// It has sound to add in this piece: fed, or its chain's tail.
+    sounding: bool,
+}
+
+enum ChainMessage {
+    /// A chain for a channel that has none at this rate.
+    New(u32, Box<ChainProcessor>),
+    /// An edit to the chain it has, crossfaded.
+    Update(u32, PendingChain),
 }
 
 enum Command {
@@ -71,12 +178,35 @@ enum Command {
     Stop(Option<u64>),
     Attach(Box<Source>),
     Detach(u64),
+    /// Record a sound check into this take, replacing any other.
+    CheckRecord(Box<Take>),
+    /// Play the recorded take to the monitor.
+    CheckPlay,
+    /// Stop the sound check and let its take go.
+    CheckStop,
+    AddChannel(Box<Channel>),
+    RemoveChannel(u64),
+    Chain(u64, ChainMessage),
 }
 
 enum Retired {
     // Held only so they are freed on the control side.
     Voice(#[allow(dead_code)] Box<Voice>),
     Source(#[allow(dead_code)] Box<Source>),
+    Take(#[allow(dead_code)] Box<Take>),
+    Channel(#[allow(dead_code)] Box<Channel>),
+    Processor(#[allow(dead_code)] Box<ChainProcessor>),
+    Update(#[allow(dead_code)] PendingChain),
+}
+
+/// A channel as the control side keeps it.
+struct ChannelEntry {
+    handle: ChannelHandle,
+    chain: ChainConfig,
+    /// The rate its chain was last sent at, or 0 while it has none.
+    sent_rate: u32,
+    /// Where its chain hands back what it is done with.
+    retired: Option<Consumer<chain::Retired>>,
 }
 
 /// The control side of the mix. One per process: see [`Bus::get`].
@@ -84,13 +214,19 @@ pub struct Bus {
     commands: Mutex<Producer<Command>>,
     retired: Mutex<Consumer<Retired>>,
     player: Mutex<Option<Player>>,
+    channels: Mutex<Vec<ChannelEntry>>,
     /// The running path's sample rate, or 0 while no path holds the player.
     rate: AtomicU32,
-    /// Soundboard volume, linear, as `f32` bits.
-    volume: AtomicU32,
     /// What plays: each slot's clip key (0 for none) and how far it is, 0 to 1.
     slots: [AtomicU64; MAX_VOICES],
     progress: [AtomicU32; MAX_VOICES],
+    /// The sound check, as the player last left it: a [`Phase`] as bits,
+    /// frames recorded or played, the take's length and rate, and its peak.
+    check_phase: AtomicU32,
+    check_position: AtomicU64,
+    check_frames: AtomicU64,
+    check_rate: AtomicU32,
+    check_peak: AtomicU32,
 }
 
 /// An app's sound on its way in: the capture thread pushes interleaved stereo
@@ -136,6 +272,7 @@ impl SourceInput {
 pub struct SourceHandle {
     pub key: u64,
     pub rate: u32,
+    pub channel: u64,
     gain: Arc<AtomicU32>,
     level: Arc<AtomicU32>,
 }
@@ -155,29 +292,85 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Whether a chain does anything: a channel without one needs no processor.
+fn has_effects(chain: &ChainConfig) -> bool {
+    !chain.bypassed && chain.effects.iter().any(|effect| effect.enabled)
+}
+
+fn new_channel(key: u64, monitored: bool, gain: f32) -> (Box<Channel>, ChannelHandle) {
+    let controls = Arc::new(ChannelControls {
+        gain: AtomicU32::new(gain.to_bits()),
+        muted: AtomicBool::new(false),
+        peak: AtomicU32::new(0),
+    });
+    let channel = Box::new(Channel {
+        key,
+        monitored,
+        controls: Arc::clone(&controls),
+        buffer: vec![0.0; CHANNEL_FRAMES * ENGINE_CHANNELS].into_boxed_slice(),
+        processor: None,
+        chain_rate: 0,
+        pending: None,
+        level: gain,
+        quiet: usize::MAX / 2,
+        fed: false,
+        sounding: false,
+    });
+    (channel, ChannelHandle { key, controls })
+}
+
+impl Default for Bus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Bus {
     /// The process's bus.
     pub fn get() -> &'static Bus {
         static BUS: OnceLock<Bus> = OnceLock::new();
-        BUS.get_or_init(|| {
-            let (commands, inbox) = RingBuffer::new(COMMANDS);
-            let (graveyard, retired) = RingBuffer::new(RETIRED);
-            Bus {
-                commands: Mutex::new(commands),
-                retired: Mutex::new(retired),
-                player: Mutex::new(Some(Player {
-                    commands: inbox,
-                    retired: graveyard,
-                    voices: Vec::with_capacity(MAX_VOICES),
-                    sources: Vec::with_capacity(MAX_SOURCES),
-                    rate: 0,
-                })),
-                rate: AtomicU32::new(0),
-                volume: AtomicU32::new(1.0f32.to_bits()),
-                slots: std::array::from_fn(|_| AtomicU64::new(0)),
-                progress: std::array::from_fn(|_| AtomicU32::new(0)),
-            }
-        })
+        BUS.get_or_init(Bus::new)
+    }
+
+    /// A bus of its own, with the soundboard and the default app group. The
+    /// audio path uses [`Bus::get`]; tests make their own.
+    pub fn new() -> Self {
+        let (commands, inbox) = RingBuffer::new(COMMANDS);
+        let (graveyard, retired) = RingBuffer::new(RETIRED);
+        let mut channels = Vec::with_capacity(MAX_CHANNELS);
+        let mut entries = Vec::with_capacity(MAX_CHANNELS);
+        for (key, monitored) in [(SOUNDBOARD, true), (APPS, false)] {
+            let (channel, handle) = new_channel(key, monitored, 1.0);
+            channels.push(channel);
+            entries.push(ChannelEntry {
+                handle,
+                chain: ChainConfig::default(),
+                sent_rate: 0,
+                retired: None,
+            });
+        }
+        Bus {
+            commands: Mutex::new(commands),
+            retired: Mutex::new(retired),
+            player: Mutex::new(Some(Player {
+                commands: inbox,
+                retired: graveyard,
+                voices: Vec::with_capacity(MAX_VOICES),
+                sources: Vec::with_capacity(MAX_SOURCES),
+                channels,
+                check: None,
+                rate: 0,
+            })),
+            channels: Mutex::new(entries),
+            rate: AtomicU32::new(0),
+            slots: std::array::from_fn(|_| AtomicU64::new(0)),
+            progress: std::array::from_fn(|_| AtomicU32::new(0)),
+            check_phase: AtomicU32::new(Phase::Idle.to_bits()),
+            check_position: AtomicU64::new(0),
+            check_frames: AtomicU64::new(0),
+            check_rate: AtomicU32::new(0),
+            check_peak: AtomicU32::new(0),
+        }
     }
 
     /// The sample rate sounds must have to play now, or `None` while audio is stopped.
@@ -194,8 +387,15 @@ impl Bus {
 
     /// Frees what the audio thread is done with.
     fn collect(&self) {
-        let mut retired = lock(&self.retired);
-        while retired.pop().is_ok() {}
+        {
+            let mut retired = lock(&self.retired);
+            while retired.pop().is_ok() {}
+        }
+        for entry in lock(&self.channels).iter_mut() {
+            if let Some(retired) = &mut entry.retired {
+                while retired.pop().is_ok() {}
+            }
+        }
     }
 
     /// Plays `clip` from frame `start` to frame `end` (clamped to the clip) at
@@ -238,13 +438,16 @@ impl Bus {
         self.send(Command::Stop(key))
     }
 
+    /// The soundboard's level: its channel's.
     pub fn set_volume(&self, gain: f32) {
-        self.volume
-            .store(gain.max(0.0).to_bits(), Ordering::Relaxed);
+        if let Some(channel) = self.channel(SOUNDBOARD) {
+            channel.set_gain(gain);
+        }
     }
 
     pub fn volume(&self) -> f32 {
-        f32::from_bits(self.volume.load(Ordering::Relaxed))
+        self.channel(SOUNDBOARD)
+            .map_or(1.0, |channel| channel.gain())
     }
 
     /// The clips playing, with how far each is (0 to 1).
@@ -260,27 +463,45 @@ impl Bus {
             .collect()
     }
 
-    /// Adds an app's sound at `rate`. Its capture thread pushes into the
-    /// returned input; it plays only while the path runs at that rate.
+    /// Adds an app's sound at `rate` to the default app group.
     pub fn attach(&self, key: u64, rate: u32) -> Result<(SourceInput, SourceHandle), String> {
+        self.attach_to(key, rate, APPS, SOURCE_TARGET_MS)
+    }
+
+    /// Adds a sound at `rate` to `channel` (the default app group when there
+    /// is no such channel), held `target_ms` before it plays. Its capture
+    /// thread pushes into the returned input; it plays only while the path
+    /// runs at that rate.
+    pub fn attach_to(
+        &self,
+        key: u64,
+        rate: u32,
+        channel: u64,
+        target_ms: u32,
+    ) -> Result<(SourceInput, SourceHandle), String> {
         // Half a second of room: far more than the mix ever leaves waiting.
         let capacity = (rate as usize / 2).max(1024) * ENGINE_CHANNELS;
         let (producer, ring) = RingBuffer::new(capacity);
         let gain = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let level = Arc::new(AtomicU32::new(0));
+        let target = (rate as u64 * u64::from(target_ms.clamp(5, 200)) / 1000) as usize;
         self.send(Command::Attach(Box::new(Source {
             key,
+            channel,
             rate,
             ring,
             gain: Arc::clone(&gain),
             level: Arc::clone(&level),
             primed: false,
+            target,
+            ceiling: target * 4,
         })))?;
         Ok((
             SourceInput { producer },
             SourceHandle {
                 key,
                 rate,
+                channel,
                 gain,
                 level,
             },
@@ -291,37 +512,185 @@ impl Bus {
     pub fn detach(&self, key: u64) {
         let _ = self.send(Command::Detach(key));
     }
+
+    /// Starts a sound check of `seconds` (see [`Take::new`]) at the running
+    /// rate, replacing any check under way. The whole take is allocated here,
+    /// before the audio thread sees it.
+    pub fn start_check(&self, seconds: f32) -> Result<(), String> {
+        let rate = self.rate().ok_or("start audio to run a sound check")?;
+        let take = Take::new(rate, seconds);
+        self.check_position.store(0, Ordering::Relaxed);
+        self.check_frames
+            .store(take.frames() as u64, Ordering::Relaxed);
+        self.check_rate.store(rate, Ordering::Relaxed);
+        self.check_peak.store(0, Ordering::Relaxed);
+        self.set_check(Phase::Recording);
+        self.send(Command::CheckRecord(Box::new(take)))
+            .inspect_err(|_| self.set_check(Phase::Stopped))
+    }
+
+    /// Plays the recorded take to the monitor. The audio thread ignores it
+    /// unless a full take waits ([`Phase::Recorded`]).
+    pub fn play_check(&self) -> Result<(), String> {
+        self.send(Command::CheckPlay)
+    }
+
+    /// Stops the sound check, if one runs.
+    pub fn stop_check(&self) -> Result<(), String> {
+        self.send(Command::CheckStop)
+    }
+
+    fn set_check(&self, phase: Phase) {
+        self.check_phase.store(phase.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Where the sound check is.
+    pub fn check(&self) -> CheckStatus {
+        self.collect();
+        CheckStatus {
+            phase: Phase::from_bits(self.check_phase.load(Ordering::Relaxed)),
+            position: self.check_position.load(Ordering::Relaxed),
+            frames: self.check_frames.load(Ordering::Relaxed),
+            rate: self.check_rate.load(Ordering::Relaxed),
+            peak: f32::from_bits(self.check_peak.load(Ordering::Relaxed)),
+        }
+    }
+    /// The channel `key`, if there is one.
+    pub fn channel(&self, key: u64) -> Option<ChannelHandle> {
+        lock(&self.channels)
+            .iter()
+            .find(|entry| entry.handle.key == key)
+            .map(|entry| entry.handle.clone())
+    }
+
+    /// Adds channel `key`, or returns it when it is there. A `monitored`
+    /// channel is heard on the monitor as well as the main output.
+    pub fn add_channel(&self, key: u64, monitored: bool) -> Result<ChannelHandle, String> {
+        if let Some(handle) = self.channel(key) {
+            return Ok(handle);
+        }
+        if lock(&self.channels).len() >= MAX_CHANNELS {
+            return Err(format!("yap mixes at most {MAX_CHANNELS} channels"));
+        }
+        let (channel, handle) = new_channel(key, monitored, 1.0);
+        self.send(Command::AddChannel(channel))?;
+        lock(&self.channels).push(ChannelEntry {
+            handle: handle.clone(),
+            chain: ChainConfig::default(),
+            sent_rate: 0,
+            retired: None,
+        });
+        Ok(handle)
+    }
+
+    /// Removes channel `key`. The soundboard and the default app group stay;
+    /// sounds still sent to a removed channel play through the default app group.
+    pub fn remove_channel(&self, key: u64) {
+        if key == SOUNDBOARD || key == APPS {
+            return;
+        }
+        if self.send(Command::RemoveChannel(key)).is_ok() {
+            lock(&self.channels).retain(|entry| entry.handle.key != key);
+        }
+    }
+
+    /// Sets channel `key`'s chain (built-in effects; plugins pass through).
+    /// It runs as soon as audio does, and follows the path to a new rate.
+    pub fn set_channel_chain(&self, key: u64, chain: &ChainConfig) -> Result<(), String> {
+        chain.validate()?;
+        let rate = self.rate();
+        let message = {
+            let mut channels = lock(&self.channels);
+            let entry = channels
+                .iter_mut()
+                .find(|entry| entry.handle.key == key)
+                .ok_or("there is no such channel")?;
+            entry.chain = chain.clone();
+            match rate {
+                Some(rate) => Self::chain_message(entry, rate)?,
+                None => None,
+            }
+        };
+        match message {
+            Some(message) => self.send(Command::Chain(key, message)),
+            None => Ok(()),
+        }
+    }
+
+    /// Sends each channel's chain again when the path runs at another rate
+    /// than it was made for. Call it now and then from the control side.
+    pub fn refresh_chains(&self) {
+        let Some(rate) = self.rate() else { return };
+        let messages: Vec<(u64, ChainMessage)> = {
+            let mut channels = lock(&self.channels);
+            channels
+                .iter_mut()
+                .filter(|entry| entry.sent_rate != rate)
+                .filter_map(|entry| {
+                    Self::chain_message(entry, rate)
+                        .ok()
+                        .flatten()
+                        .map(|message| (entry.handle.key, message))
+                })
+                .collect()
+        };
+        for (key, message) in messages {
+            let _ = self.send(Command::Chain(key, message));
+        }
+    }
+
+    /// What to send for `entry`'s chain at `rate`: a new processor when it
+    /// has none at this rate, an edit when it has one, nothing when it has
+    /// none and needs none.
+    fn chain_message(entry: &mut ChannelEntry, rate: u32) -> Result<Option<ChainMessage>, String> {
+        if entry.sent_rate == rate {
+            let update: ChainUpdate = entry.chain.prepare(rate)?.into();
+            return Ok(Some(ChainMessage::Update(rate, Box::new(Some(update)))));
+        }
+        if !has_effects(&entry.chain) {
+            entry.sent_rate = 0;
+            return Ok(None);
+        }
+        let (producer, consumer) = RingBuffer::new(CHAIN_RETIRED);
+        let processor =
+            ChainProcessor::new(entry.chain.prepare(rate)?, rate).with_retired(producer);
+        entry.sent_rate = rate;
+        entry.retired = Some(consumer);
+        Ok(Some(ChainMessage::New(rate, Box::new(processor))))
+    }
 }
 
 /// The audio side of the bus. Only one thread holds it at a time.
-// Boxed so voices and sources move in and out of the audio thread without
-// allocating or freeing there.
+// Boxed so voices, sources and channels move in and out of the audio thread
+// without allocating or freeing there.
 #[allow(clippy::vec_box)]
 pub struct Player {
     commands: Consumer<Command>,
     retired: Producer<Retired>,
     voices: Vec<Box<Voice>>,
     sources: Vec<Box<Source>>,
+    check: Option<Box<Take>>,
+    channels: Vec<Box<Channel>>,
     rate: u32,
 }
 
 impl Player {
-    fn retire(&mut self, item: Retired) {
+    fn retire(retired: &mut Producer<Retired>, item: Retired) {
         // A full ring frees here; the control side drains it on every request.
-        let _ = self.retired.push(item);
+        let _ = retired.push(item);
     }
 
-    fn take_commands(&mut self) {
+    fn take_commands(&mut self, bus: &Bus) {
         while let Ok(command) = self.commands.pop() {
             match command {
                 Command::Play(voice) => {
                     if voice.rate != self.rate {
-                        self.retire(Retired::Voice(voice));
+                        Self::retire(&mut self.retired, Retired::Voice(voice));
                         continue;
                     }
                     if self.voices.len() == MAX_VOICES {
                         let oldest = self.voices.remove(0);
-                        self.retire(Retired::Voice(oldest));
+                        Self::retire(&mut self.retired, Retired::Voice(oldest));
                     }
                     self.voices.push(voice);
                 }
@@ -336,73 +705,285 @@ impl Player {
                 Command::Attach(source) => {
                     if let Some(index) = self.sources.iter().position(|s| s.key == source.key) {
                         let old = std::mem::replace(&mut self.sources[index], source);
-                        self.retire(Retired::Source(old));
+                        Self::retire(&mut self.retired, Retired::Source(old));
                     } else if self.sources.len() < MAX_SOURCES {
                         self.sources.push(source);
                     } else {
-                        self.retire(Retired::Source(source));
+                        Self::retire(&mut self.retired, Retired::Source(source));
                     }
                 }
                 Command::Detach(key) => {
                     if let Some(index) = self.sources.iter().position(|s| s.key == key) {
                         let old = self.sources.swap_remove(index);
-                        self.retire(Retired::Source(old));
+                        Self::retire(&mut self.retired, Retired::Source(old));
                     }
                 }
+                Command::CheckRecord(take) => {
+                    if let Some(old) = self.check.take() {
+                        Self::retire(&mut self.retired, Retired::Take(old));
+                    }
+                    if take.rate() == self.rate {
+                        self.check = Some(take);
+                        bus.set_check(Phase::Recording);
+                    } else {
+                        Self::retire(&mut self.retired, Retired::Take(take));
+                        bus.set_check(Phase::Stopped);
+                    }
+                }
+                Command::CheckPlay => {
+                    if let Some(take) = &mut self.check
+                        && take.start_playing()
+                    {
+                        bus.check_position.store(0, Ordering::Relaxed);
+                        bus.set_check(Phase::Playing);
+                    }
+                }
+                Command::CheckStop => self.end_check(bus, Phase::Stopped),
+                Command::AddChannel(channel) => {
+                    if let Some(index) = self.channels.iter().position(|c| c.key == channel.key) {
+                        let old = std::mem::replace(&mut self.channels[index], channel);
+                        self.retire_channel(old);
+                    } else if self.channels.len() < MAX_CHANNELS {
+                        self.channels.push(channel);
+                    } else {
+                        self.retire_channel(channel);
+                    }
+                }
+                Command::RemoveChannel(key) => {
+                    if let Some(index) = self.channels.iter().position(|c| c.key == key) {
+                        // `remove`, not `swap_remove`: the order is the mixing order.
+                        let old = self.channels.remove(index);
+                        self.retire_channel(old);
+                    }
+                }
+                Command::Chain(key, message) => self.set_chain(key, message),
             }
         }
     }
 
-    fn set_rate(&mut self, rate: u32) {
+    fn retire_channel(&mut self, mut channel: Box<Channel>) {
+        if let Some(processor) = channel.processor.take() {
+            Self::retire(&mut self.retired, Retired::Processor(processor));
+        }
+        if let Some(pending) = channel.pending.take() {
+            Self::retire(&mut self.retired, Retired::Update(pending));
+        }
+        Self::retire(&mut self.retired, Retired::Channel(channel));
+    }
+
+    fn set_chain(&mut self, key: u64, message: ChainMessage) {
+        let rate = self.rate;
+        let Some(channel) = self.channels.iter_mut().find(|c| c.key == key) else {
+            match message {
+                ChainMessage::New(_, processor) => {
+                    Self::retire(&mut self.retired, Retired::Processor(processor));
+                }
+                ChainMessage::Update(_, update) => {
+                    Self::retire(&mut self.retired, Retired::Update(update));
+                }
+            }
+            return;
+        };
+        match message {
+            ChainMessage::New(at, processor) if at == rate => {
+                if let Some(old) = channel.processor.replace(processor) {
+                    Self::retire(&mut self.retired, Retired::Processor(old));
+                }
+                channel.chain_rate = at;
+                if let Some(old) = channel.pending.take() {
+                    Self::retire(&mut self.retired, Retired::Update(old));
+                }
+            }
+            ChainMessage::Update(at, update)
+                if at == channel.chain_rate && channel.processor.is_some() =>
+            {
+                // A newer edit replaces one still waiting for its turn.
+                if let Some(old) = channel.pending.replace(update) {
+                    Self::retire(&mut self.retired, Retired::Update(old));
+                }
+            }
+            ChainMessage::New(_, processor) => {
+                Self::retire(&mut self.retired, Retired::Processor(processor));
+            }
+            ChainMessage::Update(_, update) => {
+                Self::retire(&mut self.retired, Retired::Update(update));
+            }
+        }
+    }
+
+    /// Lets the sound check's take go, if there is one, ending in `phase`.
+    fn end_check(&mut self, bus: &Bus, phase: Phase) {
+        if let Some(take) = self.check.take() {
+            Self::retire(&mut self.retired, Retired::Take(take));
+            bus.set_check(phase);
+        }
+    }
+
+    /// Copies the processed block into a take that is recording.
+    fn record_check(&mut self, bus: &Bus, stereo: &[f32]) {
+        let Some(take) = &mut self.check else { return };
+        if take.is_playing() || take.is_full() {
+            return;
+        }
+        let full = take.record(stereo);
+        bus.check_position
+            .store(take.recorded() as u64, Ordering::Relaxed);
+        bus.check_peak
+            .store(take.peak().to_bits(), Ordering::Relaxed);
+        if full {
+            bus.set_check(Phase::Recorded);
+        }
+    }
+
+    /// Fills `out` from a take that is playing; false when none is.
+    fn play_check(&mut self, bus: &Bus, out: &mut [f32]) -> bool {
+        let Some(take) = &mut self.check else {
+            return false;
+        };
+        if !take.play(out) {
+            return false;
+        }
+        bus.check_position
+            .store(take.played() as u64, Ordering::Relaxed);
+        if take.finished() {
+            self.end_check(bus, Phase::Done);
+        }
+        true
+    }
+
+    fn set_rate(&mut self, bus: &Bus, rate: u32) {
         if self.rate == rate {
             return;
         }
         self.rate = rate;
-        // Clips were made for the old rate; apps are attached again by the control side.
+        // Clips were made for the old rate; apps are attached again and
+        // chains sent again by the control side. Until then a channel's
+        // chain made for another rate is left out (see `render`).
         while let Some(voice) = self.voices.pop() {
-            self.retire(Retired::Voice(voice));
+            Self::retire(&mut self.retired, Retired::Voice(voice));
+        }
+        // So was a sound check.
+        self.end_check(bus, Phase::Stopped);
+    }
+
+    /// Mixes the channels into `stereo`, the processed microphone. The
+    /// monitored channels go in first; `monitor` then gets each piece, and the
+    /// rest go in after it.
+    fn mix(&mut self, bus: &Bus, stereo: &mut [f32], monitor: &mut dyn FnMut(&[f32], bool)) {
+        self.take_commands(bus);
+        let mut first = true;
+        for piece in stereo.chunks_mut(CHANNEL_FRAMES * ENGINE_CHANNELS) {
+            self.render(piece.len());
+            self.add(piece, true);
+            monitor(piece, first);
+            self.add(piece, false);
+            first = false;
+        }
+        self.report(bus);
+    }
+
+    /// Fills each channel's buffer with `len` samples: what plays into it,
+    /// through its chain, at its level.
+    fn render(&mut self, len: usize) {
+        let frames = len / ENGINE_CHANNELS;
+        let rate = self.rate;
+        for channel in &mut self.channels {
+            channel.buffer[..len].fill(0.0);
+            channel.fed = false;
+        }
+        if !self.voices.is_empty()
+            && let Some(channel) = self.channels.iter_mut().find(|c| c.key == SOUNDBOARD)
+        {
+            mix_voices(
+                &mut self.voices,
+                &mut self.retired,
+                rate,
+                &mut channel.buffer[..len],
+            );
+            channel.fed = true;
+        }
+        for source in &mut self.sources {
+            if source.rate != rate {
+                continue;
+            }
+            let index = self
+                .channels
+                .iter()
+                .position(|c| c.key == source.channel)
+                .or_else(|| self.channels.iter().position(|c| c.key == APPS));
+            let Some(channel) = index.map(|index| &mut self.channels[index]) else {
+                continue;
+            };
+            if mix_source(source, &mut channel.buffer[..len]) {
+                channel.fed = true;
+            }
+        }
+        let tail = (rate as usize * TAIL_MS as usize / 1000).max(1);
+        for channel in &mut self.channels {
+            channel.quiet = if channel.fed {
+                0
+            } else {
+                channel.quiet.saturating_add(frames)
+            };
+            let buffer = &mut channel.buffer[..len];
+            let mut sounding = channel.fed;
+            if channel.chain_rate == rate
+                && let Some(processor) = &mut channel.processor
+            {
+                if processor.can_update()
+                    && let Some(mut pending) = channel.pending.take()
+                {
+                    if let Some(update) = pending.take() {
+                        processor.apply(update);
+                    }
+                    let _ = self.retired.push(Retired::Update(pending));
+                }
+                if channel.quiet < tail || !processor.can_update() {
+                    processor.process(buffer);
+                    sounding = true;
+                }
+            }
+            let target = if channel.controls.muted.load(Ordering::Relaxed) {
+                0.0
+            } else {
+                f32::from_bits(channel.controls.gain.load(Ordering::Relaxed))
+            };
+            channel.sounding = sounding;
+            if !sounding {
+                channel.level = target;
+                continue;
+            }
+            // The level ramps across the piece, so moving it never clicks.
+            let step = (target - channel.level) / frames.max(1) as f32;
+            let mut level = channel.level;
+            let mut peak = 0.0f32;
+            for frame in buffer.as_chunks_mut::<2>().0 {
+                level += step;
+                frame[0] *= level;
+                frame[1] *= level;
+                peak = peak.max(frame[0].abs()).max(frame[1].abs());
+            }
+            channel.level = target;
+            channel
+                .controls
+                .peak
+                .fetch_max(peak.to_bits(), Ordering::Relaxed);
         }
     }
 
-    /// Adds the playing clips to `stereo`.
-    fn mix_sounds(&mut self, bus: &Bus, stereo: &mut [f32]) {
-        self.take_commands();
-        let volume = bus.volume();
-        let fade = fade_frames(self.rate);
-        let frames = stereo.len() / ENGINE_CHANNELS;
-        let mut index = 0;
-        while index < self.voices.len() {
-            let voice = &mut self.voices[index];
-            let mut done = false;
-            for frame in stereo.as_chunks_mut::<2>().0.iter_mut().take(frames) {
-                if voice.pos >= voice.end {
-                    done = true;
-                    break;
+    /// Adds the channels that are (or are not) `monitored` to `piece`.
+    fn add(&self, piece: &mut [f32], monitored: bool) {
+        for channel in &self.channels {
+            if channel.sounding && channel.monitored == monitored {
+                for (out, &sample) in piece.iter_mut().zip(channel.buffer.iter()) {
+                    *out += sample;
                 }
-                let into = voice.pos - voice.start;
-                let left = voice.end - voice.pos;
-                let mut envelope = (into.min(left) as f32 / fade as f32).min(1.0);
-                if let Some(remaining) = voice.stopping.as_mut() {
-                    if *remaining == 0 {
-                        done = true;
-                        break;
-                    }
-                    envelope *= *remaining as f32 / fade as f32;
-                    *remaining -= 1;
-                }
-                let gain = voice.gain * volume * envelope;
-                let at = voice.pos * ENGINE_CHANNELS;
-                frame[0] += voice.samples[at] * gain;
-                frame[1] += voice.samples[at + 1] * gain;
-                voice.pos += 1;
-            }
-            if done || voice.pos >= voice.end {
-                let voice = self.voices.remove(index);
-                self.retire(Retired::Voice(voice));
-            } else {
-                index += 1;
             }
         }
+    }
+
+    /// Publishes which clips play and how far each is.
+    fn report(&self, bus: &Bus) {
         for (slot, (key, progress)) in bus.slots.iter().zip(&bus.progress).enumerate() {
             match self.voices.get(slot) {
                 Some(voice) => {
@@ -417,55 +998,93 @@ impl Player {
             }
         }
     }
+}
 
-    /// Adds the apps' sound to `stereo`.
-    fn mix_apps(&mut self, stereo: &mut [f32]) {
-        let frames = stereo.len() / ENGINE_CHANNELS;
-        let rate = self.rate;
-        for source in &mut self.sources {
-            if source.rate != rate {
-                continue;
+/// Adds the playing clips to `stereo`; finished ones are retired.
+#[allow(clippy::vec_box)]
+fn mix_voices(
+    voices: &mut Vec<Box<Voice>>,
+    retired: &mut Producer<Retired>,
+    rate: u32,
+    stereo: &mut [f32],
+) {
+    let fade = fade_frames(rate);
+    let frames = stereo.len() / ENGINE_CHANNELS;
+    let mut index = 0;
+    while index < voices.len() {
+        let voice = &mut voices[index];
+        let mut done = false;
+        for frame in stereo.as_chunks_mut::<2>().0.iter_mut().take(frames) {
+            if voice.pos >= voice.end {
+                done = true;
+                break;
             }
-            let mut available = source.ring.slots() / ENGINE_CHANNELS;
-            let target = (rate * SOURCE_TARGET_MS / 1000) as usize;
-            if !source.primed {
-                if available < target {
-                    continue;
+            let into = voice.pos - voice.start;
+            let left = voice.end - voice.pos;
+            let mut envelope = (into.min(left) as f32 / fade as f32).min(1.0);
+            if let Some(remaining) = voice.stopping.as_mut() {
+                if *remaining == 0 {
+                    done = true;
+                    break;
                 }
-                source.primed = true;
+                envelope *= *remaining as f32 / fade as f32;
+                *remaining -= 1;
             }
-            let ceiling = (rate * SOURCE_CEILING_MS / 1000) as usize;
-            if available > ceiling {
-                let skip = available - target;
-                if let Ok(chunk) = source.ring.read_chunk(skip * ENGINE_CHANNELS) {
-                    chunk.commit_all();
-                }
-                available = target;
-            }
-            let take = available.min(frames);
-            if take < frames {
-                // Ran dry: wait for a full cushion again before playing on.
-                source.primed = false;
-            }
-            if take == 0 {
-                continue;
-            }
-            let gain = f32::from_bits(source.gain.load(Ordering::Relaxed));
-            let Ok(chunk) = source.ring.read_chunk(take * ENGINE_CHANNELS) else {
-                continue;
-            };
-            let (first, second) = chunk.as_slices();
-            let mut peak = 0.0f32;
-            for (out, &sample) in stereo.iter_mut().zip(first.iter().chain(second)) {
-                peak = peak.max(sample.abs());
-                *out += sample * gain;
-            }
-            chunk.commit_all();
-            source
-                .level
-                .fetch_max((peak * gain).to_bits(), Ordering::Relaxed);
+            let gain = voice.gain * envelope;
+            let at = voice.pos * ENGINE_CHANNELS;
+            frame[0] += voice.samples[at] * gain;
+            frame[1] += voice.samples[at + 1] * gain;
+            voice.pos += 1;
+        }
+        if done || voice.pos >= voice.end {
+            let voice = voices.remove(index);
+            Player::retire(retired, Retired::Voice(voice));
+        } else {
+            index += 1;
         }
     }
+}
+
+/// Adds one source's waiting sound to `stereo`. Returns whether it played.
+fn mix_source(source: &mut Source, stereo: &mut [f32]) -> bool {
+    let frames = stereo.len() / ENGINE_CHANNELS;
+    let mut available = source.ring.slots() / ENGINE_CHANNELS;
+    if !source.primed {
+        if available < source.target {
+            return false;
+        }
+        source.primed = true;
+    }
+    if available > source.ceiling {
+        let skip = available - source.target;
+        if let Ok(chunk) = source.ring.read_chunk(skip * ENGINE_CHANNELS) {
+            chunk.commit_all();
+        }
+        available = source.target;
+    }
+    let take = available.min(frames);
+    if take < frames {
+        // Ran dry: wait for a full cushion again before playing on.
+        source.primed = false;
+    }
+    if take == 0 {
+        return false;
+    }
+    let gain = f32::from_bits(source.gain.load(Ordering::Relaxed));
+    let Ok(chunk) = source.ring.read_chunk(take * ENGINE_CHANNELS) else {
+        return false;
+    };
+    let (first, second) = chunk.as_slices();
+    let mut peak = 0.0f32;
+    for (out, &sample) in stereo.iter_mut().zip(first.iter().chain(second)) {
+        peak = peak.max(sample.abs());
+        *out += sample * gain;
+    }
+    chunk.commit_all();
+    source
+        .level
+        .fetch_max((peak * gain).to_bits(), Ordering::Relaxed);
+    true
 }
 
 fn fade_frames(rate: u32) -> usize {
@@ -475,13 +1094,23 @@ fn fade_frames(rate: u32) -> usize {
 /// What a running path holds while it runs: the bus's player, once free.
 /// Dropping it hands the player back.
 pub struct Seat {
+    bus: &'static Bus,
     player: Option<Player>,
     rate: u32,
 }
 
 impl Seat {
     pub fn new(rate: u32) -> Self {
-        let mut seat = Self { player: None, rate };
+        Self::on(Bus::get(), rate)
+    }
+
+    /// A seat at `bus`, for tests with a bus of their own.
+    pub fn on(bus: &'static Bus, rate: u32) -> Self {
+        let mut seat = Self {
+            bus,
+            player: None,
+            rate,
+        };
         seat.claim();
         seat
     }
@@ -491,28 +1120,44 @@ impl Seat {
         if self.player.is_some() {
             return;
         }
-        let bus = Bus::get();
-        if let Ok(mut slot) = bus.player.try_lock()
+        if let Ok(mut slot) = self.bus.player.try_lock()
             && let Some(mut player) = slot.take()
         {
-            player.set_rate(self.rate);
-            bus.rate.store(self.rate, Ordering::Relaxed);
+            player.set_rate(self.bus, self.rate);
+            self.bus.rate.store(self.rate, Ordering::Relaxed);
             self.player = Some(player);
         }
     }
 
-    /// Adds the soundboard to the processed block. Call before [`Seat::apps`].
-    pub fn sounds(&mut self, stereo: &mut [f32]) {
+    /// Records the processed block into a sound check, if one is recording.
+    /// Call right after the effects, before [`Seat::mix`].
+    pub fn record(&mut self, stereo: &[f32]) {
         self.claim();
         if let Some(player) = &mut self.player {
-            player.mix_sounds(Bus::get(), stereo);
+            player.take_commands(self.bus);
+            player.record_check(self.bus, stereo);
         }
     }
 
-    /// Adds the apps' sound to the processed block.
-    pub fn apps(&mut self, stereo: &mut [f32]) {
-        if let Some(player) = &mut self.player {
-            player.mix_apps(stereo);
+    /// While a sound check plays, fills `out` (the same length as the
+    /// processed block) with it and returns true: the monitor then hears
+    /// `out` instead of the live sound. Call once per block, monitor or not,
+    /// so playback keeps time.
+    pub fn check_playback(&mut self, out: &mut [f32]) -> bool {
+        match &mut self.player {
+            Some(player) => player.play_check(self.bus, out),
+            None => false,
+        }
+    }
+
+    /// Mixes the channels into the processed block. `monitor` gets the block
+    /// (in pieces, `true` with the first) once the monitored channels are in
+    /// and before the others are; without the player it gets the block as it is.
+    pub fn mix(&mut self, stereo: &mut [f32], mut monitor: impl FnMut(&[f32], bool)) {
+        self.claim();
+        match &mut self.player {
+            Some(player) => player.mix(self.bus, stereo, &mut monitor),
+            None => monitor(stereo, true),
         }
     }
 }
@@ -520,11 +1165,12 @@ impl Seat {
 impl Drop for Seat {
     fn drop(&mut self) {
         if let Some(mut player) = self.player.take() {
-            let bus = Bus::get();
+            let bus = self.bus;
             bus.rate.store(0, Ordering::Relaxed);
             while let Some(voice) = player.voices.pop() {
-                player.retire(Retired::Voice(voice));
+                Player::retire(&mut player.retired, Retired::Voice(voice));
             }
+            player.end_check(bus, Phase::Stopped);
             for (key, _) in bus.slots.iter().zip(&bus.progress) {
                 key.store(0, Ordering::Relaxed);
             }
@@ -648,10 +1294,33 @@ mod tests {
         );
     }
 
-    /// One test drives the process-wide bus, so nothing else races for its player.
+    fn new_bus() -> &'static Bus {
+        Box::leak(Box::new(Bus::new()))
+    }
+
+    /// Runs one block of `frames` through the seat: what the main output and
+    /// the monitor get.
+    fn run(seat: &mut Seat, frames: usize) -> (Vec<f32>, Vec<f32>) {
+        let mut block = vec![0.0f32; frames * 2];
+        let mut heard = Vec::with_capacity(frames * 2);
+        seat.mix(&mut block, |piece, _| heard.extend_from_slice(piece));
+        (block, heard)
+    }
+
+    fn gain_chain(gain_db: f32) -> ChainConfig {
+        ChainConfig {
+            bypassed: false,
+            effects: vec![chain::EffectConfig {
+                kind: chain::EffectKind::Gain,
+                gain_db,
+                ..chain::EffectConfig::default()
+            }],
+        }
+    }
+
     #[test]
     fn the_bus_plays_clips_and_app_sound() {
-        let bus = Bus::get();
+        let bus = new_bus();
         assert!(bus.rate().is_none());
         let clip = Clip {
             rate: 48_000,
@@ -662,7 +1331,7 @@ mod tests {
             "nothing plays while audio is stopped"
         );
 
-        let mut seat = Seat::new(48_000);
+        let mut seat = Seat::on(bus, 48_000);
         assert_eq!(bus.rate(), Some(48_000));
         let other = Clip {
             rate: 44_100,
@@ -674,48 +1343,236 @@ mod tests {
         );
 
         bus.play(7, &clip, 0, 1_000, 1.0).unwrap();
-        let mut block = vec![0.0f32; 512 * 2];
-        seat.sounds(&mut block);
-        // Fades in over 5 ms (240 frames), then plays at full level.
+        let (block, heard) = run(&mut seat, 512);
+        // Fades in over 5 ms (240 frames), then plays at full level, on the
+        // monitor too.
         assert!(block[0].abs() < 0.01);
         assert!((block[2 * 400] - 0.25).abs() < 1e-6);
+        assert_eq!(heard, block);
         assert_eq!(bus.playing().len(), 1);
         assert_eq!(bus.playing()[0].0, 7);
-        let mut block = vec![0.0f32; 512 * 2];
-        seat.sounds(&mut block);
+        let (block, _) = run(&mut seat, 512);
         // 1,000 frames: it ended during the second block.
         assert!(block[2 * 500] == 0.0);
         assert!(bus.playing().is_empty());
 
         // Stopping fades out instead of cutting.
         bus.play(8, &clip, 0, 48_000, 1.0).unwrap();
-        let mut block = vec![0.0f32; 512 * 2];
-        seat.sounds(&mut block);
+        run(&mut seat, 512);
         bus.stop(None).unwrap();
-        let mut block = vec![0.0f32; 512 * 2];
-        seat.sounds(&mut block);
+        let (block, _) = run(&mut seat, 512);
         assert!(block[0] > 0.2 && block[2 * 300] == 0.0);
         assert!(bus.playing().is_empty());
 
-        // App sound waits for its cushion, then plays at its gain.
+        // App sound waits for its cushion, then plays at its gain, on the
+        // main output only.
         let (mut input, handle) = bus.attach(3, 48_000).unwrap();
         handle.set_gain(0.5);
         input.push(&vec![0.5f32; 1_000 * 2]);
-        let mut block = vec![0.0f32; 512 * 2];
-        seat.sounds(&mut block);
-        seat.apps(&mut block);
+        let (block, _) = run(&mut seat, 512);
         assert!(block.iter().all(|&s| s == 0.0), "under the 40 ms cushion");
         input.push(&vec![0.5f32; 2_000 * 2]);
-        seat.apps(&mut block);
+        let (block, heard) = run(&mut seat, 512);
         assert!(block.iter().all(|&s| (s - 0.25).abs() < 1e-6));
+        assert!(heard.iter().all(|&s| s == 0.0), "the monitor would echo it");
         assert!((handle.take_peak() - 0.25).abs() < 1e-6);
         bus.detach(3);
 
+        // A sound check records the processed block, waits, then plays it
+        // to the monitor in place of the live sound.
+        assert_eq!(bus.check().phase, Phase::Idle);
+        bus.start_check(1.0).unwrap();
+        assert_eq!(bus.check().frames, 48_000);
+        let block = vec![0.25f32; 512 * 2];
+        let mut out = vec![0.0f32; 512 * 2];
+        let mut blocks = 0;
+        while bus.check().phase == Phase::Recording {
+            seat.record(&block);
+            assert!(
+                !seat.check_playback(&mut out),
+                "nothing plays while recording"
+            );
+            blocks += 1;
+            assert!(blocks <= 94, "48,000 frames take 94 blocks");
+        }
+        let status = bus.check();
+        assert_eq!(status.phase, Phase::Recorded);
+        assert_eq!(status.position, 48_000);
+        assert!((status.peak - 0.25).abs() < 1e-6);
+        assert!((status.seconds() - 1.0).abs() < 1e-9);
+        seat.record(&block);
+        assert!(!seat.check_playback(&mut out), "it waits for the monitor");
+        bus.play_check().unwrap();
+        seat.record(&block);
+        assert!(seat.check_playback(&mut out));
+        assert_eq!(bus.check().phase, Phase::Playing);
+        assert_eq!(bus.check().position, 512);
+        assert!((out[2 * 400] - 0.25).abs() < 1e-6);
+        blocks = 1;
+        while bus.check().phase == Phase::Playing {
+            seat.record(&block);
+            assert!(seat.check_playback(&mut out));
+            blocks += 1;
+            assert!(blocks <= 94);
+        }
+        assert_eq!(bus.check().phase, Phase::Done);
+        assert!(!seat.check_playback(&mut out), "the live sound is back");
+
+        // Stopping ends it early; so does audio stopping.
+        bus.start_check(1.0).unwrap();
+        seat.record(&block);
+        bus.stop_check().unwrap();
+        seat.record(&block);
+        assert_eq!(bus.check().phase, Phase::Stopped);
+        bus.start_check(1.0).unwrap();
+        seat.record(&block);
+        assert_eq!(bus.check().position, 512);
+
         drop(seat);
+        assert_eq!(bus.check().phase, Phase::Stopped);
+        assert!(bus.start_check(1.0).is_err(), "needs running audio");
         assert!(bus.rate().is_none());
         // The player is back for the next path.
-        let seat = Seat::new(44_100);
+        let seat = Seat::on(bus, 44_100);
         assert_eq!(bus.rate(), Some(44_100));
         drop(seat);
+    }
+
+    #[test]
+    fn a_channel_has_a_level_a_mute_and_a_meter() {
+        let bus = new_bus();
+        let mut seat = Seat::on(bus, 48_000);
+        let (mut input, _) = bus.attach(3, 48_000).unwrap();
+        input.push(&vec![0.5f32; 4_000 * 2]);
+        let apps = bus.channel(APPS).unwrap();
+        apps.set_gain(0.5);
+        // The level ramps over the first block, then holds.
+        let (block, _) = run(&mut seat, 256);
+        assert!(block[0] > 0.25 && block[0] < 0.5, "ramping: {}", block[0]);
+        assert!((block[511] - 0.25).abs() < 1e-6);
+        apps.take_peak();
+        let (block, _) = run(&mut seat, 256);
+        assert!(block.iter().all(|&s| (s - 0.25).abs() < 1e-6));
+        assert!((apps.take_peak() - 0.25).abs() < 1e-6);
+        assert_eq!(apps.take_peak(), 0.0, "reading the meter clears it");
+
+        // Muting fades out over one block too.
+        apps.set_muted(true);
+        run(&mut seat, 256);
+        apps.take_peak();
+        let (block, _) = run(&mut seat, 256);
+        assert!(block.iter().all(|&s| s == 0.0));
+        assert_eq!(apps.take_peak(), 0.0);
+
+        // The soundboard's volume is its channel's level.
+        bus.set_volume(0.5);
+        assert_eq!(bus.channel(SOUNDBOARD).unwrap().gain(), 0.5);
+        assert_eq!(bus.volume(), 0.5);
+    }
+
+    #[test]
+    fn a_channel_runs_its_own_chain_and_follows_the_rate() {
+        let bus = new_bus();
+        // Set while audio is stopped: it starts with the path.
+        bus.set_channel_chain(APPS, &gain_chain(-6.0206)).unwrap();
+        let mut seat = Seat::on(bus, 48_000);
+        bus.refresh_chains();
+        let (mut input, _) = bus.attach(3, 48_000).unwrap();
+        input.push(&vec![0.5f32; 8_000 * 2]);
+        run(&mut seat, 256);
+        let (block, _) = run(&mut seat, 256);
+        assert!(
+            block.iter().all(|&s| (s - 0.25).abs() < 1e-4),
+            "halved by the chain: {}",
+            block[0]
+        );
+        // An edit crossfades (5 ms), then holds.
+        bus.set_channel_chain(APPS, &gain_chain(0.0)).unwrap();
+        run(&mut seat, 512);
+        let (block, _) = run(&mut seat, 256);
+        assert!(block.iter().all(|&s| (s - 0.5).abs() < 1e-4));
+        // A plugin or a bad value is refused.
+        let mut bad = gain_chain(0.0);
+        bad.effects[0].gain_db = 99.0;
+        assert!(bus.set_channel_chain(APPS, &bad).is_err());
+        assert!(bus.set_channel_chain(77, &gain_chain(0.0)).is_err());
+
+        // At another rate the chain made for 48 kHz is left out until the
+        // control side sends one for the new rate.
+        bus.set_channel_chain(APPS, &gain_chain(-6.0206)).unwrap();
+        drop(seat);
+        let mut seat = Seat::on(bus, 44_100);
+        let (mut input, _) = bus.attach(4, 44_100).unwrap();
+        input.push(&vec![0.5f32; 8_000 * 2]);
+        let (block, _) = run(&mut seat, 256);
+        assert!(block.iter().all(|&s| (s - 0.5).abs() < 1e-4), "dry");
+        bus.refresh_chains();
+        run(&mut seat, 256);
+        let (block, _) = run(&mut seat, 256);
+        assert!(
+            block.iter().all(|&s| (s - 0.25).abs() < 1e-4),
+            "{}",
+            block[0]
+        );
+    }
+
+    #[test]
+    fn the_second_input_is_monitored_and_groups_can_come_and_go() {
+        let bus = new_bus();
+        let mut seat = Seat::on(bus, 48_000);
+        let input2 = bus.add_channel(SECOND_INPUT, true).unwrap();
+        assert_eq!(bus.add_channel(SECOND_INPUT, true).unwrap().key, input2.key);
+        let (mut voice, _) = bus.attach_to(10, 48_000, SECOND_INPUT, 10).unwrap();
+        // 10 ms is 480 frames: a shorter cushion than an app's.
+        voice.push(&vec![0.25f32; 600 * 2]);
+        let (block, heard) = run(&mut seat, 256);
+        assert!(block.iter().all(|&s| (s - 0.25).abs() < 1e-6));
+        assert_eq!(heard, block, "the user hears the second input");
+        bus.detach(10);
+
+        // A group of its own; a sound in a group that goes away falls back to
+        // the default group rather than going silent.
+        let group = bus.add_channel(100, false).unwrap();
+        group.set_gain(0.5);
+        let (mut app, _) = bus.attach_to(11, 48_000, 100, 40).unwrap();
+        app.push(&vec![0.5f32; 4_000 * 2]);
+        run(&mut seat, 256);
+        let (block, heard) = run(&mut seat, 256);
+        assert!(
+            block.iter().all(|&s| (s - 0.25).abs() < 1e-6),
+            "{}",
+            block[0]
+        );
+        assert!(heard.iter().all(|&s| s == 0.0));
+        bus.remove_channel(100);
+        assert!(bus.channel(100).is_none());
+        let (block, _) = run(&mut seat, 256);
+        assert!(
+            block.iter().all(|&s| (s - 0.5).abs() < 1e-6),
+            "{}",
+            block[0]
+        );
+        // The soundboard and the default group stay.
+        bus.remove_channel(APPS);
+        assert!(bus.channel(APPS).is_some());
+
+        // At most eight channels.
+        for key in 200..205 {
+            bus.add_channel(key, false).unwrap();
+        }
+        assert!(bus.add_channel(300, false).is_err());
+    }
+
+    #[test]
+    fn long_blocks_are_mixed_in_pieces() {
+        let bus = new_bus();
+        let mut seat = Seat::on(bus, 48_000);
+        let mut block = vec![0.0f32; 3_000 * 2];
+        let mut calls = Vec::new();
+        seat.mix(&mut block, |piece, first| calls.push((piece.len(), first)));
+        assert_eq!(
+            calls,
+            vec![(2048, true), (2048, false), (6_000 - 4096, false)]
+        );
     }
 }

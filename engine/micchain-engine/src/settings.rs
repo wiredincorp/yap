@@ -138,6 +138,33 @@ pub struct AudioSettings {
     pub cable_delay: CableDelay,
     /// The headphone path: what the user hears, through its own chain.
     pub headphones: HeadphoneSettings,
+    /// Put the Windows level of the input back whenever another app (a chat
+    /// app's automatic gain, a game) changes it, while the microphone path is
+    /// on. Off by default and in files from before it existed.
+    pub gain_lock: bool,
+    /// The level the lock holds and the input it was taken on. Set by the
+    /// engine from the input's level when the lock starts without one; cleared
+    /// when the lock is turned on or off, so turning it on holds the level the
+    /// input has at that moment.
+    pub gain_lock_level: Option<HeldLevel>,
+}
+
+/// A Windows input level the gain lock holds: Windows' own 0 to 1 slider
+/// value on endpoint `device_id`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldLevel {
+    pub device_id: String,
+    pub level: f32,
+}
+
+impl HeldLevel {
+    /// The level to hold on `device_id`: this one when it was taken there.
+    /// Another input's level is never pushed onto a different microphone.
+    pub fn for_device(held: Option<&Self>, device_id: &str) -> Option<f32> {
+        held.filter(|held| held.device_id == device_id)
+            .map(|held| held.level)
+    }
 }
 
 /// A second, independent path for listening: yap captures what Windows plays
@@ -333,6 +360,8 @@ impl Default for AudioSettings {
             margin_ms: EngineOptions::AUTO.margin_ms,
             cable_delay: CableDelay::Estimate,
             headphones: HeadphoneSettings::default(),
+            gain_lock: false,
+            gain_lock_level: None,
         }
     }
 }
@@ -364,6 +393,7 @@ pub struct AudioSettingsPatch {
     pub engine_preset: Option<EnginePreset>,
     pub margin_ms: Option<f32>,
     pub cable_delay: Option<CableDelay>,
+    pub gain_lock: Option<bool>,
 }
 
 /// Distinguishes a field that is present (even as `null`) from an absent one.
@@ -500,6 +530,14 @@ impl AudioSettings {
         if let Some(cable_delay) = patch.cable_delay {
             self.cable_delay = cable_delay;
         }
+        if let Some(lock) = patch.gain_lock
+            && lock != self.gain_lock
+        {
+            // Turning the lock on holds the level the input has now, not one
+            // from the last time it was on.
+            self.gain_lock = lock;
+            self.gain_lock_level = None;
+        }
 
         Ok(
             if self.capture_device_id != before.capture_device_id
@@ -621,6 +659,11 @@ impl AudioSettings {
         }
         self.gain_db = self.gain_db.clamp(GAIN_DB_MIN, GAIN_DB_MAX);
         self.headphones.sanitize();
+        self.gain_lock_level = self.gain_lock_level.take().filter(|held| {
+            held.level.is_finite()
+                && (0.0..=1.0).contains(&held.level)
+                && !held.device_id.is_empty()
+        });
     }
 }
 
@@ -1187,5 +1230,87 @@ mod tests {
         settings.monitor_device_id = Some("headphones".into());
         save(&path, &settings).unwrap();
         assert_eq!(load(&path), (settings, None));
+    }
+
+    #[test]
+    fn gain_lock_is_off_in_older_files_and_survives_a_save() {
+        let path = temp_file("gain-lock");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"{"version":1,"audio":{"gainDb":-3,"enabled":true}}"#,
+        )
+        .unwrap();
+        let (mut settings, problem) = load(&path);
+        assert!(problem.is_none());
+        assert!(!settings.gain_lock);
+        assert_eq!(settings.gain_lock_level, None);
+        settings.gain_lock = true;
+        settings.gain_lock_level = Some(HeldLevel {
+            device_id: "{mic}".into(),
+            level: 0.72,
+        });
+        save(&path, &settings).unwrap();
+        assert_eq!(load(&path), (settings, None));
+    }
+
+    #[test]
+    fn turning_the_gain_lock_on_or_off_forgets_the_held_level() {
+        let mut settings = AudioSettings {
+            gain_lock_level: Some(HeldLevel {
+                device_id: "{mic}".into(),
+                level: 0.4,
+            }),
+            ..AudioSettings::default()
+        };
+        assert_eq!(
+            settings.apply(patch(r#"{"gainLock":true}"#)).unwrap(),
+            PatchEffect::Levels
+        );
+        assert!(settings.gain_lock);
+        assert_eq!(settings.gain_lock_level, None, "on holds the level of now");
+
+        // A client sending its whole configuration again changes nothing.
+        settings.gain_lock_level = Some(HeldLevel {
+            device_id: "{mic}".into(),
+            level: 0.6,
+        });
+        assert_eq!(
+            settings
+                .apply(patch(r#"{"gainLock":true,"gainDb":0}"#))
+                .unwrap(),
+            PatchEffect::Nothing
+        );
+        assert!(settings.gain_lock_level.is_some());
+
+        settings.apply(patch(r#"{"gainLock":false}"#)).unwrap();
+        assert!(!settings.gain_lock);
+        assert_eq!(settings.gain_lock_level, None);
+    }
+
+    #[test]
+    fn a_held_level_belongs_to_its_input() {
+        let held = HeldLevel {
+            device_id: "{mic}".into(),
+            level: 0.5,
+        };
+        assert_eq!(HeldLevel::for_device(Some(&held), "{mic}"), Some(0.5));
+        assert_eq!(HeldLevel::for_device(Some(&held), "{other}"), None);
+        assert_eq!(HeldLevel::for_device(None, "{mic}"), None);
+    }
+
+    #[test]
+    fn a_damaged_held_level_is_dropped_on_load() {
+        let path = temp_file("gain-lock-damaged");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"{"version":1,"audio":{"gainLock":true,"gainLockLevel":{"deviceId":"{mic}","level":7}}}"#,
+        )
+        .unwrap();
+        let (settings, problem) = load(&path);
+        assert!(problem.is_none());
+        assert!(settings.gain_lock);
+        assert_eq!(settings.gain_lock_level, None);
     }
 }

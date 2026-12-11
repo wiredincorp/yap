@@ -5,8 +5,8 @@ using MicChain.EngineClient;
 
 namespace MicChain.App;
 
-/// <summary>What the mixer shows: the effect chain, the soundboard or app audio.</summary>
-public enum MixerPage { Effects, Soundboard, AppAudio, Headphones }
+/// <summary>What the mixer shows: the effect chain, the soundboard, app audio, what you hear or the channels.</summary>
+public enum MixerPage { Effects, Soundboard, AppAudio, Headphones, Channels }
 
 /// <summary>What the soundboard and app audio pages need from the window.</summary>
 internal interface IMixerHost
@@ -25,8 +25,9 @@ internal static class MixerPages
     {
         MixerPage.Soundboard => "Soundboard",
         MixerPage.AppAudio => "App audio",
-        MixerPage.Headphones => "Headphones",
-        // Named for what it changes, beside Headphones: the two effect chains.
+        MixerPage.Headphones => "What you hear",
+        MixerPage.Channels => "Channels",
+        // Named for what it changes, beside What you hear: the two effect chains.
         _ => "Mic",
     };
 
@@ -35,6 +36,7 @@ internal static class MixerPages
         MixerPage.Soundboard => "",
         MixerPage.AppAudio => "",
         MixerPage.Headphones => "\uE7F6",
+        MixerPage.Channels => "\uE9E9",
         _ => "\uE720",
     };
 
@@ -42,7 +44,8 @@ internal static class MixerPages
     {
         MixerPage.Soundboard => "Play sounds into your mic",
         MixerPage.AppAudio => "Send apps' sound into your mic",
-        MixerPage.Headphones => "Effects on everything you hear",
+        MixerPage.Headphones => "Effects on what you hear",
+        MixerPage.Channels => "A level, mute, meter and effects for each sound in your mic",
         _ => "Effects on your voice",
     };
 

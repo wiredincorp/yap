@@ -19,21 +19,23 @@
 
   <!-- These tests run against the real engine binary. -->
   <ItemGroup><Compile Include="..\MicChain.App\LayoutPolicy.cs" Link="LayoutPolicy.cs"/><Compile Include="..\MicChain.App\UiPreferences.cs" Link="UiPreferences.cs"/><Compile Include="..\MicChain.App\FooterLayout.cs" Link="FooterLayout.cs"/></ItemGroup>
-  <ItemGroup><Compile Include="..\MicChain.App\EffectResponse.cs" Link="EffectResponse.cs"/><Compile Include="..\MicChain.App\PluginCatalog.cs" Link="PluginCatalog.cs"/></ItemGroup>
-  <ItemGroup><Compile Include="..\MicChain.App\CableSetup.cs" Link="CableSetup.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="..\MicChain.App\EffectResponse.cs" Link="EffectResponse.cs"/><Compile Include="..\MicChain.App\EffectAmount.cs" Link="EffectAmount.cs"/><Compile Include="..\MicChain.App\PluginCatalog.cs" Link="PluginCatalog.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="..\MicChain.App\CableSetup.cs" Link="CableSetup.cs"/><Compile Include="..\MicChain.App\RateMatch.cs" Link="RateMatch.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\AppUpdate.cs" Link="AppUpdate.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\CableRouting.cs" Link="CableRouting.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\InputChannelChoices.cs" Link="InputChannelChoices.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\OnboardingFlow.cs" Link="OnboardingFlow.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\ChainDraft.cs" Link="ChainDraft.cs"/></ItemGroup>
-  <ItemGroup><Compile Include="..\MicChain.App\PluginPresentation.cs" Link="PluginPresentation.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="..\MicChain.App\PluginPresentation.cs" Link="PluginPresentation.cs"/><Compile Include="..\MicChain.App\LatencyModes.cs" Link="LatencyModes.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\AudioNotices.cs" Link="AudioNotices.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\LimiterGuide.cs" Link="LimiterGuide.cs"/><Compile Include="..\MicChain.App\NoiseGuide.cs" Link="NoiseGuide.cs"/></ItemGroup>
-  <ItemGroup><Compile Include="..\MicChain.App\EffectHelp.cs" Link="EffectHelp.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="..\MicChain.App\EffectHelp.cs" Link="EffectHelp.cs"/><Compile Include="..\MicChain.App\EffectPlacement.cs" Link="EffectPlacement.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\PluginLibrary.cs" Link="PluginLibrary.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\CompressorGuide.cs" Link="CompressorGuide.cs"/><Compile Include="..\MicChain.App\StarterPresets.cs" Link="StarterPresets.cs"/><Compile Include="..\MicChain.App\CommandSearch.cs" Link="CommandSearch.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\SoundboardStore.cs" Link="SoundboardStore.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\HeadphoneGuide.cs" Link="HeadphoneGuide.cs"/><Compile Include="..\MicChain.App\FooterSummary.cs" Link="FooterSummary.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="..\MicChain.App\SoundCheckFlow.cs" Link="SoundCheckFlow.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="..\MicChain.App\ChannelStrips.cs" Link="ChannelStrips.cs"/></ItemGroup>
   <Import Project="..\EngineBinary.targets" />
 
 </Project>

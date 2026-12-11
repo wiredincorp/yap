@@ -124,6 +124,10 @@ public sealed partial class MainWindow : Window, IPluginBridge
         CableCard.BindRouting(_cableRouting);
         CableCard.ChooseInput = OpenInputPicker;
         CableCard.CheckHearing = CheckCableHearingAsync;
+        SettingsSoundCheck.Engine = () => _engine;
+        _guideSoundCheck.Engine = () => _engine;
+        CableCard.DismissedRateHint = _preferences.RateHintDismissed;
+        CableCard.RateHintDismissed += (_, key) => { _preferences = _preferences with { RateHintDismissed = key }; SavePreferences(); };
         CableCard.StatusChanged += (_, _) => { UpdateCableHint(); UpdateCableSwitch(); };
         CableHint.Closed += (_, e) =>
         {
@@ -232,6 +236,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             _engineVersion = engine.Info.Version;
             ShowVersion();
             if (_soundboardView is { } soundboard) { _ = soundboard.EngineConnectedAsync(); }
+        _channelsView?.EngineChanged();
             EngineError.IsOpen = false;
             UpdateNotices();
         }
@@ -377,7 +382,15 @@ public sealed partial class MainWindow : Window, IPluginBridge
         // The open stream's device covers "Windows default" as well as an explicit choice.
         var input = state.Streams?.Capture.DeviceId ?? state.Settings.CaptureDeviceId ?? _defaultCaptureId;
         CableCard.SetAudio(_engine is not null, CurrentRenderId, state.Status != AudioStatus.Stopped, state.Settings.Muted,
-            input, state.Status == AudioStatus.Stopped ? null : state.Error);
+            input, state.Status == AudioStatus.Stopped ? null : state.Error, state.Streams, state.Settings.LowLatency);
+    }
+
+    /// <summary>Tells both sound check panels whether audio runs, which a check needs.</summary>
+    private void UpdateSoundChecks()
+    {
+        var running = _engine is not null && _state?.Status == AudioStatus.Running;
+        SettingsSoundCheck.SetAudio(running);
+        _guideSoundCheck.SetAudio(running);
     }
 
     /// <summary>Back to the mixer with the Input list open.</summary>
@@ -580,7 +593,25 @@ public sealed partial class MainWindow : Window, IPluginBridge
             engineOptions ? (CableDelayChoice.SelectedIndex == 1 ? CableDelay.Measure : CableDelay.Estimate) : null,
             AsioDriver: SupportsAsioChoice(_engine) ? AsioDriverChoice.SelectedValue as string ?? AudioNotices.AutomaticAsio : null,
             AsioLongBuffer: SupportsAsioChoice(_engine) ? AsioLongBuffer.IsOn : null,
-            InputChannels: inputChannels);
+            InputChannels: inputChannels,
+            GainLock: SupportsGainLock(_engine) ? GainLock.IsOn : null);
+    }
+
+    /// <summary>Engines with "audio.gainLock.v1" can hold the Windows level of the input.</summary>
+    private static bool SupportsGainLock(EngineConnection? engine) =>
+        engine?.Info.Capabilities?.Contains("audio.gainLock.v1") == true;
+
+    /// <summary>Shows the gain lock switch to engines that have it, and what it holds.</summary>
+    private void ShowGainLock()
+    {
+        GainLockRow.Visibility = SupportsGainLock(_engine) ? Visibility.Visible : Visibility.Collapsed;
+        var settings = _state?.Settings;
+        var lockState = _state?.GainLock;
+        var inputId = lockState?.DeviceId;
+        var inputName = inputId is null ? null : _devices.Devices.FirstOrDefault(device => device.Id == inputId)?.Name;
+        var text = settings is null ? string.Empty : AudioNotices.GainLockStatus(settings, lockState, inputName);
+        GainLockStatus.Text = text;
+        GainLockStatus.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>Engines with "audio.engine.v1" take a preset, a safety margin and a cable delay mode.</summary>
@@ -634,6 +665,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         EngineCustom.Visibility = auto ? Visibility.Collapsed : Visibility.Visible;
         EngineTuning.Visibility = presets ? Visibility.Visible : Visibility.Collapsed;
         AsioLongBufferRow.Visibility = SupportsAsioChoice(_engine) ? Visibility.Visible : Visibility.Collapsed;
+        ShowGainLock();
         SyncRouting();
     }
 
@@ -647,6 +679,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _devices = list;
         QueueSetupGuideRefresh();
         _headphoneView?.ShowDevices(list);
+        _channelsView?.ShowDevices(list);
         UpdateFooterHeadphones();
         _fillingDevices = true;
         try
@@ -657,6 +690,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         }
         finally { _fillingDevices = false; }
         _defaultCaptureId = list.Devices.FirstOrDefault(device => device.Flow == DataFlow.Capture && device.IsDefault)?.Id;
+        ShowGainLock();
         SyncRouting();
         UpdateCableAudio();
         // A cable that was just installed or turned on shows up as a device change.
@@ -678,10 +712,12 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _state = state;
         QueueSetupGuideRefresh();
         UpdateCableAudio();
+        UpdateSoundChecks();
         EffectsEditor.ActiveSampleRate = state.Streams?.SampleRate;
         _chain.Observe(state);
         _headphoneChain.Observe(state);
         _headphoneView?.ShowState(state, _engine is not null);
+        _channelsView?.ShowState(state);
         UpdateFooterHeadphones();
         EffectsEditor.ShowPluginStatus(state, SupportsPluginRetry(_engine));
         PluginsPaused.IsOpen = state.PluginsSuspended is not null;
@@ -726,6 +762,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             ExclusiveRender.IsOn = state.Settings.ExclusiveRender;
             Asio.IsOn = state.Settings.Asio;
             AsioLongBuffer.IsOn = state.Settings.AsioLongBuffer;
+            GainLock.IsOn = state.Settings.GainLock;
             FillAsioDrivers(state.Settings.AsioDriver);
             EnginePresetChoice.SelectedIndex = state.Settings.EnginePreset == EnginePreset.Custom ? 1 : 0;
             MarginMs.Value = state.Settings.MarginMs;
@@ -966,9 +1003,12 @@ public sealed partial class MainWindow : Window, IPluginBridge
     {
         if (_engine is not { } engine) { return; }
         _engine = null;
+        UpdateSoundChecks();
         _chain.Disconnect();
         _headphoneChain.Disconnect();
         _headphoneView?.ShowState(null, false);
+        _channelsView?.ShowState(null);
+        _channelsView?.EngineChanged();
         UpdateFooterHeadphones();
         _headphoneView?.SetControlsEnabled(false);
         engine.DevicesChanged -= OnDevicesChanged;
@@ -1332,6 +1372,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         }
         StyleEditor(EffectsEditor);
         if (_headphoneView is { } headphones) { StyleEditor(headphones.Editor); }
+        foreach (var editor in _channelsView?.Editors ?? []) { StyleEditor(editor); }
         if (_engine is { } engine) { WindowAppearance.ApplyPluginCaptions(engine.Info.Pid, _preferences, light, highContrast); }
         AdaptLayout();
     }
@@ -1380,6 +1421,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
         EffectsEditor.LogicalWidth = Math.Max(240, width - 2 * gutter);
         if (_headphoneView is { } headphones) { headphones.Editor.LogicalWidth = EffectsEditor.LogicalWidth; }
+        foreach (var editor in _channelsView?.Editors ?? []) { editor.LogicalWidth = EffectsEditor.LogicalWidth; }
         if (!mode.Tabs) { FitFooterDevices(width, mode.ShowMetadata); }
 
         AdaptAbout(width);
@@ -1568,6 +1610,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
         UpdateFooterPresets();
         UpdateNotices();
         if (_appAudioView is { } apps) { apps.Active = page == MixerPage.AppAudio && SettingsSurface.Visibility != Visibility.Visible; }
+        ChannelsHost.Visibility = page == MixerPage.Channels ? Visibility.Visible : Visibility.Collapsed;
+        if (_channelsView is { } channels) { channels.Active = page == MixerPage.Channels && SettingsSurface.Visibility != Visibility.Visible; }
         var effects = page == MixerPage.Effects;
         // The chain area stays visible and hides its own parts: collapsing the whole
         // control drops its list from UI Automation (and screen readers) after later layout changes.
@@ -1580,6 +1624,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             phones.Editor.View = headphones ? view : ChainView.Hidden;
             phones.Editor.IsSurfaceActive = active && headphones;
         }
+        _channelsView?.SetEditorView(page == MixerPage.Channels ? view : ChainView.Hidden, active && page == MixerPage.Channels);
     }
 
     private void OnMixerTabChanged(object sender, RoutedEventArgs e)

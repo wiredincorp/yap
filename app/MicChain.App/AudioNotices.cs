@@ -99,6 +99,30 @@ public static class AudioNotices
 
     private static string? NullIfEmpty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 
+    /// <summary>
+    /// The line under the gain lock switch: what it holds and how often it has put the level
+    /// back, or why it is not holding. Empty while the lock is off.
+    /// </summary>
+    /// <param name="inputName">The name of the input it holds, when the device list has it.</param>
+    public static string GainLockStatus(AudioSettings settings, GainLockState? lockState, string? inputName)
+    {
+        if (!settings.GainLock) { return string.Empty; }
+        if (lockState?.Error is { } error) { return $"Cannot hold the level: {error}."; }
+        if (lockState?.DeviceId is null) { return "Holds the level while yap's microphone is on."; }
+        if (lockState.Level is not { } level) { return "Reading the input's level…"; }
+        var on = string.IsNullOrWhiteSpace(inputName) ? string.Empty : $" on {inputName}";
+        var holding = $"Holding {Percent(level)}{on}.";
+        return lockState.Restores switch
+        {
+            0 => holding,
+            1 => $"{holding} Put back once, from {Percent(lockState.LastRestoredFrom)}.",
+            var count => $"{holding} Put back {count} times, last from {Percent(lockState.LastRestoredFrom)}.",
+        };
+    }
+
+    private static string Percent(float? level) =>
+        level is { } value ? $"{Math.Round(value * 100, MidpointRounding.AwayFromZero):0}%" : "another level";
+
     /// <summary>How a saved device that is not in the device list is named in the picker.</summary>
     public static string Unavailable(string? savedName) =>
         string.IsNullOrWhiteSpace(savedName) ? "Selected device (unavailable)" : $"{savedName} (not connected)";
