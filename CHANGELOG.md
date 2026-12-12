@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.3.0-a
+
+This release adds a High quality mode to noise suppression. It is off until you
+choose it. Installed copies of 1.0.0-alpha.2 or later update to it on their own.
+
 ### Noise suppression
 
 - Noise suppression has a third **Mode**, **High quality · +55 ms**, which

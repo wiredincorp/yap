@@ -1,11 +1,11 @@
 # Roadmap: plan for review
 
-Status: **proposal**, except noise reduction (section 1), including the voice-aware gate, the meter target band and gain hint (F2), global hotkeys (F3), more mixes (F7), the ASIO buffer (L4), per-app routing (F8) and DeepFilterNet "High quality" (after 1.2.0-a), which are built.
+Status: **proposal**, except noise reduction (section 1), including the voice-aware gate, the meter target band and gain hint (F2), global hotkeys (F3), more mixes (F7), the ASIO buffer (L4), per-app routing (F8) and DeepFilterNet "High quality", which are built.
 
 **Shipped in yap 1.2.0-a**: noise suppression with its placement, voice-aware
-gate and inline mode; L1–L5; F1–F8. Not in 1.2.0-a: DeepFilterNet "High
-quality" (built since, PR #29) and yap's own cable (L6/M6), which is left out for
-now because the driver can't be signed for end users yet.
+gate and inline mode; L1–L5; F1–F8. **Shipped in yap 1.3.0-a**:
+DeepFilterNet "High quality". Not shipped: yap's own cable (L6/M6), which is
+left out for now because the driver can't be signed for end users yet.
 
 Scope and order are the user's call (see [Open questions](#open-questions)).
 
@@ -134,11 +134,11 @@ says what it trades.
    built: channels first, then the two mixes on top of them
    ([ADR 0002](adr/0002-monitor-and-stream-mix.md)).
 7. **More mixes** (F7): built. **DeepFilterNet "High quality"**: built
-   after 1.2.0-a. Per-app routing (F8) is built, opt-in. M6 whenever signing is solved;
-   it is left out of 1.2.0-a for now.
+   (1.3.0-a). Per-app routing (F8) is built, opt-in. M6 whenever signing is solved;
+   it is left out for now.
 
 Everything built above shipped in yap 1.2.0-a, except DeepFilterNet "High
-quality".
+quality", which shipped in 1.3.0-a.
 
 ## Open questions
 
