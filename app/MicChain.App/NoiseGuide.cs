@@ -24,39 +24,70 @@ public static class NoiseGuide
     /// <summary>The engine capability that adds inline mode.</summary>
     public const string InlineCapability = "chain.noiseSuppression.inline.v1";
 
+    /// <summary>The engine capability that adds High quality mode (DeepFilterNet).</summary>
+    public const string HighQualityCapability = "chain.noiseSuppression.highQuality.v1";
+
     /// <summary>
-    /// A choice of how noise suppression trades delay for removal. The engine
-    /// reports inline mode's exact delay at the running rate.
+    /// A choice of how noise suppression trades delay and CPU for removal. The engine
+    /// reports each mode's exact delay at the running rate.
     /// </summary>
-    public sealed record Mode(string Name, bool Inline, string Hint);
+    public sealed record Mode(string Name, bool Inline, string Hint, bool HighQuality = false)
+    {
+        /// <summary>The effect set to this mode.</summary>
+        public EffectConfig Apply(EffectConfig value) => value with { Inline = Inline, HighQuality = HighQuality };
+
+        /// <summary>Whether the effect runs in this mode. High quality wins over inline.</summary>
+        public bool Matches(EffectConfig value) =>
+            HighQuality ? value.HighQuality : !value.HighQuality && value.Inline == Inline;
+    }
 
     /// <summary>No delay first: it is the default and the safe choice for anyone who monitors.</summary>
     public static readonly IReadOnlyList<Mode> Modes =
     (Mode[])[
         new("No added delay", false, "Adds no delay. You may hear a little more noise after each word."),
         new("More removal · +20 ms", true, "Removes more noise between words. Others hear your voice about 20 ms later. Choose Lower delay in the monitor settings to hear yourself sooner."),
+        new("High quality · +55 ms", false, "DeepFilterNet: better at noise that overlaps your voice, such as hiss. It uses more CPU (about 2.5% of one core, against 1%). Others hear your voice about 55 ms later. Choose Lower delay in the monitor settings to hear yourself sooner.", HighQuality: true),
     ];
 
     /// <summary>
+    /// The modes the editor offers: each needs its engine capability, and a mode the
+    /// effect is already in stays, so it can be changed back. Without inline mode
+    /// there is no choice to make, and the list is empty.
+    /// </summary>
+    public static IReadOnlyList<Mode> ModesFor(IReadOnlyCollection<string>? capabilities, EffectConfig value)
+    {
+        if (!InlineOffered(capabilities, value)) { return []; }
+        var highQuality = value.HighQuality || capabilities?.Contains(HighQualityCapability) == true;
+        return Modes.Where(mode => !mode.HighQuality || highQuality).ToList();
+    }
+
+    /// <summary>
     /// Whether the editor offers the delay choice: the engine must run inline
-    /// mode. A chain already set to inline still shows it, so it can be turned off.
+    /// mode. A chain already set to inline or High quality still shows it, so it can be turned off.
     /// </summary>
     public static bool InlineOffered(IReadOnlyCollection<string>? capabilities, EffectConfig value) =>
-        value.Inline || capabilities?.Contains(InlineCapability) == true;
+        value.Inline || value.HighQuality || capabilities?.Contains(InlineCapability) == true;
 
-    /// <summary>The chain row's summary: the strength, and More removal when inline. The row's delay mark shows the 20 ms.</summary>
+    /// <summary>The chain row's summary: the strength, and the mode when it adds delay. The row's delay mark shows the delay.</summary>
     public static string Summary(EffectConfig value) =>
-        (value.RangeDb <= -99.5f ? "Full" : $"Up to {-value.RangeDb:0} dB") + (value.Inline ? " · More removal" : string.Empty);
+        (value.RangeDb <= -99.5f ? "Full" : $"Up to {-value.RangeDb:0} dB")
+        + (value.HighQuality ? " · High quality" : value.Inline ? " · More removal" : string.Empty);
 
     /// <summary>The delay inline mode adds, as the engine counts it at 48 kHz (960 samples).</summary>
     public const double InlineDelayMs = 20;
 
+    /// <summary>The delay High quality mode adds, as the engine counts it at 48 kHz (2640 samples).</summary>
+    public const double HighQualityDelayMs = 55;
+
     /// <summary>
-    /// The delay a noise suppressor adds while audio passes through it: inline mode's
-    /// 20 ms, or none. Off, or in a bypassed chain, it adds nothing.
+    /// The delay a noise suppressor adds while audio passes through it: High quality's
+    /// 55 ms, inline mode's 20 ms, or none. Off, or in a bypassed chain, it adds nothing.
     /// </summary>
     public static double DelayMs(EffectConfig value, bool chainBypassed) =>
-        value is { Kind: EffectKind.NoiseSuppression, Inline: true, Enabled: true } && !chainBypassed ? InlineDelayMs : 0;
+        value is not { Kind: EffectKind.NoiseSuppression, Enabled: true } || chainBypassed ? 0
+        : value.HighQuality ? HighQualityDelayMs
+        : value.Inline ? InlineDelayMs
+        : 0;
 
     /// <summary>
     /// Whether Add effect offers a built-in: noise suppression is for the mic
@@ -91,7 +122,9 @@ public static class NoiseGuide
     public static string Describe(EffectConfig value)
     {
         if (!value.Enabled) { return "Bypassed: your voice and the room pass through unchanged."; }
-        var orange = " Orange is the noise being taken away." + (value.Inline
+        var orange = " Orange is the noise being taken away." + (value.HighQuality
+            ? " High quality removes more of the noise under your voice, for more CPU, and your voice is about 55 ms later."
+            : value.Inline
             ? " Your voice is about 20 ms later, for more removal around words."
             : " It adds no delay.");
         if (value.RangeDb > -0.5f) { return "Set to remove nothing, so your voice passes unchanged. Turn up Maximum reduction to lower the noise."; }

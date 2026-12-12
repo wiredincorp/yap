@@ -3,7 +3,7 @@ resolver = "3"
 members = ["engine/micchain-core", "engine/micchain-engine", "engine/vst3-crash-fixture"]
 
 [workspace.package]
-version = "1.2.0-a"
+version = "1.3.0-a"
 edition = "2024"
 rust-version = "1.88"
 publish = false
@@ -14,3 +14,13 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = "debuginfo"
+
+# What build.ps1 tests a Release build with. Optimised and without debug
+# assertions, like `release`, but without link-time optimisation: each of the
+# dozen test programs and examples would otherwise optimise the DeepFilterNet
+# runtime (tract) again, 30 to 45 minutes on a CI runner. The shipped
+# yap-engine.exe is always built with `release`.
+[profile.release-test]
+inherits = "release"
+lto = "off"
+codegen-units = 16

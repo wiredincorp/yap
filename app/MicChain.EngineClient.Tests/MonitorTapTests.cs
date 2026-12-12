@@ -72,6 +72,18 @@ public sealed class MonitorTapTests
     }
 
     [Fact]
+    public void High_quality_noise_suppression_is_a_slow_effect_with_its_55_ms()
+    {
+        var noise = new EffectConfig { Kind = EffectKind.NoiseSuppression, HighQuality = true };
+        var chain = new ChainConfig(false, [Gain, noise, Plugin("verb", "Room")]);
+        var slow = MonitorTapChoice.FirstSlowEffect(chain, Plugins, 48_000);
+        Assert.Equal("Noise suppression", slow?.Name);
+        Assert.Equal(57, slow!.Value.SkippedMs, 3);
+        Assert.Equal(57, MonitorTapChoice.ChainDelayMs(chain, Plugins, 48_000), 3);
+        Assert.Contains("before Noise suppression, about 57 ms sooner", MonitorTapChoice.Describe(MonitorTap.SkipSlow, chain, Plugins, 48_000));
+    }
+
+    [Fact]
     public void Each_choice_says_what_it_trades_and_that_the_stream_keeps_every_effect()
     {
         Assert.Equal("You hear every effect, with the same delay as your stream. Lower delay skips the first effect that adds delay and everything after it.",

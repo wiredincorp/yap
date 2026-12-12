@@ -30,6 +30,7 @@
 //! Everything is allocated in [`Suppressor::new`]; processing does not
 //! allocate, lock or block.
 
+pub mod deep;
 mod rnnoise;
 
 use std::f64::consts::PI;
@@ -38,6 +39,7 @@ use std::sync::Arc;
 use realfft::num_complex::Complex32;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 
+use deep::HighQuality;
 use rnnoise::{Analyzer, FRAME_SIZE, NB_BANDS};
 
 /// Analysis rate RNNoise was trained for.
@@ -77,6 +79,13 @@ pub fn inline_delay_samples(sample_rate: u32) -> u32 {
     ((rate * INLINE_DELAY_SECONDS).round() as usize + RateConverter::new(rate).delay()) as u32
 }
 
+/// The delay high quality mode ([`Suppressor::set_high_quality`]) adds at
+/// `sample_rate`, in samples: about 55 ms. The chain reports this as the
+/// effect's latency.
+pub fn high_quality_delay_samples(sample_rate: u32) -> u32 {
+    deep::delay_samples(sample_rate)
+}
+
 /// RNNoise voice probability from which a frame counts as a voice. Speech
 /// passes it within a frame or two of starting; in our tests a cough peaked
 /// at 0.74, a hiss at 0.67 and key clicks at 0.53.
@@ -92,7 +101,15 @@ pub struct Suppressor {
     /// Only the filter runs, unchanged; see [`Suppressor::freeze_from`].
     frozen: bool,
     /// RNNoise inline: the voice waits for the gains; see [`Suppressor::set_inline`].
+    /// On when inline mode or high quality mode asks for it.
     inline: bool,
+    /// Inline mode was asked for.
+    inline_asked: bool,
+    /// DeepFilterNet runs; see [`Suppressor::set_high_quality`].
+    high_quality: bool,
+    /// The high quality path, once [`Suppressor::prepare_high_quality`] made it.
+    deep: Option<Box<HighQuality>>,
+    sample_rate: u32,
     /// The last `delay[0].len()` inputs per channel, oldest at `delay_pos`.
     /// Always written, so switching to inline mode needs no warm-up.
     delay: [Box<[f32]>; 2],
@@ -164,6 +181,10 @@ impl Suppressor {
             floor_changed: false,
             frozen: false,
             inline: false,
+            inline_asked: false,
+            high_quality: false,
+            deep: None,
+            sample_rate,
             delay: [
                 vec![0.0; delay].into_boxed_slice(),
                 vec![0.0; delay].into_boxed_slice(),
@@ -214,6 +235,9 @@ impl Suppressor {
             self.floor = floor;
             self.floor_changed = true;
         }
+        if let Some(deep) = &mut self.deep {
+            deep.set_range_db(range_db);
+        }
     }
 
     /// Runs RNNoise inline: the voice is delayed by [`inline_delay_samples`]
@@ -221,16 +245,75 @@ impl Suppressor {
     /// and keeps word starts without the fast path. Off by default: no delay.
     /// Switching takes effect at once; the chain crossfades the change.
     pub fn set_inline(&mut self, inline: bool) {
+        self.inline_asked = inline;
+        self.update_inline();
+    }
+
+    /// Whether inline mode was asked for.
+    pub fn is_inline(&self) -> bool {
+        self.inline_asked
+    }
+
+    /// Runs DeepFilterNet3 in place of RNNoise's filter: better removal of
+    /// noise that overlaps the voice, for [`high_quality_delay_samples`] of
+    /// delay and a service thread's CPU (see [`deep`]). RNNoise keeps running
+    /// inline, held back by the same delay, and plays while the model loads
+    /// or when the service falls behind. Needs
+    /// [`Suppressor::prepare_high_quality`] first; without it, inline RNNoise
+    /// plays. Off by default.
+    pub fn set_high_quality(&mut self, high_quality: bool) {
+        self.high_quality = high_quality;
+        self.update_inline();
+    }
+
+    /// Whether high quality mode is on.
+    pub fn is_high_quality(&self) -> bool {
+        self.high_quality
+    }
+
+    /// Makes the high quality path, if there is none yet: its delay lines
+    /// and its link to the service thread. The model itself loads on the
+    /// service thread once the suppressor first runs. Control side only: it
+    /// allocates.
+    pub fn prepare_high_quality(&mut self) {
+        if self.deep.is_none() {
+            let mut deep = HighQuality::new(
+                self.sample_rate,
+                inline_delay_samples(self.sample_rate) as usize,
+            );
+            let range_db = if self.floor <= 0.0 {
+                -100.0
+            } else {
+                20.0 * self.floor.log10()
+            };
+            deep.set_range_db(range_db);
+            self.deep = Some(deep);
+        }
+    }
+
+    /// Whether this suppressor has a high quality path.
+    pub fn has_high_quality(&self) -> bool {
+        self.deep.is_some()
+    }
+
+    /// Swaps high quality paths with `other`. Moves pointers only, so the
+    /// audio thread can hand a running path to a new chain.
+    pub fn swap_high_quality(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.deep, &mut other.deep);
+    }
+
+    /// The high quality path, for its status.
+    pub fn high_quality_path(&self) -> Option<&HighQuality> {
+        self.deep.as_deref()
+    }
+
+    fn update_inline(&mut self) {
+        let inline = self.inline_asked || self.high_quality;
         if inline != self.inline {
             self.inline = inline;
             // Rebuild the filter for the new mode's gains at the next update.
             self.floor_changed = true;
         }
-    }
-
-    /// Whether the voice is delayed for inline mode.
-    pub fn is_inline(&self) -> bool {
-        self.inline
     }
 
     /// Takes `live`'s current filter and recent input, and from then on only
@@ -251,6 +334,11 @@ impl Suppressor {
         }
         self.delay_pos = live.delay_pos;
         self.inline = live.inline;
+        self.inline_asked = live.inline_asked;
+        self.high_quality = live.high_quality;
+        if let (Some(mine), Some(theirs)) = (&mut self.deep, &live.deep) {
+            mine.freeze_from(theirs);
+        }
         self.reduction_db = live.reduction_db;
         self.voice = live.voice;
         self.frozen = true;
@@ -258,7 +346,10 @@ impl Suppressor {
 
     /// How much the speech bands are turned down now, in dB (positive).
     pub fn reduction_db(&self) -> f32 {
-        self.reduction_db
+        match &self.deep {
+            Some(deep) if self.high_quality => deep.reduction_db(),
+            _ => self.reduction_db,
+        }
     }
 
     /// How likely the last block held a voice, 0 to 1: RNNoise's voice
@@ -272,7 +363,11 @@ impl Suppressor {
     /// Processes planar stereo in place. When both sides are the same, as
     /// with a mono mic, the filter runs once.
     pub fn process(&mut self, left: &mut [f64], right: &mut [f64]) {
-        self.run(left, right, None);
+        if self.high_quality && self.deep.is_some() {
+            self.run_high_quality(left, right, None);
+        } else {
+            self.run(left, right, None);
+        }
     }
 
     /// As [`Suppressor::process`], and writes the untouched voice the filter
@@ -286,7 +381,55 @@ impl Suppressor {
         dry_left: &mut [f64],
         dry_right: &mut [f64],
     ) {
-        self.run(left, right, Some((dry_left, dry_right)));
+        if self.high_quality && self.deep.is_some() {
+            self.run_high_quality(left, right, Some((dry_left, dry_right)));
+        } else {
+            self.run(left, right, Some((dry_left, dry_right)));
+        }
+    }
+
+    /// High quality mode: inline RNNoise runs first, then the high quality
+    /// path holds its output back by the rest of the delay and mixes in the
+    /// model's voice. In blocks the path's buffers fit.
+    fn run_high_quality(
+        &mut self,
+        left: &mut [f64],
+        right: &mut [f64],
+        mut dry: Option<(&mut [f64], &mut [f64])>,
+    ) {
+        let Some(mut deep) = self.deep.take() else {
+            return;
+        };
+        let mut scratch = deep.take_scratch();
+        let frames = left.len().min(right.len());
+        let step = deep.block_frames();
+        let mut start = 0;
+        while start < frames {
+            let end = (start + step).min(frames);
+            let count = end - start;
+            let (left, right) = (&mut left[start..end], &mut right[start..end]);
+            for ((mono, &l), &r) in deep.mono_mut(count).iter_mut().zip(&*left).zip(&*right) {
+                *mono = (0.5 * (l + r)) as f32;
+            }
+            let [dry_left, dry_right] = &mut scratch;
+            let (dry_left, dry_right) = (&mut dry_left[..count], &mut dry_right[..count]);
+            self.run(left, right, Some((&mut *dry_left, &mut *dry_right)));
+            deep.process(
+                left,
+                right,
+                dry_left,
+                dry_right,
+                self.frozen,
+                self.reduction_db,
+            );
+            if let Some((out_left, out_right)) = dry.as_mut() {
+                out_left[start..end].copy_from_slice(dry_left);
+                out_right[start..end].copy_from_slice(dry_right);
+            }
+            start = end;
+        }
+        deep.put_scratch(scratch);
+        self.deep = Some(deep);
     }
 
     fn run(
@@ -777,5 +920,7 @@ fn windowed_sinc(taps: usize, cutoff: f64) -> Box<[f32]> {
     coeffs.into_iter().map(|c| c as f32).collect()
 }
 
+#[cfg(test)]
+pub(crate) mod test_signals;
 #[cfg(test)]
 pub(crate) mod tests;

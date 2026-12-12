@@ -121,8 +121,8 @@ public static class EffectHelp
         (Tip[])[
             new("Orange", "The noise being taken away, live"),
             new("Strength", "Light and Medium keep a little of the room; Full removes all the noise it can"),
-            new("Most removed", "Set exactly how far the noise is turned down"),
-            new("Mode", "No delay keeps your voice in time; More removal clears more noise around words for about 20 ms of delay"),
+            new("Maximum reduction", "Set exactly how far the noise is turned down"),
+            new("Mode", "No added delay keeps your voice in time. More removal and High quality clear more noise, but delay your voice"),
         ],
         _ => [],
     };

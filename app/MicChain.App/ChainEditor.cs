@@ -197,8 +197,9 @@ public sealed class ChainEditor : UserControl
     /// <summary>What the connected engine can run, so Add effect offers only what works.</summary>
     public void SetEngineCapabilities(IReadOnlyCollection<string>? capabilities)
     {
-        // Inline noise suppression's delay is counted for the mic only, so only the mic chain offers it.
-        _capabilities = _inlineChain ? capabilities : capabilities?.Where(c => c != NoiseGuide.InlineCapability).ToArray();
+        // Inline and High quality noise suppression's delay is counted for the mic only, so only the mic chain offers them.
+        _capabilities = _inlineChain ? capabilities
+            : capabilities?.Where(c => c is not (NoiseGuide.InlineCapability or NoiseGuide.HighQualityCapability)).ToArray();
         _browser.SetCapabilities(capabilities);
         RefreshVoiceChecks();
     }
@@ -409,7 +410,7 @@ public sealed class ChainEditor : UserControl
         _add.Click += (_, _) => OpenBrowser();
         header.Children.Add(_add); Grid.SetColumn(_add, 2);
         AutomationProperties.SetAutomationId(_pluginLatency, "PluginChainLatency");
-        ToolTipService.SetToolTip(_pluginLatency, "Delay the effects add: inline noise suppression and what the active plugins report");
+        ToolTipService.SetToolTip(_pluginLatency, "Delay the effects add: inline or High quality noise suppression and what the active plugins report");
         _pluginLatency.Visibility = Visibility.Collapsed;
         var heading = new StackPanel { Children = { header, _pluginLatency } };
         _listPanel.Children.Add(heading);

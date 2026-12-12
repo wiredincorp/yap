@@ -13,7 +13,7 @@ headphones, or a virtual cable so Discord, OBS and every other app hear the
 processed voice. The window is native WinUI 3; the audio engine is Rust and
 keeps running in the notification area after you close the window.
 
-**Version 1.2.0-a** · [Website](https://yap-wiredin.vercel.app) · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
+**Version 1.3.0-a** · [Website](https://yap-wiredin.vercel.app) · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
 
 > [!NOTE]
 > yap is in **alpha**. It works day to day, but expect rough edges and changes
@@ -25,7 +25,8 @@ keeps running in the notification area after you close the window.
   on the response curve), compressor, gain and sample-peak limiter. Each has a
   graphical editor with sliders and exact values, docked or in its own window.
 - **Noise suppression** removes fans, hum and room noise with no added delay,
-  or, if you choose, a little more of it for about 20 ms of delay
+  or, if you choose, a little more of it for about 20 ms of delay, or
+  DeepFilterNet's High quality for 55 ms and more CPU
   ([how](docs/NOISE-SUPPRESSION.md)). The gate can open only for a voice, so
   a cough or a keyboard doesn't open it.
 - **VST3 and VST2 plugins** run in the same chain. A plugin's own interface opens inside
@@ -40,7 +41,7 @@ keeps running in the notification area after you close the window.
   cable, turns it on, matches its formats and levels, and tells you which
   microphone to pick in the other app. The button beside **Output** switches
   between cables in one click.
-- **Monitoring** on a second device (use headphones). **Monitor hears** in
+- **Monitoring** on a second device (use headphones). **What you hear while speaking** in
   Settings › Audio trades effects for delay in your headphones only: the full
   chain, the effects before the first one that adds delay, or your mic alone.
   What others hear never changes.
@@ -137,7 +138,7 @@ You need **Windows 11 x64**, the
 [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0) and the
 [Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist).
 
-Download `yap-setup-1.2.0-a-x64-unsigned.exe` from
+Download `yap-setup-1.3.0-a-x64-unsigned.exe` from
 [Releases](https://github.com/wiredincorp/yap/releases) and run it. It installs for your user only, into
 `%LOCALAPPDATA%\Programs\yap`, with no admin prompt, and warns if a runtime is
 missing. The installer is not code-signed, so SmartScreen may ask you to

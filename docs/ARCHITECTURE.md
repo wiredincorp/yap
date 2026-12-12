@@ -357,7 +357,8 @@ docs/                      This document
   `micOnly` copies the block before any effect. `skipSlow` copies it just
   before the first plugin stage whose node reports latency (read on the
   audio thread, so it follows live latency changes) or the first noise
-  suppressor in inline mode; with neither the monitor hears the whole chain.
+  suppressor in inline or High quality mode; with neither the monitor hears
+  the whole chain.
   While a chain update with a new plugin layout fades in, the copy comes
   from the incoming chain alone. The monitor's mix (below) starts from the
   copy in place of the processed mic. The capture thread reads the

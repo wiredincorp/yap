@@ -203,7 +203,7 @@ cargo test -p micchain-engine --test plugin_quarantine   # builds the crash fixt
   plugin's reported latency and the mixer shows the chain sum in milliseconds
   when it has an active sample rate and a nonzero sum. The engine reads
   latency once each node is prepared and includes the uncompensated sum in
-  `audio.state.pluginLatencySamples`. Inline noise suppression's delay is
+  `audio.state.pluginLatencySamples`. Inline and High quality noise suppression's delay is
   reported beside it in `audio.state.effectLatencySamples`. When a running plugin reports a new
   latency (`restartComponent(kLatencyChanged)`, or `audioMasterIOChanged` from
   a VST2 plugin), the plugin thread reads it again and the next meter tick

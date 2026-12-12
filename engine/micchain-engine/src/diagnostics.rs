@@ -262,9 +262,10 @@ pub fn report(snapshot: &Snapshot) -> String {
                 );
             }
             None => {
-                let inline = if effect.inline
-                    && effect.kind == micchain_core::chain::EffectKind::NoiseSuppression
-                {
+                let noise = effect.kind == micchain_core::chain::EffectKind::NoiseSuppression;
+                let inline = if noise && effect.high_quality {
+                    " · high quality (DeepFilterNet), about 55 ms delay"
+                } else if noise && effect.inline {
                     " · inline, about 20 ms delay"
                 } else {
                     ""
