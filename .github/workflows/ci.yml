@@ -49,7 +49,11 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      # A failed run still saves the compiled dependencies, so the next try
+      # doesn't start over. (A cancelled run saves nothing.)
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Install .NET 10 SDK
         uses: actions/setup-dotnet@v5
