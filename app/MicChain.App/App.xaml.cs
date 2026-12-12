@@ -31,6 +31,7 @@ public partial class App : Application
         _window.Activate();
         AppInstance.GetCurrent().Activated += (_, _) => _window.DispatcherQueue.TryEnqueue(() =>
         {
+            if (_window is MainWindow mixer) { mixer.RestoreFromTray(); }
             if (_window.AppWindow.Presenter is OverlappedPresenter presenter) { presenter.Restore(); }
             _window.Activate();
         });

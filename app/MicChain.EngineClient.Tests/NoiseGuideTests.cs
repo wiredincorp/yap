@@ -29,7 +29,7 @@ public sealed class NoiseGuideTests
     public void The_live_readout_says_how_much_is_removed()
     {
         Assert.Equal("Removing 23 dB", NoiseGuide.Removing(true, -23.2f));
-        Assert.Equal("Letting your voice through", NoiseGuide.Removing(true, -0.4f));
+        Assert.Equal("Little or no reduction", NoiseGuide.Removing(true, -0.4f));
         Assert.Equal("Bypassed", NoiseGuide.Removing(false, -23));
     }
 
@@ -62,7 +62,7 @@ public sealed class NoiseGuideTests
     {
         Assert.False(Suppressor.Inline);
         Assert.False(NoiseGuide.Modes[0].Inline);
-        Assert.Equal("No delay", NoiseGuide.Modes[0].Name);
+        Assert.Equal("No added delay", NoiseGuide.Modes[0].Name);
         var inline = NoiseGuide.Modes.Single(mode => mode.Inline);
         Assert.Contains("+20 ms", inline.Name);
         Assert.Contains("more noise", inline.Hint);

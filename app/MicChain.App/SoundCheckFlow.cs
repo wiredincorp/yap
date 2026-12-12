@@ -30,7 +30,7 @@ public static class SoundCheckFlow
     {
         "recording" or "waiting" or "playing" => "Stop",
         "done" or "stopped" => "Check again",
-        _ => "Sound check",
+        _ => "Record and listen",
     };
 
     /// <summary>One line on where the check is, or what it is for before it runs.</summary>
@@ -44,14 +44,14 @@ public static class SoundCheckFlow
             case "waiting":
                 return "Getting the playback ready…";
             case "playing":
-                return state.Output is { Length: > 0 } output ? $"Playing back on {output}. This is what others hear." : "Playing back. This is what others hear.";
+                return state.Output is { Length: > 0 } output ? $"Playing back on {output}. This is your processed microphone." : "Playing back. This is your processed microphone.";
             case "done":
                 return LevelNote(state.PeakDb) is { } note ? $"Done. {note}" : "Done. Run it again after changing your effects to compare.";
             case "stopped":
                 return state.Error ?? "Stopped.";
         }
         return audioRunning
-            ? $"Records {Seconds:0} seconds of your mic with its effects, then plays them back so you hear yourself as others do."
+            ? $"Record {Seconds:0} seconds with your effects, then listen on your monitor device."
             : "Start audio to run a sound check.";
     }
 

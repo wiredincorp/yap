@@ -28,12 +28,13 @@ plugin marketplaces, macOS and a Stream Deck plugin. Already decided:
 - **Outputs**: the processed mic goes to a virtual cable that other apps use as
   a mic, and optionally to a monitor device. yap's own cable driver (M6,
   `driver/`) builds, but it is unsigned.
-- **App audio** (Ctrl+3): per-app capture through process loopback, mixed into
-  the mic. **Soundboard** (Ctrl+2). **What you hear** (Ctrl+4): a second
-  chain for everything you hear. **Channels** (Ctrl+5): soundboard, app
-  groups and a second input, each with a level, mute, meter and chain (F6),
-  and a level in the stream and in what you hear, as has the mic (F5), and in
-  up to four mixes of your own (F7).
+- **Soundboard** (Ctrl+2) plays clips through your mic. **Headphones**
+  (Ctrl+4) has a separate chain for everything you hear.
+- **Mixer** (Ctrl+5) uses vertical faders with direct percentage entry
+  and independent listener and monitor mixes (F5). **Add source** (Ctrl+3)
+  selects apps for process loopback and offers a second input. Source
+  options include level, mute and effects (F6). **Advanced** adds app
+  groups and up to four custom mixes (F7).
 - **Audio engine**:
   - WASAPI shared mode uses `IAudioClient3` periods, and its threads run under
     MMCSS.
@@ -113,10 +114,10 @@ says what it trades.
 | F2 | **Meter target band and gain hint**: a speaking-level band on the input meter, and "talk for 5 seconds" to suggest a gain. | App (engine for the hint) | Most bad audio is gain that is wrong before any effect. Small. **Built**: the engine's `level.check` keeps the input meter's 50 ms peaks for 5 s on the control side, and the app turns the speaking peak into a suggestion (`GainHint`) from the input meter, Ctrl+K and the setup guide. |
 | F3 | **Global hotkeys**: mute, push-to-talk, monitor on or off, soundboard pads. | App | Works in games and full-screen apps. This is the alternative to a Stream Deck plugin. **Built**: Settings › Hotkeys (none set by default) registers each key with `RegisterHotKey` on a thread of its own and polls only the push-to-talk key for its release; a key another app holds, a duplicate or one of yap's own shortcuts is named under its row. They work while yap's window is open. |
 | F4 | **Gain lock**: stop other apps changing the Windows mic level. | App | Chat apps with automatic gain fight the chain. **Built**: an opt-in setting (off by default); the engine watches the input's `IAudioEndpointVolume` notifications and restores the held level. |
-| F5 | **Separate monitor and stream mix**: what you hear and what they hear, with separate levels for the mic, app audio and the soundboard. | Engine, app | Music can go to the stream without echoing in your headphones, or the reverse. **Built** ([ADR 0002](adr/0002-monitor-and-stream-mix.md)): the mic and each F6 channel have a Stream and a You hear level on Channels; the levels are atomics the audio thread ramps, and the monitor mix has a buffer made in advance. Defaults keep the old routing. |
+| F5 | **Separate monitor and stream mix**: what you hear and what they hear, with separate levels for the mic, app audio and the soundboard. | Engine, app | Music can go to the stream without echoing in your headphones, or the reverse. **Built** ([ADR 0002](adr/0002-monitor-and-stream-mix.md)): the mic and each F6 channel have an Others hear and a My monitor level in Mixer; the levels are atomics the audio thread ramps, and the monitor mix has a buffer made in advance. Defaults keep the old routing. |
 | F6 | **Channels**: app groups, the soundboard and a second input, each with a level, mute, meter and optionally its own chain. | Engine, app | **Built** ahead of F5, with fixed routing ([ADR 0001](adr/0001-mixer-channels.md)); F5 replaced that routing with per-mix levels. Headphone EQ is now "effects on what you hear". |
-| F7 | **More mixes** (for example, chat and a recording), each to one or more devices. | Engine, app, a cable per mix until M6 | **Built** ([ADR 0003](adr/0003-user-mixes.md)): up to four mixes on Channels, each with a level for the mic and every channel and up to four shared-mode outputs fed like the monitor; a cable carries one mix, and yap's mute silences them all. |
-| F8 | **Per-app routing**: take an app off the speakers and into a channel. | App (undocumented Windows API) or driver | **Built**, opt-in (off by default): App audio's **Take apps off your speakers** sends each app marked with its speaker button to a quiet output the user chooses while its loopback capture runs, and back to the Windows default when it stops or yap exits. *How: the engine calls Windows' undocumented `IAudioPolicyConfigFactory::SetPersistedDefaultAudioEndpoint` (as EarTrumpet does) in a child `yap-engine --app-output` process, reads it back, and turns the feature off with an error if the child fails or crashes; moved apps are saved in `app-output.json` and put back after a crash.* |
+| F7 | **More mixes** (for example, chat and a recording), each to one or more devices. | Engine, app, a cable per mix until M6 | **Built** ([ADR 0003](adr/0003-user-mixes.md)): up to four mixes in Mixer, each with a level for the mic and every channel and up to four shared-mode outputs fed like the monitor; a cable carries one mix, and yap's mute silences them all. |
+| F8 | **Per-app routing**: take an app off the speakers and into a channel. | App (undocumented Windows API) or driver | **Built**, opt-in (off by default): **Mixer › Advanced › Hide selected apps from my speakers** sends each app marked with its speaker button to a quiet output the user chooses while its loopback capture runs, and back to the Windows default when it stops or yap exits. *How: the engine calls Windows' undocumented `IAudioPolicyConfigFactory::SetPersistedDefaultAudioEndpoint` (as EarTrumpet does) in a child `yap-engine --app-output` process, reads it back, and turns the feature off with an error if the child fails or crashes; moved apps are saved in `app-output.json` and put back after a crash.* |
 
 ## Suggested order
 

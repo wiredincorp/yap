@@ -53,10 +53,16 @@ public static class ChannelStrips
     public static IReadOnlyList<string> Members(ChannelInfo group, IReadOnlyList<AppAudioInfo> apps, string defaultGroup = "apps") =>
         apps.Where(a => a.Enabled && (a.Group ?? defaultGroup) == group.Id).Select(a => a.Name).ToList();
 
+    /// <summary>Keep empty custom groups and configured defaults available for editing.</summary>
+    public static bool ShowGroup(ChannelInfo group, IReadOnlyList<AppAudioInfo> apps, bool advanced) =>
+        advanced || group.Id != "apps" || group.Muted || group.Level != 1 || group.Chain.Effects.Count > 0
+        || group.Stream is not (null or 1) || group.Monitor is not (null or 0)
+        || apps.Any(app => app.Enabled && (app.Group ?? "apps") == group.Id);
+
     /// <summary>A group's apps for its status line: up to three names, then how many more.</summary>
     public static string MemberText(IReadOnlyList<string> names) => names.Count switch
     {
-        0 => "No apps yet: pick this group for an app on App audio",
+        0 => "No apps yet. Select an app in Share apps to get started.",
         <= 3 => string.Join(", ", names),
         _ => $"{string.Join(", ", names.Take(2))} and {names.Count - 2} more",
     };
@@ -94,7 +100,7 @@ public static class ChannelStrips
     {
         (null, false) => "How loud your voice is in the stream: the mic other apps hear. Double-click for 100%.",
         (null, true) => "How loud your own voice is in your headphones. At 0% you hear only the channels. Double-click for 100%.",
-        (ChannelKind.Apps, true) => "How much of these apps you hear through yap. Unless they are off your speakers (App audio), you already hear them from the apps themselves, so above 0% they play twice, a little later.",
+        (ChannelKind.Apps, true) => "How much of these apps you hear through yap. Unless they are off your speakers, you already hear them from the apps themselves, so above 0% they play twice, a little later.",
         (_, false) => "How much of it the stream hears: the mic other apps use. After its level. Double-click for 100%.",
         _ => "How much of it you hear in your monitor. After its level. Double-click for 100%.",
     };
@@ -107,6 +113,8 @@ public static class ChannelStrips
         var text = channel.Kind switch
         {
             ChannelKind.Soundboard => $"Sounds you play go to {where}",
+            ChannelKind.Apps when channel.Id != "apps" && !apps.Any(app => app.Enabled && app.Group == channel.Id)
+                => "No apps yet. Choose this group beside a shared app.",
             ChannelKind.Apps => MemberText(Members(channel, apps)),
             _ => channel switch
             {
@@ -129,12 +137,6 @@ public static class ChannelStrips
         var effects = $"Effects on your voice · {Effects(state.Settings.Chain ?? new(false, []))}";
         return mix is { } m && (m.Stream <= 0 || m.Monitor <= 0) ? $"Goes to {Where(m.Stream, m.Monitor)} · {effects}" : effects;
     }
-
-    /// <summary>The What you hear strip's line: on or off, and its effects.</summary>
-    public static string HearStatus(AudioState? state) =>
-        state?.Settings.Headphones is not { } settings ? "Needs a newer engine"
-            : !settings.Enabled ? "Off: set it up to put effects on everything you hear"
-            : $"On · {Effects(settings.Chain ?? new(false, []))}";
 
     /// <summary>A second input's buffer: its label and what it trades.</summary>
     public sealed record BufferChoice(InputBuffer Buffer, string Label, string Tip);

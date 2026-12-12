@@ -36,6 +36,7 @@ public sealed class LevelMeter : UserControl
     private TimeSpan? _lastFrame;
     private double _textAge;
     private bool _animating;
+    private long _lastPeakAt;
     private double _lastClipWidth = -1, _lastHoldX = -1, _lastHoldOpacity = -1;
     private string _lastText = "";
     private readonly Grid _root = new() { ColumnSpacing = 12 };
@@ -137,6 +138,8 @@ public sealed class LevelMeter : UserControl
     public void Push(double db)
     {
         _target = Math.Clamp(double.IsFinite(db) ? db : FloorDb, FloorDb, 6);
+        if (!_animating && _target == FloorDb && _shown == FloorDb && _held == FloorDb) { return; }
+        _lastPeakAt = Environment.TickCount64;
         if (_target > _shown) { _shown = _target; }
         if (_target >= _held) { _held = _target; _holdAge = 0; }
         Start();
@@ -168,6 +171,8 @@ public sealed class LevelMeter : UserControl
         var now = ((RenderingEventArgs)e).RenderingTime;
         var dt = _lastFrame is { } last ? Math.Clamp((now - last).TotalSeconds, 0, 0.1) : 0;
         _lastFrame = now;
+        // A missing packet stream must not leave a live-looking peak on screen.
+        if (Environment.TickCount64 - _lastPeakAt > 350) { _target = FloorDb; }
         _shown = Math.Max(_target, _shown - ReleaseDbPerSecond * dt);
         _holdAge += dt;
         if (_holdAge > HoldSeconds) { _held = Math.Max(_shown, _held - HoldReleaseDbPerSecond * dt); }

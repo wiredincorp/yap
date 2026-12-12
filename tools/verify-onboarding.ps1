@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     Each session is a fresh profile (see YapUiTest.psm1) whose ui.json marks the
-    guide as not yet seen, so it opens at start as on a new install. Step 3 runs
+    guide as not yet seen, so it opens at start as on a new install. Step 4 runs
     against a stand-in virtual cable (YAP_UI_TEST_CABLE_ENDPOINTS), so no real
     Windows endpoint is read or changed, and the script never routes to it.
 
@@ -56,7 +56,7 @@ $runs = @(
     @{ Name = 'light-narrow'; Theme = 'Light'; Width = 360;  Height = 760; Scale = 0 },
     @{ Name = 'dark-150';     Theme = 'Dark';  Width = 760;  Height = 820; Scale = 150 }
 )
-$titles = 'Welcome to yap', 'Your microphone', 'Let other apps hear yap', 'Pick a starting sound', "You're set"
+$titles = 'Welcome to yap', 'Your microphone', 'Pick a starting sound', 'Connect to other apps'
 try {
     foreach ($run in $runs) {
         $ui = @{ SetupGuideSeen = $false; Theme = $run.Theme; Width = $run.Width; Height = $run.Height; Scale = $run.Scale }
@@ -86,21 +86,22 @@ try {
 
             Next
             if ((Title) -ne $titles[2]) { throw "Step 3 is '$(Title)'" }
-            $null = Wait-Until { (Find-Id 'CableSummary').Current.Name -like '*yap Test Virtual Cable*' } 'the cable card to find the stand-in cable' 10
-            Save-YapCapture (Join-Path $OutDir "$($run.Name)-3-other-apps.png") | Out-Null
-
-            Next
-            if ((Title) -ne $titles[3]) { throw "Step 4 is '$(Title)'" }
-            # SetupPreset0 is Start fresh, an empty chain; Clean voice is next.
+            # Clean voice is the recommended built-in.
             Select-Element (Get-Id 'SetupPreset1')
             $null = Wait-Until { @((State).settings.chain.effects).Count -eq 4 } 'Clean voice to load' 10
-            if ((Get-Id 'SetupListen').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne 'Off') { throw 'Hear yourself is on' }
             if ((State).settings.monitorEnabled) { throw 'Monitoring is on' }
             Pass "$($run.Name): a built-in preset loads from the guide; monitoring stays off"
-            Save-YapCapture (Join-Path $OutDir "$($run.Name)-4-sound.png") | Out-Null
+            Save-YapCapture (Join-Path $OutDir "$($run.Name)-3-sound.png") | Out-Null
 
             Next
-            if ((Title) -ne $titles[4]) { throw "Step 5 is '$(Title)'" }
+
+            if ((Title) -ne $titles[3]) { throw "Step 4 is '$(Title)'" }
+            $null = Wait-Until { (Find-Id 'CableSummary').Current.Name -like '*yap Test Virtual Cable*' } 'the cable card to find the stand-in cable' 10
+            Save-YapCapture (Join-Path $OutDir "$($run.Name)-4-other-apps.png") | Out-Null
+
+            if ((Get-Id 'SetupGuideNext').Current.Name -ne 'Set up later') { throw 'Missing explicit deferral' }
+            Next
+            if ((Title) -notin 'Connect to other apps','Check your microphone') { throw "Incomplete setup claimed success: $(Title)" }
             if ((Get-Id 'SetupSummarySound').Current.Name -ne 'Clean voice') { throw "The summary names '$((Get-Id 'SetupSummarySound').Current.Name)'" }
             Save-YapCapture (Join-Path $OutDir "$($run.Name)-5-done.png") | Out-Null
 

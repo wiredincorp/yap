@@ -27,7 +27,7 @@ public static class GateGuide
     public static readonly IReadOnlyList<Mode> Modes =
     (Mode[])[
         new("Any sound", false, "Opens for anything louder than the threshold"),
-        new("Voice only", true, "Opens only when it hears a voice, so a cough, a keyboard or a door doesn't open it. The first word after a pause opens about 20 ms late"),
+        new("Voice only", true, "Looks for speech. After a pause it can take about 20 ms to open. Place noise suppression first to share its speech detection."),
     ];
 
     /// <summary>
@@ -55,9 +55,7 @@ public static class GateGuide
     public static string Describe(EffectConfig gate, VoiceCheck check)
     {
         if (!gate.VoiceAware) { return ""; }
-        var source = check == VoiceCheck.Suppressor
-            ? " It opens only when the noise suppression before it hears a voice, so a cough or a keyboard doesn't open it."
-            : " It opens only when it hears a voice, so a cough or a keyboard doesn't open it. No noise suppression comes before it, so the gate runs its own voice check (about 0.5% of one core); put noise suppression first to share its check.";
-        return source + " It adds no delay, but the first word after a pause opens about 20 ms late.";
+        return " It also listens for speech. After a pause the beginning of a word may sound softer."
+            + (check == VoiceCheck.Suppressor ? " Uses noise suppression’s speech detection." : " Uses its own speech detection.");
     }
 }

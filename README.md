@@ -60,33 +60,40 @@ keeps running in the notification area after you close the window.
   inputs is heard in both ears. yap takes **Mono · Input 1** by default; pick
   another input, **Mono · Both mixed** or **Stereo** from the status menu at
   the bottom right, under **Input channels**, or in **Settings › Audio**.
-- **Channels** (**Ctrl+5**): the soundboard, app audio in groups you name,
-  and a second input (another mic or an instrument) each get a level up to
-  200 %, a mute, a meter and their own chain of built-in effects. Put an app
-  in a group from **App audio**. The second input is off until you turn it on
-  and pick a device; its buffer is **Steady · 40 ms** by default, and
-  **Balanced** (25 ms) or **Quick** (15 ms) cut the delay at more risk of
-  clicks.
-- **Two mixes**: what you hear and what the stream hears. On **Channels**,
-  the mic, each app group, the soundboard and the second input have a
-  **Stream** and a **You hear** level, so music can go to the stream without
-  echoing in your headphones, or a sound can play to you alone. By default
-  the stream hears everything and your monitor hears all but app audio, as
-  before.
-- **Your own mixes**: **Add mix** on **Channels** makes up to four more, such
-  as a chat without the music or a recording with everything, each with its
-  own levels, mute and outputs. Each mix needs its own virtual cable, which
-  the other app picks as its mic. Muting yap silences them all.
-- **Take apps off your speakers** (App audio, opt-in): an app in your mic
-  plays to an output you don't listen to while it's captured, so only your
-  listeners hear it (and you, if you turn its channel up in **You hear**).
-  It uses an undocumented Windows setting that a Windows
-  update can break; yap says so if it does, and puts apps back when it stops.
+- Open **Mixer** (**Ctrl+5**) to balance your voice, soundboard and
+  shared apps. **Others hear** changes the sound sent to your call or
+  stream. **My monitor** changes only your own playback through yap.
+  Windows already plays most apps, so leave their monitor at zero to
+  avoid hearing them twice.
+- Drag a fader, use **−** and **+** or the arrow keys for one percentage
+  point at a time, or click the percentage and type a value from 0 to 100.
+  **Enter** applies it and **Esc** cancels. The speaker button sets that
+  source to zero for the selected mix. Press it again to restore the level.
+- **Add source** (**Ctrl+3**) lets you share music or a game, adjust the
+  volume of each app or enable a second input. Leave your call app off
+  to avoid echo. Choose **Done** to return to the faders. The default
+  app fader shows a single app's name or **App audio** for several apps.
+  Use **Advanced › Add app group**, then assign apps in **Add source**
+  to give each group a separate fader.
+- Open **…** on a source to see its settings. The soundboard, app groups
+  and second input have separate effects, mute and gain up to 200 %.
+  For a second microphone or instrument, choose its device and buffer
+  here. **Steady** (40 ms) is the default. **Balanced** (25 ms) and
+  **Quick** (15 ms) reduce delay with more risk of clicks.
+- Choose **Mixer › Advanced › Add mix** to create up to four more mixes,
+  such as a chat without the music or a recording with everything. Each
+  has its own levels, mute and outputs. Each mix needs its own virtual
+  cable, which the other app picks as its mic. Muting yap silences them all.
+- To share an app without hearing it yourself, turn on **Hide selected
+  apps from my speakers** in **Mixer › Advanced**. Choose an output you
+  don't listen to, then use the app's speaker button to send it there.
+  Keep **My monitor** at zero for its group. This uses an undocumented
+  Windows setting that an update can break. yap reports problems and
+  puts apps back when it stops.
 - **Effects on what you hear** (formerly Headphone EQ): a second effect chain
   for everything you hear (music, games, calls and your own monitor). Pick
-  **What you hear** from the **Mic**
-  heading or press **Ctrl+4**; Ctrl+1 goes back to your mic. It needs a spare
-  virtual cable (not the one your mic uses): choose **Set up**, pick the cable
+  **Headphones** or press **Ctrl+4**. **Ctrl+1** takes you back to Mic.
+  You need a spare virtual cable. Choose **Set up headphone EQ**, pick the cable
   and your headphones, and keep **Play all Windows sound through it** on. yap
   then makes the cable the Windows output while headphone EQ is on, and puts
   your old output back when you turn it off or quit. The card at the top of
@@ -141,19 +148,28 @@ To build the installer yourself, see [distribution](docs/DISTRIBUTION.md)
 
 ## Use
 
-1. Choose your microphone as **Input** and where to hear it as **Output**.
-2. Choose **+** beside **Effects** to add effects or plugins, then **Start**.
-   New setups start muted with monitoring off; choose **Mute** to unmute, and
-   use headphones for **Monitor**.
-3. Select an effect to edit it. Edits apply as you make them.
+1. In the setup guide, choose your physical mic. Start the check and speak
+   normally for five seconds. Aim for the shaded part of the input meter.
+2. Try **Clean voice** and choose **Record and listen** to hear your voice
+   with effects. You can do this before you have a virtual cable.
+3. Choose **Connect to other apps** to send your sound through a virtual
+   cable. The guide offers Steam and VB-CABLE setup options if you need one.
+4. Choose **Check virtual microphone** and speak. In Discord, OBS or your
+   game, select the exact recording device the guide names as the input.
+   This check verifies sound at the cable. Check the app's own input meter too.
 
-**Discord, OBS and other apps:** open **Settings › Audio** and choose
-**Use this cable** on the **Use yap in other apps** card. In the other app,
-choose the microphone the card names (for Steam's cable: **Microphone (Steam
-Streaming Microphone)**). The card keeps checking the route and offers a
-one-click fix for each problem it finds: muted, stopped, mismatched formats,
-cable levels, or an input that is unplugged or is the cable itself. With no
-cable installed it links to [VB-CABLE](https://vb-audio.com/Cable/).
+The four tabs stay in the title bar when there’s room and move below it in a
+narrow window. Each section remembers its last view while yap is open.
+
+- **Mic** (**Ctrl+1**) edits your voice. Open **Mic overview** to try a
+  starting sound or resume setup. Use **+** to add an effect or plugin.
+- **Headphones** (**Ctrl+4**) has separate playback devices and effects.
+  Changing this chain leaves the mic chain alone.
+- **Mixer** lets you choose apps to share (**Ctrl+3**) and adjust mix
+  levels (**Ctrl+5**). To soften music in a call, select **Others hear**
+  and lower the music fader. Its normal Windows playback stays the same.
+- **Soundboard** (**Ctrl+2**) lets you add and play sounds. The number keys
+  **1–9** play the first nine pads.
 
 **Closing the window** leaves audio running in the notification area. Click the
 yap icon to reopen the window, or right-click it for the menu. **Stop audio and
@@ -161,10 +177,12 @@ exit** there ends everything.
 
 **Global hotkeys** (Settings › Hotkeys) mute, push to talk, turn the monitor
 on or off, stop sounds and play soundboard pads from any app, games
-included, while yap's window is open (minimized is fine). None is set until
-you set one; a key another app already uses is named under its row.
+included. Configured shortcuts stay available when you close the window to
+the tray. **Quit yap** releases the shortcuts. Conflicts appear by the key
+in Settings. No shortcuts are registered until you choose one.
 
-Shortcuts: **Ctrl+,** or **Alt+S** opens Settings and **Esc** goes back.
+**Ctrl+K** searches yap, including app sharing and mix levels. **Ctrl+,** or **Alt+S**
+opens Settings and **Esc** goes back.
 Access keys **I** and **O** open Input and Output, and **V** opens the virtual
 microphone menu.
 

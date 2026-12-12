@@ -66,7 +66,7 @@ public sealed class CableSetupCard : UserControl
     /// <summary>Asks the engine whether yap's sound reaches the cable's recording side; null when it cannot check.</summary>
     public Func<CancellationToken, Task<MicChain.EngineClient.CableHearing?>>? CheckHearing { get; set; }
 
-    private readonly Button _hearingButton = new() { Content = "Test mic", Visibility = Visibility.Collapsed };
+    private readonly Button _hearingButton = new() { Content = "Check virtual microphone", Visibility = Visibility.Collapsed };
     private readonly TextBlock _hearingText = TextStyles.Text("", TextStyles.Body, wrap: true);
     private readonly FontIcon _hearingIcon = new() { FontSize = 16, VerticalAlignment = VerticalAlignment.Top, Margin = new(0, 2, 0, 0) };
     private readonly Grid _hearingRow = new() { ColumnSpacing = 12, Visibility = Visibility.Collapsed };
@@ -80,6 +80,7 @@ public sealed class CableSetupCard : UserControl
     /// <summary>The latest evaluation, or null until the first look at Windows has finished.</summary>
     public CableStatus? Status { get; private set; }
     public event EventHandler? StatusChanged;
+    public bool SignalVerified { get; private set; }
 
     public CableSetupCard()
     {
@@ -87,10 +88,11 @@ public sealed class CableSetupCard : UserControl
         AutomationProperties.SetAutomationId(_primary, "CablePrimary");
         AutomationProperties.SetAutomationId(_microphoneName, "CableMicrophone");
         AutomationProperties.SetAutomationId(_otherRows, "CableOthers");
-        AutomationProperties.SetName(_hearingButton, "Check that Discord can hear you");
-        ToolTipService.SetToolTip(_hearingButton, "Listen to the virtual cable's recording side to verify Discord/OBS can hear you");
+        AutomationProperties.SetName(_hearingButton, "Check virtual microphone");
+        ToolTipService.SetToolTip(_hearingButton, "Check the signal reaching this device. Select it in Discord or OBS separately.");
         AutomationProperties.SetName(_setupOptions, "Cable setup options");
         _statusBadge.Child = _statusBadgeText;
+        ActualThemeChanged += (_, _) => { if (Status is { } status) { UpdateBadge(status); } };
         _result.Visibility = Visibility.Collapsed;
         _microphoneName.IsTextSelectionEnabled = true;
 
@@ -172,6 +174,12 @@ public sealed class CableSetupCard : UserControl
     public void SetAudio(bool connected, string? renderDeviceId, bool running, bool muted, string? inputDeviceId = null, string? audioProblem = null,
         MicChain.EngineClient.PassthroughInfo? streams = null, bool lowLatency = false)
     {
+        if (!connected || !running || muted || audioProblem is not null || renderDeviceId != _renderDeviceId || inputDeviceId != _inputDeviceId)
+        {
+            SignalVerified = false;
+            _hearingRun?.Cancel();
+            _hearingRow.Visibility = Visibility.Collapsed;
+        }
         (_connected, _renderDeviceId, _running, _muted, _inputDeviceId, _audioProblem) = (connected, renderDeviceId, running, muted, inputDeviceId, audioProblem);
         (_streams, _lowLatency) = (streams, lowLatency);
         Render();
@@ -253,6 +261,7 @@ public sealed class CableSetupCard : UserControl
     {
         if (!_loaded) { return; }
         var cable = CableSetup.Choose(Cables, _renderDeviceId);
+        if (Status?.Cable?.Recording.Id != cable?.Recording.Id) { SignalVerified = false; _hearingRun?.Cancel(); _hearingRow.Visibility = Visibility.Collapsed; }
         Status = CableSetup.Evaluate(cable, _renderDeviceId, _running, _muted, _inputDeviceId, _audioProblem);
 
         // The card is about one cable; the others are one click away.
@@ -307,6 +316,8 @@ public sealed class CableSetupCard : UserControl
     {
         if (CheckHearing is not { } check || _hearingRun is not null || Status?.Cable is not { } cable) { return; }
         using var run = _hearingRun = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        SignalVerified = false;
+        StatusChanged?.Invoke(this, EventArgs.Empty);
         _hearingButton.IsEnabled = false;
         _hearingRow.Visibility = Visibility.Visible;
         var started = DateTime.UtcNow;
@@ -316,10 +327,13 @@ public sealed class CableSetupCard : UserControl
             while (!run.IsCancellationRequested)
             {
                 var latest = await check(run.Token);
+                run.Token.ThrowIfCancellationRequested();
                 if (latest is null) { ShowHearing(Hearing.NotHeard, "yap could not listen to the cable. Make sure audio is running and check again."); return; }
                 first ??= latest;
                 var (verdict, text) = CableSetup.JudgeHearing(first, latest, _muted, DateTime.UtcNow - started, cable.Recording.Name);
+                SignalVerified = verdict == Hearing.Heard;
                 ShowHearing(verdict, text);
+                StatusChanged?.Invoke(this, EventArgs.Empty);
                 if (verdict != Hearing.Listening) { return; }
                 await Task.Delay(700, run.Token);
             }
@@ -353,6 +367,16 @@ public sealed class CableSetupCard : UserControl
                 Windows.UI.Color.FromArgb(44, 255, 196, 0),
                 Windows.UI.Color.FromArgb(255, 255, 206, 64)),
         };
+        if (ActualTheme == ElementTheme.Light)
+        {
+            fg = status switch
+            {
+                { Working: true } => Windows.UI.Color.FromArgb(255, 43, 94, 0),
+                { Stage: CableStage.Ready } => Windows.UI.Color.FromArgb(255, 0, 76, 136),
+                { Stage: CableStage.NoCable } => Windows.UI.Color.FromArgb(255, 75, 75, 75),
+                _ => Windows.UI.Color.FromArgb(255, 107, 67, 0),
+            };
+        }
         _statusBadgeText.Text = text;
         _statusBadge.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(bg);
         _statusBadgeText.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(fg);
@@ -440,6 +464,7 @@ public sealed class CableSetupCard : UserControl
         var options = new StackPanel { Spacing = 12 };
         var launchProblem = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
 
+        options.Children.Add(TextStyles.Text("Already use Steam? Install its audio driver. Otherwise choose VB-CABLE below.", TextStyles.Body, wrap: true));
         AddOption("Steam Streaming Microphone",
             "Steam can install its audio driver directly. Keep Steam updated and approve the Valve installer if Windows asks.",
             "Install Steam audio driver", SteamDriverInstall);
@@ -452,18 +477,14 @@ public sealed class CableSetupCard : UserControl
             var steam = Cables.FirstOrDefault(cable => cable.Playback.Name.Contains("Steam Streaming Microphone", StringComparison.OrdinalIgnoreCase));
             launchProblem.Text = steam is null
                 ? "Steam’s microphone hasn’t appeared yet. If you declined the Windows prompt, try Install Steam audio driver again. If Steam opens without installing anything, update Steam or use VB-CABLE."
-                : "Steam’s cable is available. Choose Done, then select it in Audio settings.";
+                : "Steam’s cable is available. Choose Done, then Connect to other apps.";
         };
         options.Children.Add(checkSteam);
         options.Children.Add(launchProblem);
 
         AddOption("VB-CABLE",
-            "The vendor installer needs administrator approval and a restart. Choose Check again afterward.",
+            "The vendor installer needs administrator approval and a restart. After restarting, reopen setup and choose Recheck.",
             "Get VB-CABLE", "https://vb-audio.com/Cable/");
-
-        AddOption("yap test driver",
-            "For a Windows test machine. Windows can show Code 52 (can’t verify the driver signature), or report that Secure Boot policy blocks enabling test mode. For normal Windows setup, choose Steam or VB-CABLE.",
-            "About Windows test signing", "https://learn.microsoft.com/en-us/windows-hardware/drivers/install/the-testsigning-boot-configuration-option");
 
         _setupDialog = new ContentDialog
         {

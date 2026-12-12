@@ -8,42 +8,52 @@ using Microsoft.UI.Xaml.Media;
 namespace MicChain.App;
 
 /// <summary>
-/// The Channels page: a strip for each sound yap mixes into the mic. The soundboard, each group
-/// of apps and the second input have a level, a mute, a meter and their own chain of built-in
-/// effects, edited here with the same chain editor as the Mic page. The mic and what you hear
-/// head the list as links to their own pages. With engines that have two mixes, the mic and
-/// each channel also have a level in the stream and in what you hear (the monitor). With engines
-/// that have the user's own mixes (roadmap F7), each mix adds a level to the mic and every channel,
-/// and a card of its own lists where it plays. Polls while it shows, like App audio.
+/// One mixer for choosing app sources and balancing the listener and monitor
+/// mixes. The app picker and level controls share app membership and groups.
 /// </summary>
 internal sealed class ChannelsView : UserControl
 {
     private readonly IMixerHost _host;
-    private readonly Action<MixerPage> _choose;
     private readonly Action<double> _setSoundboardVolume;
-    private readonly Grid _listPage = new() { RowSpacing = 12, Padding = new(0, 12, 0, 0) };
+    private readonly Grid _rack = new() { ColumnSpacing = 8, RowSpacing = 8 };
+    private readonly StackPanel _picker = new() { Spacing = 8, Visibility = Visibility.Collapsed };
+    private readonly Button _addSource = new() { Content = "+ Add source", Style = TextStyles.Get("AccentButtonStyle") };
+    private readonly RadioButton _others = new() { Content = "Others hear", IsChecked = true, Style = TextStyles.Get("CompactSegmentStyle"), GroupName = "Audience" };
+    private readonly RadioButton _monitor = new() { Content = "My monitor", Style = TextStyles.Get("CompactSegmentStyle"), GroupName = "Audience" };
+    private readonly TextBlock _hint = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
+    private readonly Dictionary<string, MixerFader> _faders = [];
+    private readonly Border _details;
+    private readonly StackPanel _body;
+    private string? _selected;
+    private int _columns;
+    private readonly StackPanel _custom = new() { Spacing = 6 };
+    private readonly Grid _list;
+    private readonly ScrollViewer _scroll;
+    private readonly AppAudioView _appSources;
+    private readonly Expander _advanced = new() { Header = "Advanced", HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly ContentControl _editorHost = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch, IsTabStop = false, Visibility = Visibility.Collapsed };
     private readonly StackPanel _rows = new() { Spacing = 4 };
     private readonly TextBlock _note = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
-    private readonly Button _addGroup = new() { Height = 32, CornerRadius = new(8), Content = MixerPages.Label("", "Add app group") };
-    private readonly Button _addMix = new() { Height = 32, CornerRadius = new(8), Content = MixerPages.Label("", "Add mix") };
+    private readonly Button _addGroup = new() { Height = 32, CornerRadius = new(8), Content = "Add app group" };
+    private readonly Button _addMix = new() { Height = 32, CornerRadius = new(8), Content = "Add mix" };
     private readonly Dictionary<string, MixCard> _mixCards = [];
     private readonly Dictionary<string, MixSlider> _micSends = [];
     private IReadOnlyList<UserMixInfo> _userMixes = [];
     private readonly DispatcherTimer _poll = new() { Interval = TimeSpan.FromMilliseconds(1500) };
     private readonly DispatcherTimer _meters = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly Dictionary<string, Strip> _strips = [];
-    private readonly Dictionary<string, DispatcherTimer> _levelSends = [];
     private TextBlock _micStatus = TextStyles.Text("", TextStyles.SecondaryCaption);
-    private TextBlock _hearStatus = TextStyles.Text("", TextStyles.SecondaryCaption);
     private IReadOnlyList<ChannelInfo> _channels = [];
     private MicMix? _mic;
-    private MixSlider? _micStream, _micMonitor;
-    private FrameworkElement? _micMixes;
+    private FrameworkElement? _micOptions;
     private IReadOnlyList<AppAudioInfo> _apps = [];
     private DeviceList _devices = new([]);
     private AudioState? _state;
     private bool _audioRunning, _active, _busy, _metering, _showing;
+    // Replies finish on the thread pool, so a busy PC can deliver an older list
+    // after a newer one. Only a list no later edit has overtaken may be shown,
+    // or a fader would jump back and the next step would start from there.
+    private int _edits;
     private string _shown = "\0";
 
     // The chain editors: one for app groups and the soundboard, one for the second input,
@@ -60,7 +70,9 @@ internal sealed class ChannelsView : UserControl
         public required Grid Root;
         public required TextBlock Name;
         public required TextBlock Status;
+        public required Grid LevelRow;
         public required Slider Gain;
+        public readonly DispatcherTimer LevelSend = new() { Interval = TimeSpan.FromMilliseconds(150) };
         public required TextBlock GainText;
         public required Border Level;
         public required Border Track;
@@ -72,8 +84,6 @@ internal sealed class ChannelsView : UserControl
         public ComboBox? Device;
         public ComboBox? Buffer;
         public FrameworkElement? Settings;
-        public required MixSlider Stream;
-        public required MixSlider Monitor;
         public required FrameworkElement Mixes;
         /// <summary>Its level in each of the user's mixes, by mix ID.</summary>
         public required Dictionary<string, MixSlider> Sends;
@@ -99,44 +109,187 @@ internal sealed class ChannelsView : UserControl
         public required Slider Slider;
         public required TextBlock Text;
         public required DispatcherTimer Send;
-        public required FrameworkElement Root;
+        public required Grid Root;
     }
 
     private sealed record DeviceChoice(string Id, string Name);
 
-    public ChannelsView(IMixerHost host, Action<MixerPage> choose, Action<double> setSoundboardVolume)
+    public ChannelsView(IMixerHost host, Action<double> setSoundboardVolume)
     {
         _host = host;
-        _choose = choose;
+        _appSources = new AppAudioView(host);
+        _appSources.SelectionChanged += apps =>
+        {
+            _apps = apps;
+            UpdateAppGroups();
+        };
         _setSoundboardVolume = setSoundboardVolume;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
         ToolTipService.SetToolTip(_addGroup, "Put some apps in a channel of their own, such as music or a game, with its own level and effects");
         AutomationProperties.SetAutomationId(_addGroup, "AddAppGroup");
-        _addGroup.Flyout = NameFlyout("New app group", "Add", "Music", async name => await RunAsync(engine => engine.AddChannelGroupAsync(name, _host.Lifetime), $"Added {name}. Pick it for an app on App audio."));
+        _addGroup.Flyout = NameFlyout("New app group", "Add", "Music", async name => await RunAsync(engine => engine.AddChannelGroupAsync(name, _host.Lifetime), $"Added {name}. Choose this group beside a shared app."));
         ToolTipService.SetToolTip(_addMix, "Another mix besides the stream and what you hear, such as a recording or a chat without music, on a cable of its own");
         AutomationProperties.SetAutomationId(_addMix, "AddMix");
         _addMix.Flyout = NameFlyout("New mix", "Add", "Recording", async name => await RunAsync(engine => engine.AddMixAsync(name, _host.Lifetime), $"Added {name}, with your voice in it. Pick a cable for it under Your mixes."));
-        var header = MixerPages.Header(MixerPages.Switcher(MixerPage.Channels, choose), _addMix, _addGroup);
-        var intro = TextStyles.Text("Each sound yap mixes into your mic has its own level, mute, meter and effects. Effects on a channel run on it alone, before its level. Stream is how much of it other apps hear in your mic; You hear is how much of it is in your monitor. A mix of your own adds a level of its own to each.", TextStyles.SecondaryCaption, wrap: true);
-        var body = new StackPanel { Spacing = 12 };
-        body.Children.Add(intro);
-        body.Children.Add(_note);
-        body.Children.Add(_rows);
-        var scroll = new ScrollViewer { Content = body, HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new(0, 0, 4, 0) };
-        var card = TextStyles.Card(scroll);
-        _listPage.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        _listPage.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
-        _listPage.Children.Add(header);
-        _listPage.Children.Add(card); Grid.SetRow(card, 1);
-        Content = new Grid { Children = { _listPage, _editorHost } };
+        AutomationProperties.SetName(_addGroup, "Add app group");
+        AutomationProperties.SetName(_addMix, "Add mix");
+        AutomationProperties.SetAutomationId(_advanced, "MixerAdvanced");
+        _advanced.Expanding += (_, _) => { _appSources.ShowSpeakerSettings = true; UpdateAppGroups(); };
+        _advanced.Collapsed += (_, _) => { _appSources.ShowSpeakerSettings = false; UpdateAppGroups(); };
+        _advanced.Content = new StackPanel
+        {
+            Spacing = 12,
+            Children =
+            {
+                new FlowPanel { HorizontalAlignment = HorizontalAlignment.Left, Children = { _addGroup, _addMix } },
+                _appSources.SpeakerSettings,
+            },
+        };
+        ((StackPanel)_advanced.Content).Children.Add(_custom);
+        AutomationProperties.SetAutomationId(_rack, "MixLevels");
+        AutomationProperties.SetAutomationId(_others, "MixOthers");
+        AutomationProperties.SetAutomationId(_monitor, "MixMonitor");
+        AutomationProperties.SetAutomationId(_addSource, "ChooseApps");
+        AutomationProperties.SetName(_addSource, "Add source");
+        ToolTipService.SetToolTip(_addSource, "Add or remove apps and a second input");
+        _others.Checked += (_, _) => SelectMix(false);
+        _monitor.Checked += (_, _) => SelectMix(true);
+        _addSource.Click += (_, _) => ShowPicker(_picker.Visibility != Visibility.Visible);
+        var targets = new StackPanel { Orientation = Orientation.Horizontal, Children = { _others, _monitor } };
+        var switcher = new Border { Style = TextStyles.Get("AmountTrackStyle"), CornerRadius = new(9), Padding = new(3), Child = targets };
+        var toolbar = new Grid { ColumnSpacing = 6 };
+        toolbar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        toolbar.ColumnDefinitions.Add(new());
+        toolbar.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        toolbar.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        toolbar.Children.Add(switcher);
+        _addSource.HorizontalAlignment = HorizontalAlignment.Right;
+        toolbar.Children.Add(_addSource);
+        Grid.SetColumn(_addSource, 1);
+        toolbar.SizeChanged += (_, e) =>
+        {
+            var stacked = e.NewSize.Width < 235;
+            var compact = e.NewSize.Width < 305;
+            UpdateAddSource(e.NewSize.Width);
+            _addSource.Width = compact && !stacked ? 54 : double.NaN;
+            Grid.SetRow(_addSource, stacked ? 1 : 0);
+            Grid.SetColumn(_addSource, stacked ? 0 : 1);
+            Grid.SetColumnSpan(_addSource, stacked ? 2 : 1);
+            _addSource.HorizontalAlignment = stacked ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
+            toolbar.RowSpacing = stacked ? 6 : 0;
+        };
+        _rack.SizeChanged += (_, e) => { if (e.PreviousSize.Width != e.NewSize.Width) { ArrangeRack(); } };
+        _picker.Children.Add(TextStyles.Card(_appSources));
+        _details = TextStyles.Card(_rows);
+        _details.Visibility = Visibility.Collapsed;
+        _body = new StackPanel { Spacing = 10, Children = { _note, _picker, _rack, _hint, _details, _advanced } };
+        SelectMix(false);
+        var scroll = new ScrollViewer { Content = _body, HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        AutomationProperties.SetAutomationId(scroll, "ChannelScroll");
+        var list = new Grid { RowSpacing = 10, Children = { toolbar, scroll } };
+        list.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        list.RowDefinitions.Add(new());
+        Grid.SetRow(scroll, 1);
+        _list = list;
+        Content = new Grid { Children = { list, _editorHost } };
+        _scroll = scroll;
         _poll.Tick += async (_, _) => await RefreshAsync();
         _meters.Tick += async (_, _) => await PollMetersAsync();
         Unloaded += (_, _) => { _poll.Stop(); _meters.Stop(); };
         Render();
     }
 
-    /// <summary>Polls while the page shows, so meters move and new apps appear in groups.</summary>
+    public void JumpTo(bool apps)
+    {
+        ShowPicker(apps);
+        if (apps) { _appSources.RevealApps(); }
+        else if (_faders.TryGetValue(ChannelStrips.MicId, out var mic)) { mic.Slider.Focus(FocusState.Keyboard); }
+    }
+
+    private void SelectMix(bool monitor)
+    {
+        foreach (var fader in _faders.Values) { fader.SelectMix(monitor); }
+        _hint.Text = monitor
+            ? "Only you hear this mix through yap. Keep apps at 0% if Windows already plays them."
+            : "These levels go to your call or stream. Click a percentage to type an exact level.";
+    }
+
+    /// <summary>The label shrinks to a plus only while the button shares the row with the mix switch.</summary>
+    private void UpdateAddSource(double width) =>
+        _addSource.Content = _picker.Visibility == Visibility.Visible ? "Done" : width is >= 235 and < 305 ? "+" : "+ Add source";
+
+    private void ShowPicker(bool open)
+    {
+        _picker.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        UpdateAddSource(_list.ActualWidth);
+        AutomationProperties.SetName(_addSource, open ? "Done" : "Add source");
+        ToolTipService.SetToolTip(_addSource, open ? "Return to faders" : "Add or remove apps and a second input");
+        _rack.Visibility = _hint.Visibility = _advanced.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
+        _selected = open ? "input2" : null;
+        // Keep the second input next to the app choices and the source
+        // controls below the faders when returning to the main view.
+        _body.Children.Remove(_details);
+        _body.Children.Insert(open ? 1 : 4, _details);
+        ShowOptions();
+        _scroll.ChangeView(null, 0, null, true);
+    }
+
+    private void ShowOptions()
+    {
+        if (_micOptions is not null) { _micOptions.Visibility = _selected == ChannelStrips.MicId ? Visibility.Visible : Visibility.Collapsed; }
+        foreach (var (id, strip) in _strips)
+        {
+            strip.Root.Visibility = _selected == id ? Visibility.Visible : Visibility.Collapsed;
+        }
+        _details.Visibility = _selected is not null && (_selected == ChannelStrips.MicId || _strips.ContainsKey(_selected))
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void AddFader(string id, string name, string glyph)
+    {
+        var fader = new MixerFader(id, name, glyph, (stream, monitor) => SetAsync(new(id, Stream: stream, Monitor: monitor)), () =>
+        {
+            var open = _selected != id;
+            ShowPicker(false);
+            _selected = open ? id : null;
+            ShowOptions();
+            if (open) { _details.StartBringIntoView(); }
+        });
+        fader.SelectMix(_monitor.IsChecked == true);
+        _faders.Add(id, fader);
+        _rack.Children.Add(fader.Root);
+    }
+
+    private void ArrangeRack()
+    {
+        int count = _faders.Values.Count(f => f.Root.Visibility == Visibility.Visible);
+        int columns = Math.Min(count, Math.Max(1, (int)((_rack.ActualWidth + 8) / 110)));
+        if (columns == 0) { return; }
+        if (_columns != columns)
+        {
+            _columns = columns;
+            _rack.ColumnDefinitions.Clear();
+            for (int i = 0; i < columns; i++) { _rack.ColumnDefinitions.Add(new()); }
+        }
+        int rows = (count + columns - 1) / columns;
+        while (_rack.RowDefinitions.Count > rows) { _rack.RowDefinitions.RemoveAt(_rack.RowDefinitions.Count - 1); }
+        while (_rack.RowDefinitions.Count < rows) { _rack.RowDefinitions.Add(new() { Height = GridLength.Auto }); }
+        int index = 0;
+        foreach (var fader in _faders.Values)
+        {
+            if (fader.Root.Visibility == Visibility.Collapsed) { continue; }
+            Grid.SetRow(fader.Root, index / columns);
+            Grid.SetColumn(fader.Root, index++ % columns);
+        }
+    }
+
+    public void PushMicPeak(float peak)
+    {
+        if (_active && _rack.Visibility == Visibility.Visible && _faders.TryGetValue(ChannelStrips.MicId, out var mic)) { mic.Peak(peak); }
+    }
+
+    /// <summary>Pause both discovery and meters when the list is hidden.</summary>
     public bool Active
     {
         get => _active;
@@ -144,12 +297,19 @@ internal sealed class ChannelsView : UserControl
         {
             if (_active == value) { return; }
             _active = value;
+            _appSources.Active = value;
             if (value) { _ = RefreshAsync(); _poll.Start(); _meters.Start(); }
             else { _poll.Stop(); _meters.Stop(); }
         }
     }
 
     /// <summary>The chain editors made so far, for the window to style and size.</summary>
+    public void SetEditorWidth(double width)
+    {
+        if (_channelEditor is not null) { _channelEditor.LogicalWidth = width; }
+        if (_voiceEditor is not null) { _voiceEditor.LogicalWidth = width; }
+    }
+
     public IEnumerable<ChainEditor> Editors => new[] { _channelEditor, _voiceEditor }.OfType<ChainEditor>();
 
     /// <summary>The editor showing a channel's chain, or null while the list shows.</summary>
@@ -170,14 +330,16 @@ internal sealed class ChannelsView : UserControl
     public void ShowState(AudioState? state)
     {
         _state = state;
+        if (state?.Status != AudioStatus.Running && _faders.TryGetValue(ChannelStrips.MicId, out var mic)) { mic.Peak(0); }
+        _appSources.ShowState(state);
         _micStatus.Text = ChannelStrips.MicStatus(state, _mic);
-        _hearStatus.Text = ChannelStrips.HearStatus(state);
         if (_strips.TryGetValue("input2", out var input)) { FillDevices(input); }
     }
 
     public void ShowDevices(DeviceList devices)
     {
         _devices = devices;
+        _appSources.ShowDevices(devices);
         if (_strips.TryGetValue("input2", out var input)) { FillDevices(input); }
     }
 
@@ -202,9 +364,9 @@ internal sealed class ChannelsView : UserControl
         _busy = true;
         try
         {
+            var edits = _edits;
             var list = await engine.GetChannelsAsync(_host.Lifetime);
-            if (engine.Info.Capabilities?.Contains("apps.audio.v1") == true) { _apps = await engine.GetAppsAsync(_host.Lifetime); }
-            Show(list);
+            if (_host.Engine == engine && edits == _edits) { Show(list); }
         }
         catch (Exception e) when (e is EngineException or IOException or OperationCanceledException or ObjectDisposedException) { }
         finally { _busy = false; }
@@ -212,13 +374,14 @@ internal sealed class ChannelsView : UserControl
 
     private async Task PollMetersAsync()
     {
-        if (_metering || _host.Engine is not { } engine || !Supported || _editing is not null) { return; }
+        if (_rack.Visibility != Visibility.Visible || _metering || _host.Engine is not { } engine || !Supported || _editing is not null) { return; }
         _metering = true;
         try
         {
             var levels = await engine.GetChannelLevelsAsync(_host.Lifetime);
             foreach (var (id, peak) in levels)
             {
+                if (_faders.TryGetValue(id, out var fader)) { fader.Peak(peak); }
                 if (_strips.TryGetValue(id, out var strip)) { strip.Level.Width = strip.Channel.Enabled == false ? 0 : ChannelStrips.MeterFraction(peak) * 48; }
             }
         }
@@ -229,6 +392,7 @@ internal sealed class ChannelsView : UserControl
     private void Show(ChannelList list)
     {
         _channels = list.Channels;
+        _appSources.ShowChannels(list);
         _mic = list.Mic;
         _userMixes = list.Mixes ?? [];
         _audioRunning = list.Running;
@@ -239,6 +403,38 @@ internal sealed class ChannelsView : UserControl
 
     /// <summary>A mix's name as a slider's caption: short enough to leave the slider room.</summary>
     private static string Caption(string name) => name.Length > 14 ? $"{name[..13]}…" : name;
+
+    private void UpdateAppGroups()
+    {
+        bool changed = false;
+        foreach (var (id, strip) in _strips)
+        {
+            var channel = strip.Channel;
+            if (!_faders.TryGetValue(id, out var fader)) { continue; }
+            bool visible = channel.Kind switch
+            {
+                ChannelKind.Apps => ChannelStrips.ShowGroup(channel, _apps, _advanced.IsExpanded),
+                ChannelKind.Input => channel.Enabled == true,
+                _ => true,
+            };
+            if (visible != (fader.Root.Visibility == Visibility.Visible))
+            {
+                fader.Root.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+                changed = true;
+                if (!visible && _selected == id && _picker.Visibility == Visibility.Collapsed) { _selected = null; }
+            }
+            if (channel.Kind != ChannelKind.Apps) { continue; }
+            var members = ChannelStrips.Members(channel, _apps);
+            fader.Rename(id == "apps" && members.Count == 1 ? members[0] : channel.Name);
+            var status = ChannelStrips.Status(channel, _apps, _audioRunning);
+            if (strip.Status.Text != status)
+            {
+                strip.Status.Text = status;
+                ToolTipService.SetToolTip(strip.Status, status);
+            }
+        }
+        if (changed) { ArrangeRack(); ShowOptions(); }
+    }
 
     private void Render()
     {
@@ -262,39 +458,41 @@ internal sealed class ChannelsView : UserControl
             _mixCards.Clear();
             _micSends.Clear();
             _rows.Children.Clear();
-            // New lines for the new rows: the old ones still belong to the old rows, and XAML
-            // ends the app when an element gets a second parent.
+            _custom.Children.Clear();
+            _faders.Clear();
+            _rack.Children.Clear();
+            // A XAML element cannot belong to both the old and the new row.
             _micStatus = TextStyles.Text("", TextStyles.SecondaryCaption);
-            _hearStatus = TextStyles.Text("", TextStyles.SecondaryCaption);
-            _micStream = NewMixSlider("Stream", "Mic in the stream", ChannelStrips.MixTip(null, monitor: false), level => SetAsync(new(ChannelStrips.MicId, Stream: level)));
-            _micMonitor = NewMixSlider("You hear", "Mic in what you hear", ChannelStrips.MixTip(null, monitor: true), level => SetAsync(new(ChannelStrips.MicId, Monitor: level)));
+            AddFader(ChannelStrips.MicId, "Mic", MixerPages.Glyph(MixerPage.Effects));
             foreach (var mix in problem is null ? _userMixes : [])
             {
                 var id = mix.Id;
                 _micSends[id] = NewMixSlider(Caption(mix.Name), $"Mic in {mix.Name}", UserMixes.SendTip(mix.Name, null), level => SetMixAsync(new(id, Mic: level)));
             }
-            _rows.Children.Add(LinkRow(MixerPages.Glyph(MixerPage.Effects), "Mic", _micStatus, "Mic effects", "Your voice and its effects, with plugins", MixerPage.Effects,
-                _micMixes = MixRow([_micStream, _micMonitor, .. _micSends.Values])));
+            _micOptions = MicRow(_micStatus, MixRow([.. _micSends.Values]));
+            _rows.Children.Add(_micOptions);
             foreach (var channel in problem is null ? _channels : [])
             {
+                AddFader(channel.Id, channel.Name, ChannelStrips.Glyph(channel.Kind));
                 var strip = BuildStrip(channel);
                 _strips[channel.Id] = strip;
                 _rows.Children.Add(strip.Root);
             }
-            _rows.Children.Add(LinkRow(MixerPages.Glyph(MixerPage.Headphones), "What you hear", _hearStatus, "Effects on what you hear", "Everything Windows plays, through its own chain, on your headphones", MixerPage.Headphones));
+            ShowOptions();
+            ArrangeRack();
             if (problem is null && _userMixes.Count > 0)
             {
                 var title = TextStyles.Text("Your mixes", TextStyles.BodyStrong);
                 title.Margin = new(8, 12, 8, 0);
-                _rows.Children.Add(title);
+                _custom.Children.Add(title);
                 var note = TextStyles.Text("Each mix plays on cables of its own: an app that records or chats picks the cable's recording side as its mic. A cable carries one mix, so Windows never adds two together. Muting yap, or letting go of push to talk, silences every mix.", TextStyles.SecondaryCaption, wrap: true);
                 note.Margin = new(8, 0, 8, 4);
-                _rows.Children.Add(note);
+                _custom.Children.Add(note);
                 foreach (var mix in _userMixes)
                 {
                     var card = BuildMixCard(mix);
                     _mixCards[mix.Id] = card;
-                    _rows.Children.Add(card.Root);
+                    _custom.Children.Add(card.Root);
                 }
             }
         }
@@ -302,41 +500,38 @@ internal sealed class ChannelsView : UserControl
         {
             if (_strips.TryGetValue(channel.Id, out var strip)) { Update(strip, channel); }
         }
-        if (_micStream is { } micStream && _micMonitor is { } micMonitor && _micMixes is { } micMixes)
-        {
-            var mixes = problem is null && MixesSupported && _mic is not null;
-            micMixes.Visibility = mixes ? Visibility.Visible : Visibility.Collapsed;
-            if (_mic is { } mic) { ShowMix(micStream, mic.Stream); ShowMix(micMonitor, mic.Monitor); }
-        }
+        UpdateAppGroups();
+        var micFader = _faders[ChannelStrips.MicId];
+        micFader.Enabled = problem is null && MixesSupported && _mic is not null;
+        if (_mic is { } mic) { micFader.Show(mic.Stream, mic.Monitor); }
         foreach (var mix in _userMixes)
         {
             if (_micSends.TryGetValue(mix.Id, out var send)) { ShowMix(send, mix.Mic); }
             if (_mixCards.TryGetValue(mix.Id, out var card)) { UpdateMixCard(card, mix); }
         }
         _micStatus.Text = ChannelStrips.MicStatus(_state, _mic);
-        _hearStatus.Text = ChannelStrips.HearStatus(_state);
     }
 
-    /// <summary>The mic or what you hear: a strip that opens its own page, with an optional row under it.</summary>
-    private Grid LinkRow(string glyph, string name, TextBlock status, string action, string tip, MixerPage page, FrameworkElement? below = null)
+    private static Grid MicRow(TextBlock status, FrameworkElement levels)
     {
         var grid = RowGrid();
-        if (below is not null)
+        grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        grid.Children.Add(Icon(MixerPages.Glyph(MixerPage.Effects)));
+        status.TextWrapping = TextWrapping.Wrap;
+        var text = new StackPanel { Children = { TextStyles.Text("Mic", TextStyles.BodyStrong), status } };
+        grid.Children.Add(text); Grid.SetColumn(text, 1); Grid.SetColumnSpan(text, 5);
+        grid.Children.Add(levels); Grid.SetRow(levels, 1);
+        bool? compact = null;
+        grid.SizeChanged += (_, e) =>
         {
-            grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
-            grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
-            grid.Children.Add(below); Grid.SetRow(below, 1); Grid.SetColumn(below, 1); Grid.SetColumnSpan(below, 5);
-        }
-        grid.Children.Add(Icon(glyph));
-        status.TextTrimming = TextTrimming.CharacterEllipsis;
-        var text = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center, Children = { TextStyles.Text(name, TextStyles.BodyStrong), status } };
-        ToolTipService.SetToolTip(text, tip);
-        grid.Children.Add(text); Grid.SetColumn(text, 1);
-        var open = new Button { Content = MixerPages.Label("", "Effects"), VerticalAlignment = VerticalAlignment.Center };
-        AutomationProperties.SetName(open, action);
-        ToolTipService.SetToolTip(open, $"Open {action.ToLowerInvariant()}");
-        open.Click += (_, _) => _choose(page);
-        grid.Children.Add(open); Grid.SetColumn(open, 4);
+            var small = e.NewSize.Width < 460;
+            if (compact == small) { return; }
+            compact = small;
+            grid.ColumnSpacing = small ? 5 : 12;
+            Grid.SetColumn(levels, small ? 0 : 1);
+            Grid.SetColumnSpan(levels, small ? 6 : 5);
+        };
         return grid;
     }
 
@@ -364,7 +559,11 @@ internal sealed class ChannelsView : UserControl
         grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
         grid.Children.Add(Icon(ChannelStrips.Glyph(channel.Kind)));
         var name = TextStyles.Text(channel.Name, TextStyles.BodyStrong);
+        name.TextTrimming = TextTrimming.CharacterEllipsis;
+        ToolTipService.SetToolTip(name, channel.Name);
         var status = TextStyles.Text("", TextStyles.SecondaryCaption);
+        status.TextWrapping = TextWrapping.Wrap;
+        status.MaxLines = 3;
         status.TextTrimming = TextTrimming.CharacterEllipsis;
         var text = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center, Children = { name, status } };
         grid.Children.Add(text); Grid.SetColumn(text, 1);
@@ -376,14 +575,14 @@ internal sealed class ChannelsView : UserControl
         var effectsText = new TextBlock { Text = "Effects", VerticalAlignment = VerticalAlignment.Center };
         var effects = new Button
         {
-            VerticalAlignment = VerticalAlignment.Center,
+            Height = 32, VerticalAlignment = VerticalAlignment.Center,
             Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new FontIcon { Glyph = "", FontSize = 14 }, effectsText } },
         };
         AutomationProperties.SetName(effects, $"Effects on {channel.Name}");
         grid.Children.Add(effects); Grid.SetColumn(effects, 4);
 
         // The level, its percentage and the meter, under the name.
-        var gain = new Slider { Minimum = 0, Maximum = ChannelStrips.MaxPercent, StepFrequency = 1, SmallChange = 5, LargeChange = 10, IsThumbToolTipEnabled = false, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 320 };
+        var gain = new Slider { Minimum = 0, Maximum = ChannelStrips.MaxPercent, StepFrequency = 1, SmallChange = 5, LargeChange = 10, IsThumbToolTipEnabled = false, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 620 };
         AutomationProperties.SetName(gain, $"{channel.Name} level");
         ToolTipService.SetToolTip(gain, "Its level, before the mixes. Double-click for 100%.");
         var gainText = TextStyles.Text("100%", TextStyles.SecondaryCaption);
@@ -401,21 +600,22 @@ internal sealed class ChannelsView : UserControl
             Background = (Brush)Application.Current.Resources["SegmentTrackBrush"], Child = level,
         };
         ToolTipService.SetToolTip(track, "Its level after effects, level and mute");
-        var levelRow = new Grid { ColumnSpacing = 12 };
+        var volumeCaption = TextStyles.Text(channel.Kind == ChannelKind.Apps ? "Group level" : "Volume", TextStyles.SecondaryCaption);
+        volumeCaption.VerticalAlignment = VerticalAlignment.Center;
+        volumeCaption.Width = 76;
+        var levelRow = new Grid { ColumnSpacing = 8, MaxWidth = 720 };
+        levelRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         levelRow.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         levelRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         levelRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        levelRow.Children.Add(gain);
-        levelRow.Children.Add(gainText); Grid.SetColumn(gainText, 1);
-        levelRow.Children.Add(track); Grid.SetColumn(track, 2);
+        levelRow.Children.Add(volumeCaption);
+        levelRow.Children.Add(gain); Grid.SetColumn(gain, 1);
+        levelRow.Children.Add(gainText); Grid.SetColumn(gainText, 2);
+        levelRow.Children.Add(track); Grid.SetColumn(track, 3);
         grid.Children.Add(levelRow); Grid.SetRow(levelRow, 1); Grid.SetColumn(levelRow, 1); Grid.SetColumnSpan(levelRow, 5);
 
         // Its level in each mix, under its own level.
         Strip? built = null;
-        var stream = NewMixSlider("Stream", $"{channel.Name} in the stream", ChannelStrips.MixTip(channel.Kind, monitor: false),
-            level => SetAsync(new(built!.Channel.Id, Stream: level)));
-        var monitor = NewMixSlider("You hear", $"{channel.Name} in what you hear", ChannelStrips.MixTip(channel.Kind, monitor: true),
-            level => SetAsync(new(built!.Channel.Id, Monitor: level)));
         var sends = new Dictionary<string, MixSlider>();
         foreach (var mix in _userMixes)
         {
@@ -423,15 +623,15 @@ internal sealed class ChannelsView : UserControl
             sends[id] = NewMixSlider(Caption(mix.Name), $"{channel.Name} in {mix.Name}", UserMixes.SendTip(mix.Name, channel.Kind),
                 level => SetMixAsync(new(id, Levels: new Dictionary<string, double> { [built!.Channel.Id] = level })));
         }
-        var mixes = MixRow([stream, monitor, .. sends.Values]);
+        var mixes = MixRow([.. sends.Values]);
         grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
         grid.Children.Add(mixes); Grid.SetRow(mixes, 2); Grid.SetColumn(mixes, 1); Grid.SetColumnSpan(mixes, 5);
 
         var strip = new Strip
         {
-            Root = grid, Name = name, Status = status, Gain = gain, GainText = gainText, Level = level, Track = track,
+            Root = grid, Name = name, Status = status, LevelRow = levelRow, Gain = gain, GainText = gainText, Level = level, Track = track,
             Mute = mute, MuteGlyph = muteGlyph, Effects = effects, EffectsText = effectsText, Channel = channel,
-            Stream = stream, Monitor = monitor, Mixes = mixes, Sends = sends,
+            Mixes = mixes, Sends = sends,
         };
         built = strip;
         mute.Click += async (_, _) => await SetAsync(new(strip.Channel.Id, Muted: mute.IsChecked == true));
@@ -441,14 +641,9 @@ internal sealed class ChannelsView : UserControl
             gainText.Text = $"{e.NewValue:0}%";
             if (_showing) { return; }
             // Sent once the slider rests, not on every step.
-            if (!_levelSends.TryGetValue(strip.Channel.Id, out var timer))
-            {
-                timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
-                timer.Tick += async (_, _) => { timer.Stop(); await SendLevelAsync(strip); };
-                _levelSends[strip.Channel.Id] = timer;
-            }
-            timer.Stop(); timer.Start();
+            strip.LevelSend.Stop(); strip.LevelSend.Start();
         };
+        strip.LevelSend.Tick += async (_, _) => { strip.LevelSend.Stop(); await SendLevelAsync(strip); };
         gain.DoubleTapped += (_, _) => gain.Value = 100;
 
         switch (channel.Kind)
@@ -461,6 +656,51 @@ internal sealed class ChannelsView : UserControl
                 AddInputControls(strip, grid);
                 break;
         }
+        int layout = -1;
+        grid.SizeChanged += (_, e) =>
+        {
+            var mode = e.NewSize.Width < 280 ? 0 : e.NewSize.Width < 460 ? 1 : 2;
+            if (mode == layout) { return; }
+            // On very narrow strips reserve the first line for the name and
+            // status. The meter, mute and effects share a line below them.
+            var stacked = mode == 0;
+            if (stacked != (layout == 0))
+            {
+                if (stacked) { grid.RowDefinitions.Add(new() { Height = GridLength.Auto }); }
+                else { grid.RowDefinitions.RemoveAt(grid.RowDefinitions.Count - 1); }
+                Grid.SetColumnSpan(text, stacked ? 4 : 1);
+                name.TextWrapping = stacked ? TextWrapping.Wrap : TextWrapping.NoWrap;
+                status.MaxLines = stacked ? 5 : 3;
+                Grid.SetRow(mute, stacked ? 1 : 0);
+                Grid.SetRow(effects, stacked ? 1 : 0);
+                Grid.SetRow(levelRow, stacked ? 2 : 1);
+                Grid.SetRow(mixes, stacked ? 3 : 2);
+                if (strip.Settings is { } settings) { Grid.SetRow(settings, stacked ? 4 : 3); }
+                if (stacked) { levelRow.Children.Remove(track); grid.Children.Add(track); }
+                else { grid.Children.Remove(track); levelRow.Children.Add(track); }
+                Grid.SetRow(track, stacked ? 1 : 0);
+                if (stacked)
+                {
+                    levelRow.RowDefinitions.Add(new() { Height = GridLength.Auto });
+                    levelRow.RowDefinitions.Add(new() { Height = GridLength.Auto });
+                }
+                else { levelRow.RowDefinitions.Clear(); }
+                Grid.SetRow(gain, stacked ? 1 : 0);
+                Grid.SetColumn(gain, stacked ? 0 : 1);
+                Grid.SetColumnSpan(gain, stacked ? 4 : 1);
+                Grid.SetColumn(track, stacked ? 0 : 3);
+                Grid.SetColumnSpan(track, stacked ? 3 : 1);
+            }
+            layout = mode;
+            var small = mode < 2;
+            effectsText.Visibility = small ? Visibility.Collapsed : Visibility.Visible;
+            grid.ColumnSpacing = small ? 5 : 12;
+            Grid.SetColumn(levelRow, small ? 0 : 1);
+            Grid.SetColumnSpan(levelRow, small ? 6 : 5);
+            Grid.SetColumn(mixes, small ? 0 : 1);
+            Grid.SetColumnSpan(mixes, small ? 6 : 5);
+        };
+        ToolTipService.SetToolTip(effects, $"Effects on {channel.Name}");
         return strip;
     }
 
@@ -502,7 +742,7 @@ internal sealed class ChannelsView : UserControl
         grid.Children.Add(enabled); Grid.SetColumn(enabled, 5);
         strip.Enabled = enabled;
 
-        var device = new ComboBox { Header = "Input", PlaceholderText = "Choose an input", HorizontalAlignment = HorizontalAlignment.Stretch, DisplayMemberPath = nameof(DeviceChoice.Name), MinWidth = 160 };
+        var device = new ComboBox { Header = "Input", PlaceholderText = "Choose an input", HorizontalAlignment = HorizontalAlignment.Stretch, DisplayMemberPath = nameof(DeviceChoice.Name), MinWidth = 0 };
         AutomationProperties.SetAutomationId(device, "SecondInputDevice");
         ToolTipService.SetToolTip(device, "A second microphone, an instrument or another recording device. Windows turns it to stereo at your mic's rate.");
         device.SelectionChanged += async (_, _) =>
@@ -510,7 +750,7 @@ internal sealed class ChannelsView : UserControl
             if (_showing || device.SelectedItem is not DeviceChoice choice || choice.Id == strip.Channel.DeviceId) { return; }
             await SetAsync(new(strip.Channel.Id, DeviceId: choice.Id, DeviceName: choice.Name));
         };
-        var buffer = new ComboBox { Header = "Buffer", HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = ChannelStrips.Buffers.Select(b => b.Label).ToList(), MinWidth = 160 };
+        var buffer = new ComboBox { Header = "Buffer", HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = ChannelStrips.Buffers.Select(b => b.Label).ToList(), MinWidth = 0 };
         AutomationProperties.SetAutomationId(buffer, "SecondInputBuffer");
         ToolTipService.SetToolTip(buffer, "How long its sound waits before it plays. Shorter is heard sooner; longer rides out its clock drifting from your mic's. Steady is the safe default.");
         buffer.SelectionChanged += async (_, _) =>
@@ -521,13 +761,28 @@ internal sealed class ChannelsView : UserControl
             if (choice.Buffer == strip.Channel.Buffer) { return; }
             await SetAsync(new(strip.Channel.Id, Buffer: choice.Buffer));
         };
-        var settings = new Grid { ColumnSpacing = 12 };
+        var settings = new Grid { ColumnSpacing = 12, RowSpacing = 6 };
+        settings.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        settings.RowDefinitions.Add(new() { Height = GridLength.Auto });
         settings.ColumnDefinitions.Add(new() { Width = new(2, GridUnitType.Star) });
         settings.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         settings.Children.Add(device);
         settings.Children.Add(buffer); Grid.SetColumn(buffer, 1);
         grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
         grid.Children.Add(settings); Grid.SetRow(settings, 3); Grid.SetColumn(settings, 1); Grid.SetColumnSpan(settings, 5);
+        bool? stacked = null;
+        grid.SizeChanged += (_, e) =>
+        {
+            var small = e.NewSize.Width < 600;
+            if (stacked == small) { return; }
+            stacked = small;
+            Grid.SetColumn(settings, small ? 0 : 1);
+            Grid.SetColumnSpan(settings, small ? 6 : 5);
+            Grid.SetColumnSpan(device, small ? 2 : 1);
+            Grid.SetColumnSpan(buffer, small ? 2 : 1);
+            Grid.SetRow(buffer, small ? 1 : 0);
+            Grid.SetColumn(buffer, small ? 0 : 1);
+        };
         (strip.Device, strip.Buffer, strip.Settings) = (device, buffer, settings);
         FillDevices(strip);
     }
@@ -560,7 +815,7 @@ internal sealed class ChannelsView : UserControl
         try
         {
             var percent = ChannelStrips.Percent(channel.Level);
-            if (strip.Gain.FocusState == FocusState.Unfocused && Math.Abs(strip.Gain.Value - percent) >= 1 && _levelSends.GetValueOrDefault(channel.Id)?.IsEnabled != true) { strip.Gain.Value = percent; }
+            if (strip.Gain.FocusState == FocusState.Unfocused && Math.Abs(strip.Gain.Value - percent) >= 1 && !strip.LevelSend.IsEnabled) { strip.Gain.Value = percent; }
             strip.Mute.IsChecked = channel.Muted;
             if (strip.Enabled is { } enabled && enabled.IsOn != (channel.Enabled == true)) { enabled.IsOn = channel.Enabled == true; }
             if (strip.Buffer is { } buffer)
@@ -572,29 +827,32 @@ internal sealed class ChannelsView : UserControl
         }
         finally { _showing = false; }
         var (stream, monitor) = ChannelStrips.Mix(channel);
-        ShowMix(strip.Stream, stream);
-        ShowMix(strip.Monitor, monitor);
-        strip.Mixes.Visibility = MixesSupported && channel.Stream is not null ? Visibility.Visible : Visibility.Collapsed;
+        var fader = _faders[channel.Id];
+        fader.Enabled = MixesSupported && channel.Stream is not null;
+        fader.Show(stream, monitor);
         FillDevices(strip);
         strip.GainText.Text = $"{strip.Gain.Value:0}%";
         strip.Name.Text = channel.Name;
-        strip.Status.Text = ChannelStrips.Status(channel, _apps, _audioRunning);
-        ToolTipService.SetToolTip(strip.Status, strip.Status.Text);
+        if (channel.Kind != ChannelKind.Apps)
+        {
+            strip.Status.Text = ChannelStrips.Status(channel, _apps, _audioRunning);
+            ToolTipService.SetToolTip(strip.Status, strip.Status.Text);
+        }
         strip.MuteGlyph.Glyph = channel.Muted ? "" : "";
         ToolTipService.SetToolTip(strip.Mute, channel.Muted ? $"{channel.Name} is muted: click to unmute" : $"Mute {channel.Name}");
         var count = ChannelStrips.ActiveEffects(channel.Chain);
         strip.EffectsText.Text = count == 0 ? "Effects" : $"Effects · {count}";
         ToolTipService.SetToolTip(strip.Effects, ChannelStrips.Effects(channel.Chain));
         var on = channel.Enabled != false;
-        strip.Gain.IsEnabled = strip.Mute.IsEnabled = strip.Effects.IsEnabled = strip.Stream.Slider.IsEnabled = strip.Monitor.Slider.IsEnabled = on;
+        strip.LevelRow.Visibility = strip.Mute.Visibility = strip.Effects.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        strip.Track.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        strip.Mixes.Visibility = on && strip.Sends.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         foreach (var mix in _userMixes)
         {
             if (!strip.Sends.TryGetValue(mix.Id, out var send)) { continue; }
             ShowMix(send, UserMixes.Level(mix, channel.Id));
-            send.Slider.IsEnabled = on;
         }
         if (strip.Settings is { } settings) { settings.Visibility = on ? Visibility.Visible : Visibility.Collapsed; }
-        strip.Root.Opacity = on ? 1 : 0.75;
         if (!on) { strip.Level.Width = 0; }
     }
 
@@ -615,6 +873,9 @@ internal sealed class ChannelsView : UserControl
         AutomationProperties.SetName(slider, name);
         ToolTipService.SetToolTip(slider, tip);
         var caption = TextStyles.Text(label, TextStyles.SecondaryCaption);
+        caption.Width = 76;
+        caption.TextTrimming = TextTrimming.CharacterEllipsis;
+        ToolTipService.SetToolTip(caption, name);
         caption.VerticalAlignment = VerticalAlignment.Center;
         var text = TextStyles.Text("100%", TextStyles.SecondaryCaption);
         text.Width = 36;
@@ -640,29 +901,55 @@ internal sealed class ChannelsView : UserControl
         return new MixSlider { Slider = slider, Text = text, Send = timer, Root = root };
     }
 
-    /// <summary>
-    /// The Stream and You hear sliders side by side, then one for each of the user's mixes; with
-    /// those they flow onto more lines as the window narrows.
-    /// </summary>
+    // Stretch tracks across the full row. A left-aligned, auto-sized star
+    // column otherwise shrinks each slider to just its thumb.
     private static Panel MixRow(MixSlider[] sliders)
     {
-        if (sliders.Length <= 2)
-        {
-            var row = new Grid { ColumnSpacing = 16, MaxWidth = 560, HorizontalAlignment = HorizontalAlignment.Left };
-            for (var i = 0; i < sliders.Length; i++)
-            {
-                row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-                row.Children.Add(sliders[i].Root); Grid.SetColumn(sliders[i].Root, i);
-            }
-            return row;
-        }
-        var flow = new FlowPanel { Spacing = 16, LineSpacing = 4 };
+        if (sliders.Length == 0) { return new Grid { Visibility = Visibility.Collapsed }; }
+        var row = new Grid { ColumnSpacing = 20, MaxWidth = 720 };
+        row.ColumnDefinitions.Add(new());
+        row.ColumnDefinitions.Add(new() { Width = new GridLength(0) });
         foreach (var slider in sliders)
         {
-            slider.Root.Width = 272;
-            flow.Children.Add(slider.Root);
+            row.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            Grid.SetRow(slider.Root, row.Children.Count);
+            row.Children.Add(slider.Root);
         }
-        return flow;
+        var paired = false;
+        var stacked = false;
+        row.ColumnSpacing = 0;
+        row.SizeChanged += (_, e) =>
+        {
+            var narrow = e.NewSize.Width < 230;
+            if (narrow != stacked)
+            {
+                stacked = narrow;
+                foreach (var mix in sliders)
+                {
+                    var root = mix.Root;
+                    if (narrow)
+                    {
+                        root.RowDefinitions.Add(new() { Height = GridLength.Auto });
+                        root.RowDefinitions.Add(new() { Height = GridLength.Auto });
+                    }
+                    else { root.RowDefinitions.Clear(); }
+                    Grid.SetRow(mix.Slider, narrow ? 1 : 0);
+                    Grid.SetColumn(mix.Slider, narrow ? 0 : 1);
+                    Grid.SetColumnSpan(mix.Slider, narrow ? 3 : 1);
+                }
+            }
+            var wide = e.NewSize.Width >= 540;
+            if (wide == paired) { return; }
+            paired = wide;
+            row.ColumnDefinitions[1].Width = wide ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+            row.ColumnSpacing = wide ? 20 : 0;
+            for (var i = 0; i < sliders.Length; i++)
+            {
+                Grid.SetRow(sliders[i].Root, wide ? i / 2 : i);
+                Grid.SetColumn(sliders[i].Root, wide ? i % 2 : 0);
+            }
+        };
+        return row;
     }
 
     private Task SetMixAsync(MixPatch patch) => RunAsync(engine => engine.SetMixAsync(patch, _host.Lifetime), null);
@@ -678,6 +965,8 @@ internal sealed class ChannelsView : UserControl
         grid.Children.Add(Icon(""));
         var name = TextStyles.Text(mix.Name, TextStyles.BodyStrong);
         var status = TextStyles.Text("", TextStyles.SecondaryCaption);
+        status.TextWrapping = TextWrapping.Wrap;
+        status.MaxLines = 3;
         status.TextTrimming = TextTrimming.CharacterEllipsis;
         var text = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center, Children = { name, status } };
         grid.Children.Add(text); Grid.SetColumn(text, 1);
@@ -795,7 +1084,9 @@ internal sealed class ChannelsView : UserControl
         if (_host.Engine is not { } engine) { return; }
         try
         {
-            Show(await send(engine));
+            var edit = ++_edits;
+            var list = await send(engine);
+            if (_host.Engine == engine && edit == _edits) { Show(list); }
             if (done is not null) { _host.ShowMessage(done); }
         }
         catch (EngineException error) { _host.ShowMessage(error.Message); await RefreshAsync(); }
@@ -837,11 +1128,17 @@ internal sealed class ChannelsView : UserControl
         if ((voice ? _voiceEditor : _channelEditor) is { } existing) { return existing; }
         var editor = new ChainEditor(voice ? ChainTarget.Voice : ChainTarget.Channel);
         var back = new Button { Style = TextStyles.Get("QuietButtonStyle"), Padding = new(8, 2, 8, 4), Margin = new(-8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-        var title = TextStyles.Text("", TextStyles.Subtitle);
+        var title = TextStyles.Text("", TextStyles.BodyStrong);
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
         title.VerticalAlignment = VerticalAlignment.Center;
-        back.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new FontIcon { Glyph = "", FontSize = 16, VerticalAlignment = VerticalAlignment.Center }, title } };
+        var label = new Grid { ColumnSpacing = 8 };
+        label.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        label.ColumnDefinitions.Add(new());
+        label.Children.Add(new FontIcon { Glyph = "", FontSize = 16, VerticalAlignment = VerticalAlignment.Center });
+        label.Children.Add(title); Grid.SetColumn(title, 1);
+        back.Content = label;
         AutomationProperties.SetAutomationId(back, "ChannelEffectsBack");
-        ToolTipService.SetToolTip(back, "Back to Channels");
+        ToolTipService.SetToolTip(back, "Back to Mixer");
         back.Click += (_, _) => CloseEditor();
         editor.TitleSlot.Content = back;
         var note = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
@@ -865,7 +1162,7 @@ internal sealed class ChannelsView : UserControl
         _draft = channel.Chain;
         _dirty = false;
         _editorTitles[editor].Text = channel.Name;
-        AutomationProperties.SetName((Button)editor.TitleSlot.Content, $"{channel.Name} effects. Back to Channels");
+        AutomationProperties.SetName((Button)editor.TitleSlot.Content, $"{channel.Name} effects. Back to Mixer");
         _editorNotes[editor].Text = channel.Kind == ChannelKind.Input
             ? $"Effects on {channel.Name} only, before its level. Built-in effects, noise suppression included. Changes apply live."
             : $"Effects on {channel.Name} only, before its level. Built-in effects; plugins and noise suppression are for your voice. Changes apply live.";
@@ -873,7 +1170,7 @@ internal sealed class ChannelsView : UserControl
         editor.ShowDraft(channel.Chain);
         _editorHost.Content = editor;
         _editorHost.Visibility = Visibility.Visible;
-        _listPage.Visibility = Visibility.Collapsed;
+        _list.Visibility = Visibility.Collapsed;
         EditorChanged?.Invoke();
         Motion.Enter(_editorHost, dy: Motion.Rise);
     }
@@ -886,10 +1183,9 @@ internal sealed class ChannelsView : UserControl
         ShownEditor?.CloseEditors();
         _editing = null;
         _editorHost.Visibility = Visibility.Collapsed;
-        _listPage.Visibility = Visibility.Visible;
+        _list.Visibility = Visibility.Visible;
         EditorChanged?.Invoke();
-        Motion.Enter(_listPage, dy: Motion.Rise);
-        _ = RefreshAsync();
+        Motion.Enter(_scroll, dy: Motion.Rise);
     }
 
 

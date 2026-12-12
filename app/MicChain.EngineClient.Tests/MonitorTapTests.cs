@@ -30,7 +30,7 @@ public sealed class MonitorTapTests
     [Fact]
     public void The_choices_are_listed_in_order_and_anything_unknown_is_the_full_chain()
     {
-        Assert.Equal(["Full chain", "Skip slow effects", "Mic only"], MonitorTapChoice.Choices.Select(choice => choice.Label));
+        Assert.Equal(["All mic effects", "Lower delay", "Mic only"], MonitorTapChoice.Choices.Select(choice => choice.Label));
         foreach (var tap in Enum.GetValues<MonitorTap>())
         {
             Assert.Equal(tap, MonitorTapChoice.At(MonitorTapChoice.IndexOf(tap)));
@@ -74,7 +74,7 @@ public sealed class MonitorTapTests
     [Fact]
     public void Each_choice_says_what_it_trades_and_that_the_stream_keeps_every_effect()
     {
-        Assert.Equal("You hear every effect, with the same delay as your stream. Skip slow effects or Mic only is quicker, but you hear fewer effects.",
+        Assert.Equal("You hear every effect, with the same delay as your stream. Lower delay skips the first effect that adds delay and everything after it.",
             MonitorTapChoice.Describe(MonitorTap.FullChain, Chain, Plugins, 48_000));
         Assert.Equal("You hear the effects before Lookahead Limiter, about 12 ms sooner. From Lookahead Limiter on, effects are left out of your monitor. Your stream still gets every effect.",
             MonitorTapChoice.Describe(MonitorTap.SkipSlow, Chain, Plugins, 48_000));

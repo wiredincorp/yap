@@ -21,13 +21,13 @@ public sealed class EffectBrowser : UserControl
 
     private static readonly (EffectKind Kind, string Glyph, string Description)[] BuiltIns =
     [
-        (EffectKind.Gain, "\uE995", "Level boost or cut with live spectrum"),
-        (EffectKind.HighPass, "\uE9D9", "Variable-slope rumble and low-hum filter"),
-        (EffectKind.Equalizer, "\uE9E9", "8-band parametric & dynamic EQ with live spectrum analyzer"),
-        (EffectKind.Gate, "\uE71C", "Silence or attenuate background noise with hold and range"),
-        (EffectKind.Compressor, "\uE9D2", "Soft-knee dynamics with parallel mix and live gain reduction"),
-        (EffectKind.Limiter, "\uEC4A", "Drive loudness into a clean peak ceiling"),
-        (EffectKind.NoiseSuppression, "\uF61F", "Remove fans, hum and room noise with no added delay"),
+        (EffectKind.Gain, "\uE995", "Make the sound louder or quieter."),
+        (EffectKind.HighPass, "\uE9D9", "Reduce low rumble and desk vibrations."),
+        (EffectKind.Equalizer, "\uE9E9", "Adjust bass, clarity and brightness with up to eight bands."),
+        (EffectKind.Gate, "\uE71C", "Reduce background noise between words."),
+        (EffectKind.Compressor, "\uE9D2", "Keep loud and quiet sounds more consistent."),
+        (EffectKind.Limiter, "\uEC4A", "Keep sudden peaks under control."),
+        (EffectKind.NoiseSuppression, "\uF61F", "Reduce fans and steady room noise while you speak."),
     ];
 
     /// <summary>The built-in effects, in the order Add effect lists them.</summary>
@@ -40,7 +40,7 @@ public sealed class EffectBrowser : UserControl
     private const string PluginGlyph = "";
     private const int RowLimit = 400;
 
-    private readonly TextBox _search = new() { PlaceholderText = "Search effects and plugins" };
+    private readonly TextBox _search = new() { PlaceholderText = "Search effects" };
     private readonly StackPanel _list = new() { Spacing = 0, XYFocusKeyboardNavigation = XYFocusKeyboardNavigationMode.Enabled };
     private readonly ScrollViewer _scroller = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Disabled };
     private readonly TextBlock _empty = TextStyles.Text("", TextStyles.SecondaryBody, wrap: true);
@@ -64,13 +64,13 @@ public sealed class EffectBrowser : UserControl
         _empty.Visibility = Visibility.Collapsed;
         AutomationProperties.SetName(_search, "Search effects");
         AutomationProperties.SetAutomationId(_scroller, "EffectBrowserList");
-        _scroller.Content = _list;
+        var results = new StackPanel { Children = { _list, _empty } };
+        _scroller.Content = results;
         var root = new Grid { RowSpacing = 8, ColumnSpacing = 8 };
         root.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         root.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         root.RowDefinitions.Add(new() { Height = GridLength.Auto });
         root.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
-        root.RowDefinitions.Add(new() { Height = GridLength.Auto });
         root.RowDefinitions.Add(new() { Height = GridLength.Auto });
         root.Children.Add(_search);
         var close = new Button { Content = new FontIcon { Glyph = "", FontSize = 12 }, Width = 32, Height = 32, Style = TextStyles.Get("QuietButtonStyle") };
@@ -78,8 +78,7 @@ public sealed class EffectBrowser : UserControl
         close.Click += (_, _) => Dismissed?.Invoke(this, EventArgs.Empty);
         root.Children.Add(close); Grid.SetColumn(close, 1);
         root.Children.Add(_scroller); Grid.SetRow(_scroller, 1); Grid.SetColumnSpan(_scroller, 2);
-        root.Children.Add(_empty); Grid.SetRow(_empty, 2); Grid.SetColumnSpan(_empty, 2);
-        root.Children.Add(_scan); Grid.SetRow(_scan, 3); Grid.SetColumnSpan(_scan, 2);
+        FrameworkElement footer = _scan;
         Content = root;
         // Reset renders at once; the TextChanged that follows it has nothing new to show.
         _search.TextChanged += (_, _) => { if (_search.Text != _renderedQuery) { Render(); } };
@@ -99,9 +98,23 @@ public sealed class EffectBrowser : UserControl
                 TextStyles.SecondaryCaption, wrap: true);
             note.Margin = new(8, 0, 8, 4);
             AutomationProperties.SetAutomationId(note, "HeadphonePluginNote");
-            root.Children.Add(note); Grid.SetRow(note, 3); Grid.SetColumnSpan(note, 2);
+            footer = note;
         }
         else { PluginShelf.Changed += (_, _) => QueueRender(); }
+        root.Children.Add(footer);
+        Grid.SetRow(footer, 2);
+        Grid.SetColumnSpan(footer, 2);
+        // On a short page, let the note or plugin scan link scroll with the
+        // results. A fixed footer can leave less than one row for the list.
+        var scrollFooter = false;
+        root.SizeChanged += (_, e) =>
+        {
+            var small = e.NewSize.Height < 255;
+            if (small == scrollFooter) { return; }
+            scrollFooter = small;
+            if (small) { root.Children.Remove(footer); results.Children.Add(footer); }
+            else { results.Children.Remove(footer); root.Children.Add(footer); }
+        };
         SetPlugins([]);
     }
 
@@ -142,7 +155,7 @@ public sealed class EffectBrowser : UserControl
 
     private void UpdateScanLink() => _scan.Content =
         _pendingFiles > 0 ? (_pendingFiles == 1 ? "1 new or updated plugin file · Scan now" : $"{_pendingFiles} new or updated plugin files · Scan now")
-        : _plugins.Count == 0 ? "No plugins yet · scan in Settings"
+        : _plugins.Count == 0 ? "Find plugins in Settings"
         : "Rescan plugins in Settings";
 
     /// <summary>Clears the search, ready for typing.</summary>
@@ -201,6 +214,18 @@ public sealed class EffectBrowser : UserControl
             () => new EffectConfig { Kind = EffectKind.Plugin, Plugin = group.Preferred.Entry.ToPluginRef() }, group);
     }
 
+    internal static string SearchTerms(string name) => name switch
+    {
+        "Gain" => "volume boost too quiet level",
+        "High-pass" => "low cut thump hum",
+        "Parametric EQ" => "tone treble harsh muffled de-ess dynamic spectrum",
+        "Gate" => "keyboard silence speech cutoff voice",
+        "Compressor" => "uneven dynamics levelling",
+        "Limiter" => "clipping distortion loud peaks",
+        "Noise suppression" => "fan hiss noise reduction denoise hum",
+        _ => "",
+    };
+
     private void Render()
     {
         _renderedQuery = _search.Text;
@@ -208,7 +233,7 @@ public sealed class EffectBrowser : UserControl
         var words = PluginLibrary.Words(_search.Text);
         var plugins = _plugins.Where(g => !shelf.IsHidden(g.Key)).ToList();
         var sections = new List<(string Title, IReadOnlyList<Choice> Choices)>();
-        var builtIns = _builtIns.Where(c => words.All(w => $"{c.Name} {c.Detail} built-in".Contains(w, StringComparison.CurrentCultureIgnoreCase))).ToList();
+        var builtIns = _builtIns.Where(c => words.All(w => $"{c.Name} {c.Detail} {SearchTerms(c.Name)} built-in".Contains(w, StringComparison.CurrentCultureIgnoreCase))).ToList();
         if (words.Length == 0)
         {
             var byKey = plugins.ToDictionary(g => g.Key);
@@ -235,7 +260,9 @@ public sealed class EffectBrowser : UserControl
             foreach (var choice in choices.Take(RowLimit)) { _list.Children.Add(Row(choice, shelf)); }
         }
         var any = sections.Any(s => s.Choices.Count > 0);
-        _empty.Text = $"Nothing matches “{_search.Text}”." + (shelf.Hidden.Count > 0 ? " Hidden plugins are listed under Settings › Plugins." : string.Empty);
+        _empty.Text = _search.Text.Contains("echo", StringComparison.OrdinalIgnoreCase)
+            ? "For echo, try headphones and turn off mic monitoring. These effects don’t cancel echoes."
+            : $"Nothing matches “{_search.Text}”. Try “bass”, “volume” or “keyboard”." + (shelf.Hidden.Count > 0 ? " Hidden plugins are listed under Settings › Plugins." : string.Empty);
         _empty.Visibility = any ? Visibility.Collapsed : Visibility.Visible;
     }
 
