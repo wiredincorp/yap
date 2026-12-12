@@ -108,6 +108,65 @@ public sealed class NoiseGuideTests
     }
 
     [Fact]
+    public void High_quality_says_what_it_costs_and_is_offered_by_engines_that_run_it()
+    {
+        var high = NoiseGuide.Modes.Single(mode => mode.HighQuality);
+        Assert.Contains("+55 ms", high.Name);
+        Assert.Contains("CPU", high.Hint);
+        Assert.Contains("55 ms later", high.Hint);
+        Assert.False(Suppressor.HighQuality);
+
+        string[] inlineOnly = [NoiseGuide.Capability, NoiseGuide.InlineCapability];
+        string[] all = [.. inlineOnly, NoiseGuide.HighQualityCapability];
+        Assert.DoesNotContain(NoiseGuide.ModesFor(inlineOnly, Suppressor), mode => mode.HighQuality);
+        Assert.Equal(3, NoiseGuide.ModesFor(all, Suppressor).Count);
+        Assert.Empty(NoiseGuide.ModesFor([NoiseGuide.Capability], Suppressor));
+        // A chain already in High quality keeps the choice, so it can be turned off.
+        Assert.Equal(3, NoiseGuide.ModesFor(null, Suppressor with { HighQuality = true }).Count);
+    }
+
+    [Fact]
+    public void Each_mode_sets_and_recognises_its_own_flags()
+    {
+        var (none, inline, high) = (NoiseGuide.Modes[0], NoiseGuide.Modes[1], NoiseGuide.Modes[2]);
+        var set = high.Apply(Suppressor with { Inline = true });
+        Assert.True(set.HighQuality);
+        Assert.False(set.Inline);
+        Assert.True(high.Matches(set));
+        Assert.False(inline.Matches(set));
+        // High quality wins over an inline flag a chain may still carry.
+        Assert.True(high.Matches(Suppressor with { Inline = true, HighQuality = true }));
+        Assert.False(inline.Matches(Suppressor with { Inline = true, HighQuality = true }));
+        var back = none.Apply(set);
+        Assert.False(back.HighQuality || back.Inline);
+        Assert.True(none.Matches(back));
+    }
+
+    [Fact]
+    public void The_row_and_description_show_high_quality_and_its_delay()
+    {
+        var high = Suppressor with { HighQuality = true };
+        Assert.Equal("Full · High quality", NoiseGuide.Summary(high));
+        Assert.Equal(55, NoiseGuide.DelayMs(high, chainBypassed: false));
+        Assert.Equal(55, NoiseGuide.DelayMs(high with { Inline = true }, chainBypassed: false));
+        Assert.Equal("+55 ms", PluginPresentation.RowDelay(NoiseGuide.DelayMs(high, false)));
+        Assert.Equal(0, NoiseGuide.DelayMs(high with { Enabled = false }, chainBypassed: false));
+        Assert.Equal(0, NoiseGuide.DelayMs(high, chainBypassed: true));
+        Assert.Contains("about 55 ms later", NoiseGuide.Describe(high));
+    }
+
+    [Fact]
+    public void High_quality_is_sent_only_when_on_so_older_engines_read_the_chain()
+    {
+        var off = JsonSerializer.Serialize(new ChainConfig(false, [Suppressor]), EngineJsonContext.Default.ChainConfig);
+        Assert.DoesNotContain("highQuality", off);
+        var on = JsonSerializer.Serialize(new ChainConfig(false, [Suppressor with { HighQuality = true }]), EngineJsonContext.Default.ChainConfig);
+        Assert.Contains("\"highQuality\":true", on);
+        Assert.True(JsonSerializer.Deserialize(on, EngineJsonContext.Default.ChainConfig)!.Effects[0].HighQuality);
+        Assert.NotEqual(Suppressor, Suppressor with { HighQuality = true });
+    }
+
+    [Fact]
     public void It_is_sent_to_the_engine_by_its_protocol_name()
     {
         var json = JsonSerializer.Serialize(Suppressor);

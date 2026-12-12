@@ -23,6 +23,13 @@ allow = [
 ]
 confidence-threshold = 0.9
 
+# CC0-1.0 (a public-domain dedication) for one crate only: tiny-keccak runs
+# inside the const-random-macro procedural macro at build time (through
+# rust-ini, which deep-filter-rt reads its model config with). Not shipped.
+[[licenses.exceptions]]
+allow = ["CC0-1.0"]
+crate = "tiny-keccak"
+
 [licenses.private]
 # Workspace crates are not published and carry MIT OR Apache-2.0.
 ignore = true

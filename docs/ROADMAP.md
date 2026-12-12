@@ -1,10 +1,10 @@
 # Roadmap: plan for review
 
-Status: **proposal**, except noise reduction (section 1), including the voice-aware gate, the meter target band and gain hint (F2), global hotkeys (F3), more mixes (F7), the ASIO buffer (L4) and per-app routing (F8), which are built.
+Status: **proposal**, except noise reduction (section 1), including the voice-aware gate, the meter target band and gain hint (F2), global hotkeys (F3), more mixes (F7), the ASIO buffer (L4), per-app routing (F8) and DeepFilterNet "High quality" (after 1.2.0-a), which are built.
 
 **Shipped in yap 1.2.0-a**: noise suppression with its placement, voice-aware
 gate and inline mode; L1–L5; F1–F8. Not in 1.2.0-a: DeepFilterNet "High
-quality" (draft PR #29) and yap's own cable (L6/M6), which is left out for
+quality" (built since, PR #29) and yap's own cable (L6/M6), which is left out for
 now because the driver can't be signed for end users yet.
 
 Scope and order are the user's call (see [Open questions](#open-questions)).
@@ -80,11 +80,14 @@ delay. [NOISE-SUPPRESSION.md](NOISE-SUPPRESSION.md) explains how it works.
   back 20 ms so RNNoise's gains line up with it (no fast path); the delay is
   reported as `effectLatencySamples` and added to the footer's latency. The
   zero-delay mode stays the default.
-- **DeepFilterNet "High quality"**
-  ([MIT or Apache-2.0](https://github.com/rikorose/deepfilternet)), only if
-  RNNoise falls short in practice. It removes noise that overlaps the voice
-  better, but costs more CPU, needs model files and adds at least about
-  20 ms.
+- **DeepFilterNet "High quality"**: **built**
+  ([MIT or Apache-2.0](https://github.com/rikorose/deepfilternet)). It removes
+  noise that overlaps the voice better, but costs more CPU, needs model files
+  and adds at least about 20 ms. *How: noise suppression's third **Mode**
+  (`highQuality`) runs DeepFilterNet3 from `deep-filter-rt`, model embedded,
+  on a service thread fed through lock-free rings; 55 ms of delay and about
+  2.5% of one core, with inline RNNoise held back as long playing while the
+  model loads or if the service falls behind.*
 
 ## 2. Low-latency work
 
@@ -130,17 +133,19 @@ says what it trades.
 6. **Separate monitor and stream mix** (F5), then channels (F6). Both are
    built: channels first, then the two mixes on top of them
    ([ADR 0002](adr/0002-monitor-and-stream-mix.md)).
-7. **More mixes** (F7): built. **DeepFilterNet "High quality"**, if still
-   wanted. Per-app routing (F8) is built, opt-in. M6 whenever signing is solved;
+7. **More mixes** (F7): built. **DeepFilterNet "High quality"**: built
+   after 1.2.0-a. Per-app routing (F8) is built, opt-in. M6 whenever signing is solved;
    it is left out of 1.2.0-a for now.
 
-Everything built above shipped in yap 1.2.0-a.
+Everything built above shipped in yap 1.2.0-a, except DeepFilterNet "High
+quality".
 
 ## Open questions
 
 1. **Noise reduction strength**: an *Inline* mode (about 20 ms more delay)
    is now a setting; in yap's test it removes about 2.5 dB more between
-   words, mostly just after each word. Is DeepFilterNet still worth adding?
+   words, mostly just after each word. DeepFilterNet is now a third mode (High quality,
+   55 ms); should it stay opt-in, tried by ear?
 2. **Defaults**: should Clean voice and the setup guide turn noise
    suppression on for new users, as Noisy room now does? Existing chains don't change either way.
 3. **Fast monitor**: keep *Full chain* as the default, or default to *Skip

@@ -41,6 +41,8 @@ function Invoke-Step([string]$Name, [scriptblock]$Step) {
 }
 
 $cargoProfile = @(if ($Configuration -eq 'Release') { '--release' })
+# The tests skip link-time optimisation, which takes far longer than they do (see Cargo.toml).
+$testProfile = @(if ($Configuration -eq 'Release') { '--profile', 'release-test' })
 $solution = Join-Path $repo 'app\MicChain.sln'
 
 Push-Location $repo
@@ -54,7 +56,7 @@ try {
     if (-not $SkipTests) {
         Invoke-Step 'Engine: format check' { cargo fmt --all -- --check }
         Invoke-Step 'Engine: clippy' { cargo clippy --workspace --all-targets @cargoProfile -- -D warnings }
-        Invoke-Step 'Engine: tests' { cargo test --workspace @cargoProfile }
+        Invoke-Step 'Engine: tests' { cargo test --workspace @testProfile }
     }
     if ($Deny) {
         if (-not (Get-Command cargo-deny -ErrorAction SilentlyContinue)) {

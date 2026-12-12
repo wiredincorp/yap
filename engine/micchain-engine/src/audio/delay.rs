@@ -4,7 +4,8 @@
 //! The path's parts come from [`Passthrough::delay`]; the effects from the
 //! chain and the latency each loaded plugin reports. Noise suppression is
 //! listed even in its default mode, which adds no delay, so the list answers
-//! the usual question; in inline mode it adds about 20 ms.
+//! the usual question; in inline mode it adds about 20 ms, and in high
+//! quality mode (DeepFilterNet) about 55 ms.
 
 use micchain_core::chain::{ChainConfig, EffectKind};
 use micchain_core::passthrough::{PassthroughInfo, PathDelay};
@@ -71,16 +72,13 @@ pub fn breakdown(
                 })
             }
             // A sidechain with a minimum-phase filter: no delay to speak of,
-            // unless it runs inline and holds the voice back for RNNoise.
+            // unless it holds the voice back for RNNoise (inline) or for
+            // DeepFilterNet (high quality).
             EffectKind::NoiseSuppression => Some(EffectDelay {
                 kind: EffectKind::NoiseSuppression,
                 id: None,
                 name: "Noise suppression".to_owned(),
-                ms: if effect.inline {
-                    micchain_core::denoise::inline_delay_samples(rate) as f32 * 1000.0 / rate as f32
-                } else {
-                    0.0
-                },
+                ms: effect.delay_samples(rate) as f32 * 1000.0 / rate as f32,
             }),
             _ => None,
         })
@@ -228,6 +226,26 @@ mod tests {
         assert_eq!(
             delay.total_ms, 32.0,
             "the path's 12 ms plus inline mode's 20"
+        );
+    }
+
+    #[test]
+    fn high_quality_noise_suppression_counts_its_delay() {
+        let chain = ChainConfig {
+            bypassed: false,
+            effects: vec![EffectConfig {
+                kind: EffectKind::NoiseSuppression,
+                inline: true,
+                high_quality: true,
+                ..Default::default()
+            }],
+        };
+        let delay = breakdown(path(), &info(true), &chain, |_| None);
+        assert_eq!(delay.effects.len(), 1);
+        assert_eq!(delay.effects[0].ms, 55.0, "2640 samples at 48 kHz");
+        assert_eq!(
+            delay.total_ms, 67.0,
+            "the path's 12 ms plus high quality's 55"
         );
     }
 

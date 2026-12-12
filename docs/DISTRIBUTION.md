@@ -16,7 +16,10 @@ Signing, publisher identity, runtime redistribution and release terms are
 2. `./build.ps1 -Configuration Release -Deny`. This runs the same script as a
    local build: engine build, `cargo fmt --check`, `cargo clippy -D warnings`,
    `cargo test`, `cargo deny check` against [`deny.toml`](../deny.toml), then the
-   app build and `dotnet test`.
+   app build and `dotnet test`. The engine tests build with the `release-test`
+   profile: `release` without link-time optimisation, which would take longer
+   than everything else together. The shipped engine is built with `release`,
+   and `dotnet test` runs against that one.
 3. Installs a pinned Inno Setup 7.1.1 (SHA-256 checked) and runs
    `./installer/build-installer.ps1 -SkipBuild`.
 4. Uploads `yap-setup-<version>-x64-unsigned.exe` as a 14-day workflow artifact.

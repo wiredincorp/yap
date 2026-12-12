@@ -97,6 +97,69 @@ fn live_processing_and_swaps_do_not_allocate() {
 }
 
 #[test]
+fn high_quality_noise_suppression_hands_audio_over_without_allocating() {
+    let config = ChainConfig {
+        bypassed: false,
+        effects: vec![EffectConfig {
+            kind: EffectKind::NoiseSuppression,
+            high_quality: true,
+            ..Default::default()
+        }],
+    };
+    let mut processor = ChainProcessor::new(config.prepare(48_000).unwrap(), 48_000);
+    // Range edits keep the running path; their fresh ones are made here.
+    let mut edits: Vec<_> = (0..20)
+        .map(|index| {
+            let mut edit = config.clone();
+            edit.effects[0].range_db = if index % 2 == 0 { -24.0 } else { -100.0 };
+            edit.prepare(48_000).unwrap()
+        })
+        .collect();
+    let mut state = 0x2545_F491_4F6C_DD1Du64;
+    let mut noise = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 40) as f32 / (1u64 << 24) as f32 * 0.2 - 0.1
+    };
+    // In real time, until the model has played for a second: the service
+    // thread loads it and allocates, the audio thread doesn't.
+    let started = std::time::Instant::now();
+    let mut clock = std::time::Instant::now();
+    let mut played = 0;
+    let mut block = [0.0f32; 960];
+    for index in 0.. {
+        assert!(started.elapsed().as_secs() < 120, "the model never played");
+        if index % 50 == 25
+            && let Some(edit) = edits.pop()
+        {
+            TRACK.with(|track| track.set(true));
+            processor.replace(edit);
+            TRACK.with(|track| track.set(false));
+        }
+        block.fill_with(&mut noise);
+        TRACK.with(|track| track.set(true));
+        processor.process(&mut block);
+        let playing = processor
+            .high_quality_path()
+            .is_some_and(|path| path.model_playing());
+        TRACK.with(|track| track.set(false));
+        if playing {
+            played += 1;
+            if played == 100 {
+                break;
+            }
+        }
+        clock += std::time::Duration::from_millis(10);
+        if let Some(wait) = clock.checked_duration_since(std::time::Instant::now()) {
+            std::thread::sleep(wait);
+        }
+    }
+    assert!(block.iter().all(|v| v.is_finite()));
+    assert_eq!(ALLOCATIONS.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn a_sound_check_records_and_plays_back_without_allocating() {
     use micchain_core::mix::{Bus, Seat};
     use micchain_core::sound_check::Phase;

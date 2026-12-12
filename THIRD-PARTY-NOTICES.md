@@ -22,7 +22,17 @@ Linked into the binary:
 
 | Crate | License |
 |---|---|
+| anyhow, cfg-if, crossbeam-deque, crossbeam-epoch, crossbeam-utils, downcast-rs, dyn-clone, dyn-hash, either, erased-serde, getrandom, half, hashbrown, inventory, itertools, lazy_static, lock_api, log, memmap2, ndarray, num-bigint, num-rational, parking_lot, parking_lot_core, rand, rand_core, rand_distr, rapidhash, rayon, rayon-core, scopeguard, smallvec, tar, typeid, chacha20, const-random, cpufeatures, dlv-list, bit-set, bit-vec | MIT OR Apache-2.0 |
+| anymap3 | BlueOak-1.0.0 OR MIT OR Apache-2.0 |
+| byteorder, same-file, walkdir, winapi-util | Unlicense OR MIT |
 | bytes | MIT |
+| crunchy, libm, metrics, nom, nom-language, ordered-multimap, rust-ini, simd-adler32 | MIT |
+| deep-filter-rt 0.2.0 (DeepFilterNet's `deep_filter` inference by Hendrik Schröter, maintained by Thomas Heck), with the DeepFilterNet3 model embedded | MIT OR Apache-2.0; [MIT text](LICENSES/DeepFilterNet-MIT.txt) |
+| filetime, float-ord, maplit, matrixmultiply, rawpointer, string-interner | MIT OR Apache-2.0 |
+| foldhash | Zlib |
+| prost | Apache-2.0 |
+| tract-core, tract-data, tract-extra, tract-hir, tract-linalg, tract-nnef, tract-onnx, tract-onnx-opl, tract-pulse, tract-pulse-opl, tract-transformers (Sonos) | MIT OR Apache-2.0 |
+| zerocopy | BSD-2-Clause OR Apache-2.0 OR MIT |
 | vst3 0.3.0, com-scrape-types 0.1.1 (coupler-rs / Micah Johnston) | MIT OR Apache-2.0; [MIT text](LICENSES/vst3-rs-MIT.txt) |
 | itoa | MIT OR Apache-2.0 |
 | memchr | Unlicense OR MIT |
@@ -48,9 +58,19 @@ Copied into the source:
 |---|---|
 | RNNoise analysis and model weights, from nnnoiseless 0.5.2 (a Rust port of Xiph's RNNoise), in `engine/micchain-core/src/denoise/rnnoise/` | BSD-3-Clause; [text](LICENSES/nnnoiseless-BSD-3-Clause.txt) |
 
-Used only at build time (procedural macros and the build script, not shipped):
+The DeepFilterNet3 model (`config.ini`, `enc.onnx`, `erb_dec.onnx`,
+`df_dec.onnx`, about 8.6 MB) is compiled into the engine from the
+`deep-filter-rt` crate. It is upstream's `models/DeepFilterNet3_onnx.tar.gz`
+from [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) at commit
+`d375b2d`, unpacked and otherwise unchanged; upstream licenses the weights
+like its code, MIT OR Apache-2.0.
+
+Used only at build time (procedural macros and build scripts, not shipped):
 proc-macro2, quote, syn, serde_derive, tokio-macros, windows-implement,
-windows-interface, cc, find-msvc-tools, shlex (MIT OR Apache-2.0, or MIT), and
+windows-interface, cc, find-msvc-tools, shlex, const-random-macro, derive-new,
+pastey, prost-derive, rustversion, zerocopy-derive (MIT OR Apache-2.0, or MIT),
+autocfg (Apache-2.0 OR MIT), minijinja (Apache-2.0, in tract-linalg's build
+script), tiny-keccak (CC0-1.0, inside const-random-macro), and
 unicode-ident ((MIT OR Apache-2.0) AND Unicode-3.0). `cc` compiles the engine's
 own small C file (`src/host/guard.c`) with the MSVC compiler.
 

@@ -236,6 +236,12 @@ pub struct EffectConfig {
     /// chains and presets without it read and write as before.
     #[serde(skip_serializing_if = "is_false")]
     pub inline: bool,
+    /// Noise suppression runs DeepFilterNet3 ("High quality"): better removal
+    /// of noise that overlaps the voice, for more CPU and about 55 ms of
+    /// delay (see [`crate::denoise::high_quality_delay_samples`]). Wins over
+    /// `inline`. Off, the default; left out of the JSON when off.
+    #[serde(skip_serializing_if = "is_false")]
+    pub high_quality: bool,
     /// Gate only: open only while RNNoise hears a voice, so a cough, a
     /// keyboard or a door doesn't open it. The voice probability comes from
     /// the nearest noise suppression before the gate, or else from the
@@ -270,9 +276,27 @@ impl Default for EffectConfig {
             range_db: -100.0,
             hold_ms: 0.0,
             inline: false,
+            high_quality: false,
             voice_aware: false,
             bands: None,
             plugin: None,
+        }
+    }
+}
+
+impl EffectConfig {
+    /// The delay this effect adds at `sample_rate`, in samples, when it is
+    /// switched on: noise suppression in high quality or inline mode. Plugins
+    /// report their own; other built-in effects add none.
+    pub fn delay_samples(&self, sample_rate: u32) -> u32 {
+        if !self.enabled || self.kind != EffectKind::NoiseSuppression {
+            0
+        } else if self.high_quality {
+            crate::denoise::high_quality_delay_samples(sample_rate)
+        } else if self.inline {
+            crate::denoise::inline_delay_samples(sample_rate)
+        } else {
+            0
         }
     }
 }
@@ -364,17 +388,15 @@ impl ChainConfig {
     }
 
     /// Delay the built-in effects add at `sample_rate`, in samples: today only
-    /// noise suppression in inline mode. Plugins report their own.
+    /// noise suppression in inline or high quality mode. Plugins report their
+    /// own.
     pub fn effect_latency_samples(&self, sample_rate: u32) -> u32 {
         if self.bypassed {
             return 0;
         }
         self.effects
             .iter()
-            .filter(|effect| {
-                effect.enabled && effect.kind == EffectKind::NoiseSuppression && effect.inline
-            })
-            .map(|_| crate::denoise::inline_delay_samples(sample_rate))
+            .map(|effect| effect.delay_samples(sample_rate))
             .sum()
     }
 
@@ -529,11 +551,16 @@ impl ChainConfig {
                         let mut state = Suppressor::new(sample_rate);
                         state.set_range_db(config.range_db);
                         state.set_inline(config.inline);
+                        if config.high_quality {
+                            state.prepare_high_quality();
+                        }
+                        state.set_high_quality(config.high_quality);
                         let idx = denoisers.len() as u8;
                         last_denoiser = Some(idx);
                         denoisers.push(DenoiseSlot {
                             range_db: config.range_db,
                             inline: config.inline,
+                            high_quality: config.high_quality,
                             state,
                             heard: wet[index],
                         });
@@ -1257,6 +1284,7 @@ pub struct PreparedChain(Box<PreparedChainData>);
 struct DenoiseSlot {
     range_db: f32,
     inline: bool,
+    high_quality: bool,
     state: Box<Suppressor>,
     /// Wet share heard at the end of the last block. It runs once per block,
     /// outside the chain's crossfade, so a change of amount ramps from here.
@@ -1378,28 +1406,29 @@ struct PreparedChainData {
     delay_of: [u8; MAX_EFFECTS],
 }
 
+impl DenoiseSlot {
+    /// Whether this suppressor holds the voice back.
+    fn delays(&self) -> bool {
+        self.inline || self.high_quality
+    }
+}
+
 impl PreparedChain {
     /// What runs once at each position (a plugin slot, or `u8::MAX` for a
-    /// noise suppressor, `u8::MAX - 1` in inline mode), so two chains can be
-    /// compared. Switching inline mode moves the voice by 20 ms, so it counts
-    /// as a new layout and the whole chain crossfades.
+    /// noise suppressor, `u8::MAX - 1` in inline mode and `u8::MAX - 2` in
+    /// high quality mode), so two chains can be compared. Switching mode
+    /// moves the voice, so it counts as a new layout and the whole chain
+    /// crossfades.
     fn plugin_layout(&self) -> impl Iterator<Item = Option<u8>> + '_ {
         self.0.stages[..self.0.count]
             .iter()
             .map(|stage| match stage {
                 Stage::Plugin(slot) => Some(*slot),
-                Stage::Denoise(slot) => Some(
-                    if self
-                        .0
-                        .denoisers
-                        .get(usize::from(*slot))
-                        .is_some_and(|d| d.inline)
-                    {
-                        u8::MAX - 1
-                    } else {
-                        u8::MAX
-                    },
-                ),
+                Stage::Denoise(slot) => Some(match self.0.denoisers.get(usize::from(*slot)) {
+                    Some(d) if d.high_quality => u8::MAX - 2,
+                    Some(d) if d.inline => u8::MAX - 1,
+                    _ => u8::MAX,
+                }),
                 _ => None,
             })
     }
@@ -1412,8 +1441,16 @@ impl PreparedChain {
     fn adopt_denoisers(&mut self, live: &mut Self) {
         for (new, old) in self.0.denoisers.iter_mut().zip(live.0.denoisers.iter_mut()) {
             std::mem::swap(&mut new.state, &mut old.state);
+            // The running high quality path stays with the running state; a
+            // state switched to high quality takes the one prepared for it,
+            // and one switched away hands its path to the outgoing chain,
+            // which goes back to the control side to be dropped.
+            if new.high_quality != new.state.has_high_quality() {
+                new.state.swap_high_quality(&mut old.state);
+            }
             new.state.set_range_db(new.range_db);
             new.state.set_inline(new.inline);
+            new.state.set_high_quality(new.high_quality);
             old.state.freeze_from(&new.state);
             new.heard = old.heard;
         }
@@ -2106,8 +2143,20 @@ impl ChainProcessor {
         }
     }
 
+    /// The high quality path of the live chain's first noise suppressor in
+    /// high quality mode, to see whether the model plays.
+    pub fn high_quality_path(&self) -> Option<&crate::denoise::deep::HighQuality> {
+        self.active
+            .0
+            .denoisers
+            .iter()
+            .filter(|denoiser| denoiser.high_quality)
+            .find_map(|denoiser| denoiser.state.high_quality_path())
+    }
+
     /// The first stage of the live chain that adds delay: a plugin whose
-    /// node reports latency, or noise suppression in inline mode.
+    /// node reports latency, or noise suppression in inline or high quality
+    /// mode.
     pub fn first_slow_stage(&self) -> Option<usize> {
         let data = &self.active.0;
         data.stages[..data.count]
@@ -2121,7 +2170,7 @@ impl ChainProcessor {
                 Stage::Denoise(slot) => data
                     .denoisers
                     .get(usize::from(*slot))
-                    .is_some_and(|denoiser| denoiser.inline),
+                    .is_some_and(DenoiseSlot::delays),
                 _ => false,
             })
     }
@@ -2481,6 +2530,87 @@ mod tests {
         let mut gate = chain(EffectKind::Gate);
         gate.effects[0].inline = true;
         assert_eq!(gate.effect_latency_samples(48_000), 0);
+    }
+
+    #[test]
+    fn high_quality_noise_suppression_reports_its_delay() {
+        let mut config = chain(EffectKind::NoiseSuppression);
+        config.effects[0].high_quality = true;
+        assert_eq!(config.effect_latency_samples(48_000), 2_640, "55 ms");
+        // It wins over inline mode, which a chain may still carry.
+        config.effects[0].inline = true;
+        assert_eq!(config.effect_latency_samples(48_000), 2_640);
+        assert_eq!(
+            config.effect_latency_samples(44_100),
+            crate::denoise::high_quality_delay_samples(44_100)
+        );
+        config.effects[0].enabled = false;
+        assert_eq!(config.effect_latency_samples(48_000), 0);
+        let mut gate = chain(EffectKind::Gate);
+        gate.effects[0].high_quality = true;
+        assert_eq!(gate.effect_latency_samples(48_000), 0);
+    }
+
+    #[test]
+    fn high_quality_mode_is_saved_only_when_on() {
+        let saved = r#"{"bypassed":false,"effects":[{"kind":"noiseSuppression","inline":true}]}"#;
+        let config: ChainConfig = serde_json::from_str(saved).unwrap();
+        assert!(!config.effects[0].high_quality, "RNNoise unless asked");
+        let written = serde_json::to_value(&config).unwrap();
+        assert!(
+            written["effects"][0].get("highQuality").is_none(),
+            "{written}"
+        );
+
+        let high: ChainConfig = serde_json::from_str(
+            r#"{"bypassed":false,"effects":[{"kind":"noiseSuppression","highQuality":true}]}"#,
+        )
+        .unwrap();
+        assert!(high.effects[0].high_quality);
+        assert_eq!(
+            serde_json::to_value(&high).unwrap()["effects"][0]["highQuality"],
+            true
+        );
+    }
+
+    /// The high quality path of the live chain's first noise suppressor.
+    fn live_path(processor: &ChainProcessor) -> Option<*const crate::denoise::deep::HighQuality> {
+        processor.active.0.denoisers[0]
+            .state
+            .high_quality_path()
+            .map(std::ptr::from_ref)
+    }
+
+    #[test]
+    fn edits_keep_the_running_high_quality_path() {
+        let mut config = chain(EffectKind::NoiseSuppression);
+        config.effects[0].high_quality = true;
+        let mut processor = ChainProcessor::new(config.prepare(48_000).unwrap(), 48_000);
+        let first = live_path(&processor).expect("prepared for high quality");
+        let mut block = stereo_noise(480);
+        processor.process(&mut block);
+
+        // An edit to the range keeps the path that runs, and its service.
+        config.effects[0].range_db = -24.0;
+        processor.replace(config.prepare(48_000).unwrap());
+        processor.process(&mut block);
+        assert_eq!(live_path(&processor), Some(first));
+        assert!(processor.active.0.denoisers[0].state.is_high_quality());
+
+        // Switched away, the path goes out with the outgoing chain.
+        config.effects[0].high_quality = false;
+        processor.replace(config.prepare(48_000).unwrap());
+        processor.process(&mut block);
+        assert_eq!(live_path(&processor), None);
+        assert!(!processor.active.0.denoisers[0].state.is_high_quality());
+
+        // Switched back, the new chain's own path takes over.
+        config.effects[0].high_quality = true;
+        processor.replace(config.prepare(48_000).unwrap());
+        assert!(live_path(&processor).is_some());
+        assert!(processor.active.0.denoisers[0].state.is_high_quality());
+        processor.process(&mut block);
+        assert!(block.iter().all(|v| v.is_finite()));
     }
 
     #[test]
@@ -3070,6 +3200,13 @@ mod tests {
         config.effects[1].enabled = false;
         let processor = ChainProcessor::new(config.prepare(48_000).unwrap(), 48_000);
         assert_eq!(processor.first_slow_stage(), None);
+
+        // High quality mode holds the voice back too.
+        config.effects[1].enabled = true;
+        config.effects[1].inline = false;
+        config.effects[1].high_quality = true;
+        let processor = ChainProcessor::new(config.prepare(48_000).unwrap(), 48_000);
+        assert_eq!(processor.first_slow_stage(), Some(1));
     }
 
     #[test]
@@ -3384,7 +3521,8 @@ mod tests {
     /// Room tone, a cough at 0.5 s, then a vowel from 1.5 s to 2.1 s, as
     /// interleaved stereo at 48 kHz, with where the cough and the vowel are.
     fn cough_then_vowel() -> (Vec<f32>, std::ops::Range<usize>, std::ops::Range<usize>) {
-        use crate::denoise::tests::{cough, fan_noise, vowel};
+        use crate::denoise::test_signals::vowel;
+        use crate::denoise::tests::{cough, fan_noise};
         let mut mono = fan_noise(48_000 * 5 / 2, 0.003);
         let cough = cough(0.3);
         for (out, add) in mono[24_000..].iter_mut().zip(&cough) {

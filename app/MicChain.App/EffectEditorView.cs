@@ -477,11 +477,12 @@ internal sealed class EffectEditorView : UserControl
                     (strength.Name, (string?)strength.Hint, (Func<EffectConfig, EffectConfig>)(v => v with { RangeDb = strength.RangeDb }),
                      (Func<EffectConfig, bool>)(v => Math.Abs(v.RangeDb - strength.RangeDb) < 0.5f))).ToList(), "Noise suppression strength");
                 // Delay against removal is the user's call: the choice says what each side costs.
-                if (NoiseGuide.InlineOffered(_capabilities, _value))
+                var modes = NoiseGuide.ModesFor(_capabilities, _value);
+                if (modes.Count > 0)
                 {
-                    DeckHeaderLines([strengthRow], [PillRow("Mode", NoiseGuide.Modes.Select(mode =>
-                        (mode.Name, (string?)mode.Hint, (Func<EffectConfig, EffectConfig>)(v => v with { Inline = mode.Inline }),
-                         (Func<EffectConfig, bool>)(v => v.Inline == mode.Inline))).ToList(), "Noise suppression mode")]);
+                    DeckHeaderLines([strengthRow], [PillRow("Mode", modes.Select(mode =>
+                        (mode.Name, (string?)mode.Hint, (Func<EffectConfig, EffectConfig>)mode.Apply,
+                         (Func<EffectConfig, bool>)mode.Matches)).ToList(), "Noise suppression mode")]);
                 }
                 else
                 {

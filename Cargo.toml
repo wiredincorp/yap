@@ -14,3 +14,13 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = "debuginfo"
+
+# What build.ps1 tests a Release build with. Optimised and without debug
+# assertions, like `release`, but without link-time optimisation: each of the
+# dozen test programs and examples would otherwise optimise the DeepFilterNet
+# runtime (tract) again, 30 to 45 minutes on a CI runner. The shipped
+# yap-engine.exe is always built with `release`.
+[profile.release-test]
+inherits = "release"
+lto = "off"
+codegen-units = 16
