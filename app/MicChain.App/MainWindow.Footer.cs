@@ -336,6 +336,43 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Asks the engine for a fresh breakdown and shows it, if the menu that asked is still open.</summary>
+    private async void ShowDelayDetails()
+    {
+        if (_engine is not { } engine) { return; }
+        try
+        {
+            var delay = await engine.GetDelayAsync(_lifetime.Token);
+            if (_closed || engine != _engine || _state?.Status != AudioStatus.Running) { return; }
+            var rows = DelayList.Rows(delay);
+            var largest = rows.MaxBy(row => row.Ms);
+            var panel = new StackPanel { Spacing = 8, MaxWidth = 320 };
+            panel.Children.Add(TextStyles.Text(DelayList.Title(delay), TextStyles.BodyStrong));
+            foreach (var row in rows)
+            {
+                var line = TextStyles.Text($"{row.Label}   {row.Value}", TextStyles.Body);
+                ToolTipService.SetToolTip(line, row.Tip);
+                panel.Children.Add(line);
+            }
+            if (largest is not null)
+            {
+                panel.Children.Add(TextStyles.Text($"Largest contribution · {largest.Label}. {largest.Tip}", TextStyles.SecondaryCaption, wrap: true));
+            }
+            if (DelayList.NotCounted(delay) is { Length: > 0 } left) { panel.Children.Add(TextStyles.Text(left, TextStyles.SecondaryCaption, wrap: true)); }
+            if (delay.Effects.Any(e => e.Ms > 0))
+            {
+                var listen = new Button { Content = "Adjust monitoring delay" };
+                panel.Children.Add(listen);
+                listen.Click += (_, _) => FocusAudio(MonitorTapRow);
+            }
+            var flyout = new Flyout { Content = panel };
+            flyout.Opened += (_, _) => EffectsEditor.SetOverlayOpen(true);
+            flyout.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false);
+            flyout.ShowAt(SearchCommands);
+        }
+        catch (Exception e) when (e is EngineException or IOException or OperationCanceledException or ObjectDisposedException)
+        { if (!_closed) { ShowChainMessage("Delay is unavailable. Check that audio is running."); } }
+    }
+
     private async Task RefreshDelayAsync(MenuFlyoutSubItem item)
     {
         if (_engine is not { } engine) { return; }
@@ -492,6 +529,13 @@ public sealed partial class MainWindow
             item.Click += async (_, _) => await SelectComboChoiceAsync(MonitorDevice, id);
             menu.Items.Add(item);
         }
+        if (SupportsMonitorTap(_engine))
+        {
+            var mode = new MenuFlyoutItem { Text = "Choose mic effects to hear…" };
+            mode.Click += (_, _) => FocusAudio(MonitorTapRow);
+            menu.Items.Add(new MenuFlyoutSeparator());
+            menu.Items.Add(mode);
+        }
     }
 
     // ---- Headphone EQ ------------------------------------------------------
@@ -613,6 +657,7 @@ public sealed partial class MainWindow
     private void ShowHeadphoneDevices()
     {
         ShowPage(MixerPage.Headphones);
+        ShowMixerTab(EffectsTab);
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => _headphoneView?.OpenDevices());
     }
 

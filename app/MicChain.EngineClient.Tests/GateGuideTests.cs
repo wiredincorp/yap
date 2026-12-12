@@ -64,15 +64,16 @@ public sealed class GateGuideTests
         Assert.Equal("", GateGuide.Describe(Gate, GateGuide.VoiceCheck.Own));
         var aware = Gate with { VoiceAware = true };
         var shared = GateGuide.Describe(aware, GateGuide.VoiceCheck.Suppressor);
-        Assert.StartsWith(" It opens only when the noise suppression before it hears a voice", shared);
-        Assert.DoesNotContain("its own voice check", shared);
+        Assert.Contains("Uses noise suppression’s speech detection", shared);
+        Assert.DoesNotContain("its own speech detection", shared);
         var own = GateGuide.Describe(aware, GateGuide.VoiceCheck.Own);
-        Assert.Contains("runs its own voice check", own);
-        Assert.Contains("put noise suppression first", own);
+        Assert.Contains("Uses its own speech detection", own);
+        Assert.Contains("Place noise suppression first", GateGuide.Modes.Single(mode => mode.VoiceAware).Hint);
         foreach (var text in new[] { shared, own })
         {
-            Assert.Contains("a cough or a keyboard doesn't open it", text);
-            Assert.EndsWith("It adds no delay, but the first word after a pause opens about 20 ms late.", text);
+            Assert.Contains("listens for speech", text);
+            Assert.Contains("the beginning of a word may sound softer", text);
+            Assert.Contains("20 ms", GateGuide.Modes.Single(mode => mode.VoiceAware).Hint);
         }
     }
 }

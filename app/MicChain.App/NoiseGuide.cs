@@ -15,7 +15,7 @@ public static class NoiseGuide
     (Strength[])[
         new("Light", -12, "Turns noise down 12 dB and keeps a little of the room, so your voice sounds most natural"),
         new("Medium", -24, "Turns noise down 24 dB, enough for most fans and computers"),
-        new("Full", -100, "Removes all the noise it can"),
+        new("Full", -100, "Strongest reduction. Try Medium if your voice sounds unnatural."),
     ];
 
     /// <summary>The engine capability that adds noise suppression.</summary>
@@ -44,9 +44,9 @@ public static class NoiseGuide
     /// <summary>No delay first: it is the default and the safe choice for anyone who monitors.</summary>
     public static readonly IReadOnlyList<Mode> Modes =
     (Mode[])[
-        new("No delay", false, "Adds no delay, so what you hear of yourself stays in time. A little less noise is removed just after each word"),
-        new("More removal · +20 ms", true, "Inline: removes more noise just after each word and keeps word starts whole, but your voice reaches everyone about 20 ms later, and your monitor too unless Monitor hears skips slow effects. Best if you don't listen to yourself"),
-        new("High quality · +55 ms", false, "DeepFilterNet: better at noise that overlaps your voice, such as hiss, but it uses more CPU (about 2.5% of one core, against 1%) and your voice reaches everyone about 55 ms later, and your monitor too unless Monitor hears skips slow effects. Try it if the other modes leave too much noise", HighQuality: true),
+        new("No added delay", false, "Adds no delay. You may hear a little more noise after each word."),
+        new("More removal · +20 ms", true, "Removes more noise between words. Others hear your voice about 20 ms later. Choose Lower delay in the monitor settings to hear yourself sooner."),
+        new("High quality · +55 ms", false, "DeepFilterNet: better at noise that overlaps your voice, such as hiss. It uses more CPU (about 2.5% of one core, against 1%). Others hear your voice about 55 ms later. Choose Lower delay in the monitor settings to hear yourself sooner.", HighQuality: true),
     ];
 
     /// <summary>
@@ -68,7 +68,7 @@ public static class NoiseGuide
     public static bool InlineOffered(IReadOnlyCollection<string>? capabilities, EffectConfig value) =>
         value.Inline || value.HighQuality || capabilities?.Contains(InlineCapability) == true;
 
-    /// <summary>The chain row's summary: the strength, and the mode when it isn't No delay. The row's delay mark shows the delay.</summary>
+    /// <summary>The chain row's summary: the strength, and the mode when it adds delay. The row's delay mark shows the delay.</summary>
     public static string Summary(EffectConfig value) =>
         (value.RangeDb <= -99.5f ? "Full" : $"Up to {-value.RangeDb:0} dB")
         + (value.HighQuality ? " · High quality" : value.Inline ? " · More removal" : string.Empty);
@@ -123,11 +123,11 @@ public static class NoiseGuide
     {
         if (!value.Enabled) { return "Bypassed: your voice and the room pass through unchanged."; }
         var orange = " Orange is the noise being taken away." + (value.HighQuality
-            ? " High quality: DeepFilterNet removes more of the noise under your voice, for more CPU, and your voice is about 55 ms later."
+            ? " High quality removes more of the noise under your voice, for more CPU, and your voice is about 55 ms later."
             : value.Inline
-            ? " Inline: your voice is about 20 ms later, for more removal around words."
+            ? " Your voice is about 20 ms later, for more removal around words."
             : " It adds no delay.");
-        if (value.RangeDb > -0.5f) { return "Set to remove nothing, so your voice passes unchanged. Turn up Most removed to lower the noise."; }
+        if (value.RangeDb > -0.5f) { return "Set to remove nothing, so your voice passes unchanged. Turn up Maximum reduction to lower the noise."; }
         return value.RangeDb <= -99.5f
             ? "Removes steady noise like fans, hum and air conditioning, while you talk and between words." + orange
             : $"Turns steady noise down by up to {-value.RangeDb:0} dB, so a little of the room stays and your voice sounds natural." + orange;
@@ -135,5 +135,5 @@ public static class NoiseGuide
 
     /// <summary>The live readout: how much noise is being taken away right now.</summary>
     public static string Removing(bool enabled, float reductionDb) =>
-        !enabled ? "Bypassed" : reductionDb <= -1f ? $"Removing {-reductionDb:0} dB" : "Letting your voice through";
+        !enabled ? "Bypassed" : reductionDb <= -1f ? $"Removing {-reductionDb:0} dB" : "Little or no reduction";
 }

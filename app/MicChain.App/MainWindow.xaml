@@ -26,8 +26,9 @@
     audio status: accent while audio runs, white while it is stopped.
     Non-interactive parts of the bar drag the window.
   -->
-  <Grid x:Name="AppTitleBar" Height="48" ColumnSpacing="4">
-   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition x:Name="CaptionSpace" Width="138"/></Grid.ColumnDefinitions>
+  <Grid x:Name="AppTitleBar" ColumnSpacing="4">
+   <Grid.RowDefinitions><RowDefinition Height="48"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition x:Name="CaptionSpace" Width="138"/></Grid.ColumnDefinitions>
    <StackPanel Orientation="Horizontal" Spacing="2" Margin="8,0,0,0" VerticalAlignment="Center">
    <!-- While Settings is open: back to the mixer. -->
    <Button x:Name="SettingsButton" Visibility="Collapsed" Style="{StaticResource QuietButtonStyle}" Width="36" Height="32" VerticalAlignment="Center" Click="OnSettingsClicked" AutomationProperties.Name="Return to mixer" ToolTipService.ToolTip="Back to the mixer (Esc)">
@@ -47,13 +48,21 @@
     </StackPanel>
     <Button.Flyout><MenuFlyout x:Name="AppMenuFlyout" Placement="BottomEdgeAlignedLeft"/></Button.Flyout>
    </Button>
+   <Button x:Name="SearchCommands" Style="{StaticResource QuietButtonStyle}" Width="36" Height="32" ToolTipService.ToolTip="Search yap (Ctrl+K)" AutomationProperties.Name="Search yap"><FontIcon Glyph="&#xE721;" FontSize="16"/></Button>
+   </StackPanel>
+   <!-- The same four buttons move below the caption controls when space is tight. -->
+   <StackPanel x:Name="SectionTabs" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="Sections">
+    <RadioButton x:Name="SectionEffects" Content="Mic" GroupName="Section" Style="{StaticResource SectionTabStyle}" IsChecked="True"/>
+    <RadioButton x:Name="SectionHeadphones" Content="Headphones" GroupName="Section" Style="{StaticResource SectionTabStyle}"/>
+    <RadioButton x:Name="SectionMixer" Content="Mixer" GroupName="Section" Style="{StaticResource SectionTabStyle}"/>
+    <RadioButton x:Name="SectionSoundboard" Content="Soundboard" GroupName="Section" Style="{StaticResource SectionTabStyle}"/>
    </StackPanel>
    <!-- Appears only once a new version is downloaded and verified. -->
-   <Button x:Name="UpdateButton" Grid.Column="1" Visibility="Collapsed" Style="{StaticResource AccentButtonStyle}" Height="28" Padding="10,0" CornerRadius="14" VerticalAlignment="Center" Click="OnRestartToUpdateClicked" AutomationProperties.AutomationId="RestartToUpdate">
-    <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE896;" FontSize="12"/><TextBlock Text="Restart to update" FontSize="12"/></StackPanel>
+   <Button x:Name="UpdateButton" Grid.Column="2" Visibility="Collapsed" Style="{StaticResource AccentButtonStyle}" Height="28" Padding="10,0" CornerRadius="14" VerticalAlignment="Center" Click="OnRestartToUpdateClicked" AutomationProperties.AutomationId="RestartToUpdate">
+    <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE896;" FontSize="12"/><TextBlock x:Name="UpdateLabel" Text="Restart to update" FontSize="12"/></StackPanel>
    </Button>
    <!-- The latest message. It fades after a few seconds; the bar still drags the window. -->
-   <Grid x:Name="TitleMessage" Grid.Column="2" ColumnSpacing="8" Margin="12,0,12,0" VerticalAlignment="Center" Opacity="0" IsHitTestVisible="False">
+   <Grid x:Name="TitleMessage" Grid.Column="3" ColumnSpacing="8" Margin="12,0,12,0" VerticalAlignment="Center" Opacity="0" IsHitTestVisible="False">
     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
     <Ellipse Width="4" Height="4" VerticalAlignment="Center" Fill="{ThemeResource TextFillColorTertiaryBrush}"/>
     <TextBlock x:Name="ChainMessage" Grid.Column="1" Style="{StaticResource SecondaryCaptionTextStyle}" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
@@ -72,9 +81,9 @@
     <Border x:Name="MixerTabs" Padding="2" CornerRadius="8" Margin="0,0,0,12" MaxWidth="480" Background="{ThemeResource SegmentTrackBrush}" Visibility="Collapsed" AutomationProperties.Name="Mixer views">
      <Grid ColumnSpacing="2">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition x:Name="RoutingTabColumn" Width="*"/></Grid.ColumnDefinitions>
-      <RadioButton x:Name="EffectsTab" Content="Effects" GroupName="MixerView" IsChecked="True" Style="{StaticResource SegmentStyle}" Checked="OnMixerTabChanged"/>
-      <RadioButton x:Name="EditorTab" Grid.Column="1" Content="Editor" GroupName="MixerView" Style="{StaticResource SegmentStyle}" Checked="OnMixerTabChanged"/>
-      <RadioButton x:Name="RoutingTab" Grid.Column="2" Content="Routing" GroupName="MixerView" Style="{StaticResource SegmentStyle}" Checked="OnMixerTabChanged"/>
+      <RadioButton x:Name="EffectsTab" Content="Effects" GroupName="MixerView" IsChecked="True" Style="{StaticResource CompactSegmentStyle}" FontSize="14" Padding="4,6" Checked="OnMixerTabChanged"/>
+      <RadioButton x:Name="EditorTab" Grid.Column="1" Content="Editor" GroupName="MixerView" Style="{StaticResource CompactSegmentStyle}" FontSize="14" Padding="4,6" Checked="OnMixerTabChanged"/>
+      <RadioButton x:Name="RoutingTab" Grid.Column="2" Content="Routing" GroupName="MixerView" Style="{StaticResource CompactSegmentStyle}" FontSize="14" Padding="4,6" Checked="OnMixerTabChanged"/>
      </Grid>
     </Border>
     <StackPanel x:Name="Notices" Grid.Row="1" Spacing="8" Margin="0,0,0,12" Visibility="Collapsed">
@@ -82,6 +91,7 @@
      <InfoBar x:Name="PluginsPaused" IsOpen="False" Severity="Warning" IsClosable="False" Title="Plugins paused">
       <InfoBar.ActionButton><Button x:Name="ResumePluginsButton" Content="Resume plugins" Click="OnResumePluginsClicked"/></InfoBar.ActionButton>
      </InfoBar>
+     <Button x:Name="CompactCableHint" Visibility="Collapsed" HorizontalAlignment="Stretch" Content="Set up a virtual mic" Click="OnCableHintClicked" AutomationProperties.Name="Set up a virtual microphone" ToolTipService.ToolTip="Connect your mic to Discord, OBS or games"/>
      <InfoBar x:Name="CableHint" IsOpen="False" Severity="Informational" IsClosable="True" Title="Other apps cannot hear yap yet" Message="Set up a virtual microphone for Discord, OBS and other apps.">
       <InfoBar.ActionButton><Button Content="Set up" Click="OnCableHintClicked" AutomationProperties.Name="Set up a virtual microphone"/></InfoBar.ActionButton>
      </InfoBar>
@@ -89,11 +99,10 @@
     <UserControl x:Name="ChainControls" Grid.Row="2" IsEnabled="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
      <local:ChainEditor x:Name="EffectsEditor"/>
     </UserControl>
-    <!-- The other mixer pages, chosen from the switcher in the Effects heading (MainWindow.Pages.cs). -->
+    <!-- Only the selected view polls the mixer. -->
     <ContentControl x:Name="SoundboardHost" Grid.Row="2" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
-    <ContentControl x:Name="AppAudioHost" Grid.Row="2" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
     <ContentControl x:Name="HeadphoneHost" Grid.Row="2" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
-            <ContentControl x:Name="ChannelsHost" Grid.Row="2" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
+    <ContentControl x:Name="ChannelsHost" Grid.Row="2" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False"/>
     <!-- Routing (narrow windows): devices and levels, monitoring, the audio engine and what the stream is doing, like a DAW's audio settings. -->
     <ScrollViewer x:Name="RoutingPage" Grid.Row="2" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
      <StackPanel x:Name="RoutingViewCard" Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Top" Padding="0,0,0,16">
@@ -170,7 +179,7 @@
         </Grid>
         <Grid ColumnSpacing="8">
          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-         <FontIcon Glyph="&#xE7F6;" FontSize="16" Width="20" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" ToolTipService.ToolTip="Monitor device"/>
+         <FontIcon Glyph="&#xE7F6;" FontSize="16" Width="20" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" ToolTipService.ToolTip="Choose where you hear yourself"/>
          <ComboBox x:Name="RoutingMonitorDevice" Grid.Column="1" Height="32" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="OnRoutingMonitorDeviceChanged" AutomationProperties.Name="Monitor device on the Routing page"/>
         </Grid>
        </StackPanel>
@@ -205,7 +214,7 @@
          <Grid ColumnSpacing="12" Margin="0,4,0,0">
           <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <TextBlock Text="Safety margin" VerticalAlignment="Center"/>
-          <Slider x:Name="RoutingMargin" Grid.Column="1" Minimum="0" Maximum="50" StepFrequency="0.5" SmallChange="0.5" LargeChange="5" IsThumbToolTipEnabled="False" VerticalAlignment="Center" ValueChanged="OnRoutingMarginChanged" AutomationProperties.Name="Safety margin in milliseconds" ToolTipService.ToolTip="Extra headroom beyond jitter; raise it if you hear dropouts"/>
+          <Slider x:Name="RoutingMargin" Grid.Column="1" Minimum="0" Maximum="50" StepFrequency="0.5" SmallChange="0.5" LargeChange="5" IsThumbToolTipEnabled="False" VerticalAlignment="Center" ValueChanged="OnRoutingMarginChanged" AutomationProperties.Name="Safety margin in milliseconds" ToolTipService.ToolTip="Increase this if you hear clicks or short dropouts."/>
           <TextBlock x:Name="RoutingMarginText" Grid.Column="2" Width="56" TextAlignment="Right" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center"/>
          </Grid>
         </StackPanel>
@@ -338,7 +347,7 @@
         </local:SettingRow>
         <StackPanel x:Name="MonitorTapRow" Visibility="Collapsed">
          <Border Style="{StaticResource SettingsDividerStyle}"/>
-         <local:SettingRow Title="Monitor hears" Description="Fewer effects in your headphones for less delay there. What others hear never changes.">
+         <local:SettingRow Title="What you hear while speaking" Description="Only changes your mic preview. Others still hear your chosen effects.">
           <ComboBox x:Name="MonitorTapChoiceBox" MinWidth="200" SelectionChanged="OnMonitorTapChanged" AutomationProperties.Name="What the monitor hears"/>
          </local:SettingRow>
          <TextBlock x:Name="MonitorTapStatus" Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="Wrap" Margin="16,0,16,14"/>
@@ -350,7 +359,7 @@
          <ComboBox x:Name="InputChannelsChoice" MinWidth="200" SelectionChanged="OnAudioSettingChanged" AutomationProperties.Name="Input channels"/>
         </local:SettingRow>
         <Border Style="{StaticResource SettingsDividerStyle}"/>
-        <local:SettingRow Title="Output gain" Description="In dB, after the effects.">
+        <local:SettingRow Title="Output level" Description="Adjust volume after all effects, in dB.">
          <NumberBox x:Name="GainDb" Width="140" Minimum="-60" Maximum="24" Value="0" SpinButtonPlacementMode="Inline" ValueChanged="OnAudioNumberChanged" AutomationProperties.Name="Output gain (dB)"/>
         </local:SettingRow>
         <StackPanel x:Name="GainLockRow" Visibility="Collapsed">
@@ -391,7 +400,7 @@
          </StackPanel>
          <StackPanel x:Name="EngineTuning" Visibility="Collapsed">
           <Border Style="{StaticResource SettingsDividerStyle}"/>
-          <local:SettingRow Title="Safety margin" Description="Milliseconds of headroom beyond jitter.">
+          <local:SettingRow Title="Safety margin" Description="Extra audio buffer in milliseconds. Increase it if you hear clicks or short dropouts.">
            <NumberBox x:Name="MarginMs" Width="140" Minimum="0" Maximum="50" SmallChange="0.5" LargeChange="5" Value="1" SpinButtonPlacementMode="Inline" ValueChanged="OnAudioNumberChanged" AutomationProperties.Name="Safety margin in milliseconds"/>
           </local:SettingRow>
           <Border Style="{StaticResource SettingsDividerStyle}"/>

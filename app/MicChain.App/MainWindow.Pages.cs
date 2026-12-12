@@ -5,13 +5,12 @@ using Microsoft.UI.Xaml.Controls;
 namespace MicChain.App;
 
 /// <summary>
-/// The mixer pages share a heading switcher and Ctrl+1 through Ctrl+5 shortcuts.
+/// Four sections share five direct shortcuts. Two jump to controls in Mixer.
 /// </summary>
 public sealed partial class MainWindow : IMixerHost
 {
     private MixerPage _page = MixerPage.Effects;
     private SoundboardView? _soundboardView;
-    private AppAudioView? _appAudioView;
     private HeadphoneView? _headphoneView;
     private ChannelsView? _channelsView;
     private readonly ChainDraft _headphoneChain = new(state => state.Settings.Headphones?.Chain);
@@ -30,25 +29,26 @@ public sealed partial class MainWindow : IMixerHost
 
     private void SetUpPages()
     {
-        _soundboardView = new SoundboardView(this, SoundboardStore.Load(SoundboardStore.DefaultFolder), ShowPage);
+        SetUpNavigation();
+        _soundboardView = new SoundboardView(this, SoundboardStore.Load(SoundboardStore.DefaultFolder));
         SoundboardHost.Content = _soundboardView;
-        _appAudioView = new AppAudioView(this, ShowPage);
-        _appAudioView.ShowDevices(_devices);
-        _appAudioView.ShowState(_state);
-        AppAudioHost.Content = _appAudioView;
-        _channelsView = new ChannelsView(this, ShowPage, level => _soundboardView?.SetVolume(level))
+        _channelsView = new ChannelsView(this, level => _soundboardView?.SetVolume(level))
         {
             EditorCreated = editor =>
             {
                 editor.ListWidth = EffectsEditor.ListWidth;
                 editor.LogicalWidth = EffectsEditor.LogicalWidth;
                 editor.EditRequested += (_, _) => ShowMixerTab(EditorTab);
+                editor.BrowserVisibilityChanged += OnBrowserVisibilityChanged;
                 ApplyAppearance();
             },
-            EditorChanged = UpdateMixerView,
+            EditorChanged = () =>
+            {
+                if (_page == MixerPage.Channels) { EffectsTab.IsChecked = true; }
+                UpdateMixerView();
+            },
         };
         ChannelsHost.Content = _channelsView;
-        EffectsEditor.TitleSlot.Content = MixerPages.Switcher(MixerPage.Effects, ShowPage);
         foreach (var page in Enum.GetValues<MixerPage>())
         {
             var shortcut = new Microsoft.UI.Xaml.Input.KeyboardAccelerator
@@ -56,38 +56,58 @@ public sealed partial class MainWindow : IMixerHost
                 Key = Windows.System.VirtualKey.Number1 + (int)page,
                 Modifiers = Windows.System.VirtualKeyModifiers.Control,
             };
-            shortcut.Invoked += (_, e) => { ShowPage(page); e.Handled = true; };
+            shortcut.Invoked += (_, e) => { NavigateTo(page); e.Handled = true; };
             Root.KeyboardAccelerators.Add(shortcut);
         }
         // The presets dialog grows from its middle as it opens, like the Ctrl+K card.
         PresetDialogCard.SizeChanged += (_, e) => PresetDialogCard.CenterPoint = new((float)(e.NewSize.Width / 2), (float)(e.NewSize.Height / 2), 0);
     }
 
+    // Keep both keyboard destinations without treating app selection as another page.
+    private void NavigateTo(MixerPage destination)
+    {
+        if (_closed || _guide.IsOpen) { return; }
+        if (destination is not (MixerPage.AppAudio or MixerPage.Channels)) { ShowPage(destination); return; }
+        _channelsView?.CloseEditor();
+        ShowPage(MixerPage.Channels);
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (_page == MixerPage.Channels) { _channelsView?.JumpTo(apps: destination == MixerPage.AppAudio); }
+        });
+    }
+
     /// <summary>Shows a mixer page, leaving Settings or the preset dialog first.</summary>
     private void ShowPage(MixerPage page)
     {
-        if (_closed) { return; }
+        if (_closed || _guide.IsOpen) { return; }
+        // Title bar tabs remain reachable above the search overlay.
+        _palette.Close(restoreFocus: false);
         ShowMixer();
         if (page == MixerPage.Headphones && _headphoneView is null) { SetUpHeadphones(); }
-        // In the narrow layout the pages replace the Effects tab's view.
-        if (MixerTabs.Visibility == Visibility.Visible && (RoutingTab.IsChecked == true || page != _page)) { EffectsTab.IsChecked = true; }
         var previous = _page;
-        _page = page;
+        if (previous != page) { RestoreSection(page); }
         UpdateMixerView();
         UpdateFooterHeadphones();
-        if (previous != page) { Reveal(PageHost(page)); }
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        if (previous != page && RoutingPage.Visibility != Visibility.Visible && !(page == MixerPage.Effects && EffectsEditor.HasEmbeddedEditor))
         {
-            if (_page == MixerPage.Soundboard) { _soundboardView?.FocusFirst(); }
-        });
+            Motion.Enter(PageHost(page), dy: 5, duration: Motion.Fast);
+        }
+        if (page == MixerPage.Soundboard && SectionSoundboard.FocusState != FocusState.Keyboard)
+        {
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (_page == MixerPage.Soundboard) { _soundboardView?.FocusFirst(); }
+            });
+        }
     }
 
     private void SetUpHeadphones()
     {
-        var view = new HeadphoneView(ShowPage, ConfigureHeadphones, action => _ = RunHeadphoneActionAsync(action));
+        var view = new HeadphoneView(ConfigureHeadphones, action => _ = RunHeadphoneActionAsync(action));
         _headphoneView = view;
         HeadphoneHost.Content = view;
         var editor = view.Editor;
+        editor.BrowserVisibilityChanged += OnBrowserVisibilityChanged;
         editor.ListWidth = EffectsEditor.ListWidth;
         editor.LogicalWidth = EffectsEditor.LogicalWidth;
         editor.EditRequested += (_, _) => ShowMixerTab(EditorTab);
@@ -136,7 +156,6 @@ public sealed partial class MainWindow : IMixerHost
     private UIElement PageHost(MixerPage page) => page switch
     {
         MixerPage.Soundboard => SoundboardHost,
-        MixerPage.AppAudio => AppAudioHost,
         MixerPage.Headphones => HeadphoneHost,
         MixerPage.Channels => ChannelsHost,
         _ => ChainControls,
@@ -180,10 +199,11 @@ public sealed partial class MainWindow : IMixerHost
     {
         foreach (var page in Enum.GetValues<MixerPage>())
         {
-            commands.Add(new(MixerPages.Title(page), "Go to", MixerPages.Glyph(page), () => ShowPage(page),
+            var title = MixerPages.Title(page);
+            commands.Add(new(title, "Go to", MixerPages.Glyph(page), () => NavigateTo(page),
                 $"Ctrl+{(int)page + 1}", page switch
                 {
-                    MixerPage.AppAudio => "apps routing stream music game spotify browser",
+                    MixerPage.AppAudio => "apps app audio mixer routing stream music game spotify browser",
                     MixerPage.Headphones => "headphone eq listen hear music output chain what you hear",
                     MixerPage.Channels => "channels mixer level mute meter groups second input microphone instrument",
                     MixerPage.Effects => "microphone voice effects chain",

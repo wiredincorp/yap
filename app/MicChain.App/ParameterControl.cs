@@ -86,6 +86,13 @@ internal sealed class ParameterControl : UserControl
     private bool _dragging, _hovered, _editing, _highContrast, _valueInitialized;
     private Color? _accentOverride;
 
+    internal void Explain(string hint)
+    {
+        AutomationProperties.SetHelpText(this, $"{hint} {AutomationProperties.GetHelpText(this)}");
+        ToolTipService.SetToolTip(_nameText, hint);
+        ToolTipService.SetToolTip(_hitHost, $"{hint}\nDrag up or down · Shift for fine control · Double-click to reset");
+    }
+
     public ParameterControl(
         string effectLabel,
         string label,

@@ -20,6 +20,11 @@ public sealed partial class MainWindow
 
     // What the guide's own mic test changed, so finishing can put it back.
     private bool _guideStartedAudio, _guideMuted, _guideMonitorOn;
+    private bool _guideHeard, _recommendStarter;
+    private readonly Button _guidePreview = new() { Content = "Start a muted mic test" };
+    private readonly Button _guideFix = new();
+    private readonly List<RadioButton> _guideChoices = [];
+    private readonly StackPanel _otherPresets = new() { Spacing = 2 };
     private DateTime _guideLastVoice = DateTime.UtcNow;
     private readonly DispatcherTimer _guideQuietTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     /// <summary>A voice (or any sound worth hearing) is louder than this, in dBFS.</summary>
@@ -33,7 +38,7 @@ public sealed partial class MainWindow
     // Your microphone
     private readonly ComboBox _guideInput = new() { Header = "Microphone", HorizontalAlignment = HorizontalAlignment.Stretch, DisplayMemberPath = "Name" };
     private readonly LevelMeter _guideMeter = new("Input", "SetupInputMeter");
-    private readonly Button _guideTest = new() { Content = "Start mic test", Style = TextStyles.Get("AccentButtonStyle") };
+    private readonly Button _guideTest = new() { Content = "Check my mic", Style = TextStyles.Get("AccentButtonStyle") };
     private readonly TextBlock _guideTestNote = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
     private readonly TextBlock _guideQuiet = TextStyles.Text("Nothing yet? Check the mic's own mute switch, or try the other input below.", TextStyles.Caption, wrap: true);
     private readonly SoundCheckPanel _guideSoundCheck = new() { Visibility = Visibility.Collapsed };
@@ -67,7 +72,7 @@ public sealed partial class MainWindow
         Grid.SetRowSpan(_guide, 4);
         Root.Children.Add(_guide);
         _guide.StepChanging += OnGuideStepChanging;
-        _guide.Closed += async (_, _) => await OnGuideClosedAsync();
+        _guide.Closed += (_, _) => _guideCleanup = OnGuideClosedAsync();
         _guideQuietTimer.Tick += (_, _) => ShowGuideQuietHint();
         CableCard.StatusChanged += (_, _) => QueueSetupGuideRefresh();
         Root.Loaded += (_, _) =>
@@ -78,40 +83,46 @@ public sealed partial class MainWindow
         };
     }
 
-    /// <summary>Opens the guide at its first step: on a fresh install, from the yap menu and from Ctrl+K.</summary>
+    /// <summary>Opens the guide at the saved step or the welcome page: on a fresh install, from the yap menu and from Ctrl+K.</summary>
     private void ShowSetupGuide()
     {
-        if (_guide.IsOpen || _closed) { return; }
+        if (_guide.IsOpen || _closed || !_guideCleanup.IsCompleted) { return; }
         if (_palette.IsOpen) { _palette.Close(restoreFocus: false); }
         ShowMixer();
+        ShowPage(MixerPage.Effects);
+        ShowMixerTab(EffectsTab);
+        _guideHeard = false;
+        _recommendStarter = _preferences.SetupGuideSeen == false;
         _guideSteps ??= BuildGuideSteps();
         // Seen as soon as it opens: a crash or a closed window mid-guide does not bring it back unasked.
         if (_preferences.SetupGuideSeen != true) { _preferences = _preferences with { SetupGuideSeen = true }; SavePreferences(); }
         _guideStartedAudio = _guideMuted = _guideMonitorOn = false;
         // Modal, like yap's other dialogs: the mixer and the yap menu wait.
         MainSurface.IsEnabled = false;
+        foreach (Control tab in SectionTabs.Children) { tab.IsEnabled = false; }
+        SearchCommands.IsEnabled = false;
         LogoMenuButton.IsEnabled = false;
         EffectsEditor.SetOverlayOpen(true);
         RefreshSetupGuide();
-        _guide.Open(_guideSteps);
+        _guide.Open(_guideSteps, _preferences.SetupStep ?? 0);
         QueueTitleBarRegions();
     }
 
     private OnboardingView.Step[] BuildGuideSteps() =>
     [
         new("Welcome to yap",
-            "yap makes your microphone sound better in Discord, OBS, games and calls. This takes about a minute, and you can change everything later.",
+            "We'll check your mic, improve your sound and help you connect to Discord or other apps.",
             WelcomeContent(), "Get started"),
         new("Your microphone",
-            "Choose the microphone you talk into, then say something. The bar should move.",
+            "Choose your mic. Start the check and speak normally for five seconds.",
             MicrophoneContent(), "Next"),
-        new("Let other apps hear yap",
-            "Discord, OBS and games can't hear yap directly. yap plays into a virtual cable, and you choose the cable as the microphone in those apps.",
-            OtherAppsContent(), "Next"),
         new("Pick a starting sound",
-            "Each one is a chain of yap's built-in effects. You can change it any time on the Effects page.",
+            "Choose a preset to apply it now. Listen back and try another if you like.",
             SoundContent(), "Next"),
-        new("You're set", string.Empty, DoneContent(), "Done"),
+        new("Connect to other apps",
+            "A virtual cable carries your processed voice to Discord, OBS and games. Keep your real mic selected in yap.",
+            OtherAppsContent(), "Next"),
+        new("Setup summary", string.Empty, DoneContent(), "Open mixer"),
     ];
 
     // ---- Step content -------------------------------------------------------
@@ -122,8 +133,8 @@ public sealed partial class MainWindow
         foreach (var (glyph, text) in new[]
         {
             ("", "Choose your microphone and check that yap hears it"),
-            ("", "Let Discord, OBS and games hear yap"),
-            ("", "Pick how you want to sound"),
+            ("", "Pick a sound and listen back"),
+            ("", "Connect to Discord, OBS and games"),
         })
         {
             panel.Children.Add(GuideLine(glyph, text, null));
@@ -141,10 +152,19 @@ public sealed partial class MainWindow
         _guideInput.SelectionChanged += async (_, _) =>
         {
             if (_refreshingGuide || _guideInput.SelectedItem is not DeviceChoice choice) { return; }
+            _guideHeard = false;
             await SelectComboChoiceAsync(CaptureDevice, choice.Id);
         };
         AutomationProperties.SetAutomationId(_guideTest, "SetupMicTest");
-        _guideTest.Click += async (_, _) => await StartMicTestAsync();
+        _guideTest.Click += async (_, _) =>
+        {
+            await StartMicTestAsync();
+            if (_guide.IsOpen && _guide.Index == OnboardingFlow.Microphone
+                && _state?.Status == AudioStatus.Running && GainCheckAvailability().Available)
+            {
+                await _guideGainCheck.RunAsync();
+            }
+        };
         AutomationProperties.SetAutomationId(_guideTestNote, "SetupMicTestNote");
         AutomationProperties.SetLiveSetting(_guideTestNote, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         _guideQuiet.Visibility = Visibility.Collapsed;
@@ -157,6 +177,7 @@ public sealed partial class MainWindow
         _guideChannels.SelectionChanged += async (_, _) =>
         {
             if (_refreshingGuide || _guideChannels.SelectedItem is not InputChannelChoice choice) { return; }
+            _guideHeard = false;
             await ApplyInputChannelsAsync(choice);
         };
         _guideChannelsPart.Children.Add(_guideChannels);
@@ -164,6 +185,7 @@ public sealed partial class MainWindow
 
         var test = new StackPanel { Spacing = 12 };
         test.Children.Add(_guideMeter);
+        test.Children.Add(TextStyles.Text("Aim for the shaded band when speaking normally. This is your level before effects.", TextStyles.SecondaryCaption, wrap: true));
         var row = new Grid { ColumnSpacing = 12 };
         row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
@@ -177,7 +199,6 @@ public sealed partial class MainWindow
         test.Children.Add(_guideGainCheck);
         // Once yap hears the mic: hear yourself as others will.
         AutomationProperties.SetAutomationId(_guideSoundCheck, "SetupSoundCheck");
-        test.Children.Add(_guideSoundCheck);
 
         var panel = new StackPanel { Spacing = 16 };
         panel.Children.Add(_guideNoMic);
@@ -199,21 +220,22 @@ public sealed partial class MainWindow
 
     private StackPanel SoundContent()
     {
-        foreach (var starter in StarterPresets.All)
+        foreach (var starter in StarterPresets.All.OrderBy(s => s.Name switch { "Clean voice" => 0, "Noisy room" => 1, "Game chat" => 2, _ => 3 }))
         {
             var choice = starter;
             var text = new StackPanel { Spacing = 0 };
-            text.Children.Add(TextStyles.Text(choice.Name, TextStyles.Body));
+            text.Children.Add(TextStyles.Text(choice.Name == "Clean voice" ? "Clean voice  ·  Recommended" : choice.Name, TextStyles.Body, wrap: true));
             text.Children.Add(TextStyles.Text(choice.Description, TextStyles.SecondaryCaption, wrap: true));
             var radio = new RadioButton { Content = text, GroupName = "SetupGuidePreset", Tag = choice.Name, HorizontalAlignment = HorizontalAlignment.Stretch, Padding = new(8, 6, 0, 6) };
             AutomationProperties.SetName(radio, $"{choice.Name}: {choice.Description}");
-            AutomationProperties.SetAutomationId(radio, $"SetupPreset{_guidePresets.Children.Count}");
+            AutomationProperties.SetAutomationId(radio, $"SetupPreset{StarterPresets.All.ToList().IndexOf(choice)}");
             radio.Checked += async (_, _) =>
             {
                 if (_refreshingGuide) { return; }
                 await LoadStarterAsync(choice);
             };
-            _guidePresets.Children.Add(radio);
+            _guideChoices.Add(radio);
+            (_guideChoices.Count <= 3 ? _guidePresets : _otherPresets).Children.Add(radio);
         }
         AutomationProperties.SetName(_guidePresets, "Built-in presets");
         AutomationProperties.SetAutomationId(_guideReplaceNote, "SetupReplaceNote");
@@ -246,8 +268,12 @@ public sealed partial class MainWindow
 
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(_guidePresets);
+        panel.Children.Add(new Expander { Header = "More sounds", Content = _otherPresets, HorizontalAlignment = HorizontalAlignment.Stretch });
         panel.Children.Add(_guideReplaceNote);
-        panel.Children.Add(TextStyles.Card(listen));
+        _guidePreview.Click += async (_, _) => await StartMicTestAsync();
+        panel.Children.Add(_guidePreview);
+        panel.Children.Add(_guideSoundCheck);
+        panel.Children.Add(new Expander { Header = "Listen live on headphones", Content = listen, HorizontalAlignment = HorizontalAlignment.Stretch });
         return panel;
     }
 
@@ -261,23 +287,14 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(_guideCableSummary, "SetupSummaryCable");
         AutomationProperties.SetAutomationId(_guideSoundSummary, "SetupSummarySound");
 
-        var headphones = new HyperlinkButton { Content = "Open Headphones", Padding = new(0) };
-        AutomationProperties.SetAutomationId(headphones, "SetupOpenHeadphones");
-        headphones.Click += (_, _) => { _guide.Close(); ShowPage(MixerPage.Headphones); };
-        var places = new StackPanel { Spacing = 12 };
-        places.Children.Add(TextStyles.Text("Where things are", TextStyles.BodyStrong));
-        places.Children.Add(GuideLine("", "Play button, in the footer", "Starts and stops yap."));
-        places.Children.Add(GuideLine("", "Ctrl+K", "Find any effect, preset, device or setting."));
-        places.Children.Add(GuideLine("", "Settings (Ctrl+,)", "Devices, latency and stability, appearance."));
-        places.Children.Add(GuideLine("\uE720", "Sound check", "Settings › Audio, or Ctrl+K: hear 10 seconds of yourself as others do."));
-        places.Children.Add(GuideLine("", "Headphones (Ctrl+4)", "A separate EQ for everything you hear. It needs your playback sent through yap.", headphones));
-        places.Children.Add(GuideLine("", "This guide", "yap menu › Setup guide."));
-
+        _guideCableSummary.IsTextSelectionEnabled = true;
+        _guideFix.Click += (_, _) => _guide.Go(_guideFix.Tag is int step ? step : OnboardingFlow.Microphone);
         AutomationProperties.SetAutomationId(_guideFinishNote, "SetupFinishNote");
         var panel = new StackPanel { Spacing = 16 };
         panel.Children.Add(TextStyles.Card(summary));
-        panel.Children.Add(places);
+        panel.Children.Add(_guideFix);
         panel.Children.Add(_guideFinishNote);
+        panel.Children.Add(TextStyles.Text("Use Ctrl+K to find a device, preset or setting. Reopen setup from the yap menu.", TextStyles.SecondaryCaption, wrap: true));
         return panel;
     }
 
@@ -317,29 +334,55 @@ public sealed partial class MainWindow
 
     private void OnGuideStepChanging(object? sender, (int From, int To) change)
     {
+        if (change.From == OnboardingFlow.Sound && change.To >= 0) { _ = _guideSoundCheck.CancelAsync(); }
         if (change.From == OnboardingFlow.OtherApps) { ReturnCableCard(); }
         // Closing undoes the preview in OnGuideClosedAsync, in order with the rest.
         if (change.From == OnboardingFlow.Sound && change.To >= 0 && _guideMonitorOn) { _ = SetGuideMonitorAsync(false); }
         if (change.To == OnboardingFlow.OtherApps) { BorrowCableCard(); }
         if (change.To == OnboardingFlow.Microphone) { _guideLastVoice = DateTime.UtcNow; _guideQuietTimer.Start(); }
         else { _guideQuietTimer.Stop(); _guideQuiet.Visibility = Visibility.Collapsed; }
-        RefreshSetupGuide();
+        if (change.To >= 0)
+        {
+            int? resume = change.To == OnboardingFlow.Done ? null : Math.Max(1, change.To);
+            _preferences = _preferences with { SetupStep = resume };
+            SavePreferences();
+            if (change.To == OnboardingFlow.Sound && _recommendStarter)
+            {
+                _recommendStarter = false;
+                DispatcherQueue.TryEnqueue(async () =>
+                {
+                    if (await WaitIdleAsync() && _guide.IsOpen && _guide.Index == OnboardingFlow.Sound
+                        && _activePreset is null && !_chain.IsDirty && _state is { Settings.Chain.Effects.Count: 0 })
+                    {
+                        await LoadStarterAsync(StarterPresets.All.First(s => s.Name == "Clean voice"));
+                    }
+                });
+            }
+        }
+        QueueSetupGuideRefresh();
     }
+
+    private Task _guideCleanup = Task.CompletedTask;
 
     private async Task OnGuideClosedAsync()
     {
         _guideQuietTimer.Stop();
         MainSurface.IsEnabled = PresetOverlay.Visibility != Visibility.Visible;
-        LogoMenuButton.IsEnabled = true;
+        foreach (Control tab in SectionTabs.Children) { tab.IsEnabled = true; }
+        LogoMenuButton.IsEnabled = SearchCommands.IsEnabled = true;
+        UpdateOverview();
         EffectsEditor.SetOverlayOpen(false);
         QueueTitleBarRegions();
         if (FocusManager.GetFocusedElement(Root.XamlRoot) is null) { LogoMenuButton.Focus(FocusState.Programmatic); }
+        if (!_closed && _page == MixerPage.Effects && EffectsEditor.View == ChainView.Split) { EffectsEditor.ShowOverview(); }
+        await _guideSoundCheck.CancelAsync();
         if (_guideMonitorOn) { await SetGuideMonitorAsync(false); }
+        if (_guideStartedAudio) { await WaitIdleAsync(); }
         var cleanup = OnboardingFlow.Cleanup(_guideStartedAudio, _guideMuted, OutputIsCable,
             _state?.Settings.Enabled == true, _state?.Settings.Muted == true);
         _guideStartedAudio = _guideMuted = false;
         if (cleanup.StopAudio && await WaitIdleAsync()) { await StopAudioAsync(); }
-        if (cleanup.Unmute && await WaitIdleAsync() && _state is not null)
+        if (cleanup.Unmute && await WaitIdleAsync() && _state is { Settings.Enabled: false })
         {
             MuteButton.IsChecked = false;
             await ApplyMuteAsync();
@@ -383,7 +426,7 @@ public sealed partial class MainWindow
     /// </summary>
     private async Task StartMicTestAsync()
     {
-        if (!await WaitIdleAsync() || _state is not { } state || state.Settings.Enabled) { return; }
+        if (!await WaitIdleAsync() || !_guide.IsOpen || _state is not { } state || state.Settings.Enabled) { return; }
         if (OnboardingFlow.MuteForTest(OutputIsCable, MuteButton.IsChecked == true))
         {
             // The start below sends the footer's mute state with the rest of the configuration.
@@ -404,6 +447,7 @@ public sealed partial class MainWindow
     {
         if (on && _state?.Settings.Enabled != true) { await StartMicTestAsync(); }
         if (!await WaitIdleAsync()) { RefreshSetupGuide(); return; }
+        if (on && (!_guide.IsOpen || _guide.Index != OnboardingFlow.Sound)) { return; }
         if ((MonitorButton.IsChecked == true) != on)
         {
             MonitorButton.IsChecked = on;
@@ -411,6 +455,11 @@ public sealed partial class MainWindow
         }
         // Only a monitor the guide turned on is turned off when its step ends.
         _guideMonitorOn = on && MonitorButton.IsChecked == true;
+        if (_guideMonitorOn && (!_guide.IsOpen || _guide.Index != OnboardingFlow.Sound))
+        {
+            await SetGuideMonitorAsync(false);
+            return;
+        }
         RefreshSetupGuide();
     }
 
@@ -419,8 +468,12 @@ public sealed partial class MainWindow
     {
         if (!_guide.IsOpen) { return; }
         var db = 20 * Math.Log10(Math.Max(inputPeak, 1e-7));
-        _guideMeter.Push(db);
-        if (db > GuideVoiceDb) { _guideLastVoice = DateTime.UtcNow; }
+        if (_guide.Index == OnboardingFlow.Microphone) { _guideMeter.Push(db); }
+        if (db > GuideVoiceDb)
+        {
+            _guideLastVoice = DateTime.UtcNow;
+            if (!_guideHeard) { _guideHeard = true; QueueSetupGuideRefresh(); }
+        }
     }
 
     private void ShowGuideQuietHint()
@@ -456,10 +509,13 @@ public sealed partial class MainWindow
             if (!ReferenceEquals(_guideInput.ItemsSource, inputs)) { _guideInput.ItemsSource = inputs; }
             if (_guideInput.SelectedIndex != CaptureDevice.SelectedIndex) { _guideInput.SelectedIndex = CaptureDevice.SelectedIndex; }
             _guideInput.IsEnabled = ready;
-            var noMic = connected && _devices.Devices.Count > 0 && !_devices.Devices.Any(d => d.Flow == DataFlow.Capture);
+            var noMic = connected && !_devices.Devices.Any(d => d.Flow == DataFlow.Capture);
             _guideNoMic.Visibility = noMic ? Visibility.Visible : Visibility.Collapsed;
             var running = _state?.Settings.Enabled == true;
             _guideTest.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
+            _guidePreview.Content = OutputIsCable ? "Start audio on the virtual cable" : "Start a muted mic test";
+            _guidePreview.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
+            _guidePreview.IsEnabled = ready && !noMic;
             _guideSoundCheck.Visibility = running && SoundCheckFlow.Supported(_engine?.Info.Capabilities) ? Visibility.Visible : Visibility.Collapsed;
             // Without the button the note starts at the left edge.
             Grid.SetColumn(_guideTestNote, running ? 0 : 1);
@@ -480,7 +536,7 @@ public sealed partial class MainWindow
             UpdateGainCheck();
 
             // Your sound
-            foreach (var radio in _guidePresets.Children.OfType<RadioButton>())
+            foreach (var radio in _guideChoices)
             {
                 var chosen = _activePreset is { Starter: true } active && active.Name == (string)radio.Tag;
                 if (radio.IsChecked != chosen) { radio.IsChecked = chosen; }
@@ -495,17 +551,32 @@ public sealed partial class MainWindow
             if (_guideMonitorDevice.SelectedIndex != MonitorDevice.SelectedIndex) { _guideMonitorDevice.SelectedIndex = MonitorDevice.SelectedIndex; }
             _guideMonitorDevice.IsEnabled = ready;
 
-            // You're set
-            _guideMicSummary.Text = GuideMicName();
+            var routed = CableCard.Status?.Working == true && _state?.Status == AudioStatus.Running && !noMic;
+            var verified = routed && CableCard.SignalVerified;
+            var heardInput = connected && !noMic && _guideHeard;
+            _guideMicSummary.Text = $"{GuideMicName()} · {(heardInput ? "Signal detected" : "Signal not checked")}";
             _guideCableSummary.Text = CableCard.Status switch
             {
-                { Working: true, Cable: { } cable } => $"Choose “{cable.Recording.Name}” as the microphone in Discord, OBS or games.",
-                { Stage: CableStage.Routed } => "Needs attention: see Settings › Audio › Virtual microphone.",
-                _ => "Not set up yet. Set it up any time in Settings › Audio › Virtual microphone.",
+                { Working: true, Cable: { } cable } => (verified ? "Signal verified. " : "Signal not verified. ")
+                    + $"In Discord, choose “{cable.Recording.Name}” as your input device. Use the same microphone in OBS or games.",
+                { Stage: CableStage.Routed } => "Check your virtual microphone before opening Discord.",
+                _ => "Other apps are not connected yet.",
             };
-            _guideSoundSummary.Text = _activePreset?.Name ?? (effects > 0 ? "Your own effects" : "No effects yet");
+            _guideSoundSummary.Text = _activePreset?.Name ?? (effects > 0 ? "Your own effects" : "No effects");
+            _guideFix.Tag = heardInput ? OnboardingFlow.OtherApps : OnboardingFlow.Microphone;
+            _guideFix.Content = !heardInput ? "Check my microphone" : routed ? "Check virtual microphone" : "Connect to other apps";
+            _guideFix.Visibility = verified && heardInput ? Visibility.Collapsed : Visibility.Visible;
             _guideFinishNote.Text = OnboardingFlow.FinishNote(_guideStartedAudio && running, OutputIsCable && running);
             _guideFinishNote.Visibility = _guideFinishNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (_guide.IsOpen && _guide.Index >= 0)
+            {
+                var step = _guideSteps[_guide.Index];
+                var title = _guide.Index == OnboardingFlow.Done
+                    ? OnboardingFlow.SummaryTitle(connected && !noMic, heardInput, routed, verified) : step.Title;
+                var skip = _guide.Index == OnboardingFlow.OtherApps && !routed;
+                _guide.UpdateStep(title, skip ? "Set up later" : step.NextLabel,
+                    !skip && (_guide.Index != OnboardingFlow.Microphone || heardInput));
+            }
         }
         finally { _refreshingGuide = false; }
     }
@@ -516,7 +587,7 @@ public sealed partial class MainWindow
         if (connected)
         {
             _guide.Notice = null;
-            _guideEngineReady.Text = "The audio engine is ready.";
+            _guideEngineReady.Text = "Ready to check your microphone.";
             return;
         }
         _guideEngineReady.Text = string.Empty;

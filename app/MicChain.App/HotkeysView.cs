@@ -64,6 +64,7 @@ internal sealed class HotkeysView : UserControl
         _rows.Clear();
         _page.Children.Clear();
         _page.Children.Add(Section("Hotkeys"));
+        _page.Children.Add(Note("Shortcuts work in every app while yap runs, including in the tray. Quit yap to release them. Choose keys you don’t need in games or other apps."));
         _page.Children.Add(Group(HotkeyAction.Fixed.Select(action => (action, action switch
         {
             HotkeyAction.Mute => "Mutes or unmutes what others hear, like the footer's mute button.",
@@ -71,7 +72,6 @@ internal sealed class HotkeysView : UserControl
             HotkeyAction.Monitor => "Turns hearing yourself on or off.",
             _ => "Stops every soundboard sound that is playing.",
         }))));
-        _page.Children.Add(Note("They work in every app, games and full-screen apps included, while yap's window is open (minimized is fine; closed to the notification area is not). A key set here goes to yap instead of the app in front, so pick one you don't use elsewhere. None is set until you set it."));
         _page.Children.Add(Section("Soundboard"));
         var sounds = _sounds();
         if (sounds.Count == 0)
@@ -136,7 +136,7 @@ internal sealed class HotkeysView : UserControl
         var text = _bindings() is { } b && b.TryGetValue(action, out var t) ? t : null;
         var shown = text is not null && Hotkey.TryParse(text, out var parsed) ? parsed.ToString() : text;
         var capturing = _capturing == action;
-        row.Key.Content = capturing ? "Press a key…" : shown ?? "Not set";
+        row.Key.Content = capturing ? "Press a key…" : shown ?? "Assign shortcut";
         AutomationProperties.SetName(row.Key, capturing ? $"Press the key for {Title(action)}, or Esc to cancel"
             : $"Hotkey for {Title(action)}: {shown ?? "not set"}");
         ToolTipService.SetToolTip(row.Key, capturing ? "Press the key, with Ctrl, Alt, Shift or Win if you like. Esc cancels." : "Click, then press a key");
@@ -155,7 +155,7 @@ internal sealed class HotkeysView : UserControl
         if (previous is null) { CaptureChanged?.Invoke(this, true); }
     }
 
-    private void StopCapture(string? problem = null)
+    internal void StopCapture(string? problem = null)
     {
         if (_capturing is not { } action) { return; }
         _capturing = null;

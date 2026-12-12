@@ -110,6 +110,8 @@ public sealed class GlobalHotkeys : IDisposable
                         ReleaseHeld();
                         held = ((int)message.WParam, hit.Key.Key, hit.Action);
                         timer = SetTimer(0, 0, PollMs, 0);
+                        // Never unmute if Windows could not start watching for release.
+                        if (timer == 0) { held = null; break; }
                     }
                     Pressed?.Invoke(hit.Action);
                     break;

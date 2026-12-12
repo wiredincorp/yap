@@ -21,7 +21,7 @@ and says where each thing lives afterwards.
   and the whole title bar drags the window while the guide is open (its
   controls stop taking clicks). It is not a separate window.
 - **Reopen:** yap menu › *Setup guide*, or Ctrl+K › *Show setup guide*.
-- **Skip:** *Skip setup* on every step, Esc, or the window's close button.
+- Use *Skip setup* before the summary or press Esc to dismiss the guide.
 
 ## Steps
 
@@ -29,15 +29,14 @@ and says where each thing lives afterwards.
 |---|---|---|---|
 | 1 | Welcome | Start, or skip | Audio engine status |
 | 2 | Your microphone | Which input device (and, on 2-input devices, which input) | Input level meter |
-| 3 | Other apps | Send yap to a virtual cable | The cable card's checks and status badge |
-| 4 | Your sound | A built-in preset | Hear yourself (monitor), off by default |
-| 5 | You're set | — | Summary of mic, virtual mic and preset |
+| 3 | Pick a starting sound | Try a preset | Ten-second playback or optional headphone monitoring |
+| 4 | Connect to other apps | Use a virtual cable or defer setup | Routing status and signal check |
+| 5 | Setup summary | Open the mixer or fix the next missing step | Input, destination and sound |
 
 ### 1. Welcome
 
 > **Welcome to yap**
-> yap makes your microphone sound better in Discord, OBS, games and calls.
-> This takes about a minute, and you can change everything later.
+> We'll check your mic, improve your sound and help you connect to Discord or other apps.
 
 - Engine connecting: a progress ring and "Starting the audio engine…".
 - Engine failed: an error bar with the engine's message and *Reconnect*
@@ -47,100 +46,49 @@ and says where each thing lives afterwards.
 
 ### 2. Your microphone
 
-> **Your microphone**
-> Choose the microphone you talk into, then say something. The bar should move.
+The input picker shows which mic Windows currently uses. On devices with
+multiple inputs, the channel picker explains how to send one input to both
+ears. Selecting a different mic or channel clears the previous signal check.
 
-- **Input**: the same device list as the footer's Input picker; choosing goes
-  through `SelectComboChoiceAsync(CaptureDevice, …)`, like the footer's output menu.
-- **Level meter**: a `LevelMeter` fed by the same meter events as the footer.
-  It shows the speaking-level target band (−18 to −10 dB), like the footer's.
-- **Talk for 5 seconds** (`GainCheckView`, engines with `level.check.v1`),
-  shown once audio runs: the engine measures the input before any effect
-  while you talk, and `GainHint` suggests turning the mic up or down by
-  about N dB, or says the level is good. It only suggests; the user changes
-  the gain on the interface, in Windows, or with a Gain effect.
-- **Mic test**: while audio is stopped, *Start mic test* starts it. If yap's
-  output is not a virtual cable (on a new install it is Windows' default
-  speakers), the test turns **Mute output** on first, and says so:
-  "Your voice won't play from your speakers during the test." Mute silences
-  only the output; the meter and the monitor still work.
-- **Sound check**, once audio runs (engines with `soundCheck.v1`): records 10
-  seconds of the processed mic and plays it back on the monitor, or on the
-  Windows default output while monitoring is off, so you hear yourself as
-  others do. A bar shows the recording, then the playback; afterwards one line
-  says if the voice was very quiet or reached full scale. Leaving the step
-  stops a check under way. The same `SoundCheckPanel` is in Settings › Audio,
-  and Ctrl+K's *Sound check* starts it there.
-- **Which input is your mic on?** shown only for devices with two or more
-  channels and engines with input channel modes. The same choices as the
-  footer's output menu and Settings › Audio (`InputChannelChoices`); the default,
-  *Mono · Input 1*, is already selected. One line: "Most mics use Input 1. A
-  mono choice puts your voice in both ears."
-- Failure states:
-  - no input devices: "No microphone found. Plug one in or turn it on in
-    Windows sound settings; yap notices it automatically." + *Open Windows
-    sound settings*;
-  - audio could not start: the same message the mixer's Audio bar shows
-    (`AudioNotices.Problem`);
-  - meter flat for a few seconds while running: "Nothing yet? Check the
-    mic's mute switch, or try the other input."
+Starting the test temporarily mutes the output unless yap already sends
+to a virtual cable. On supported engines this also starts a five-second
+level check. The shaded band shows the target for normal speech before
+effects. Gain suggestions leave the mic level under the user's control.
+The guide offers Windows sound settings if the mic is missing and a
+troubleshooting hint if the meter stays quiet.
 
-### 3. Other apps
+### 3. Pick a starting sound
 
-> **Let other apps hear yap**
-> Discord, OBS and games can't hear yap directly. yap plays into a virtual
-> cable, and you choose the cable as the microphone in those apps.
+On the first visit with an empty, unmodified chain, the guide applies
+*Clean voice*. It also offers *Noisy room* and *Game chat*. Other presets
+are under *More sounds*. Choosing a preset replaces the current mic effects.
 
-- The **Settings › Audio virtual microphone card** itself (the one
-  `CableSetupCard` instance is moved into the guide while this step shows,
-  and back afterwards). It finds an installed cable, offers the one-click
-  *Use …* route, names the microphone to pick in other apps, and runs its own
-  checks. Its buttons wrap onto a second line in narrow windows (`FlowPanel`).
-- No cable: the card's *Set up a cable* opens its setup options (Steam,
-  VB-CABLE). "You can do this later from Settings › Audio."
-- The card's *Choose input* fix goes back to step 2 instead of the mixer.
+*Record and listen* plays back ten seconds of processed voice. It uses the
+monitor device, or the Windows default output when monitoring is off.
+Leaving the step cancels the check. The same control is available in
+Mic overview and Settings › Audio. Ctrl+K finds it with audio stopped too.
 
-### 4. Your sound
+Live monitoring is optional. Use headphones to avoid feedback. The guide
+turns off monitoring when leaving the step if it enabled it.
 
-> **Pick a starting sound**
-> Each one is a chain of yap's built-in effects. You can change it any time on
-> the Effects page.
+### 4. Connect to other apps
 
-- The built-in presets (`StarterPresets.All`), one radio row each with its
-  one-line description, *Start fresh* (an empty chain) first, as in the
-  preset menu and Ctrl+K. Choosing one runs `LoadStarterAsync`, the preset
-  menu's code. "Choosing one replaces the effects you have now." is shown when
-  the current chain is not empty.
-- **Hear yourself** toggle (the footer's monitor button) with its device
-  (*Through*: the monitor device list). It starts the mic test if needed.
-  A warning sits next to it, always visible: "Use headphones. Listening
-  through speakers can cause loud feedback."
-- The guide turns monitoring off again when you leave this step, if it turned
-  it on, and says so: "Turns off when you leave this step. The headphones
-  button in the footer does the same any time."
+The virtual microphone card from Settings › Audio moves into the guide.
+It identifies the recording device to choose in Discord, OBS or a game,
+offers setup options if no cable is installed and can check the signal.
+*Choose input* returns to the microphone step. *Set up later* allows the
+user to continue without a route.
 
-### 5. You're set
+### 5. Setup summary
 
-> **You're set**
+The title reflects the first outstanding check. A complete setup requires
+a connected mic, detected input, a working route and a verified signal.
+The summary names the preset and the exact recording endpoint when available.
+The repair button returns to the mic or cable step.
 
-Summary (live):
-- Microphone: the input's name, or "Not chosen".
-- Other apps: "Choose *CABLE Output* as your microphone in Discord or OBS",
-  or "Not set up yet: Settings › Audio › Virtual microphone".
-- Sound: the preset's name.
-
-Where things live:
-- **Play button** (footer): starts and stops yap.
-- **Ctrl+K**: find any effect, preset, device or setting.
-- **Settings** (Ctrl+,): devices, latency and stability, appearance.
-- **Headphones** (Ctrl+4): a separate EQ for everything you hear. It needs
-  your playback routed through yap. *Open Headphones*.
-- **This guide**: yap menu › Setup guide.
-
-What happens on *Done*: with a virtual cable in use, audio keeps running so
-other apps hear you. Otherwise a mic test the guide started is stopped and
-its temporary mute is undone, leaving yap as it was before the guide; the
-step says which of the two will happen.
+*Open mixer* leaves a working cable route running. Without a cable, the
+guide stops its own test and reverses only its temporary mute. Monitoring
+and sound checks started from the guide are cleaned up before dismissal.
 
 ## Latency and stability
 
@@ -167,7 +115,9 @@ size), so anyone who has used yap has one. The engine's `settings.json` is no
 signal: the engine starts before the window and may create it first.
 
 The flag is set to `true` and saved as soon as the guide opens, so a crash or
-a closed window mid-guide does not bring it back unasked; the yap menu does.
+a closed window mid-guide does not bring it back unasked. The saved
+`SetupStep` lets the user resume from Mic overview, the yap menu or Ctrl+K.
+Reaching the summary clears this bookmark.
 
 ## Look and behaviour
 
@@ -183,7 +133,7 @@ a closed window mid-guide does not bring it back unasked; the yap menu does.
   and at 125 %/150 % interface scale (the window's `ScaleHost`).
 - Keyboard: focus starts on the primary button and Tab stays inside the card;
   Enter on the primary button moves on; Esc skips; window shortcuts (Ctrl+K,
-  Ctrl+1–4, Ctrl+,) wait until the guide closes.
+  Ctrl+1–5, Ctrl+,) wait until the guide closes.
 - Screen readers: the card is named "Setup guide", each step title is a
   heading, and "Step 2 of 5" is announced when the step changes.
 - Motion: the card fades and rises in (200 ms, decelerate curve); each step's

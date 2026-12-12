@@ -23,7 +23,7 @@ public sealed class DelayListTests
         var rows = DelayList.Rows(delay);
 
         Assert.Equal(
-            [("Input buffer", "3.2 ms"), ("Pacing margin", "1.0 ms"), ("Noise suppression", "0 ms"),
+            [("Input buffer", "3.2 ms"), ("Safety margin", "1.0 ms"), ("Noise suppression", "0 ms"),
              ("Lookahead Limiter", "10 ms"), ("Output buffer", "6.5 ms"), ("Output device", "1.3 ms")],
             rows.Select(r => (r.Label, r.Value)));
         Assert.All(rows, row => Assert.False(string.IsNullOrWhiteSpace(row.Tip)));
@@ -40,6 +40,7 @@ public sealed class DelayListTests
         var row = DelayList.Rows(delay).Single(r => r.Label == "Noise suppression");
 
         Assert.Equal("20 ms", row.Value);
+        Assert.Equal(20, row.Ms);
         Assert.Contains("More removal", row.Tip);
         Assert.Equal("Delay: 32 ms", DelayList.Title(delay));
         Assert.Contains("no delay", DelayList.Rows(Measured(effects: [Noise])).Single(r => r.Label == "Noise suppression").Tip);

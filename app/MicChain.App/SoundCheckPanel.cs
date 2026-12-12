@@ -23,11 +23,15 @@ public sealed class SoundCheckPanel : UserControl
     private readonly DispatcherTimer _poll = new() { Interval = PollInterval };
     private SoundCheckState? _state;
     private bool _running, _busy, _polling, _asking;
+    private EngineConnection? _renderedEngine;
+    private Task _starting = Task.CompletedTask, _stopping = Task.CompletedTask;
     /// <summary>The phase a screen reader last heard about; the countdown alone is not announced.</summary>
     private string? _announced;
 
     /// <summary>The connected engine, or null; asked each time, so a reconnect is picked up.</summary>
     public Func<EngineConnection?>? Engine { get; set; }
+
+    public Func<Task>? StartRequested { get; set; }
 
     public SoundCheckPanel()
     {
@@ -36,7 +40,11 @@ public sealed class SoundCheckPanel : UserControl
         AutomationProperties.SetLiveSetting(_status, AutomationLiveSetting.Polite);
         AutomationProperties.SetName(_progress, "Sound check progress");
         ToolTipService.SetToolTip(_button, "Record 10 seconds of your mic with its effects, then hear it back");
-        _button.Click += async (_, _) => await ToggleAsync();
+        _button.Click += async (_, _) =>
+        {
+            if (!_running && StartRequested is not null) { await StartRequested(); }
+            else { await ToggleAsync(); }
+        };
         _poll.Tick += async (_, _) => await PollAsync();
 
         var title = TextStyles.Text("Sound check", TextStyles.Body);
@@ -54,18 +62,14 @@ public sealed class SoundCheckPanel : UserControl
         panel.Children.Add(_progress);
         Content = panel;
         // A check left recording on a page nobody looks at would play back out of nowhere.
-        Unloaded += async (_, _) =>
-        {
-            if (SoundCheckFlow.IsActive(_state)) { await StopAsync(); }
-            StopPolling();
-        };
+        Unloaded += async (_, _) => await CancelAsync();
         Render();
     }
 
     /// <summary>Whether audio runs; the check needs it. Called whenever the window's state changes.</summary>
     public void SetAudio(bool running)
     {
-        if (_running == running) { return; }
+        if (_running == running && ReferenceEquals(_renderedEngine, Engine?.Invoke())) { return; }
         _running = running;
         // Stopping audio ends a check under way; ask once for how it ended.
         if (!running && SoundCheckFlow.IsActive(_state)) { _ = PollAsync(); }
@@ -73,7 +77,9 @@ public sealed class SoundCheckPanel : UserControl
     }
 
     /// <summary>Starts a check, as the button does when none runs.</summary>
-    public async Task StartAsync()
+    public Task StartAsync() => _starting.IsCompleted && _stopping.IsCompleted ? _starting = StartCoreAsync() : _starting;
+
+    private async Task StartCoreAsync()
     {
         if (_busy || !_running || Engine?.Invoke() is not { } engine || !SoundCheckFlow.Supported(engine.Info.Capabilities)) { return; }
         _busy = true;
@@ -92,8 +98,17 @@ public sealed class SoundCheckPanel : UserControl
 
     private async Task ToggleAsync()
     {
-        if (SoundCheckFlow.IsActive(_state)) { await StopAsync(); }
+        if (SoundCheckFlow.IsActive(_state)) { await CancelAsync(); }
         else { await StartAsync(); }
+    }
+
+    public Task CancelAsync() => _stopping.IsCompleted ? _stopping = CancelCoreAsync() : _stopping;
+
+    private async Task CancelCoreAsync()
+    {
+        await _starting;
+        if (SoundCheckFlow.IsActive(_state)) { await StopAsync(); }
+        StopPolling();
     }
 
     private async Task StopAsync()
@@ -146,12 +161,14 @@ public sealed class SoundCheckPanel : UserControl
 
     private void Render()
     {
-        var supported = Engine?.Invoke() is { } engine && SoundCheckFlow.Supported(engine.Info.Capabilities);
+        _renderedEngine = Engine?.Invoke();
+        var supported = _renderedEngine is { } engine && SoundCheckFlow.Supported(engine.Info.Capabilities);
         var active = SoundCheckFlow.IsActive(_state);
         var label = SoundCheckFlow.ButtonLabel(_state);
-        _button.Content = label;
-        AutomationProperties.SetName(_button, active ? "Stop the sound check" : "Run a sound check");
-        _button.IsEnabled = !_busy && supported && (active || _running);
+        var needsSetup = !active && !_running && StartRequested is not null;
+        _button.Content = needsSetup ? "Open mic setup" : label;
+        AutomationProperties.SetName(_button, needsSetup ? "Open mic setup" : active ? "Stop the sound check" : "Run a sound check");
+        _button.IsEnabled = !_busy && supported && (active || _running || needsSetup);
         var text = !supported && Engine?.Invoke() is not null
             ? "This audio engine is older than the app; restart yap to use the sound check."
             : SoundCheckFlow.Describe(_state, _running);

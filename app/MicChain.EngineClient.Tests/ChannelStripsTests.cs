@@ -67,6 +67,23 @@ public sealed class ChannelStripsTests
     }
 
     [Fact]
+    public void MixerHidesOnlyTheUnusedDefaultAppGroup()
+    {
+        var group = Group("apps") with { Stream = 1, Monitor = 0 };
+        AppAudioInfo[] apps = [App("call.exe", "Call", enabled: false), App("game.exe", "Game", group: "games")];
+        Assert.False(ChannelStrips.ShowGroup(group, apps, advanced: false));
+        Assert.True(ChannelStrips.ShowGroup(group, apps, advanced: true));
+        Assert.True(ChannelStrips.ShowGroup(Group("music"), [], false));
+        Assert.True(ChannelStrips.ShowGroup(group, [App("music.exe", "Music")], false));
+        Assert.True(ChannelStrips.ShowGroup(group, [App("music.exe", "Music", group: "apps")], false));
+        Assert.True(ChannelStrips.ShowGroup(group with { Muted = true }, [], false));
+        Assert.True(ChannelStrips.ShowGroup(group with { Level = 0.7f }, [], false));
+        Assert.True(ChannelStrips.ShowGroup(group with { Stream = 0 }, [], false));
+        Assert.True(ChannelStrips.ShowGroup(group with { Monitor = 1 }, [], false));
+        Assert.True(ChannelStrips.ShowGroup(group with { Chain = new(true, [Effect(EffectKind.Gain)]) }, [], false));
+    }
+
+    [Fact]
     public void TheSecondInputSaysWhatItNeedsAndWhereItGoes()
     {
         Assert.StartsWith("Off", ChannelStrips.Status(Input(enabled: false), [], true));
