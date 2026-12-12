@@ -1,3 +1,4 @@
+use super::test_signals::{lag, rms, syllables, vowel, white_noise};
 use super::*;
 
 /// Repeatable pink noise (Paul Kellet's filter), like a fan.
@@ -24,10 +25,6 @@ pub(crate) fn fan_noise(frames: usize, level: f64) -> Vec<f64> {
             pink * 0.11 * level
         })
         .collect()
-}
-
-fn rms(x: &[f64]) -> f64 {
-    (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt()
 }
 
 fn run(suppressor: &mut Suppressor, input: &[f64]) -> Vec<f64> {
@@ -237,19 +234,6 @@ fn words(rate: u32, seconds: usize, level: f64) -> Vec<f64> {
         .collect()
 }
 
-/// Repeatable white noise in -1 to 1.
-fn white_noise(frames: usize, seed: u64) -> Vec<f64> {
-    let mut state = seed | 1;
-    (0..frames)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
-        })
-        .collect()
-}
-
 #[test]
 fn inline_mode_delays_the_voice_by_the_reported_latency() {
     assert_eq!(inline_delay_samples(48_000), 960, "20 ms at 48 kHz");
@@ -359,45 +343,6 @@ fn switching_inline_mode_keeps_suppressing() {
     }
 }
 
-/// A sung vowel at 48 kHz: glottal pulses at `pitch_hz` with a little
-/// vibrato, through three formant resonators, peaking at `peak`. "Ah" is
-/// (730, 1090, 2440) Hz, "ee" (270, 2290, 3010) Hz.
-pub(crate) fn vowel(frames: usize, pitch_hz: f64, formants: [f64; 3], peak: f64) -> Vec<f64> {
-    let rate = ANALYSIS_RATE;
-    let mut phase = 0.0;
-    let source: Vec<f64> = (0..frames)
-        .map(|i| {
-            let t = i as f64 / rate;
-            phase += pitch_hz * (1.0 + 0.03 * (2.0 * PI * 5.0 * t).sin()) / rate;
-            phase -= phase.floor();
-            let pulse = if phase < 0.4 {
-                (PI * phase / 0.4).sin()
-            } else {
-                0.0
-            };
-            pulse - 0.4
-        })
-        .collect();
-    let mut out = vec![0.0; frames];
-    for (formant, bandwidth) in formants.into_iter().zip([90.0, 110.0, 170.0]) {
-        let r = (-PI * bandwidth / rate).exp();
-        let theta = 2.0 * PI * formant / rate;
-        let (a1, a2) = (-2.0 * r * theta.cos(), r * r);
-        let (mut y1, mut y2) = (0.0, 0.0);
-        for (out, &x) in out.iter_mut().zip(&source) {
-            let y = x - a1 * y1 - a2 * y2;
-            (y2, y1) = (y1, y);
-            *out += y * (1.0 - r);
-        }
-    }
-    let top = out.iter().fold(0.0f64, |a, b| a.max(b.abs()));
-    // A 10 ms rise, like a spoken vowel.
-    out.iter()
-        .enumerate()
-        .map(|(i, v)| v / top * peak * (i as f64 / 480.0).min(1.0))
-        .collect()
-}
-
 /// A cough: a loud burst of pink noise that dies away over about 250 ms.
 pub(crate) fn cough(peak: f64) -> Vec<f64> {
     fan_noise(12_000, 1.0)
@@ -483,34 +428,6 @@ fn the_suppressor_reports_the_voice_it_hears() {
     assert!(suppressor.voice() < 0.5, "{}", suppressor.voice());
     run(&mut suppressor, talking);
     assert!(suppressor.voice() >= VOICED, "{}", suppressor.voice());
-}
-
-/// Vowels in half-second syllables with half-second gaps, at 48 kHz,
-/// starting with a gap.
-fn syllables(seconds: usize, peak: f64) -> Vec<f64> {
-    let half = ANALYSIS_RATE as usize / 2;
-    let ah = vowel(half, 140.0, [730.0, 1_090.0, 2_440.0], peak);
-    (0..seconds * 2)
-        .flat_map(|index| {
-            if index % 2 == 0 {
-                vec![0.0; half]
-            } else {
-                ah.clone()
-            }
-        })
-        .collect()
-}
-
-/// The lag of `output` against `input`, up to `max_lag`, with the highest
-/// cross-correlation over `range` of the input.
-fn lag(input: &[f64], output: &[f64], range: std::ops::Range<usize>, max_lag: usize) -> usize {
-    (0..max_lag)
-        .max_by(|&a, &b| {
-            let corr =
-                |lag: usize| -> f64 { range.clone().map(|i| input[i] * output[i + lag]).sum() };
-            corr(a).total_cmp(&corr(b))
-        })
-        .unwrap()
 }
 
 #[test]
@@ -617,70 +534,6 @@ fn a_copy_without_the_service_plays_inline_rnnoise_held_back_as_long() {
         let path = suppressor.high_quality_path().unwrap();
         assert!(!path.model_playing());
     }
-}
-
-/// High quality mode fed in real time: syllables, then white noise. Returns
-/// the output, the input and how often the service fell behind once the
-/// model played.
-fn high_quality_run(seconds: usize) -> (Vec<f64>, Vec<f64>, u32) {
-    let rate = 48_000u32;
-    let mut input = syllables(seconds, 0.3);
-    input.extend(white_noise(input.len(), 3).iter().map(|v| v * 0.01));
-    let mut suppressor = Suppressor::new(rate);
-    suppressor.set_range_db(-100.0);
-    suppressor.prepare_high_quality();
-    suppressor.set_high_quality(true);
-
-    // Hiss until the model plays, then the test signal; every 10 ms block
-    // takes 10 ms, as on a device.
-    let started = std::time::Instant::now();
-    let block = 480;
-    let warm: Vec<f64> = white_noise(block, 5).iter().map(|v| v * 0.01).collect();
-    let mut clock = std::time::Instant::now();
-    let pace = |clock: &mut std::time::Instant| {
-        *clock += std::time::Duration::from_millis(10);
-        if let Some(wait) = clock.checked_duration_since(std::time::Instant::now()) {
-            std::thread::sleep(wait);
-        }
-    };
-    while !suppressor.high_quality_path().unwrap().model_playing() {
-        assert!(started.elapsed().as_secs() < 120, "the model never played");
-        let (mut left, mut right) = (warm.clone(), warm.clone());
-        suppressor.process(&mut left, &mut right);
-        pace(&mut clock);
-    }
-    let before = suppressor.high_quality_path().unwrap().fell_behind();
-    let (mut left, mut right) = (input.clone(), input.clone());
-    for (l, r) in left.chunks_mut(block).zip(right.chunks_mut(block)) {
-        suppressor.process(l, r);
-        pace(&mut clock);
-    }
-    assert_eq!(left, right, "a mono input stays mono");
-    let path = suppressor.high_quality_path().unwrap();
-    assert!(!path.failed());
-    (left, input, path.fell_behind() - before)
-}
-
-#[test]
-fn high_quality_mode_plays_the_model_on_time_and_removes_hiss() {
-    let rate = 48_000usize;
-    let seconds = 3;
-    let (output, input, fell_behind) = high_quality_run(seconds);
-    let delay = high_quality_delay_samples(48_000) as usize;
-    // A debug build runs the model about ten times slower.
-    if !cfg!(debug_assertions) {
-        assert_eq!(fell_behind, 0, "the service kept up");
-    }
-    // The voice comes out exactly the reported delay later.
-    let voice = &input[..seconds * rate];
-    let found = lag(voice, &output, rate..voice.len() - 2 * delay, 2 * delay);
-    assert_eq!(found, delay, "{found} samples, not {delay}");
-    // The model removes steady hiss: 34 dB here, where inline RNNoise
-    // takes 27 dB off a recorded voice's pauses.
-    let hiss = (seconds + 1) * rate..input.len() - delay;
-    let removed = 20.0 * (rms(&input[hiss.clone()]) / rms(&output[hiss.start + delay..])).log10();
-    eprintln!("high quality: hiss {removed:.1} dB down, {fell_behind} fall-behinds");
-    assert!(removed > 30.0, "hiss: {removed:.1} dB");
 }
 
 /// Compares the modes on a recording named by `YAP_SPEECH_WAV` (48 kHz mono

@@ -3521,7 +3521,8 @@ mod tests {
     /// Room tone, a cough at 0.5 s, then a vowel from 1.5 s to 2.1 s, as
     /// interleaved stereo at 48 kHz, with where the cough and the vowel are.
     fn cough_then_vowel() -> (Vec<f32>, std::ops::Range<usize>, std::ops::Range<usize>) {
-        use crate::denoise::tests::{cough, fan_noise, vowel};
+        use crate::denoise::test_signals::vowel;
+        use crate::denoise::tests::{cough, fan_noise};
         let mut mono = fan_noise(48_000 * 5 / 2, 0.003);
         let cough = cough(0.3);
         for (out, add) in mono[24_000..].iter_mut().zip(&cough) {

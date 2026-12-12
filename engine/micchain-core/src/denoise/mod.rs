@@ -921,4 +921,6 @@ fn windowed_sinc(taps: usize, cutoff: f64) -> Box<[f32]> {
 }
 
 #[cfg(test)]
+pub(crate) mod test_signals;
+#[cfg(test)]
 pub(crate) mod tests;
