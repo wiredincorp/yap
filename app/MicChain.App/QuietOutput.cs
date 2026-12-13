@@ -73,7 +73,7 @@ public static class QuietOutput
         if (output.Problem is { Length: > 0 } problem) { return problem; }
         return output.Moved.Count switch
         {
-            0 => "Mark an app below with its speaker button. It leaves your speakers while it's in your mic.",
+            0 => "Mark an app with its speaker button. It leaves your speakers while it's in your mic.",
             1 => "1 app is off your speakers.",
             var n => $"{n} apps are off your speakers.",
         };
@@ -91,7 +91,7 @@ public static class QuietOutput
         { Enabled: true, Capturing: true, OffSpeakers: true, OutputError: { Length: > 0 } error } when output is { Enabled: true } =>
             $"In your mic · still on your speakers: {error}",
         { Enabled: true, Capturing: true } => "In your mic",
-        { Enabled: true, Running: false } => "Not running · joins your mic when it starts",
+        { Enabled: true, Running: false } => "Shares when it starts",
         { Enabled: true } => "Waiting for audio to start",
         { Active: true } => "Playing",
         { Running: true } => "Quiet",

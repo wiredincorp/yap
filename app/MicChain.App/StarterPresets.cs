@@ -41,8 +41,8 @@ public static class StarterPresets
     /// <summary>"Start fresh" first: an empty chain is where every other one begins.</summary>
     public static readonly IReadOnlyList<Starter> All =
     (Starter[])[
-        new("Start fresh", "An empty chain: add effects yourself", Chain()),
-        new("Clean voice", "Rumble removed, a little warmth and presence, gentle levelling",
+        new("Start fresh", "No effects. Add your own when you’re ready.", Chain()),
+        new("Clean voice", "Reduces low rumble and keeps your voice clear and even.",
             Chain(
                 HighPass(80, 12),
                 Eq(Bell(300, -2, 1), Bell(3500, 2, 0.9f)),
@@ -55,13 +55,13 @@ public static class StarterPresets
                 Eq(Shelf(EqShape.LowShelf, 120, 2), Bell(350, -3, 1.2f), Bell(4000, 3, 0.9f), Shelf(EqShape.HighShelf, 10000, 2), DeEss(6500, -6, -32)),
                 Compressor(Style("Broadcast")),
                 Limiter(4, -1, 120))),
-        new("Podcast", "Natural and clear for long talks, with soft sibilance",
+        new("Podcast", "Natural speech with softer S sounds.",
             Chain(
                 HighPass(70, 12),
                 Eq(Bell(250, -2, 1), Bell(5000, 1.5f, 0.8f), DeEss(6000, -5, -30)),
                 Compressor(Style("Vocal")),
                 Limiter(2, -1.5f, 150))),
-        new("Noisy room", "Removes fans and hum while you talk, and keeps keyboards out between words",
+        new("Noisy room", "Reduces fans and hum while you talk and quiets the gaps between words.",
             Chain(
                 HighPass(100, 24),
                 new() { Kind = EffectKind.NoiseSuppression },
@@ -69,7 +69,7 @@ public static class StarterPresets
                 Eq(Bell(400, -2, 1), Bell(3000, 2, 1), DeEss(6500, -6, -30)),
                 Compressor(Style("Vocal")),
                 Limiter(4, -1, 120))),
-        new("Game chat", "Cuts through game audio: thin lows, forward mids, loud and steady",
+        new("Game chat", "Helps your voice stand out over game audio.",
             Chain(
                 HighPass(120, 24),
                 Gate(-45, -30, 60, 120),

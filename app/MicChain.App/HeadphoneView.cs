@@ -9,8 +9,7 @@ using Microsoft.UI.Xaml.Shapes;
 namespace MicChain.App;
 
 /// <summary>
-/// The Headphones page: the same chain editor as the Mic page, headed by the
-/// same page switcher, with one card at the top of the list that says whether
+/// The Headphones page uses the same chain editor as Mic. Its card shows whether
 /// the headphone path is set up, on and hearing what Windows plays, and offers
 /// the one next step (<see cref="HeadphoneGuide"/>).
 /// </summary>
@@ -23,25 +22,36 @@ internal sealed class HeadphoneView : UserControl
     private readonly TextBlock _message = TextStyles.Text("", TextStyles.Caption, wrap: true);
     private readonly Button _action = new();
     private readonly Button _devices = new();
+    private readonly Grid _heading = new() { ColumnSpacing = 8 };
     private readonly Action<HeadphoneConfiguration> _configure;
     private readonly Action<HeadphoneAction> _act;
     private static readonly Windows.UI.Color ProblemColor = Windows.UI.Color.FromArgb(255, 232, 72, 85);
     private HeadphoneSettings? _settings;
     private AudioState? _state;
     private bool _connected;
+    private readonly PlaybackOverview _playback = new();
     private HeadphoneGuidance? _guidance;
     private DeviceList _devicesList = new([]);
     private string? _microphoneOutput;
     private bool _syncing, _allowed = true;
 
-    public HeadphoneView(Action<MixerPage> choose, Action<HeadphoneConfiguration> configure, Action<HeadphoneAction> act)
+    public HeadphoneView(Action<HeadphoneConfiguration> configure, Action<HeadphoneAction> act)
     {
         _configure = configure;
         _act = act;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
-        Editor.TitleSlot.Content = MixerPages.Switcher(MixerPage.Headphones, choose);
         Editor.SidebarPresets.Children.Add(BuildCard());
+        var overview = new Button { Content = "Overview" };
+        AutomationProperties.SetName(overview, "Playback overview");
+        Editor.SetOverviewButton(overview);
+        Editor.Overview = _playback;
+        Editor.OverviewSignal = _playback.ShowSignal;
+        _playback.Devices.Click += (_, _) =>
+        {
+            if (_devices.Flyout is Flyout flyout) { flyout.ShowAt(_playback.Devices); }
+        };
+        Editor.ShowOverview();
         Content = Editor;
     }
 
@@ -71,22 +81,21 @@ internal sealed class HeadphoneView : UserControl
         flyout.Opening += (_, _) => { if (_settings is { } settings) { flyout.Content = DeviceForm(settings, flyout); } };
         _devices.Flyout = flyout;
 
-        var heading = new Grid { ColumnSpacing = 8 };
-        heading.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        heading.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        _heading.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        _heading.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         var title = TextStyles.Text("Headphone EQ", TextStyles.BodyStrong);
         title.VerticalAlignment = VerticalAlignment.Center;
-        heading.Children.Add(title);
-        heading.Children.Add(_enabled); Grid.SetColumn(_enabled, 1);
+        _heading.Children.Add(title);
+        _heading.Children.Add(_enabled); Grid.SetColumn(_enabled, 1);
         var status = new Grid { ColumnSpacing = 8 };
         status.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         status.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         status.Children.Add(_dot);
         status.Children.Add(_message); Grid.SetColumn(_message, 1);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new(0, 2, 0, 0) };
+        var buttons = new FlowPanel { Spacing = 8, Margin = new(0, 2, 0, 0) };
         buttons.Children.Add(_action);
         buttons.Children.Add(_devices);
-        var body = new StackPanel { Spacing = 6, Children = { heading, _route, status, buttons } };
+        var body = new StackPanel { Spacing = 6, Children = { _heading, buttons, _route, status } };
         var card = TextStyles.Card(body);
         card.Padding = new(12, 10, 12, 12);
         AutomationProperties.SetName(card, "Headphone EQ status");
@@ -147,7 +156,8 @@ internal sealed class HeadphoneView : UserControl
         _action.Content = guide.ActionLabel;
         AutomationProperties.SetName(_action, guide.ActionLabel ?? string.Empty);
         _action.IsEnabled = _allowed;
-        _devices.Content = setUpFirst ? "Set up" : guide.Action == HeadphoneAction.SetUp ? "Change devices" : "Devices";
+        _heading.Visibility = setUpFirst ? Visibility.Collapsed : Visibility.Visible;
+        _devices.Content = setUpFirst ? "Set up headphone EQ" : guide.Action == HeadphoneAction.SetUp ? "Change devices" : "Devices";
         // The name starts with the visible label, for speech input.
         AutomationProperties.SetName(_devices, setUpFirst ? "Set up headphone EQ" : guide.Action == HeadphoneAction.SetUp ? "Change devices" : "Devices for headphone EQ");
         // Restyling re-applies the template, which would close an open device form.
@@ -155,6 +165,7 @@ internal sealed class HeadphoneView : UserControl
         if (_devices.Style != style) { _devices.Style = style; }
         _devices.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
         _devices.IsEnabled = _allowed;
+        _playback.Update(guide, _settings, _allowed && ready);
         Editor.IsEnabled = _allowed && _settings is not null;
     }
 

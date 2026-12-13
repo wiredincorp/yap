@@ -158,7 +158,7 @@ public static class CableSetup
             return cable.Enabled
                 ? new(CableStage.Ready, cable,
                     $"{cable.Name} can carry your processed sound to other apps. Your own microphone stays selected as yap's Input.",
-                    [], CableAction.Use, "Use this cable")
+                    [], CableAction.Use, "Connect to other apps")
                 : new(CableStage.TurnedOff, cable,
                     $"{cable.Name} is installed but turned off in Windows sound settings. yap can turn it on and use it to carry your processed sound to other apps.",
                     [], CableAction.Use, "Turn on and use this cable");
@@ -200,7 +200,7 @@ public static class CableSetup
 
         var working = checks.All(check => check.Ok);
         return new(CableStage.Routed, cable,
-            working ? $"Working: other apps hear your processed sound through {cable.Name}."
+            working ? $"Connected to {cable.Name}. Test the signal, then select the microphone below in your app."
                 : $"yap is sending to {cable.Name}, but something needs attention.",
             checks);
     }
@@ -209,7 +209,7 @@ public static class CableSetup
     public static readonly TimeSpan HearingPatience = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// The "Discord can hear you" verdict from two answers of the engine's cable check: the
+    /// The virtual microphone signal check from two answers of the engine's cable check: the
     /// first one of this check and the latest. yap's sound found on the cable's recording side
     /// means any app recording <paramref name="microphone"/> hears it; sound that does not
     /// arrive three times running means something on the cable is off.
@@ -222,7 +222,7 @@ public static class CableSetup
         if (heard > 0)
         {
             var delay = latest.DelayMs is { } ms ? $" It arrives {ms.ToString("0", CultureInfo.InvariantCulture)} ms after your microphone picks it up." : string.Empty;
-            return (Hearing.Heard, $"Discord can hear you: your voice reaches {microphone}.{delay} Make sure Discord's input device is {microphone}.");
+            return (Hearing.Heard, $"Your voice reaches {microphone}.{delay} Make sure Discord's input device is {microphone}.");
         }
         if (missed >= 3)
         {

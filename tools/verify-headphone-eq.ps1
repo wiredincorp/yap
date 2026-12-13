@@ -37,9 +37,7 @@ function Invoke-FooterHeadphoneToggle {
 try {
     Start-YapApp
     Set-YapWindowSize 1100 820
-    Invoke-Element (Get-Name 'Mic. Switch page')
-    Switch-Toggle (Get-Name 'Headphones')
-    $null = Get-Name 'Headphones. Switch page'
+    Select-Element (Get-Id 'SectionHeadphones')
     # Not set up: a plain explanation and one action; no switch to flip yet.
     $null = Wait-Until { (Read-Status) -match 'spare virtual cable' } 'the set-up explanation'
     if (Find-Id 'HeadphoneEnabled') { throw 'The on/off switch shows before anything is set up' }
@@ -49,7 +47,7 @@ try {
         $part = Get-Id $id
         if ($part.Current.BoundingRectangle.IsEmpty) { throw "The footer's $id is hidden on the Headphones page" }
     }
-    if ((Footer-Name) -ne 'Set up headphone EQ') { throw "The footer's headphone EQ button says '$(Footer-Name)' before set-up" }
+    if ((Footer-Name) -ne 'Set up headphones') { throw "The footer's headphone EQ button says '$(Footer-Name)' before set-up" }
     Assert-WithinWindow @('StreamStatus', 'FooterHeadphones', 'PlayButton') '1100x820 Headphones footer'
     Save-Step 'wide-1-not-set-up'
 
@@ -107,12 +105,7 @@ try {
     Invoke-FooterHeadphoneToggle
     $null = Wait-Until { (Read-Audio).settings.headphones.enabled } 'the footer menu to turn headphone EQ on'
 
-    # Back to the Mic page from the same switcher.
-    Invoke-Element (Get-Name 'Headphones. Switch page')
-    $menuItem = [System.Windows.Automation.PropertyCondition]::new($Uia::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)
-    $micName = [System.Windows.Automation.PropertyCondition]::new($Uia::NameProperty, 'Mic')
-    $condition = [System.Windows.Automation.AndCondition]::new((Get-YapSession).Filter, $menuItem, $micName)
-    Switch-Toggle (Wait-Until { $Desktop.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition) } 'Mic menu item')
+    Select-Element (Get-Id 'SectionEffects')
     $null = Get-Name 'Edit Gain 1'
     # Wide windows keep headphone EQ in the footer while it is on, and drop it once it is off.
     $null = Wait-Until { Footer-Shown } 'the footer to keep headphone EQ on the Mic page while it is on'

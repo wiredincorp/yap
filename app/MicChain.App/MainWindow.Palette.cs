@@ -43,7 +43,9 @@ public sealed partial class MainWindow
         var ready = _engine is not null && !_busy;
         var headphones = _page == MixerPage.Headphones;
         var editor = ActiveChainEditor;
-        var chainPage = headphones ? MixerPage.Headphones : MixerPage.Effects;
+        var channel = _page == MixerPage.Channels && _channelsView?.ShownEditor is not null;
+        var chainPage = channel ? MixerPage.Channels : headphones ? MixerPage.Headphones : MixerPage.Effects;
+        var excludeNoise = headphones || (channel && !editor.VoiceChain);
         var chainReady = ready && ChainControls.IsEnabled && editor.IsEnabled;
 
         // The chain first: with an empty search, the effects you have are one Enter away.
@@ -58,7 +60,7 @@ public sealed partial class MainWindow
 
         // Plugins you added lately come next, most recent first; the rest wait further down.
         var shelf = PluginShelf.State;
-        var groups = chainReady && !headphones
+        var groups = chainReady && !headphones && !channel
             ? PluginLibrary.Group(EffectsEditor.AvailablePlugins).Where(g => !g.Surround && !shelf.IsHidden(g.Key)).ToList()
             : [];
         var recentKeys = shelf.Recent.ToList();
@@ -83,7 +85,12 @@ public sealed partial class MainWindow
                     OnMuteClicked(this, new RoutedEventArgs());
                 }, Keywords: "silence sound volume"));
             }
-            if (_state?.Status == AudioStatus.Running && SoundCheckFlow.Supported(_engine?.Info.Capabilities))
+            if (_state?.Status != AudioStatus.Running && SoundCheckFlow.Supported(_engine?.Info.Capabilities))
+            {
+                commands.Add(new("Sound check", "Audio", "\uE720", () => _ = StartPreviewAsync(),
+                    "Open mic setup to start a test", "test listen record playback hear myself"));
+            }
+            else if (SoundCheckFlow.Supported(_engine?.Info.Capabilities))
             {
                 commands.Add(new("Sound check", "Audio", "\uE720", () =>
                 {
@@ -109,24 +116,24 @@ public sealed partial class MainWindow
         // The pages, then the soundboard's sounds: playing one is a search away.
         AddPageCommands(commands);
 
-        if (!headphones) { AddPresetCommands(commands); }
+        if (!headphones && !channel) { AddPresetCommands(commands); }
 
         if (chainReady)
         {
-            if (NoiseGuide.Offered(EffectKind.NoiseSuppression, headphones, _engine?.Info.Capabilities))
+            if (NoiseGuide.Offered(EffectKind.NoiseSuppression, excludeNoise, _engine?.Info.Capabilities))
             {
                 commands.Add(NoiseToggleCommand(editor, chainPage));
             }
             foreach (var (kind, glyph, description) in EffectBrowser.BuiltInEffects)
             {
-                if (!NoiseGuide.Offered(kind, headphones, _engine?.Info.Capabilities)) { continue; }
+                if (!NoiseGuide.Offered(kind, excludeNoise, _engine?.Info.Capabilities)) { continue; }
                 var effect = kind;
                 commands.Add(new(EffectBrowser.Label(kind), "Add effect", glyph, () =>
                 {
                     ShowPage(chainPage);
                     editor.Add(EffectBrowser.Default(effect));
                     ShowMixerTab(EditorTab);
-                }, description, "add new built-in"));
+                }, description, $"add new built-in {EffectBrowser.SearchTerms(EffectBrowser.Label(kind))}"));
             }
             foreach (var group in groups.Except(recentGroups)) { commands.Add(PluginCommand(group, "Add plugin")); }
         }
@@ -215,6 +222,24 @@ public sealed partial class MainWindow
             "Look for new VST3 and VST2 plugins", "vst vst2 vst3 find refresh"));
         commands.Add(new("Plugin library", "Settings", "", () => ShowSettingsTab(PluginsTab), "Favorites, hidden plugins and plugin folders", "vst folders"));
         commands.Add(new("Audio settings", "Settings", "", () => ShowSettingsTab(AudioTab), "Engine, buffer, sample rate and ASIO", "latency asio buffer"));
+        commands.Add(new("Monitor mode", "Audio", "", () => FocusAudio(MonitorTapRow), "Choose which effects you hear", "listen lower delay"));
+        commands.Add(new("ASIO buffer size", "Audio", "", () => FocusAudio(AsioBufferRow.Visibility == Visibility.Visible ? AsioBufferRow : EnginePresetRow), "Available in Custom with a compatible ASIO driver"));
+        commands.Add(new("Safety margin", "Audio", "", () => FocusAudio(MarginMs.ActualHeight > 0 ? MarginMs : EnginePresetRow), "Choose Custom to adjust the extra audio buffer", "clicks gaps jitter"));
+        commands.Add(new("Mic overview", "Mic", "\uE720", () =>
+        {
+            ShowPage(MixerPage.Effects);
+            EffectsEditor.ShowOverview();
+        }, "Check your mic, choose a starting sound or listen back"));
+        commands.Add(new("Playback overview", "Headphones", "\uE7F6", () =>
+        {
+            ShowPage(MixerPage.Headphones);
+            _headphoneView?.Editor.ShowOverview();
+        }, "Check sound before and after headphone effects"));
+        commands.Add(new("Headphone devices", "Headphones", "", ShowHeadphoneDevices, "Choose playback cable and headphones"));
+        if (_state?.Status == AudioStatus.Running && SupportsDelay(_engine))
+        {
+            commands.Add(new("Delay breakdown", "Audio", "", ShowDelayDetails, "See which parts of the audio path add delay", "latency buffers"));
+        }
         commands.Add(new("Hotkeys", "Settings", "", () => ShowSettingsTab(HotkeysTab),
             "Keys for mute, push-to-talk, the monitor and soundboard pads that work in any app", "global shortcut keyboard push to talk ptt mute bind key"));
         commands.Add(new("Appearance", "Settings", "", () => ShowSettingsTab(AppearanceTab), "Theme, background, tint and size", "theme color dark light mica acrylic"));
@@ -224,10 +249,16 @@ public sealed partial class MainWindow
             commands.Add(new($"{choice} theme", "Appearance", "", () => ThemeChoice.SelectedItem = choice, Keywords: "theme mode"));
         }
         commands.Add(new("Show setup guide", "Help", "\uE897", ShowSetupGuide,
-            "Pick your mic, set up the virtual mic and choose a starting sound", "onboarding welcome start tour help first run wizard"));
+            "Check your mic, try a sound and connect to other apps", "onboarding welcome start tour help first run wizard"));
         commands.Add(new("About yap", "Settings", "", () => ShowSettingsTab(AboutButton), Keywords: "version"));
         commands.Add(new("Customize footer…", "Appearance", "\uE70F", OpenFooterCustomizer, "Reorder, show or hide the meters, input, output, headphone EQ and buttons", "footer bar layout arrange hide show order"));
         if (ready) { commands.Add(new("Refresh devices", "Audio", "", () => OnRefreshClicked(this, new RoutedEventArgs()), Keywords: "reload rescan devices")); }
+    }
+
+    private void FocusAudio(FrameworkElement element)
+    {
+        ShowSettingsTab(AudioTab);
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => element.StartBringIntoView());
     }
 
     private Command PluginCommand(PluginGroup group, string section)

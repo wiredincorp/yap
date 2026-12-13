@@ -298,11 +298,12 @@ public sealed class CableHearingTests
     private static CableHearing At(ulong heard, ulong missed, float? delay = null) => new(true, heard, missed, delay, "{rec}");
 
     [Fact]
-    public void Sound_found_on_the_recording_side_means_discord_can_hear()
+    public void A_cable_check_does_not_claim_to_verify_the_Discord_input()
     {
         var (verdict, text) = CableSetup.JudgeHearing(At(4, 9), At(5, 9, 38.4f), false, TimeSpan.FromSeconds(2), Mic);
         Assert.Equal(Hearing.Heard, verdict);
-        Assert.Contains("Discord can hear you", text);
+        Assert.DoesNotContain("Discord can hear you", text);
+        Assert.Contains($"Your voice reaches {Mic}", text);
         Assert.Contains("38 ms", text);
     }
 

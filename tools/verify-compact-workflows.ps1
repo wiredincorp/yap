@@ -7,11 +7,24 @@ $null = New-YapSession -AppPath $AppPath -Name compact -Settings @{
 } -Ui @{Width=640;Height=540;Scale=150} -Catalog $catalog
 
 function Show-PageControl([string]$Page, [scriptblock]$FindControl) {
-    $scroll = (Get-Id $Page).GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
-    # Small steps, so a control is found as soon as it shows; enough of them for a long page.
+    $viewer = Get-Id $Page
+    $scroll = $viewer.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+    # WinUI also reports a nonempty rectangle for controls below the viewport.
+    # Scroll until the requested control actually fits in the visible part.
     for ($step = 0; $step -lt 80; $step++) {
         $control = & $FindControl
-        if ($control -and -not $control.Current.BoundingRectangle.IsEmpty) { return }
+        if ($control -and -not $control.Current.BoundingRectangle.IsEmpty) {
+            [object]$item = $null
+            if ($step -eq 0 -and $control.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$item)) {
+                $item.ScrollIntoView()
+                Invoke-Pump 500
+                continue
+            }
+            # The ScrollViewer's UIA rectangle can cover its entire content.
+            $bounds = $control.Current.BoundingRectangle
+            $window = (Get-YapSession).Window.Current.BoundingRectangle
+            if ($bounds.Top -ge $window.Top -and $bounds.Bottom -le $window.Bottom) { return }
+        }
         if ($scroll.Current.VerticalScrollPercent -ge 100) { break }
         $scroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount, [System.Windows.Automation.ScrollAmount]::SmallIncrement)
         Invoke-Pump 250
@@ -135,12 +148,12 @@ $endpoints = Join-Path $session.Profile 'cable-endpoints.json'
 try {
     Start-YapApp -Environment @{YAP_UI_TEST_CABLE_ENDPOINTS=$endpoints}
     Set-YapWindowSize 420 600
-    $null = Get-Id 'CableHint'
+    Assert-WithinWindow @('CompactCableHint', 'AddEffect', 'MicOverview') 'compact first-run setup and add effect'
     $null = Open-YapEffectBrowser
     Assert-WithinWindow @('EffectBrowserList') 'compact first run' -Names @('Search effects','Close effect browser')
     if ((Get-Id 'EffectBrowserList').Current.BoundingRectangle.Height -lt 60) { throw 'The first-run notice squeezed out the effect results' }
     Invoke-Element (Get-Name 'Close effect browser')
-    $null = Get-Id 'CableHint'
+    Assert-WithinWindow @('CompactCableHint', 'AddEffect', 'MicOverview') 'compact first-run setup and add effect'
     Write-Host 'PASS The effect browser fits during setup and closing it restores the cable notice'
 } finally {
     Stop-YapApp

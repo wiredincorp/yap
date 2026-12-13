@@ -6,7 +6,7 @@ namespace MicChain.App;
 /// </summary>
 public static class OnboardingFlow
 {
-    public const int Welcome = 0, Microphone = 1, OtherApps = 2, Sound = 3, Done = 4;
+    public const int Welcome = 0, Microphone = 1, Sound = 2, OtherApps = 3, Done = 4;
 
     /// <summary>
     /// The guide opens by itself only on a fresh install: <see cref="UiPreferences.Load(string, bool)"/>
@@ -14,6 +14,13 @@ public static class OnboardingFlow
     /// value, which loads as seen, so existing users are not sent through it.
     /// </summary>
     public static bool OpensAtStart(UiPreferences preferences) => preferences.SetupGuideSeen == false;
+
+    public static string SummaryTitle(bool connected, bool inputHeard, bool routed, bool verified) =>
+        !connected ? "Reconnect your microphone"
+        : !inputHeard ? "Check your microphone"
+        : !routed ? "Connect to other apps"
+        : !verified ? "Check your virtual microphone"
+        : "Your microphone is ready";
 
     /// <summary>
     /// The mic test mutes yap's output first unless it goes to a virtual cable: on a new
@@ -36,7 +43,7 @@ public static class OnboardingFlow
 
     /// <summary>The one line on the last step that says what <see cref="Cleanup"/> will do.</summary>
     public static string FinishNote(bool startedAudio, bool outputIsCable) =>
-        outputIsCable ? "yap keeps running after you finish, so other apps hear you."
+        outputIsCable ? "yap keeps running after you finish. Select the virtual microphone in each app."
         : startedAudio ? "Finishing stops the mic test. Press play in the footer when you want yap on."
         : string.Empty;
 

@@ -5,8 +5,7 @@ namespace MicChain.App;
 /// <summary>
 /// Global hotkeys (Settings › Hotkeys): mute, push-to-talk, the monitor,
 /// stopping sounds and a key per soundboard pad. They are registered with
-/// Windows while the window is open and do what the footer's buttons and the
-/// pads do.
+/// Windows while yap runs, including when its window is hidden in the tray.
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -16,6 +15,72 @@ public sealed partial class MainWindow
     private DispatcherQueueTimer? _pushToTalkTail;
     private int _hotkeyGeneration;
     private bool _hotkeyIntentQueued;
+
+    private volatile bool _inTray;
+    private bool _closingWindow, _exiting;
+
+    internal void RestoreFromTray()
+    {
+        if (!_inTray || _closed) { return; }
+        _inTray = false;
+        AppWindow.Show();
+        UpdateMixerView();
+    }
+
+    private void OnWindowClosing(Microsoft.UI.Windowing.AppWindow sender, Microsoft.UI.Windowing.AppWindowClosingEventArgs args)
+    {
+        if (_exiting || _closed) { return; }
+        var keepShortcuts = _preferences.Hotkeys is { Count: > 0 } && _engine is not null;
+        if (!keepShortcuts && !_guide.IsOpen && _guideCleanup.IsCompleted && !_closingWindow) { return; }
+        args.Cancel = true;
+        // Finish the native close event before hiding or closing the window.
+        DispatcherQueue.TryEnqueue(async () => await DismissWindowAsync(keepShortcuts));
+    }
+
+    private async Task DismissWindowAsync(bool keepShortcuts)
+    {
+        if (_closed || _closingWindow) { return; }
+        _closingWindow = true;
+        try
+        {
+            _hotkeysView?.StopCapture();
+            _pushToTalkTail?.Stop();
+            var wasTalking = _hotkeyIntent.Talking || _hotkeyIntent.Mute == true;
+            _hotkeyIntent.StopTalking();
+            if (_guide.IsOpen) { _guide.Close(); }
+            await _guideCleanup;
+            await _micPreview.CancelAsync();
+            await SettingsSoundCheck.CancelAsync();
+            if (wasTalking && _engine is not null)
+            {
+                if (await WaitIdleAsync() && _state?.Settings.Muted == false)
+                {
+                    MuteButton.IsChecked = true;
+                    await ApplyMuteAsync();
+                }
+                if (_engine is not null && _state?.Settings.Muted != true)
+                {
+                    ShowChainMessage("Couldn’t mute your mic. Check the connection and try closing again.");
+                    _relaunchAfterUpdate = false;
+                    return;
+                }
+            }
+            if (keepShortcuts && _engine is not null)
+            {
+                _inTray = true;
+                _input.Reset();
+                _output.Reset();
+                UpdateMixerView();
+                AppWindow.Hide();
+            }
+            else
+            {
+                _exiting = true;
+                Close();
+            }
+        }
+        finally { _closingWindow = false; }
+    }
 
     private void SetUpHotkeys()
     {
@@ -57,6 +122,12 @@ public sealed partial class MainWindow
     private async Task RegisterHotkeysAsync(bool suspend = false)
     {
         if (_closed) { return; }
+        if (_hotkeyIntent.Talking)
+        {
+            _pushToTalkTail?.Stop();
+            _hotkeyIntent.StopTalking();
+            FlushHotkeyIntent();
+        }
         var generation = ++_hotkeyGeneration;
         var plan = HotkeyPlan.Build(_preferences.Hotkeys, _soundboardView?.Clips.Select(c => c.Id) ?? [],
             action => HotkeyAction.Title(action, id => _soundboardView?.Clips.FirstOrDefault(c => c.Id == id)?.Name));
@@ -78,7 +149,8 @@ public sealed partial class MainWindow
 
     private void OnHotkeyPressed(string action)
     {
-        if (_closed) { return; }
+        if (_closed || _closingWindow || _exiting) { return; }
+        if (_guideStartedAudio && !OutputIsCable && action is HotkeyAction.Mute or HotkeyAction.PushToTalk) { return; }
         switch (action)
         {
             case HotkeyAction.Mute:

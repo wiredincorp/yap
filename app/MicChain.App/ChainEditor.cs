@@ -89,7 +89,6 @@ public sealed class ChainEditor : UserControl
         Content = new FontIcon { Glyph = "\uE7E8", FontSize = 16 }, Width = 32, Height = 32, Padding = new(0), CornerRadius = new(8),
         Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new(0),
     };
-    private readonly TextBlock _count = TextStyles.Text("", TextStyles.SecondaryCaption);
     private readonly TextBlock _pluginLatency = TextStyles.Text("", TextStyles.SecondaryCaption);
     private readonly StackPanel _empty = new() { Spacing = 4, Margin = new(0, 16, 0, 0), Visibility = Visibility.Collapsed };
     private readonly Button _add = new() { Width = 32, Height = 32 };
@@ -168,6 +167,8 @@ public sealed class ChainEditor : UserControl
     /// <summary>Engine access for plugin effects; null while disconnected.</summary>
     public IPluginBridge? Plugins { get; set; }
     /// <summary>Whether the entire effect chain is currently bypassed.</summary>
+    internal bool VoiceChain => _voiceChain;
+
     public bool ChainBypassed
     {
         get => _bypass.IsChecked == true;
@@ -235,7 +236,14 @@ public sealed class ChainEditor : UserControl
     public double? ActiveSampleRate
     {
         get => _activeSampleRate;
-        set { if (_activeSampleRate == value) { return; } _activeSampleRate = value; foreach (var model in _effects) { model.Editor?.SetSampleRate(value); } }
+        set
+        {
+            if (_activeSampleRate == value) { return; }
+            _activeSampleRate = value;
+            if (value is null) { ClearAnalysis(); }
+            foreach (var model in _effects) { model.Editor?.SetSampleRate(value); }
+            UpdateAnalysisPolling();
+        }
     }
 
     /// <summary>False while Settings covers the mixer; embedded editors hide.</summary>
@@ -269,16 +277,40 @@ public sealed class ChainEditor : UserControl
     private bool LabelledActions => _width >= 980;
 
     /// <summary>
-    /// The preset slot at the top of the sidebar, right under the Effects heading.
+    /// The preset slot below the overview and chain controls.
     /// Shows only while the list is a sidebar (Split view).
     /// </summary>
-    public Grid SidebarPresets { get; } = new();
+    public StackPanel SidebarPresets { get; } = new() { Spacing = 6 };
     /// <summary>
     /// The bottom of the sidebar, under a hairline: the window puts input and
     /// output here. It shows only while the list is a sidebar (Split view).
     /// </summary>
     public Grid SidebarFooter { get; } = new();
-    /// <summary>The list's heading: "Effects", or the window's page switcher.</summary>
+    internal FrameworkElement? Overview { get; set; }
+
+    internal void SetOverviewButton(Button button)
+    {
+        button.FontSize = 13;
+        button.Padding = new(8, 4, 8, 4);
+        button.Click += (_, _) => ShowOverview();
+        TitleSlot.Content = button;
+    }
+
+    internal Action<AnalysisSnapshot?>? OverviewSignal { get; set; }
+    private readonly TextBlock _bypassNote = TextStyles.Text("Effects bypassed · Audio passes through unchanged", TextStyles.Caption, wrap: true);
+
+    internal bool HasEmbeddedEditor => _host is not null;
+
+    internal void ShowOverview()
+    {
+        if (Overview is null) { return; }
+        CloseBrowser(restoreFocus: false);
+        _selected = null;
+        RenderRows();
+        RenderPane();
+        if (_view == ChainView.List) { EditRequested?.Invoke(this, EventArgs.Empty); }
+    }
+    /// <summary>The overview action or the channel editor’s back button.</summary>
     public ContentControl TitleSlot { get; } = new();
     private readonly Border _sidebarFooter = new();
 
@@ -339,27 +371,33 @@ public sealed class ChainEditor : UserControl
         _listPanel.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
         // Same 40 px header height as the editor pane, so both titles line up.
         var header = new Grid { ColumnSpacing = 8, MinHeight = 40 };
-        header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        // The window puts the page switcher here; until then, the plain title.
-        var title = TextStyles.Text("Effects", TextStyles.Subtitle);
-        title.VerticalAlignment = VerticalAlignment.Center;
-        TitleSlot.Content = title;
         TitleSlot.VerticalAlignment = VerticalAlignment.Center;
+        TitleSlot.IsTabStop = false;
         header.Children.Add(TitleSlot);
-        _count.VerticalAlignment = VerticalAlignment.Center;
-        _count.Margin = new(0, 4, 0, 0);
-        header.Children.Add(_count); Grid.SetColumn(_count, 1);
         AutomationProperties.SetAutomationId(_bypass, "ChainBypass");
         AutomationProperties.SetName(_bypass, "Bypass chain");
-        ToolTipService.SetToolTip(_bypass, "Bypass the whole chain");
-        _bypass.Checked += (_, _) => { EditChanged(); UpdateDelays(); };
-        _bypass.Unchecked += (_, _) => { EditChanged(); UpdateDelays(); };
-        header.Children.Add(_bypass); Grid.SetColumn(_bypass, 2);
-        // A plain plus in the accent colour: the one primary action of the list.
-        _add.Content = new FontIcon { Glyph = "\uE710", FontSize = 16, Style = TextStyles.Get("EffectIconStyle") };
+        ToolTipService.SetToolTip(_bypass, "Compare without effects. Bypass keeps audio playing.");
+        _bypassNote.Visibility = Visibility.Collapsed;
+        if (target != ChainTarget.Mic) { SidebarPresets.Children.Add(_bypassNote); }
+        _bypass.Checked += (_, _) => { _bypassNote.Visibility = Visibility.Visible; EditChanged(); UpdateDelays(); };
+        _bypass.Unchecked += (_, _) => { _bypassNote.Visibility = Visibility.Collapsed; EditChanged(); UpdateDelays(); };
+        header.Children.Add(_bypass); Grid.SetColumn(_bypass, 1);
+        var plus = new FontIcon { Glyph = "\uE710", FontSize = 16, Style = TextStyles.Get("EffectIconStyle") };
+        var addLabel = new TextBlock { Text = "Add effect", VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+        _add.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { plus, addLabel } };
+        bool? labelled = null;
+        header.SizeChanged += (_, e) =>
+        {
+            var fits = e.NewSize.Width >= 300;
+            if (labelled == fits) { return; }
+            labelled = fits;
+            addLabel.Visibility = fits ? Visibility.Visible : Visibility.Collapsed;
+            _add.Width = fits ? double.NaN : 32;
+            _add.Padding = fits ? new(8, 0, 8, 0) : new(0);
+        };
         _add.Style = TextStyles.Get("QuietButtonStyle");
         ToolTipService.SetToolTip(_add, target switch
         {
@@ -370,14 +408,18 @@ public sealed class ChainEditor : UserControl
         AutomationProperties.SetAutomationId(_add, "AddEffect");
         AutomationProperties.SetName(_add, "Add effect");
         _add.Click += (_, _) => OpenBrowser();
-        header.Children.Add(_add); Grid.SetColumn(_add, 3);
+        header.Children.Add(_add); Grid.SetColumn(_add, 2);
         AutomationProperties.SetAutomationId(_pluginLatency, "PluginChainLatency");
         ToolTipService.SetToolTip(_pluginLatency, "Delay the effects add: inline or High quality noise suppression and what the active plugins report");
         _pluginLatency.Visibility = Visibility.Collapsed;
         var heading = new StackPanel { Children = { header, _pluginLatency } };
         _listPanel.Children.Add(heading);
         SidebarPresets.Margin = new(0, 0, 0, 4);
-        _listPanel.Children.Add(SidebarPresets); Grid.SetRow(SidebarPresets, 1);
+        if (target == ChainTarget.Mic)
+        {
+            _listPanel.Children.Add(SidebarPresets);
+            Grid.SetRow(SidebarPresets, 1);
+        }
         _browser.Chosen += (_, value) => { CloseBrowser(); AddEffect(value); };
         _browser.ScanRequested += (_, _) => { CloseBrowser(restoreFocus: false); ScanRequested?.Invoke(this, EventArgs.Empty); };
         _browser.Dismissed += (_, _) => CloseBrowser();
@@ -397,7 +439,6 @@ public sealed class ChainEditor : UserControl
         {
             if (_syncingSelection) { return; }
             _selected = (_list.SelectedItem as Grid)?.Tag as Model;
-            UpdateRowActions();
             RenderPane();
         };
         _list.KeyDown += (_, e) =>
@@ -428,11 +469,23 @@ public sealed class ChainEditor : UserControl
         {
             ChainTarget.Hear => "Add Parametric EQ to shape what you hear.",
             ChainTarget.Channel or ChainTarget.Voice => "Add an effect to shape this channel.",
-            _ => "Your microphone, without the noise.",
+            _ => "How do you want to sound?",
         }, TextStyles.BodyStrong, wrap: true));
-        _empty.Children.Add(TextStyles.Text("Add an effect to start your chain. Drag effects to reorder them.", TextStyles.SecondaryBody, wrap: true));
-        listArea.Children.Add(_empty);
-        _listPanel.Children.Add(listArea); Grid.SetRow(listArea, 2);
+        _empty.Children.Add(TextStyles.Text(target == ChainTarget.Mic ? "Try a preset or add an effect with +." : "Add an effect with +. Drag effects to reorder them.", TextStyles.SecondaryBody, wrap: true));
+        // The headphone setup card and channel help scroll with the effects.
+        if (target != ChainTarget.Mic)
+        {
+            _list.Header = new StackPanel { Margin = new(8, 0, 8, 0), Spacing = 8, Children = { SidebarPresets, _empty } };
+            Grid.SetRow(listArea, 1);
+            Grid.SetRowSpan(listArea, 2);
+        }
+        else
+        {
+            Grid.SetRow(listArea, 2);
+            _empty.Margin = new(0, 4, 0, 0);
+            _list.Header = new StackPanel { Margin = new(8, 0, 8, 6), Spacing = 6, Children = { _bypassNote, _empty } };
+        }
+        _listPanel.Children.Add(listArea);
         _listPanel.RowDefinitions.Add(new() { Height = GridLength.Auto });
         _sidebarFooter.Style = TextStyles.Get("SidebarFooterStyle");
         _sidebarFooter.Margin = new(0, 4, 0, 0);
@@ -475,7 +528,7 @@ public sealed class ChainEditor : UserControl
         SetVisible(_listCard, _view is ChainView.Split or ChainView.List);
         SetVisible(_pane, _view is ChainView.Split or ChainView.Editor);
         SetVisible(_splitter, split);
-        SetVisible(SidebarPresets, split || (_slotInList && _view == ChainView.List));
+        SetVisible(SidebarPresets, split || ((_slotInList || OverviewSignal is not null) && _view == ChainView.List));
         // Input and output moved to the window's footer; the sidebar's footer
         // shows only if something is placed in it.
         SetVisible(_sidebarFooter, split && SidebarFooter.Children.Count > 0);
@@ -510,18 +563,6 @@ public sealed class ChainEditor : UserControl
             if (element is ButtonBase or ToggleSwitch) { return true; }
         }
         return false;
-    }
-
-    /// <summary>A row's actions button shows on the selected row, on hover and with keyboard focus.</summary>
-    private void UpdateRowActions()
-    {
-        foreach (var model in _effects)
-        {
-            if (model.More is { } more)
-            {
-                Motion.FadeTo(more, model.Hovered || ReferenceEquals(model, _selected) || more.FocusState != FocusState.Unfocused ? 1 : 0);
-            }
-        }
     }
 
     public void ApplyPresentation(ElementTheme theme, double scale, UiPreferences preferences, bool highContrast, Windows.UI.Color contrastBackground)
@@ -863,9 +904,10 @@ public sealed class ChainEditor : UserControl
 
     private void UpdateAnalysisPolling()
     {
-        var dockedVisible = _surfaceActive && !IsBrowserOpen && _view is ChainView.Split or ChainView.Editor && _selected?.Editor is not null;
-        var poppedVisible = _effects.Any(m => m.Window is not null && m.Editor is not null);
-        var active = _readAnalysis is not null && IsLoaded && (dockedVisible || poppedVisible);
+        var dockedVisible = _surfaceActive && _overlays == 0 && !IsBrowserOpen && _view is ChainView.Split or ChainView.Editor
+            && (_selected?.Editor is not null || (_selected is null && OverviewSignal is not null));
+        var poppedVisible = _effects.Any(m => m.Window is { Visible: true } && m.Editor is not null);
+        var active = _readAnalysis is not null && _activeSampleRate is > 0 && IsLoaded && (dockedVisible || poppedVisible);
         if (active)
         {
             if (!_analysisTimer.IsEnabled) { _analysisTimer.Start(); }
@@ -879,6 +921,7 @@ public sealed class ChainEditor : UserControl
     private void ClearAnalysis()
     {
         _lastAnalysisSequence = 0;
+        OverviewSignal?.Invoke(null);
         _lastAnalysisLive = false;
         foreach (var model in _effects) { model.Editor?.SetAnalysis(null, -1); }
     }
@@ -889,12 +932,13 @@ public sealed class ChainEditor : UserControl
         if (_analysis.Sequence == _lastAnalysisSequence && _analysis.Live == _lastAnalysisLive) { return; }
         _lastAnalysisSequence = _analysis.Sequence;
         _lastAnalysisLive = _analysis.Live;
+        if (_selected is null && _surfaceActive) { OverviewSignal?.Invoke(_analysis.Live ? _analysis : null); }
         var dockedVisible = _surfaceActive && !IsBrowserOpen && _view is ChainView.Split or ChainView.Editor;
         for (var i = 0; i < _effects.Count; i++)
         {
             var model = _effects[i];
             if (model.Editor is not { } editor) { continue; }
-            if (model.Window is not null || (dockedVisible && ReferenceEquals(model, _selected)))
+            if (model.Window is { Visible: true } || (model.Window is null && dockedVisible && ReferenceEquals(model, _selected)))
             {
                 editor.SetAnalysis(_analysis.Live ? _analysis : null, i);
             }
@@ -1026,10 +1070,8 @@ public sealed class ChainEditor : UserControl
             }
             while (_rows.Count > _effects.Count) { _rows.RemoveAt(_rows.Count - 1); }
             for (var i = 0; i < _effects.Count; i++) { Relabel(_effects[i], i); }
-            _count.Text = _effects.Count == 0 ? string.Empty : $"{_effects.Count}";
             _empty.Visibility = _effects.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             _list.SelectedItem = _rows.FirstOrDefault(row => ReferenceEquals(row.Tag, _selected));
-            UpdateRowActions();
         }
         finally { _syncingSelection = false; }
     }
@@ -1108,14 +1150,11 @@ public sealed class ChainEditor : UserControl
         var marks = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Children = { delay, status } };
         row.Children.Add(marks); Grid.SetColumn(marks, 2);
 
-        // Hidden until hover, selection or focus fades it in (UpdateRowActions).
-        var more = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 16 }, Width = 28, Height = 28, Style = TextStyles.Get("QuietButtonStyle"), VerticalAlignment = VerticalAlignment.Center, Opacity = 0 };
+        var more = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 16 }, Width = 28, Height = 28, Style = TextStyles.Get("QuietButtonStyle"), VerticalAlignment = VerticalAlignment.Center };
         model.More = more;
-        ToolTipService.SetToolTip(more, "More");
-        row.PointerEntered += (_, _) => { model.Hovered = true; UpdateRowActions(); UpdateAmount(model); };
-        row.PointerExited += (_, _) => { model.Hovered = false; UpdateRowActions(); UpdateAmount(model); };
-        more.GotFocus += (_, _) => UpdateRowActions();
-        more.LostFocus += (_, _) => UpdateRowActions();
+        ToolTipService.SetToolTip(more, "Effect actions and amount");
+        row.PointerEntered += (_, _) => { model.Hovered = true; UpdateAmount(model); };
+        row.PointerExited += (_, _) => { model.Hovered = false; UpdateAmount(model); };
 
         // A compact switch, like an iOS settings row: on means the effect processes audio.
         var enabled = new ToggleSwitch
@@ -1123,7 +1162,7 @@ public sealed class ChainEditor : UserControl
             IsOn = model.Value.Enabled, OnContent = null, OffContent = null, MinWidth = 0, Width = 40,
             VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right,
         };
-        ToolTipService.SetToolTip(enabled, "On / off");
+        ToolTipService.SetToolTip(enabled, "Turn this effect on or off without removing it");
         enabled.Toggled += (_, _) => { if (enabled.IsOn != model.Value.Enabled) { UpdateEffect(model, model.Value with { Enabled = enabled.IsOn }); } };
         model.Enabled = enabled;
         row.Children.Add(enabled); Grid.SetColumn(enabled, 4);
@@ -1174,7 +1213,7 @@ public sealed class ChainEditor : UserControl
 
     // ---- Amount ------------------------------------------------------------
 
-    private const string AmountHelp = "Scroll over the effect, or press plus or minus, to change how much of it is heard. Hold Shift for fine steps.";
+    private const string AmountHelp = "Use the wheel or +/- to change the amount. Hold Shift for fine steps. Ctrl+wheel scrolls the list.";
 
     /// <summary>
     /// The wheel over a row changes how much of that effect is heard, in 5%
@@ -1288,10 +1327,19 @@ public sealed class ChainEditor : UserControl
             Action("Pop out", "", () => PopOut(model), model.Window is null);
             Action("Dock", "", () => Dock(model), model.Window is not null);
         }
-        if (model.Value.Mix < 100)
+        var amount = new MenuFlyoutSubItem { Text = $"Effect amount · {model.Value.Mix:0}%" };
+        ToolTipService.SetToolTip(amount, AmountHelp);
+        foreach (var percent in new[] { 0, 25, 50, 75, 100 })
         {
-            Action("Full amount", "\uE72C", () => SetAmount(model, 100));
+            var choice = new RadioMenuFlyoutItem
+            {
+                Text = percent switch { 0 => "0% · Original", 100 => "100% · Full effect", _ => $"{percent}%" },
+                IsChecked = Math.Abs(model.Value.Mix - percent) < 0.01f,
+            };
+            choice.Click += (_, _) => SetAmount(model, percent);
+            amount.Items.Add(choice);
         }
+        menu.Items.Add(amount);
         menu.Items.Add(new MenuFlyoutSeparator());
         Action("Move up", "", () => Move(model, -1), index > 0);
         Action("Move down", "", () => Move(model, 1), index >= 0 && index < _effects.Count - 1);
@@ -1321,7 +1369,7 @@ public sealed class ChainEditor : UserControl
         RenderPaneHeader();
         if (_selected is not { } selected)
         {
-            _paneBody.Content = Placeholder(_effects.Count == 0 ? "Add an effect to start your chain." : "Select an effect to edit it.");
+            _paneBody.Content = Overview ?? Placeholder(_effects.Count == 0 ? "Add an effect to start your chain." : "Select an effect to edit it.");
             UpdateAnalysisPolling();
             return;
         }
@@ -1685,6 +1733,7 @@ public sealed class ChainEditor : UserControl
         window.AppWindow.Resize(new SizeInt32(520, 640));
         window.AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "icon.ico"));
         model.Window = window;
+        window.VisibilityChanged += (_, _) => UpdateAnalysisPolling();
         window.Closed += (_, _) =>
         {
             model.Appearance?.Close(); model.Appearance = null; model.Window = null; model.Reflow = null; model.Editor = null;

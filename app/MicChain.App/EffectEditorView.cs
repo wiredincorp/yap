@@ -176,7 +176,7 @@ internal sealed class EffectEditorView : UserControl
 
         _analyzerButton = new Button
         {
-            Content = "FFT: Pre+Post",
+            Content = "Spectrum · Before + after",
             Height = 28,
             Padding = new(8, 0, 8, 0),
             FontSize = 12,
@@ -472,7 +472,7 @@ internal sealed class EffectEditorView : UserControl
                 break;
 
             case EffectKind.NoiseSuppression:
-                AddKnob("Most removed", v => v.RangeDb, -100, 0, 1, -100, false, false, n => n <= -99.5 ? "All" : $"{-n:0} dB", (v, n) => v with { RangeDb = n }, TeOrange);
+                AddKnob("Maximum reduction", v => v.RangeDb, -100, 0, 1, -100, false, false, n => n <= -99.5 ? "All" : $"{-n:0} dB", (v, n) => v with { RangeDb = n }, TeOrange);
                 var strengthRow = PillRow("Strength", NoiseGuide.Strengths.Select(strength =>
                     (strength.Name, (string?)strength.Hint, (Func<EffectConfig, EffectConfig>)(v => v with { RangeDb = strength.RangeDb }),
                      (Func<EffectConfig, bool>)(v => Math.Abs(v.RangeDb - strength.RangeDb) < 0.5f))).ToList(), "Noise suppression strength");
@@ -511,6 +511,32 @@ internal sealed class EffectEditorView : UserControl
         Color? roleAccent = null)
     {
         var control = CreateParam(label, read, min, max, step, defaultValue, logarithmic, bipolar, format, update, ParameterVisual.Knob, roleAccent);
+        var hint = label switch
+        {
+            "Q" => "Higher Q focuses the band on a narrower range of frequencies.",
+            "Resonance (Q)" => "Higher Q adds emphasis near the cutoff frequency.",
+            "Frequency" when _value.Kind == EffectKind.HighPass => "Reduces rumble below this frequency.",
+            "Frequency" => "Chooses which part of the sound this band changes.",
+            "Gain" when IsEq => "Boosts or cuts the selected frequencies.",
+            "Gain" => "Raises or lowers the signal at this point in the chain.",
+            "Dyn range" => "How far this band can move when the sound gets loud. Zero keeps it static.",
+            "Dyn thresh" => "The level that triggers this band’s dynamic adjustment.",
+            "Threshold" when _value.Kind == EffectKind.Gate => "How loud the input must be to open the level gate.",
+            "Threshold" => "Compression turns down sounds above this level.",
+            "Floor" => "How much quieter the signal gets when the gate closes.",
+            "Hold" => "Keeps the gate open through short pauses.",
+            "Attack" => "How quickly the effect responds when the signal rises.",
+            "Release" or "Recovery" => "How quickly the effect lets go after the signal drops.",
+            "Ratio" => "Higher ratios reduce loud peaks more.",
+            "Soft knee" => "Higher values make compression start more gradually.",
+            "Makeup" => "Restores volume after compression.",
+            "Mix" => "Blend the original sound (dry) with the compressed sound (wet).",
+            "Loudness" => "Boosts the signal before limiting peaks.",
+            "Max level" => "The highest output level the limiter allows.",
+            "Maximum reduction" => "Limits how much background noise can be turned down.",
+            _ => null,
+        };
+        if (hint is not null) { control.Explain(hint); }
         _parameters.Children.Add(control);
         return control;
     }
@@ -700,10 +726,10 @@ internal sealed class EffectEditorView : UserControl
 
         var analyzer = _analyzerMode switch
         {
-            AnalyzerMode.PrePost => "FFT: Pre+Post",
-            AnalyzerMode.Post => "FFT: Post",
-            AnalyzerMode.Pre => "FFT: Pre",
-            _ => "FFT: Off",
+            AnalyzerMode.PrePost => "Spectrum · Before + after",
+            AnalyzerMode.Post => "Spectrum · After",
+            AnalyzerMode.Pre => "Spectrum · Before",
+            _ => "Spectrum · Off",
         };
         if (_analyzerButton.Content as string != analyzer) { _analyzerButton.Content = analyzer; }
         var scale = EqRangeLabels[Array.IndexOf(EqRanges, _eqRangeDb) is var i and >= 0 ? i : 0];
@@ -1635,7 +1661,16 @@ internal sealed class EffectEditorView : UserControl
         var points = new PointCollection();
         if (first is { } start) { points.Add(start); }
         var steps = db.Length - 1;
-        for (var i = 0; i <= steps; i++) { points.Add(new(XFromNorm(i / (double)steps), YFromDb(db[i]))); }
+        var (min, max) = PlotDbRange();
+        var scale = PlotHeight / (max - min);
+        var step = PlotWidth / steps;
+        Span<PlotReduction.Sample> samples = stackalloc PlotReduction.Sample[db.Length];
+        for (var i = 0; i <= steps; i++)
+        {
+            samples[i] = new(PlotLeft + i * step, PlotTop + (max - Math.Clamp(db[i], min, max)) * scale);
+        }
+        var count = PlotReduction.Reduce(samples);
+        foreach (var sample in samples[..count]) { points.Add(new(sample.X, sample.Y)); }
         if (last is { } end) { points.Add(end); }
         return points;
     }
@@ -1956,27 +1991,36 @@ internal sealed class EffectEditorView : UserControl
         if (!showPre && !showPost) { return; }
 
         const double specFloor = -90.0, specCeil = 0.0;
-        var bottomY = PlotTop + PlotHeight;
+        var plotHeight = PlotHeight;
+        var plotWidth = PlotWidth;
+        var maxHz = MaxHz;
+        var bottomY = PlotTop + plotHeight;
 
         void FillCurve(float[] bins, Polygon area, Polyline line)
         {
             var linePts = new PointCollection();
             var areaPts = new PointCollection { new(PlotLeft, bottomY) };
+            Span<PlotReduction.Sample> samples = stackalloc PlotReduction.Sample[AnalysisSnapshot.Bins / 2 + 1];
+            var count = 0;
             // Stride by 2 (128 points) plus the final bin so the fill reaches MaxHz cleanly.
             for (var i = 0; i < AnalysisSnapshot.Bins; i = i + 2 < AnalysisSnapshot.Bins ? i + 2 : (i == AnalysisSnapshot.Bins - 1 ? AnalysisSnapshot.Bins : AnalysisSnapshot.Bins - 1))
             {
                 var hz = AnalysisSnapshot.BinFrequency(i);
-                if (hz > MaxHz) { break; }
-                var x = XFromHz(hz);
+                if (hz > maxHz) { break; }
+                var x = PlotLeft + plotWidth * EffectResponse.ToSlider(hz, 20, maxHz, true);
                 var normY = Math.Clamp((bins[i] - specFloor) / (specCeil - specFloor), 0, 1);
-                var y = bottomY - normY * PlotHeight;
-                var pt = new Point(x, y);
+                samples[count++] = new(x, bottomY - normY * plotHeight);
+            }
+            count = PlotReduction.Reduce(samples[..count]);
+            foreach (var sample in samples[..count])
+            {
+                var pt = new Point(sample.X, sample.Y);
                 linePts.Add(pt);
                 areaPts.Add(pt);
             }
-            if (linePts.Count > 0)
+            if (count > 0)
             {
-                areaPts.Add(new(linePts[^1].X, bottomY));
+                areaPts.Add(new(samples[count - 1].X, bottomY));
             }
             line.Points = linePts;
             area.Points = areaPts;
@@ -2071,12 +2115,12 @@ internal sealed class EffectEditorView : UserControl
         if (_value.Kind == EffectKind.Gate)
         {
             var closed = reductionDb <= -0.5f;
-            _meterText.Text = closed ? $"Gate {reductionDb:0.#} dB" : "Gate open";
+            _meterText.Text = closed ? $"Gate closed · {reductionDb:0.#} dB" : "Gate open";
             _meterPill.Visibility = Visibility.Visible;
         }
         else if (reductionDb <= -0.1f)
         {
-            _meterText.Text = $"GR {reductionDb:0.#} dB";
+            _meterText.Text = $"Reducing by {Math.Abs(reductionDb):0.#} dB";
             _meterPill.Visibility = Visibility.Visible;
         }
         else

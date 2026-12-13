@@ -19,7 +19,7 @@ public sealed class FooterSummaryTests
         var line = FooterSummary.Output(true, Routed(working: true), "Speakers (Steam Streaming Microphone)", AudioStatus.Running, 88200, 25);
 
         Assert.Equal("Steam Streaming Microphone", line.Title);
-        Assert.Equal("Virtual mic on · 88.2 kHz · 25 ms", line.Details);
+        Assert.Equal("Virtual mic on · Delay 25 ms · 88.2 kHz", line.Details);
         Assert.Equal(FooterTone.Good, line.Tone);
     }
 
@@ -79,6 +79,6 @@ public sealed class FooterSummaryTests
         Assert.Equal("Headphone EQ off", FooterSummary.Headphones(Guidance(HeadphoneStage.Off, HeadphoneTone.Neutral)).Title);
         Assert.Equal(FooterTone.Off, FooterSummary.Headphones(Guidance(HeadphoneStage.Off, HeadphoneTone.Neutral)).Tone);
         var setUp = FooterSummary.Headphones(Guidance(HeadphoneStage.NotSetUp, HeadphoneTone.Neutral, route: null));
-        Assert.Equal(("Set up headphone EQ", "Needs a spare virtual cable"), (setUp.Title, setUp.Details));
+        Assert.Equal(("Set up headphones", "Spare cable needed"), (setUp.Title, setUp.Details));
     }
 }

@@ -16,7 +16,7 @@ public sealed class GainCheckView : UserControl
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(200);
 
-    private readonly Button _start = new() { Content = $"Talk for {GainHint.CheckSeconds} seconds", Style = TextStyles.Get("AccentButtonStyle") };
+    private readonly Button _start = new() { Content = "Check my speaking level", Style = TextStyles.Get("AccentButtonStyle") };
     private readonly ProgressBar _progress = new() { Maximum = 1, Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _note = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
     private readonly TextBlock _title = TextStyles.Text("", TextStyles.BodyStrong, wrap: true);
@@ -74,8 +74,7 @@ public sealed class GainCheckView : UserControl
     }
 
     private static string Intro =>
-        $"Talk the way you normally do for {GainHint.CheckSeconds} seconds. yap measures your level before any effect and suggests a gain. "
-        + "It doesn't change anything itself.";
+        $"Speak normally for {GainHint.CheckSeconds} seconds. We'll suggest a mic adjustment if needed. Nothing changes automatically.";
 
     private void ShowIdle()
     {
@@ -101,7 +100,7 @@ public sealed class GainCheckView : UserControl
     private void Fail(string title, string detail) =>
         Show(new(GainHint.Verdict.Failed, 0, title, detail, false));
 
-    private async Task RunAsync()
+    public async Task RunAsync()
     {
         if (Check is not { } check || _run is not null) { return; }
         using var run = _run = new CancellationTokenSource();
@@ -131,7 +130,7 @@ public sealed class GainCheckView : UserControl
         finally
         {
             _run = null;
-            _start.Content = $"Talk for {GainHint.CheckSeconds} seconds";
+            _start.Content = "Check my speaking level";
             _progress.Visibility = Visibility.Collapsed;
             _start.IsEnabled = _available;
         }

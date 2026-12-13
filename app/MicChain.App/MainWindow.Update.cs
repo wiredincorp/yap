@@ -146,7 +146,7 @@ public sealed partial class MainWindow
     private void OnRestartToUpdateClicked(object sender, RoutedEventArgs e)
     {
         _relaunchAfterUpdate = true;
-        Close();
+        _ = DismissWindowAsync(keepShortcuts: false);
     }
 
     /// <summary>

@@ -146,7 +146,7 @@ public sealed class CommandPalette : Grid
         foreach (var command in _shown) { _results.Items.Add(Row(command)); }
         _results.SelectedIndex = _shown.Count > 0 ? 0 : -1;
         _results.Visibility = _shown.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        _empty.Text = $"Nothing matches “{_search.Text.Trim()}”.";
+        _empty.Text = $"Nothing matches “{_search.Text.Trim()}”. Try “mic”, “presets” or “settings”.";
         _empty.Visibility = _shown.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 

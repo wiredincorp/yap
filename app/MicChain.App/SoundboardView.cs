@@ -24,6 +24,7 @@ internal sealed class SoundboardView : UserControl
     };
     private readonly ScrollViewer _padScroll;
     private readonly TextBlock _count = TextStyles.Text("", TextStyles.SecondaryCaption);
+    private readonly Grid _toolbar = new() { ColumnSpacing = 8, Margin = new(0, 0, 0, 8) };
     private readonly Slider _volume = new() { Width = 120, Minimum = 0, Maximum = 200, StepFrequency = 1, SmallChange = 5, LargeChange = 10, IsThumbToolTipEnabled = false };
     private readonly TextBlock _volumeText = TextStyles.Text("100%", TextStyles.SecondaryCaption);
     private readonly Button _stopAll = new() { Height = 32, CornerRadius = new(8) };
@@ -45,7 +46,7 @@ internal sealed class SoundboardView : UserControl
         public bool Playing;
     }
 
-    public SoundboardView(IMixerHost host, SoundboardStore store, Action<MixerPage> choose)
+    public SoundboardView(IMixerHost host, SoundboardStore store)
     {
         _host = host;
         _store = store;
@@ -81,15 +82,34 @@ internal sealed class SoundboardView : UserControl
         _volume.VerticalAlignment = _volumeText.VerticalAlignment = VerticalAlignment.Center;
         _count.Margin = new(0, 4, 0, 0);
         _count.VerticalAlignment = VerticalAlignment.Center;
-        var header = MixerPages.Header(MixerPages.Switcher(MixerPage.Soundboard, choose), volume, _stopAll, _add);
-        header.Children.Add(_count); Grid.SetColumn(_count, 1);
+        _toolbar.ColumnDefinitions.Add(new());
+        _toolbar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        _toolbar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        _toolbar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        _toolbar.Children.Add(_count);
+        _toolbar.Children.Add(volume); Grid.SetColumn(volume, 1);
+        _toolbar.Children.Add(_stopAll); Grid.SetColumn(_stopAll, 2);
+        _toolbar.Children.Add(_add); Grid.SetColumn(_add, 3);
+        AutomationProperties.SetName(_add, "Add sounds");
+        AutomationProperties.SetName(_stopAll, "Stop all sounds");
+        int last = -1;
+        SizeChanged += (_, e) =>
+        {
+            var band = e.NewSize.Width < 360 ? 0 : e.NewSize.Width < 550 ? 1 : 2;
+            if (band == last) { return; }
+            last = band;
+            _volume.Width = band == 0 ? 80 : 120;
+            _volumeText.Visibility = _count.Visibility = band == 0 ? Visibility.Collapsed : Visibility.Visible;
+            _stopAll.Content = band < 2 ? new FontIcon { Glyph = "", FontSize = 14 } : MixerPages.Label("", "Stop all");
+            _add.Content = band < 2 ? new FontIcon { Glyph = "", FontSize = 14 } : MixerPages.Label("", "Add sounds");
+        };
 
         _padScroll = new ScrollViewer { Content = _pads, HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new(0, 0, 4, 0) };
         AutomationProperties.SetName(_pads, "Sounds");
-        var root = new Grid { RowSpacing = 12, Padding = new(0, 12, 0, 0) };
+        var root = new Grid();
         root.RowDefinitions.Add(new() { Height = GridLength.Auto });
         root.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
-        root.Children.Add(header);
+        root.Children.Add(_toolbar);
         root.Children.Add(_card); Grid.SetRow(_card, 1);
         Content = root;
 
@@ -171,14 +191,35 @@ internal sealed class SoundboardView : UserControl
         _padById.Clear();
         ClipsChanged?.Invoke(this, EventArgs.Empty);
         var clips = _store.Clips;
-        _count.Text = _importing > 0 ? $"Adding {_importing}…" : clips.Count == 0 ? string.Empty : clips.Count.ToString();
-        _stopAll.Visibility = clips.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _count.Text = _importing > 0 ? $"Adding {_importing}…" : clips.Count == 1 ? "1 sound" : $"{clips.Count} sounds";
+        _toolbar.Visibility = clips.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (clips.Count == 0)
         {
             var add = new Button { Content = MixerPages.Label("", "Add sounds"), Style = TextStyles.Get("AccentButtonStyle"), CornerRadius = new(8) };
+            AutomationProperties.SetName(add, "Add sounds");
+            AutomationProperties.SetAutomationId(add, "AddFirstSound");
             add.Click += async (_, _) => await PickAsync();
-            _card.Child = MixerPages.Empty("", "Play sounds into your mic",
+            var empty = MixerPages.Empty("", "Play sounds into your mic",
                 "Add MP3, WAV, M4A and other audio files, or drop them here. Trim each one, then click a pad or press 1 to 9 to play it to everyone who hears your mic.", add);
+            // Keep the first action visible above the fold at 150% scale.
+            var compact = false;
+            void FitEmpty()
+            {
+                if (_card.Child is not ScrollViewer view) { return; }
+                var shortView = view.ActualHeight is > 0 and < 300;
+                if (compact == shortView) { return; }
+                compact = shortView;
+                empty.Children.Remove(add);
+                empty.Children.Insert(compact ? 0 : empty.Children.Count, add);
+                add.Margin = compact ? new(0) : new(0, 8, 0, 0);
+            }
+            var scroll = new ScrollViewer
+            {
+                Content = empty, VerticalContentAlignment = VerticalAlignment.Center,
+                HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            };
+            scroll.SizeChanged += (_, _) => FitEmpty();
+            _card.Child = scroll;
             return;
         }
         var tiles = new List<UIElement>();

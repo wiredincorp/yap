@@ -8,38 +8,35 @@ using MicChain.EngineClient;
 namespace MicChain.App;
 
 /// <summary>
-/// App audio: other apps' sound sent into the mic, such as music or a game
-/// for a stream. Each app that plays sound gets a switch and a volume; the
-/// engine keeps the choice and follows the app when it restarts. By default it
-/// goes to the mic only (the monitor would echo what the user already hears);
-/// each group's level in each mix is set on the Channels page. With
-/// engines that can (<see cref="QuietOutput"/>), a marked app also leaves the
-/// speakers while it is in the mic.
+/// App sources in the mixer. The engine follows each selected app when it
+/// restarts. Per-app gain comes before the group's volume and mix levels.
 /// </summary>
 internal sealed class AppAudioView : UserControl
 {
     private readonly IMixerHost _host;
-    private readonly Border _card = TextStyles.Card();
+    private readonly TextBlock _hint = TextStyles.Text("Share music or a game through your mic. Leave call apps off to avoid echo.", TextStyles.SecondaryCaption, wrap: true);
+    private bool _focusWhenLoaded;
+    private readonly TextBlock _count = TextStyles.Text("", TextStyles.SecondaryCaption);
+    private IReadOnlyList<AppAudioInfo> _apps = [];
+    public event Action<IReadOnlyList<AppAudioInfo>>? SelectionChanged;
+    public FrameworkElement SpeakerSettings => _outputPanel;
     private readonly StackPanel _rows = new() { Spacing = 4 };
-    private readonly ScrollViewer _scroll;
     private readonly TextBlock _note = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
     private readonly DispatcherTimer _poll = new() { Interval = TimeSpan.FromMilliseconds(700) };
     private readonly Dictionary<string, Row> _byExe = [];
-    private readonly Dictionary<string, DispatcherTimer> _gainSends = [];
     private bool _active, _busy, _showing;
     /// <summary>Changes sent and not yet answered; until then a refresh leaves the switches alone.</summary>
     private int _sending;
-    private string _shown = string.Empty;
-    /// <summary>The app groups (engines with "channels.v1"), refreshed every few polls.</summary>
+    private string? _shown;
+    /// <summary>Groups and mixes come from the same snapshot as the level controls.</summary>
     private IReadOnlyList<ChannelInfo> _groups = [];
     /// <summary>The user's mixes (engines with "mixes.user.v1"): their outputs can't be the quiet output.</summary>
     private IReadOnlyList<UserMixInfo> _mixes = [];
-    private int _polls;
     /// <summary>Taking apps off the speakers: its setting, and what the quiet output can be.</summary>
     private readonly StackPanel _outputPanel = new() { Spacing = 6, Visibility = Visibility.Collapsed };
     private readonly ToggleSwitch _outputSwitch = new() { OnContent = null, OffContent = null, MinWidth = 0, Width = 40, VerticalAlignment = VerticalAlignment.Center };
-    private readonly ComboBox _outputDevice = new() { MinWidth = 240, DisplayMemberPath = nameof(QuietChoice.Name), PlaceholderText = "Choose an output" };
-    private readonly StackPanel _outputDeviceRow = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
+    private readonly ComboBox _outputDevice = new() { MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch, DisplayMemberPath = nameof(QuietChoice.Name), PlaceholderText = "Choose an output" };
+    private readonly StackPanel _outputDeviceRow = new() { Spacing = 4 };
     private readonly TextBlock _outputText = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
     private AppOutputState? _output;
     private DeviceList _devices = new([]);
@@ -48,54 +45,67 @@ internal sealed class AppAudioView : UserControl
     private sealed class Row
     {
         public required Grid Root;
+        public required TextBlock Name;
         public required TextBlock Status;
+        public readonly DispatcherTimer GainSend = new() { Interval = TimeSpan.FromMilliseconds(150) };
         public required Slider Gain;
-        public required TextBlock GainText;
+        public required Grid Volume;
         public required ToggleSwitch Switch;
         public required ComboBox Group;
         public required ToggleButton Speakers;
         public required Border Level;
-        public required Border Track;
         public required Grid Icon;
         public string? IconPath;
         public required AppAudioInfo App;
     }
 
-    public AppAudioView(IMixerHost host, Action<MixerPage> choose)
+    public AppAudioView(IMixerHost host)
     {
         _host = host;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
-        var refresh = new Button { Height = 32, CornerRadius = new(8), Content = MixerPages.Label("", "Refresh") };
-        ToolTipService.SetToolTip(refresh, "Look for apps that play sound");
-        refresh.Click += async (_, _) => await RefreshAsync();
-        var header = MixerPages.Header(MixerPages.Switcher(MixerPage.AppAudio, choose), refresh);
-        var intro = TextStyles.Text("Send an app's sound into your mic, such as music or a game for your stream. Listeners hear it; your monitor doesn't unless you turn it up on Channels, so it doesn't echo.", TextStyles.SecondaryCaption, wrap: true);
-        var body = new StackPanel { Spacing = 12 };
-        body.Children.Add(intro);
+        var header = new Grid { ColumnSpacing = 8 };
+        header.ColumnDefinitions.Add(new());
+        header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        header.Children.Add(TextStyles.Text("Share apps", TextStyles.BodyStrong));
+        _count.VerticalAlignment = VerticalAlignment.Center;
+        header.Children.Add(_count); Grid.SetColumn(_count, 1);
         BuildOutputPanel();
-        body.Children.Add(_outputPanel);
-        body.Children.Add(_note);
-        body.Children.Add(_rows);
-        _scroll = new ScrollViewer { Content = body, HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new(0, 0, 4, 0) };
-        _card.Child = _scroll;
-        var root = new Grid { RowSpacing = 12, Padding = new(0, 12, 0, 0) };
-        root.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
-        root.Children.Add(header);
-        root.Children.Add(_card); Grid.SetRow(_card, 1);
-        Content = root;
+        Content = new StackPanel { Spacing = 8, Children = { header, _hint, _note, _rows } };
         _poll.Tick += async (_, _) => await RefreshAsync();
         Unloaded += (_, _) => _poll.Stop();
         ShowApps([]);
     }
 
+    public void RevealApps()
+    {
+        var target = _byExe.Values.FirstOrDefault()?.Switch;
+        _focusWhenLoaded = target is null && _busy;
+        target?.Focus(FocusState.Keyboard);
+        StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0 });
+    }
+
+    private void UpdateSelection()
+    {
+        _count.Text = $"{_apps.Count(a => a.Enabled)} selected";
+    }
+
+    public void ShowChannels(ChannelList list)
+    {
+        _mixes = list.Mixes ?? [];
+        var groups = list.Channels.Where(c => c.Kind == ChannelKind.Apps).ToList();
+        if (_groups.Count == groups.Count && _groups.Zip(groups).All(pair =>
+            pair.First.Id == pair.Second.Id && pair.First.Name == pair.Second.Name)) { return; }
+        _groups = groups;
+        foreach (var row in _byExe.Values) { Update(row, row.App); }
+    }
+
     /// <summary>The setting that takes marked apps off the speakers, with what it trades.</summary>
     private void BuildOutputPanel()
     {
-        var title = TextStyles.Text("Take apps off your speakers", TextStyles.BodyStrong);
+        var title = TextStyles.Text("Hide selected apps from my speakers", TextStyles.Body, wrap: true);
         title.VerticalAlignment = VerticalAlignment.Center;
-        AutomationProperties.SetName(_outputSwitch, "Take apps off your speakers");
+        AutomationProperties.SetName(_outputSwitch, "Hide selected apps from my speakers");
         var header = new Grid { ColumnSpacing = 12 };
         header.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
@@ -108,7 +118,12 @@ internal sealed class AppAudioView : UserControl
         _outputDeviceRow.Children.Add(label);
         _outputDeviceRow.Children.Add(_outputDevice);
         _outputPanel.Children.Add(header);
-        _outputPanel.Children.Add(TextStyles.Text(QuietOutput.Explanation, TextStyles.SecondaryCaption, wrap: true));
+        _outputPanel.Children.Add(new Expander
+        {
+            Header = TextStyles.Text("How it works", TextStyles.Body, wrap: true),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Content = TextStyles.Text(QuietOutput.Explanation, TextStyles.SecondaryCaption, wrap: true),
+        });
         _outputPanel.Children.Add(_outputDeviceRow);
         _outputPanel.Children.Add(_outputText);
         _outputSwitch.Toggled += async (_, _) =>
@@ -138,8 +153,16 @@ internal sealed class AppAudioView : UserControl
         ShowOutput();
     }
 
+    public bool ShowSpeakerSettings
+    {
+        get => _showSpeakerSettings;
+        set { _showSpeakerSettings = value; ShowOutput(); }
+    }
+    private bool _showSpeakerSettings;
+
     private void ShowOutput()
     {
+        if (!_showSpeakerSettings) { return; }
         if (_output is not { } output)
         {
             _outputPanel.Visibility = Visibility.Collapsed;
@@ -153,7 +176,7 @@ internal sealed class AppAudioView : UserControl
         {
             if (_outputSwitch.IsOn != output.Enabled) { _outputSwitch.IsOn = output.Enabled; }
             if (_outputDevice.Tag as string != key) { _outputDevice.Tag = key; _outputDevice.ItemsSource = choices; }
-            var chosen = choices.FirstOrDefault(c => string.Equals(c.Id, output.DeviceId, StringComparison.OrdinalIgnoreCase));
+            var chosen = _outputDevice.Items.OfType<QuietChoice>().FirstOrDefault(c => string.Equals(c.Id, output.DeviceId, StringComparison.OrdinalIgnoreCase));
             if (!ReferenceEquals(_outputDevice.SelectedItem, chosen)) { _outputDevice.SelectedItem = chosen; }
         }
         finally { _showing = false; }
@@ -186,8 +209,10 @@ internal sealed class AppAudioView : UserControl
         get => _active;
         set
         {
+            if (_active == value) { return; }
             _active = value;
-            if (value) { _ = RefreshAsync(); _poll.Start(); } else { _poll.Stop(); }
+            if (value) { _ = RefreshAsync(); _poll.Start(); }
+            else { _focusWhenLoaded = false; _poll.Stop(); }
         }
     }
 
@@ -207,38 +232,33 @@ internal sealed class AppAudioView : UserControl
         _busy = true;
         try
         {
-            // Groups change rarely, and only on the Channels page.
-            if (engine.Info.Capabilities?.Contains(ChannelStrips.Capability) == true && _polls++ % 5 == 0)
-            {
-                var channels = await engine.GetChannelsAsync(_host.Lifetime);
-                _groups = channels.Channels.Where(c => c.Kind == ChannelKind.Apps).ToList();
-                _mixes = channels.Mixes ?? [];
-            }
-            if (engine.Info.Capabilities?.Contains(QuietOutput.Capability) == true)
-            {
-                var list = await engine.GetAppAudioAsync(_host.Lifetime);
-                if (_sending == 0) { _output = list.Output; }
-                ShowApps(list.Apps);
-            }
-            else
-            {
-                _output = null;
-                ShowApps(await engine.GetAppsAsync(_host.Lifetime));
-            }
+            var list = await engine.GetAppAudioAsync(_host.Lifetime);
+            if (_sending != 0 || _host.Engine != engine) { return; }
+            _output = list.Output;
+            ShowApps(list.Apps);
             ShowOutput();
         }
         catch (Exception e) when (e is EngineException or IOException or OperationCanceledException or ObjectDisposedException) { }
-        finally { _busy = false; }
+        finally
+        {
+            _busy = false;
+            if (_focusWhenLoaded) { RevealApps(); }
+        }
     }
 
     private void ShowApps(IReadOnlyList<AppAudioInfo> apps, string? problem = null)
     {
         _note.Text = problem ?? string.Empty;
         _note.Visibility = problem is null ? Visibility.Collapsed : Visibility.Visible;
-        var key = string.Join('|', apps.Select(app => app.Exe));
-        if (key != _shown || apps.Count == 0)
+        var key = problem is null ? string.Join('|', apps.Select(app => app.Exe)) : null;
+        var changed = key != _shown || !apps.Zip(_apps).All(pair =>
+            pair.First.Enabled == pair.Second.Enabled && pair.First.Group == pair.Second.Group && pair.First.Name == pair.Second.Name);
+        _apps = apps;
+        if (key != _shown)
         {
             _shown = key;
+            // Keep the existing controls (and pending volume edits) when another app starts.
+            var previous = new Dictionary<string, Row>(_byExe);
             _byExe.Clear();
             _rows.Children.Clear();
             if (apps.Count == 0 && problem is null)
@@ -248,7 +268,7 @@ internal sealed class AppAudioView : UserControl
             }
             foreach (var app in apps)
             {
-                var row = BuildRow(app);
+                var row = previous.GetValueOrDefault(app.Exe) ?? BuildRow(app);
                 _byExe[app.Exe] = row;
                 _rows.Children.Add(row.Root);
             }
@@ -256,6 +276,11 @@ internal sealed class AppAudioView : UserControl
         foreach (var app in apps)
         {
             if (_byExe.TryGetValue(app.Exe, out var row)) { Update(row, app); }
+        }
+        if (changed)
+        {
+            UpdateSelection();
+            SelectionChanged?.Invoke(apps);
         }
     }
 
@@ -265,7 +290,9 @@ internal sealed class AppAudioView : UserControl
         var icon = new Grid { Width = 32, Height = 32, VerticalAlignment = VerticalAlignment.Center };
         icon.Children.Add(new FontIcon { Glyph = "", FontSize = 20, Style = TextStyles.Get("TertiaryIconStyle") });
         var name = TextStyles.Text(app.Name, TextStyles.BodyStrong);
-        var status = TextStyles.Text("", TextStyles.SecondaryCaption);
+        var status = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
+        status.MaxLines = 2;
+        status.TextTrimming = TextTrimming.CharacterEllipsis;
         var text = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center, Children = { name, status } };
         ToolTipService.SetToolTip(text, app.Exe);
         var level = new Border
@@ -279,10 +306,10 @@ internal sealed class AppAudioView : UserControl
             Background = (Brush)Application.Current.Resources["SegmentTrackBrush"], Child = level,
         };
         ToolTipService.SetToolTip(track, "Its level in your mic");
-        var gain = new Slider { Width = 120, Minimum = 0, Maximum = 200, StepFrequency = 1, SmallChange = 5, LargeChange = 10, IsThumbToolTipEnabled = false, VerticalAlignment = VerticalAlignment.Center };
+        var gain = new Slider { Minimum = 0, Maximum = 200, StepFrequency = 1, SmallChange = 5, LargeChange = 10, IsThumbToolTipEnabled = false, VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(gain, $"{app.Name} volume in your mic");
         ToolTipService.SetToolTip(gain, "Its volume in your mic. Double-click for 100%.");
-        var gainText = TextStyles.Text("100%", TextStyles.SecondaryCaption);
+        var gainText = TextStyles.Text("0%", TextStyles.SecondaryCaption);
         gainText.Width = 36;
         gainText.TextAlignment = TextAlignment.Right;
         gainText.VerticalAlignment = VerticalAlignment.Center;
@@ -291,7 +318,7 @@ internal sealed class AppAudioView : UserControl
         // Which app group (channel) it plays through, when there is more than one.
         var group = new ComboBox { Width = 130, VerticalAlignment = VerticalAlignment.Center, DisplayMemberPath = nameof(ChannelInfo.Name), Visibility = Visibility.Collapsed };
         AutomationProperties.SetName(group, $"{app.Name} app group");
-        ToolTipService.SetToolTip(group, "Its channel: a group of apps with its own level, mute and effects (Ctrl+5)");
+        ToolTipService.SetToolTip(group, "Choose which group controls this app’s levels and effects.");
         // Takes the app off the speakers while it is in the mic, when that setting is on.
         var speakers = new ToggleButton
         {
@@ -300,20 +327,36 @@ internal sealed class AppAudioView : UserControl
         };
         AutomationProperties.SetName(speakers, $"Take {app.Name} off your speakers");
         ToolTipService.SetToolTip(speakers, "Off your speakers: while it's in your mic, it plays only to your listeners");
-        var grid = new Grid { ColumnSpacing = 12, Padding = new(8, 8, 8, 8), CornerRadius = new(10) };
-        foreach (var width in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto, GridLength.Auto })
-        {
-            grid.ColumnDefinitions.Add(new() { Width = width });
-        }
+        var grid = new Grid { ColumnSpacing = 8, Padding = new(0, 6, 0, 6), CornerRadius = new(10) };
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new());
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
         grid.Children.Add(icon);
         grid.Children.Add(text); Grid.SetColumn(text, 1);
-        grid.Children.Add(group); Grid.SetColumn(group, 2);
-        grid.Children.Add(track); Grid.SetColumn(track, 3);
-        grid.Children.Add(gain); Grid.SetColumn(gain, 4);
-        grid.Children.Add(gainText); Grid.SetColumn(gainText, 5);
-        grid.Children.Add(speakers); Grid.SetColumn(speakers, 6);
-        grid.Children.Add(toggle); Grid.SetColumn(toggle, 7);
-        var row = new Row { Root = grid, Status = status, Gain = gain, GainText = gainText, Switch = toggle, Group = group, Speakers = speakers, Level = level, Track = track, Icon = icon, App = app };
+        grid.Children.Add(toggle); Grid.SetColumn(toggle, 2);
+        var volume = new Grid { ColumnSpacing = 6 };
+        var label = TextStyles.Text("App volume", TextStyles.SecondaryCaption);
+        label.VerticalAlignment = VerticalAlignment.Center;
+        volume.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        volume.ColumnDefinitions.Add(new());
+        volume.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        volume.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        volume.Children.Add(label);
+        volume.Children.Add(gain); Grid.SetColumn(gain, 1);
+        volume.Children.Add(gainText); Grid.SetColumn(gainText, 2);
+        volume.Children.Add(track); Grid.SetColumn(track, 3);
+        grid.Children.Add(volume); Grid.SetRow(volume, 1); Grid.SetColumnSpan(volume, 3);
+        var options = new FlowPanel { Children = { group, speakers } };
+        grid.Children.Add(options); Grid.SetRow(options, 2); Grid.SetColumnSpan(options, 3);
+        grid.SizeChanged += (_, e) =>
+        {
+            label.Visibility = e.NewSize.Width >= 265 ? Visibility.Visible : Visibility.Collapsed;
+            track.Visibility = e.NewSize.Width >= 200 ? Visibility.Visible : Visibility.Collapsed;
+        };
+        var row = new Row { Root = grid, Name = name, Status = status, Gain = gain, Volume = volume, Switch = toggle, Group = group, Speakers = speakers, Level = level, Icon = icon, App = app };
         speakers.Click += async (_, _) =>
         {
             var off = speakers.IsChecked == true;
@@ -337,20 +380,23 @@ internal sealed class AppAudioView : UserControl
             gainText.Text = $"{e.NewValue:0}%";
             if (_showing) { return; }
             // Sent once the slider rests, not on every step.
-            if (!_gainSends.TryGetValue(row.App.Exe, out var timer))
-            {
-                timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
-                timer.Tick += async (_, _) => { timer.Stop(); await SetAsync(row.App, null, row.Gain.Value / 100); };
-                _gainSends[row.App.Exe] = timer;
-            }
-            timer.Stop(); timer.Start();
+            row.GainSend.Stop(); row.GainSend.Start();
         };
+        row.GainSend.Tick += async (_, _) => { row.GainSend.Stop(); await SetAsync(row.App, null, row.Gain.Value / 100); };
         gain.DoubleTapped += (_, _) => gain.Value = 100;
         return row;
     }
 
     private void Update(Row row, AppAudioInfo app)
     {
+        if (row.App.Name != app.Name)
+        {
+            row.Name.Text = app.Name;
+            AutomationProperties.SetName(row.Switch, $"Send {app.Name} into your mic");
+            AutomationProperties.SetName(row.Gain, $"{app.Name} volume in your mic");
+            AutomationProperties.SetName(row.Group, $"{app.Name} app group");
+            AutomationProperties.SetName(row.Speakers, $"Take {app.Name} off your speakers");
+        }
         row.App = app;
         if (app.Path is { Length: > 0 } path && row.IconPath is null)
         {
@@ -363,24 +409,21 @@ internal sealed class AppAudioView : UserControl
             if (_sending == 0 && row.Switch.IsOn != app.Enabled) { row.Switch.IsOn = app.Enabled; }
             if (_sending == 0 && row.Speakers.IsChecked != app.OffSpeakers) { row.Speakers.IsChecked = app.OffSpeakers; }
             var percent = Math.Round(app.Gain * 100);
-            if (row.Gain.FocusState == FocusState.Unfocused && Math.Abs(row.Gain.Value - percent) >= 1 && _gainSends.GetValueOrDefault(app.Exe)?.IsEnabled != true) { row.Gain.Value = percent; }
-        }
-        finally { _showing = false; }
-        row.GainText.Text = $"{row.Gain.Value:0}%";
-        // Volume matters only for an app that goes into the mic.
-        var routed = app.Enabled ? Visibility.Visible : Visibility.Collapsed;
-        row.Gain.Visibility = row.GainText.Visibility = row.Track.Visibility = routed;
-        _showing = true;
-        try
-        {
+            if (row.Gain.FocusState == FocusState.Unfocused && Math.Abs(row.Gain.Value - percent) >= 1 && !row.GainSend.IsEnabled) { row.Gain.Value = percent; }
             if (!ReferenceEquals(row.Group.ItemsSource, _groups)) { row.Group.ItemsSource = _groups; }
             var chosen = _groups.FirstOrDefault(g => g.Id == (app.Group ?? "apps"));
             if (!ReferenceEquals(row.Group.SelectedItem, chosen)) { row.Group.SelectedItem = chosen; }
         }
         finally { _showing = false; }
+        row.Volume.Visibility = app.Enabled ? Visibility.Visible : Visibility.Collapsed;
         row.Group.Visibility = app.Enabled && _groups.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         row.Speakers.Visibility = QuietOutput.ShowsButton(app, _output) ? Visibility.Visible : Visibility.Collapsed;
-        row.Status.Text = QuietOutput.Status(app, _output);
+        var status = QuietOutput.Status(app, _output);
+        if (row.Status.Text != status)
+        {
+            row.Status.Text = status;
+            ToolTipService.SetToolTip(row.Status, status);
+        }
         row.Root.Opacity = app.Running || app.Enabled ? 1 : 0.6;
         // A rough peak meter in dB, from -48 to 0.
         var db = 20 * Math.Log10(Math.Max(app.Level, 1e-5));

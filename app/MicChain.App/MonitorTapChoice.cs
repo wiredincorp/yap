@@ -12,8 +12,8 @@ public static class MonitorTapChoice
     /// <summary>The choices, in the order the menu lists them.</summary>
     public static readonly IReadOnlyList<(MonitorTap Tap, string Label)> Choices =
     ((MonitorTap Tap, string Label)[])[
-        (MonitorTap.FullChain, "Full chain"),
-        (MonitorTap.SkipSlow, "Skip slow effects"),
+        (MonitorTap.FullChain, "All mic effects"),
+        (MonitorTap.SkipSlow, "Lower delay"),
         (MonitorTap.MicOnly, "Mic only"),
     ];
 
@@ -34,7 +34,7 @@ public static class MonitorTapChoice
     /// <summary>
     /// The first effect that adds delay, as the engine finds it: a plugin that is on, loaded,
     /// running and reports latency, or noise suppression in inline mode. Its name, and the delay of it and every effect after it:
-    /// what "Skip slow effects" takes out of the monitor. Null when no effect adds delay.
+    /// what "Lower delay" takes out of the monitor. Null when no effect adds delay.
     /// </summary>
     public static (string Name, double SkippedMs)? FirstSlowEffect(ChainConfig? chain, IReadOnlyList<PluginStatus>? plugins, double? sampleRate)
     {
@@ -75,7 +75,7 @@ public static class MonitorTapChoice
                     ? $"You hear your mic without effects, about {Ms(all)} sooner."
                     : "You hear your mic without effects. No effect adds delay now, so it is no sooner.") + stream;
             default:
-                return "You hear every effect, with the same delay as your stream. Skip slow effects or Mic only is quicker, but you hear fewer effects.";
+                return "You hear every effect, with the same delay as your stream. Lower delay skips the first effect that adds delay and everything after it.";
         }
     }
 

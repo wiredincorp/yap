@@ -8,6 +8,28 @@ public sealed class OnboardingTests : IDisposable
     private readonly string _folder = Path.Combine(Path.GetTempPath(), "yap-onboarding-" + Guid.NewGuid().ToString("N"));
     private string UiJson => Path.Combine(_folder, "MicChain", "ui.json");
 
+    [Theory]
+    [InlineData(false, false, false, false, "Reconnect your microphone")]
+    [InlineData(true, false, false, false, "Check your microphone")]
+    [InlineData(true, true, false, false, "Connect to other apps")]
+    [InlineData(true, true, false, true, "Connect to other apps")]
+    [InlineData(true, true, true, false, "Check your virtual microphone")]
+    [InlineData(true, true, true, true, "Your microphone is ready")]
+    public void Completion_requires_a_signal_and_a_verified_current_route(bool connected, bool signal, bool routed, bool verified, string title)
+        => Assert.Equal(title, OnboardingFlow.SummaryTitle(connected, signal, routed, verified));
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(3, 3)]
+    [InlineData(4, null)]
+    [InlineData(-1, null)]
+    public void Only_actionable_steps_can_resume(int saved, int? expected)
+    {
+        var prefs = LoadWith($"{{\"SetupGuideSeen\":true,\"SetupStep\":{saved}}}");
+        Assert.Equal(expected, prefs.SetupStep);
+        Assert.False(OnboardingFlow.OpensAtStart(prefs));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_folder)) { Directory.Delete(_folder, recursive: true); }

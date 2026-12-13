@@ -153,7 +153,7 @@ public sealed class OnboardingView : Grid
     /// <summary>The guide was skipped or finished.</summary>
     public event EventHandler? Closed;
 
-    public void Open(IReadOnlyList<Step> steps)
+    public void Open(IReadOnlyList<Step> steps, int start = 0)
     {
         if (IsOpen || steps.Count == 0) { return; }
         _steps = steps;
@@ -162,7 +162,7 @@ public sealed class OnboardingView : Grid
         foreach (var _ in steps) { _dots.Children.Add(new Rectangle { Height = 6, RadiusX = 3, RadiusY = 3 }); }
         Visibility = Visibility.Visible;
         Index = -1;
-        Go(0, entering: true);
+        Go(Math.Clamp(start, 0, steps.Count - 1), entering: true);
         Enter(_scrim, 0, MotionMs);
         Enter(_card, 16, MotionMs);
     }
@@ -209,8 +209,27 @@ public sealed class OnboardingView : Grid
         if (FrameworkElementAutomationPeer.FromElement(_progress) is { } peer) { peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged); }
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (IsOpen) { _next.Focus(FocusState.Programmatic); }
+            if (IsOpen && index == Index)
+            {
+                if (index == OnboardingFlow.Microphone || index == OnboardingFlow.OtherApps)
+                {
+                    if (FocusManager.FindFirstFocusableElement(_content) is Control first && first.Focus(FocusState.Programmatic)) { return; }
+                }
+                _next.Focus(FocusState.Programmatic);
+            }
         });
+    }
+
+    public void UpdateStep(string title, string forward, bool primary)
+    {
+        if (_title.Text != title) { _title.Text = title; }
+        if (_next.Content as string != forward)
+        {
+            _next.Content = forward;
+            AutomationProperties.SetName(_next, forward);
+        }
+        var style = primary ? TextStyles.Get("AccentButtonStyle") : TextStyles.Get("QuietButtonStyle");
+        if (_next.Style != style) { _next.Style = style; }
     }
 
     private void ShowDots()

@@ -36,7 +36,7 @@ public static class FooterSummary
         var title = cable is { Stage: CableStage.Routed, Cable: { } routed } ? routed.Name : output;
         var stream = !connected ? "Engine disconnected"
             : status == AudioStatus.Running && sampleRate is { } rate
-                ? latencyMs is { } ms ? $"{Rate(rate)} · {ms:0} ms" : Rate(rate)
+                ? latencyMs is { } ms ? $"Delay {ms:0} ms · {Rate(rate)}" : Rate(rate)
             : status == AudioStatus.Recovering ? "Reconnecting…"
             : "Audio stopped";
         return new(title, connected ? $"{mic} · {stream}" : stream, connected ? tone : FooterTone.Off);
@@ -59,7 +59,7 @@ public static class FooterSummary
         {
             HeadphoneStage.Disconnected => new("Headphone EQ", "Engine disconnected", tone),
             HeadphoneStage.Unsupported => new("Headphone EQ", "Needs a newer engine", tone),
-            HeadphoneStage.NotSetUp => new("Set up headphone EQ", "Needs a spare virtual cable", tone),
+            HeadphoneStage.NotSetUp => new("Set up headphones", "Spare cable needed", tone),
             HeadphoneStage.Off => new("Headphone EQ off", guidance.Route ?? "Off", tone),
             HeadphoneStage.Starting => new("Headphone EQ starting…", guidance.Route ?? "Starting…", tone),
             HeadphoneStage.Failed => new("Headphone EQ not working", guidance.Route ?? "Not working", tone),

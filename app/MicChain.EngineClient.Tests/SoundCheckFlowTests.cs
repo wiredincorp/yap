@@ -21,9 +21,9 @@ public sealed class SoundCheckFlowTests
     public void Before_a_check_it_says_what_it_does_or_what_it_needs()
     {
         Assert.Equal("Start audio to run a sound check.", SoundCheckFlow.Describe(null, audioRunning: false));
-        Assert.StartsWith("Records 10 seconds of your mic with its effects", SoundCheckFlow.Describe(null, audioRunning: true));
-        Assert.StartsWith("Records 10 seconds", SoundCheckFlow.Describe(At("idle"), audioRunning: true));
-        Assert.Equal("Sound check", SoundCheckFlow.ButtonLabel(null));
+        Assert.StartsWith("Record 10 seconds with your effects", SoundCheckFlow.Describe(null, audioRunning: true));
+        Assert.StartsWith("Record 10 seconds", SoundCheckFlow.Describe(At("idle"), audioRunning: true));
+        Assert.Equal("Record and listen", SoundCheckFlow.ButtonLabel(null));
         Assert.False(SoundCheckFlow.IsActive(At("idle")));
     }
 
@@ -43,9 +43,9 @@ public sealed class SoundCheckFlowTests
     {
         Assert.True(SoundCheckFlow.IsActive(At("waiting")));
         Assert.Equal("Getting the playback ready…", SoundCheckFlow.Describe(At("waiting"), true));
-        Assert.Equal("Playing back on Headphones (EVO8). This is what others hear.",
+        Assert.Equal("Playing back on Headphones (EVO8). This is your processed microphone.",
             SoundCheckFlow.Describe(At("playing", 5, output: "Headphones (EVO8)"), true));
-        Assert.Equal("Playing back. This is what others hear.", SoundCheckFlow.Describe(At("playing", 5), true));
+        Assert.Equal("Playing back. This is your processed microphone.", SoundCheckFlow.Describe(At("playing", 5), true));
         Assert.Equal(1, SoundCheckFlow.Progress(At("playing", 12)));
         Assert.Equal(0, SoundCheckFlow.Progress(new SoundCheckState("playing", 0, 1, null, null, null)));
     }

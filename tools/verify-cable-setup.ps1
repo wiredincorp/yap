@@ -102,7 +102,7 @@ try {
 
     Invoke-Element (Get-Name 'Set up a virtual microphone')
     Wait-Summary 'yap Test Virtual Cable can carry'
-    if ((Text 'CablePrimary') -ne 'Use this cable') { throw "The card opened from the notice offers '$(Text 'CablePrimary')'" }
+    if ((Text 'CablePrimary') -ne 'Connect to other apps') { throw "The card opened from the notice offers '$(Text 'CablePrimary')'" }
     if (-not (Find-Name 'Return to mixer')) { throw 'Set up did not open Settings' }
     Assert-WithinWindow @('CableSummary','CablePrimary') '1180x760 card opened from the notice'
     $null = Save-YapCapture (Join-Path $OutDir 'notice-card.png')
@@ -112,10 +112,10 @@ try {
     $null = Wait-Until { Find-Name 'Install Steam audio driver' } 'the setup options dialog' 10
     $null = Get-Name 'Check for Steam microphone'
     $null = Get-Name 'Get VB-CABLE'
-    $null = Get-Name 'About Windows test signing'
+    $null = Get-Name 'Steam Remote Play help'
     Invoke-Element (Get-Name 'Done')
     $null = Wait-Until { -not (Find-Name 'Install Steam audio driver') } 'the setup options dialog to close' 10
-    Pass 'Setup options show Steam, VB-CABLE and Windows test signing help'
+    Pass 'Setup options show Steam, VB-CABLE and Steam Remote Play help'
 
     Switch-YapSettings
     $null = Wait-Until { Find-Id 'CableHint' } 'the notice to remain while the cable is not routed' 10
@@ -306,7 +306,7 @@ try {
     }
     else {
         $stage = 'usable'
-        if ($primary -ne 'Use this cable') { throw "A usable cable offers '$primary'" }
+        if ($primary -ne 'Connect to other apps') { throw "A usable cable offers '$primary'" }
         if ($summary -notlike '*Your own microphone stays selected as yap''s Input.') { throw "The card does not say the input is kept: $summary" }
         Pass "A usable cable is found: $summary"
 
@@ -323,7 +323,7 @@ try {
         $null = Send-YapRequest 'audio.configure' @{ captureDeviceId = $microphones[0].id }
         $inputBefore = (State).settings.captureDeviceId
         Invoke-Element (Get-Id 'CablePrimary')
-        Wait-Summary 'Working:'
+        Wait-Summary 'Connected to'
         $state = State
         $microphone = Text 'CableMicrophone'
         $devices = (Send-YapRequest 'devices.list').result.devices
@@ -342,14 +342,14 @@ try {
         $null = Send-YapRequest 'audio.configure' @{ muted = $true }
         Wait-Summary 'yap is sending to'
         Invoke-Element (Get-Name 'Unmute: yap is muted, so other apps hear silence')
-        Wait-Summary 'Working:'
+        Wait-Summary 'Connected to'
         if ((State).settings.muted) { throw 'Unmute on the card left yap muted' }
         Pass 'Muting is reported on the card and its Unmute repairs it'
 
         $null = Send-YapRequest 'audio.stop'
         Wait-Summary 'yap is sending to'
         Invoke-Element (Get-Name 'Start: Audio is stopped')
-        Wait-Summary 'Working:'
+        Wait-Summary 'Connected to'
         if ((State).status -ne 'running') { throw 'Start on the card did not start audio' }
         Pass 'Stopped audio is reported on the card and its Start repairs it'
 
