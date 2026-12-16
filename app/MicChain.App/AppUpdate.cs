@@ -46,6 +46,20 @@ public sealed record AppRelease(AppVersion Version, string AssetName, Uri Downlo
 
 public enum UpdateStage { Idle, Checking, UpToDate, Downloading, Ready, Failed, NotInstalled }
 
+/// <summary>Which releases the updater installs: stable ones only, or pre-releases as well.</summary>
+public enum UpdateChannel { Stable, PreRelease }
+
+public static class UpdateChannels
+{
+    /// <summary>
+    /// The saved channel, or the running build's own when none is saved: a
+    /// pre-release build follows pre-releases and a stable build stays on stable.
+    /// </summary>
+    public static UpdateChannel Resolve(string? saved, AppVersion current) =>
+        Enum.TryParse<UpdateChannel>(saved, ignoreCase: true, out var channel) && Enum.IsDefined(channel) ? channel
+            : current.IsPreRelease ? UpdateChannel.PreRelease : UpdateChannel.Stable;
+}
+
 /// <summary>
 /// Updates an installed yap the way T3 Code does: it checks GitHub Releases in
 /// the background, downloads the newer installer, verifies it against the
@@ -53,7 +67,7 @@ public enum UpdateStage { Idle, Checking, UpToDate, Downloading, Ready, Failed, 
 /// offers "Restart to update", and otherwise installs it when yap quits.
 /// The installer runs silently and per user, so no prompt appears.
 /// </summary>
-public sealed class AppUpdater(AppVersion current, string installDirectory, HttpClient http, string updatesDirectory)
+public sealed class AppUpdater(AppVersion current, string installDirectory, HttpClient http, string updatesDirectory, UpdateChannel? channel = null)
 {
     public const string Repository = "wiredincorp/yap";
     private static readonly Uri Feed = new($"https://api.github.com/repos/{Repository}/releases?per_page=30");
@@ -61,6 +75,7 @@ public sealed class AppUpdater(AppVersion current, string installDirectory, Http
     private static readonly Regex InstallerName = new(@"^yap-setup-[0-9A-Za-z.+-]+-x64(?:-unsigned)?\.exe$", RegexOptions.IgnoreCase);
 
     public AppVersion Current { get; } = current;
+    public UpdateChannel Channel { get; private set; } = channel ?? UpdateChannels.Resolve(null, current);
     public UpdateStage Stage { get; private set; } = UpdateStage.Idle;
     public AppRelease? Available { get; private set; }
     public string? ReadyInstaller { get; private set; }
@@ -75,18 +90,21 @@ public sealed class AppUpdater(AppVersion current, string installDirectory, Http
 
     /// <summary>
     /// The newest release worth installing, or null. Pre-releases are offered
-    /// only to a pre-release build, so people on a stable version stay on stable
-    /// ones. A release counts only with an x64 installer asset from this
-    /// repository and a SHA-256 digest to check it against.
+    /// only on the pre-release channel, which is the default for a pre-release
+    /// build (see <see cref="UpdateChannels.Resolve"/>). Nothing older than the
+    /// running version is offered, so a pre-release build on the stable channel
+    /// waits for a newer stable release. A release counts only with an x64
+    /// installer asset from this repository and a SHA-256 digest to check it against.
     /// </summary>
-    public static AppRelease? Pick(JsonElement releases, AppVersion current)
+    public static AppRelease? Pick(JsonElement releases, AppVersion current, UpdateChannel? channel = null)
     {
+        var preReleases = (channel ?? UpdateChannels.Resolve(null, current)) == UpdateChannel.PreRelease;
         AppRelease? best = null;
         foreach (var release in releases.EnumerateArray())
         {
-            if (Bool(release, "draft") || (Bool(release, "prerelease") && !current.IsPreRelease)) { continue; }
+            if (Bool(release, "draft") || (Bool(release, "prerelease") && !preReleases)) { continue; }
             if (!release.TryGetProperty("tag_name", out var tag) || !AppVersion.TryParse(tag.GetString(), out var version)) { continue; }
-            if (version.IsPreRelease && !current.IsPreRelease) { continue; }
+            if (version.IsPreRelease && !preReleases) { continue; }
             if (version.CompareTo(current) <= 0 || (best is not null && version.CompareTo(best.Version) <= 0)) { continue; }
             if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array) { continue; }
             foreach (var asset in assets.EnumerateArray())
@@ -116,10 +134,13 @@ public sealed class AppUpdater(AppVersion current, string installDirectory, Http
             using var response = await http.SendAsync(request, token);
             response.EnsureSuccessStatusCode();
             using var document = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(token), cancellationToken: token);
-            Available = Pick(document.RootElement, Current);
+            var picked = Channel;
+            Available = Pick(document.RootElement, Current, picked);
             if (Available is not { } release) { Set(UpdateStage.UpToDate); return; }
             Set(UpdateStage.Downloading);
             ReadyInstaller = await DownloadAsync(release, token);
+            // The channel changed while this downloaded: check again on the new one.
+            if (Channel != picked) { Forget(); Set(UpdateStage.Idle); await CheckAsync(token); return; }
             Set(UpdateStage.Ready);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { Set(UpdateStage.Idle); }
@@ -128,6 +149,25 @@ public sealed class AppUpdater(AppVersion current, string installDirectory, Http
             Error = e.Message;
             Set(UpdateStage.Failed);
         }
+    }
+
+    /// <summary>
+    /// Switches channel. An update already found on the old channel is dropped
+    /// (a pre-release must not install after choosing stable), and the caller
+    /// checks again. A check or download in progress finishes on its own and
+    /// then checks the new channel.
+    /// </summary>
+    public void SetChannel(UpdateChannel channel)
+    {
+        if (Channel == channel) { return; }
+        Channel = channel;
+        if (Stage is UpdateStage.Ready or UpdateStage.UpToDate) { Forget(); Set(UpdateStage.Idle); }
+    }
+
+    private void Forget()
+    {
+        Available = null;
+        ReadyInstaller = null;
     }
 
     /// <summary>Downloads beside a ".partial" name and keeps the file only when its SHA-256 matches.</summary>

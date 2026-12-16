@@ -93,8 +93,12 @@ An installed yap updates itself ([`AppUpdate.cs`](../app/MicChain.App/AppUpdate.
    `https://api.github.com/repos/wiredincorp/yap/releases`, without signing in.
    Its User-Agent is `yap-updater/<version>` and it sends nothing else.
 2. It picks the highest version that is newer than the running one. It skips
-   drafts, and skips pre-releases unless the running build is itself a
-   pre-release. The release needs an asset named
+   drafts, and skips pre-releases unless the update channel is **Pre-release**
+   (Settings › About › Channel). Until the user picks a channel, a pre-release
+   build follows pre-releases and a stable build stays on stable. It never
+   offers an older version: a pre-release build switched to **Stable** waits for
+   a newer stable release. Switching channel drops an update already
+   downloaded from the other channel and checks again. The release needs an asset named
    `yap-setup-<version>-x64[-unsigned].exe`, served from this repository's
    `releases/download/` URL, with a `sha256:` digest. GitHub adds that digest to
    every asset it hosts.
@@ -112,7 +116,7 @@ from its output folder shows "Updates apply to installed copies" in About.
 To ship an update, publish a GitHub release with the installer from
 `build-installer.ps1` attached. The tag is the version, such as
 `v1.1.0-a`. Mark it as a pre-release when the version carries a suffix.
-A copy whose version has no suffix skips releases marked as pre-releases.
+The stable channel skips both releases marked as pre-releases and versions with a suffix.
 
 The digest check protects against a damaged or swapped download, but not
 against someone who can publish releases to the repository. Signing the

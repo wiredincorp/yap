@@ -33,7 +33,9 @@ public sealed partial class MainWindow
     {
         AutoUpdateChoice.IsChecked = _preferences.AutoUpdate;
         if (!AppVersion.TryParse(AppVersionText, out var current)) { ShowUpdateState(); return; }
-        _updater = new AppUpdater(current, AppContext.BaseDirectory, UpdateHttp, AppUpdater.DefaultUpdatesDirectory);
+        var channel = UpdateChannels.Resolve(_preferences.UpdateChannel, current);
+        _updater = new AppUpdater(current, AppContext.BaseDirectory, UpdateHttp, AppUpdater.DefaultUpdatesDirectory, channel);
+        UpdateChannelChoice.SelectedIndex = channel == UpdateChannel.PreRelease ? 1 : 0;
         _updater.Changed += (_, _) => DispatcherQueue.TryEnqueue(ShowUpdateState);
         _updateTimer.Tick += (_, _) => { if (_preferences.AutoUpdate) { _ = _updater.CheckAsync(_lifetime.Token); } };
         _updateTimer.Start();
@@ -66,7 +68,7 @@ public sealed partial class MainWindow
             UpdateStage.Checking => "Checking for updates…",
             UpdateStage.Downloading => $"Downloading {_updater!.Available!.Version}…",
             UpdateStage.Ready => $"{_updater!.Available!.Version} ready: restart to update",
-            UpdateStage.UpToDate => "Up to date",
+            UpdateStage.UpToDate => WaitingForStable ? "No newer stable release yet" : "Up to date",
             UpdateStage.Failed => "Couldn't check for updates",
             UpdateStage.NotInstalled => "Updates apply to installed copies",
             _ => _preferences.AutoUpdate ? "" : "Automatic updates are off",
@@ -74,7 +76,7 @@ public sealed partial class MainWindow
         if (stage == UpdateStage.Failed && _updater?.Error is { } error) { ToolTipService.SetToolTip(UpdateStatus, error); }
         UpdatePanel.Visibility = stage == UpdateStage.NotInstalled ? Visibility.Collapsed : Visibility.Visible;
         CheckUpdatesButton.Visibility = stage is UpdateStage.Idle or UpdateStage.UpToDate or UpdateStage.Failed ? Visibility.Visible : Visibility.Collapsed;
-        AutoUpdateChoice.Visibility = stage == UpdateStage.NotInstalled ? Visibility.Collapsed : Visibility.Visible;
+        AutoUpdateChoice.Visibility = UpdateChannelRow.Visibility = stage == UpdateStage.NotInstalled ? Visibility.Collapsed : Visibility.Visible;
         QueueTitleBarRegions();
     }
 
@@ -123,6 +125,7 @@ public sealed partial class MainWindow
         await updater.CheckAsync(_lifetime.Token);
         var text = updater.Stage switch
         {
+            UpdateStage.UpToDate when WaitingForStable => $"yap {updater.Current} is a pre-release, and no newer stable release is out yet.",
             UpdateStage.UpToDate => $"yap {updater.Current} is up to date.",
             UpdateStage.Ready => $"yap {updater.Available!.Version} is ready. Restart to update from the yap menu or the title bar.",
             UpdateStage.Failed => "Couldn't check for updates. Check your connection and try again.",
@@ -141,6 +144,21 @@ public sealed partial class MainWindow
         SavePreferences();
         if (_preferences.AutoUpdate && _updater is { } updater) { _ = updater.CheckAsync(_lifetime.Token); }
         else { ShowUpdateState(); }
+    }
+
+    /// <summary>A pre-release build on the stable channel: it stays put until a newer stable release exists.</summary>
+    private bool WaitingForStable => _updater is { Channel: UpdateChannel.Stable, Current.IsPreRelease: true };
+
+    private void OnUpdateChannelChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updater is not { } updater || UpdateChannelChoice.SelectedItem is not ComboBoxItem { Tag: string tag }
+            || !Enum.TryParse<UpdateChannel>(tag, out var channel) || channel == updater.Channel) { return; }
+        _preferences = _preferences with { UpdateChannel = channel.ToString() };
+        SavePreferences();
+        updater.SetChannel(channel);
+        // Switching channel is a request to look on it now, even with automatic updates off.
+        _ = updater.CheckAsync(_lifetime.Token);
+        ShowUpdateState();
     }
 
     private void OnRestartToUpdateClicked(object sender, RoutedEventArgs e)
