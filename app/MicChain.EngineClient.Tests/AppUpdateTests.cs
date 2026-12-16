@@ -90,6 +90,65 @@ public sealed class AppUpdateTests
         Assert.Null(AppUpdater.Pick(releases, V("1.1.0")));
     }
 
+    [Theory]
+    [InlineData(null, "1.3.0-a", UpdateChannel.PreRelease)]
+    [InlineData(null, "1.3.0", UpdateChannel.Stable)]
+    [InlineData("Stable", "1.3.0-a", UpdateChannel.Stable)]
+    [InlineData("prerelease", "1.3.0", UpdateChannel.PreRelease)]
+    [InlineData("Nightly", "1.3.0-a", UpdateChannel.PreRelease)]
+    [InlineData("7", "1.3.0", UpdateChannel.Stable)]
+    public void The_channel_follows_the_build_until_one_is_chosen(string? saved, string build, UpdateChannel expected) =>
+        Assert.Equal(expected, UpdateChannels.Resolve(saved, V(build)));
+
+    [Fact]
+    public void A_stable_build_on_the_pre_release_channel_gets_pre_releases()
+    {
+        var releases = Releases(Release("v1.2.0-a", prerelease: true), Release("v1.1.0"));
+        Assert.Equal("1.2.0-a", AppUpdater.Pick(releases, V("1.1.0"), UpdateChannel.PreRelease)?.Version.ToString());
+        Assert.Null(AppUpdater.Pick(releases, V("1.1.0"), UpdateChannel.Stable));
+    }
+
+    [Fact]
+    public void A_pre_release_build_on_the_stable_channel_waits_for_a_newer_stable_release()
+    {
+        // Never a downgrade: 1.3.0 ranks below 1.4.0-a, so it is not offered.
+        var releases = Releases(Release("v1.5.0-a", prerelease: true), Release("v1.3.0"));
+        Assert.Null(AppUpdater.Pick(releases, V("1.4.0-a"), UpdateChannel.Stable));
+        releases = Releases(Release("v1.5.0-a", prerelease: true), Release("v1.4.0"));
+        Assert.Equal("1.4.0", AppUpdater.Pick(releases, V("1.4.0-a"), UpdateChannel.Stable)?.Version.ToString());
+    }
+
+    [Fact]
+    public void A_release_marked_pre_release_on_GitHub_stays_off_the_stable_channel()
+    {
+        var releases = Releases(Release("v1.2.0", prerelease: true));
+        Assert.Null(AppUpdater.Pick(releases, V("1.1.0"), UpdateChannel.Stable));
+    }
+
+    [Fact]
+    public async Task Choosing_stable_drops_a_downloaded_pre_release()
+    {
+        var folder = Directory.CreateTempSubdirectory("yap-update-test").FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(folder, "unins000.exe"), "");
+            const string body = "pretend installer";
+            var digest = "sha256:" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(body)));
+            var feed = JsonSerializer.Serialize(new[] { Release("v1.2.0-a", prerelease: true, digest: digest) });
+            var updater = new AppUpdater(V("1.1.0-a"), folder, new HttpClient(new Serve(feed, body)), Path.Combine(folder, "updates"));
+            Assert.Equal(UpdateChannel.PreRelease, updater.Channel);
+            await updater.CheckAsync(CancellationToken.None);
+            Assert.Equal(UpdateStage.Ready, updater.Stage);
+
+            updater.SetChannel(UpdateChannel.Stable);
+            Assert.Null(updater.Available);
+            Assert.False(updater.Install(relaunch: false));
+            await updater.CheckAsync(CancellationToken.None);
+            Assert.Equal(UpdateStage.UpToDate, updater.Stage);
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
     [Fact]
     public void Drafts_and_older_or_equal_versions_are_skipped()
     {

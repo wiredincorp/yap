@@ -497,6 +497,15 @@
         <HyperlinkButton x:Name="CheckUpdatesButton" Content="Check now" Padding="4,2" FontSize="12" Click="OnCheckUpdatesClicked"/>
        </StackPanel>
        <CheckBox x:Name="AutoUpdateChoice" Content="Update automatically" HorizontalAlignment="Center" Click="OnAutoUpdateClicked"/>
+       <StackPanel x:Name="UpdateChannelRow" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+        <TextBlock Text="Channel" Style="{StaticResource SecondaryBodyTextStyle}" VerticalAlignment="Center"/>
+        <ComboBox x:Name="UpdateChannelChoice" MinWidth="128" AutomationProperties.Name="Update channel" AutomationProperties.AutomationId="UpdateChannel"
+                  ToolTipService.ToolTip="Stable installs finished releases only. Pre-release also installs test versions, which get new features first and may break."
+                  SelectionChanged="OnUpdateChannelChanged">
+         <ComboBoxItem Content="Stable" Tag="Stable"/>
+         <ComboBoxItem Content="Pre-release" Tag="PreRelease"/>
+        </ComboBox>
+       </StackPanel>
        <Button x:Name="CopyDiagnosticsButton" Content="Copy diagnostics" HorizontalAlignment="Center" Height="30" Padding="14,0" CornerRadius="15" Margin="0,14,0,0" Click="OnCopyDiagnosticsClicked"
                ToolTipService.ToolTip="Devices, formats, buffers, underruns and plugins as text, for a bug report. No audio is included and nothing is sent."
                AutomationProperties.HelpText="Copies devices, formats, buffers, underruns and plugins as text. No audio is included and nothing is sent."/>

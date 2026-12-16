@@ -2,6 +2,54 @@
 
 ## Unreleased
 
+## 1.4.0-a
+
+This release redesigns yap around four tabs, turns the mixer into a set of
+faders and lets you choose an update channel. Installed copies of
+1.0.0-alpha.2 or later update to it on their own.
+
+### Layout
+
+- **Mic**, **Headphones**, **Mixer** and **Soundboard** are one row of tabs
+  in the title bar. They replace the sidebar and the section menu, which
+  listed the same pages twice. In a narrow window the tabs move below the
+  title bar. Ctrl+1 to Ctrl+5 still work, and each section remembers its
+  last view while yap is open.
+- **Mic overview** lets you try a starting sound or resume setup.
+- The setup guide checks your mic, lets you try a preset and hear it played
+  back, and then connects yap to Discord or other apps through a virtual
+  cable. It ends with a summary that offers the next missing step.
+
+### Mixer
+
+- **Channels** and **App audio** are one **Mixer** page, with a fader for
+  each source: your mic, the soundboard, shared apps and a second input.
+- **Others hear** and **My monitor** keep separate levels. The fader line is
+  green for others and blue for your monitor.
+- To set an exact level, click the percentage and type 0 to 100, then press
+  Enter (Esc cancels). **−** and **+** and the arrow keys move one percentage
+  point at a time, or you can drag the wider grip.
+- **Add source** chooses which apps to share and turns on a second input.
+  App groups, extra mixes and speaker routing are under **Advanced**.
+
+### Updates
+
+- **Settings › About › Channel** chooses **Stable** or **Pre-release**.
+  Stable installs finished releases only. Pre-release also installs test
+  versions, which get features first. Until you choose, a pre-release copy
+  (such as this one) follows pre-releases and a stable copy stays on
+  stable. yap never installs an older version, so a pre-release copy
+  switched to Stable waits for a newer stable release. Switching channel
+  checks again straight away and drops an update already downloaded from
+  the other channel.
+
+### Fixes
+
+- A fader could jump back to an old value right after you changed it on a
+  busy PC.
+- In light mode, or when yap's theme differs from Windows, the fader line
+  and the minimize, maximize and close buttons were nearly invisible.
+
 ## 1.3.0-a
 
 This release adds a High quality mode to noise suppression. It is off until you

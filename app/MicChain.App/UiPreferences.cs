@@ -35,6 +35,11 @@ public sealed record UiPreferences
     public string? OutputBeforeCable { get; set; }
     /// <summary>Download new versions in the background and install them on restart or quit.</summary>
     public bool AutoUpdate { get; set; } = true;
+    /// <summary>
+    /// "Stable" or "PreRelease" (<see cref="MicChain.App.UpdateChannel"/>); null
+    /// until the user picks one, which follows the running build (see <see cref="UpdateChannels.Resolve"/>).
+    /// </summary>
+    public string? UpdateChannel { get; set; }
     /// <summary>The preset last loaded or saved; built-in ones start with "built-in:".</summary>
     public string? Preset { get; set; }
     /// <summary>
