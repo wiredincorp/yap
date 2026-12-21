@@ -238,9 +238,15 @@ public sealed record PluginRef
     public string Vendor { get; init; } = string.Empty;
 }
 
-/// <summary>One parameter of a hosted plugin. Values are normalized, 0 to 1.</summary>
+/// <summary>
+/// One parameter of a hosted plugin. Values are normalized, 0 to 1.
+/// <paramref name="Steps"/> names each step (0 to <paramref name="StepCount"/>) of a
+/// list parameter with up to 128 steps, and <paramref name="Unit"/> is the group the
+/// plugin files it under ("Band 1"); older engines send neither.
+/// </summary>
 public sealed record PluginParameter(uint Id, string Title, string Units, int StepCount, double DefaultValue,
-    double Value, string Text, bool ReadOnly, bool Hidden, bool Bypass, bool CanAutomate);
+    double Value, string Text, bool ReadOnly, bool Hidden, bool Bypass, bool CanAutomate,
+    bool IsList = false, IReadOnlyList<string>? Steps = null, string Unit = "");
 
 public sealed record PluginParameterList(IReadOnlyList<PluginParameter> Parameters);
 
