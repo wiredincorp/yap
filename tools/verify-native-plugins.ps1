@@ -87,12 +87,12 @@ function Check-BuiltIns {
   $null=Wait-Until {(Send-YapRequest 'audio.getState').result.status -eq 'running'} 'muted audio' 20
   Assert-SafeRoute
   $cases=@(
-   @{label='Gain';property='gainDb';field='Gain (dB)';value=-6},
-   @{label='High-pass';property='frequencyHz';field='Frequency (Hz)';value=130},
-   @{label='Parametric EQ';property='band.gainDb';field='Gain (dB)';value=4.5},
-   @{label='Gate';property='thresholdDb';field='Threshold (dB)';value=-50},
+   @{label='Gain';property='gainDb';field='Gain';value=-6},
+   @{label='High-pass';property='frequencyHz';field='Frequency';value=130},
+   @{label='Parametric EQ';property='band.gainDb';field='Gain';value=4.5},
+   @{label='Gate';property='thresholdDb';field='Threshold';value=-50},
    @{label='Compressor';property='ratio';field='Ratio';value=4},
-   @{label='Limiter';property='ceilingDb';field='Sample ceiling (dB)';value=-2})
+   @{label='Limiter';property='ceilingDb';field='Max level';value=-2})
   for($i=0;$i-lt$cases.Count;$i++){
    $c=$cases[$i]
    Select-Element (Get-Name "Edit $($c.label) $($i+1)")
@@ -109,9 +109,9 @@ function Check-BuiltIns {
   }
   Pass 'all six built-in editors update the live engine and retain bypass and pop-out/Dock state'
   Select-Element (Get-Name 'Edit Parametric EQ 3')
-  Set-Range (Get-Name 'Parametric EQ Frequency (Hz) slider') 0.5
+  Set-Range (Get-Name 'Parametric EQ Frequency') 632
   Assert-SavedEffect 2 'band.frequencyHz' 632
-  Pass 'logarithmic EQ slider reaches the actual engine frequency'
+  Pass 'EQ frequency knob reaches the actual engine frequency'
   Invoke-YapRowAction 'Actions for Gain 1' 'Move down'
   $null=Wait-Until {(Get-YapSavedSettings).audio.chain.effects[1].kind-eq'gain'} 'reorder down'
   Switch-Toggle (Get-Name 'Enable Gain 2')
