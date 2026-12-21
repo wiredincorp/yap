@@ -2,6 +2,8 @@ using Microsoft.UI;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -21,7 +23,7 @@ internal enum ParameterVisual { Fader, Knob }
 /// fill from zero on bipolar ranges and take Shift fine-tuning,
 /// double-click / Ctrl-click reset to default and click-to-type entry.
 /// </summary>
-internal sealed class ParameterControl : UserControl
+internal sealed partial class ParameterControl : UserControl
 {
     // Fader geometry.
     private const double TrackHeight = 6, HitHeight = 26, ThumbNormal = 14, ThumbActive = 16;
@@ -311,6 +313,8 @@ internal sealed class ParameterControl : UserControl
     {
         var clamped = Math.Clamp(value, _min, _max);
         if (_valueInitialized && Math.Abs(clamped - _value) < 1e-6) { return; }
+        var previous = _value;
+        var hadValue = _valueInitialized;
         _valueInitialized = true;
         _value = clamped;
         _norm = ToNorm(clamped);
@@ -322,6 +326,10 @@ internal sealed class ParameterControl : UserControl
                 _valueText.Text = text;
                 AutomationProperties.SetItemStatus(this, text);
             }
+        }
+        if (hadValue && FrameworkElementAutomationPeer.FromElement(this) is { } peer)
+        {
+            peer.RaisePropertyChangedEvent(RangeValuePatternIdentifiers.ValueProperty, previous, clamped);
         }
         UpdateGeometry();
     }
@@ -688,5 +696,30 @@ internal sealed class ParameterControl : UserControl
     {
         var rad = degrees * (Math.PI / 180.0);
         return new Point(cx + radius * Math.Cos(rad), cy + radius * Math.Sin(rad));
+    }
+
+    protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this);
+
+    private sealed partial class Peer(ParameterControl owner) : FrameworkElementAutomationPeer(owner), IRangeValueProvider
+    {
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Slider;
+        protected override string GetClassNameCore() => nameof(ParameterControl);
+        protected override bool IsControlElementCore() => true;
+
+        protected override object? GetPatternCore(PatternInterface patternInterface) =>
+            patternInterface == PatternInterface.RangeValue ? this : base.GetPatternCore(patternInterface);
+
+        public bool IsReadOnly => !owner.IsEnabled;
+        public double LargeChange => Math.Max(owner._step, (owner._max - owner._min) * 0.1);
+        public double Maximum => owner._max;
+        public double Minimum => owner._min;
+        public double SmallChange => owner._step;
+        public double Value => owner._value;
+
+        public void SetValue(double value)
+        {
+            if (!owner.IsEnabled) { return; }
+            owner.ApplyValue(value);
+        }
     }
 }

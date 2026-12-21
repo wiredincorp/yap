@@ -9,7 +9,7 @@ namespace MicChain.App;
 /// </summary>
 public static class FooterLayout
 {
-    public const string Meters = "meters", Input = "input", Status = "status", Headphones = "headphones", Presets = "presets", Transport = "transport";
+    public const string Meters = "meters", Input = "input", VirtualMic = "virtualmic", Status = "status", Headphones = "headphones", Presets = "presets", Transport = "transport";
 
     /// <summary>
     /// The output picker's id before it joined the status button. A saved order
@@ -18,10 +18,19 @@ public static class FooterLayout
     internal const string LegacyOutput = "output";
 
     /// <summary>
-    /// Every part in its default order. Presets show in the footer of narrow
-    /// windows only; headphone EQ only while it is on or its page is open.
+    /// Every part in its default order: what each targets, from the mic to
+    /// what you hear. Presets show in the footer of narrow windows only;
+    /// headphone EQ only while it is on or its page is open.
     /// </summary>
-    public static IReadOnlyList<string> Default { get; } = (string[])[Meters, Input, Status, Headphones, Presets, Transport];
+    public static IReadOnlyList<string> Default { get; } = (string[])[Meters, Input, VirtualMic, Status, Headphones, Presets, Transport];
+
+    /// <summary>
+    /// The order before the virtual mic left the output button. Parts a saved
+    /// order lacks go back to their place in this one, so a footer arranged
+    /// then keeps its arrangement; the virtual mic then joins just before the
+    /// output button it came from.
+    /// </summary>
+    private static IReadOnlyList<string> BeforeVirtualMic { get; } = Default.Where(id => id != VirtualMic).ToList();
 
     /// <summary>The parts that can be in the footer whatever page is open: at least one of them stays shown.</summary>
     private static IReadOnlyList<string> Lasting { get; } = Default.Where(id => id != Headphones).ToList();
@@ -35,10 +44,11 @@ public static class FooterLayout
             var id = saving == LegacyOutput ? Status : saving;
             if (Default.Contains(id) && !order.Contains(id)) { order.Add(id); }
         }
-        for (var i = 0; i < Default.Count; i++)
+        for (var i = 0; i < BeforeVirtualMic.Count; i++)
         {
-            if (!order.Contains(Default[i])) { order.Insert(Math.Min(i, order.Count), Default[i]); }
+            if (!order.Contains(BeforeVirtualMic[i])) { order.Insert(Math.Min(i, order.Count), BeforeVirtualMic[i]); }
         }
+        if (!order.Contains(VirtualMic)) { order.Insert(order.IndexOf(Status), VirtualMic); }
         return order;
     }
 
@@ -107,8 +117,9 @@ public static class FooterLayout
     public static string Label(string id) => id switch
     {
         Meters => "Level meters",
-        Input => "Input device",
-        Status => "Output and virtual mic",
+        Input => "Microphone",
+        VirtualMic => "Virtual mic",
+        Status => "Output and delay",
         Headphones => "Headphone EQ",
         Presets => "Presets",
         Transport => "Play, mute and monitor",
@@ -118,7 +129,7 @@ public static class FooterLayout
     /// <summary>Where a part shows, for parts that are not in every layout's footer.</summary>
     public static string? Where(string id) => id switch
     {
-        Input or Status => "Wide windows",
+        Input or VirtualMic or Status => "Wide windows",
         Headphones => "While it is on, or on the Headphones page",
         Presets => "Narrow windows",
         _ => null,

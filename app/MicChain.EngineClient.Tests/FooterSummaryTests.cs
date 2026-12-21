@@ -13,45 +13,63 @@ public sealed class FooterSummaryTests
     private static CableStatus Routed(bool working) =>
         new(CableStage.Routed, Steam, "", [new(working, "check")]);
 
-    [Fact]
-    public void While_yap_feeds_a_cable_the_output_button_names_the_cable_and_says_the_virtual_mic_is_on()
+    [Theory]
+    [InlineData("Line 1/2 (2- Audient EVO8)", "Audient EVO8", "Line 1/2")]
+    [InlineData("Microphone (Steam Streaming Microphone)", "Steam Streaming Microphone", "Microphone")]
+    [InlineData("Microphone (Realtek(R) Audio)", "Realtek(R) Audio", "Microphone")]
+    [InlineData("Yeti Stereo Microphone", "Yeti Stereo Microphone", null)]
+    [InlineData("Windows default", "Windows default", null)]
+    [InlineData("(Odd)", "(Odd)", null)]
+    public void Endpoint_names_split_into_the_device_and_the_endpoint_on_it(string name, string device, string? endpoint)
     {
-        var line = FooterSummary.Output(true, Routed(working: true), "Speakers (Steam Streaming Microphone)", AudioStatus.Running, 88200, 25);
-
-        Assert.Equal("Steam Streaming Microphone", line.Title);
-        Assert.Equal("Virtual mic on · Delay 25 ms · 88.2 kHz", line.Details);
-        Assert.Equal(FooterTone.Good, line.Tone);
+        Assert.Equal((device, endpoint), FooterSummary.SplitName(name));
     }
 
     [Fact]
-    public void A_cable_that_needs_attention_is_still_where_the_sound_goes()
+    public void The_mic_pill_names_the_device_over_the_endpoint_and_the_channels_in_use()
     {
-        var line = FooterSummary.Output(true, Routed(working: false), "Speakers (Steam Streaming Microphone)", AudioStatus.Stopped, null, null);
+        var line = FooterSummary.Microphone(true, "Line 1/2 (2- Audient EVO8)", new(InputChannels.Mono, 0, "Mono · Input 1"));
+        Assert.Equal(("Audient EVO8", "Line 1/2 · Input 1"), (line.Title, line.Details));
 
-        Assert.Equal("Steam Streaming Microphone", line.Title);
-        Assert.Equal("Check virtual mic · Audio stopped", line.Details);
-        Assert.Equal(FooterTone.Caution, line.Tone);
+        Assert.Equal("Line 1/2 · Inputs mixed", FooterSummary.Microphone(true, "Line 1/2 (Audient EVO8)", new(InputChannels.Mix, 0, "Mono · Both mixed")).Details);
+        Assert.Equal("Stereo", FooterSummary.Microphone(true, "Yeti", new(InputChannels.Stereo, 0, "Stereo")).Details);
+        // One channel: nothing to choose, so the endpoint alone, or what it is.
+        Assert.Equal("Microphone", FooterSummary.Microphone(true, "Yeti", null).Details);
+        Assert.Equal("Engine disconnected", FooterSummary.Microphone(false, "Line 1/2 (Audient EVO8)", null).Details);
     }
 
     [Fact]
-    public void Without_a_cable_the_output_button_names_the_device()
+    public void The_virtual_mic_pill_names_the_cable_and_says_whether_other_apps_hear_yap()
     {
-        var ready = new CableStatus(CableStage.Ready, Steam, "", []);
-        var line = FooterSummary.Output(true, ready, "Main Output 1/2 (Audient EVO8)", AudioStatus.Running, 48000, null);
+        var on = FooterSummary.VirtualMic(true, Routed(working: true));
+        Assert.Equal(("Steam Streaming Microphone", "Virtual mic on", FooterTone.Good), (on.Title, on.Details, on.Tone));
 
-        Assert.Equal("Main Output 1/2 (Audient EVO8)", line.Title);
-        Assert.Equal("Virtual mic off · 48 kHz", line.Details);
-        Assert.Equal(FooterTone.Off, line.Tone);
-        Assert.Equal("Virtual mic off · Reconnecting…", FooterSummary.Output(true, null, "Speakers", AudioStatus.Recovering, null, null).Details);
+        var check = FooterSummary.VirtualMic(true, Routed(working: false));
+        Assert.Equal(("Steam Streaming Microphone", "Check virtual mic", FooterTone.Caution), (check.Title, check.Details, check.Tone));
+
+        var off = FooterSummary.VirtualMic(true, new CableStatus(CableStage.Ready, Steam, "", []));
+        Assert.Equal(("Steam Streaming Microphone", "Virtual mic off", FooterTone.Off), (off.Title, off.Details, off.Tone));
+
+        Assert.Equal(("Virtual mic", "Not set up"), Lines(FooterSummary.VirtualMic(true, new CableStatus(CableStage.NoCable, null, "", []))));
+        Assert.Equal(("Virtual mic", "Looking for cables…"), Lines(FooterSummary.VirtualMic(true, null)));
+        var disconnected = FooterSummary.VirtualMic(false, Routed(working: true));
+        Assert.Equal(("Engine disconnected", FooterTone.Off), (disconnected.Details, disconnected.Tone));
+
+        static (string, string) Lines(FooterLine line) => (line.Title, line.Details);
     }
 
     [Fact]
-    public void Without_the_engine_the_output_button_says_so_and_shows_no_state()
+    public void The_output_pill_names_where_you_hear_yap_over_the_delay_and_rate()
     {
-        var line = FooterSummary.Output(false, Routed(working: true), "Speakers", AudioStatus.Stopped, null, null);
+        var line = FooterSummary.Output(true, "Loop-back 1/2 (Audient EVO8)", null, AudioStatus.Running, 96000, 14);
+        Assert.Equal(("Loop-back 1/2", "14 ms · 96 kHz", FooterTone.Good), (line.Title, line.Details, line.Tone));
 
-        Assert.Equal("Engine disconnected", line.Details);
-        Assert.Equal(FooterTone.Off, line.Tone);
+        Assert.Equal("88.2 kHz", FooterSummary.Output(true, "Speakers", null, AudioStatus.Running, 88200, null).Details);
+        Assert.Equal("Monitor off · 14 ms · 96 kHz", FooterSummary.Output(true, "Speakers", "Monitor off", AudioStatus.Running, 96000, 14).Details);
+        Assert.Equal("Reconnecting…", FooterSummary.Output(true, "Speakers", null, AudioStatus.Recovering, null, null).Details);
+        Assert.Equal("Audio stopped", FooterSummary.Output(true, "Windows default", null, AudioStatus.Stopped, null, null).Details);
+        var disconnected = FooterSummary.Output(false, "Speakers", "Monitor off", AudioStatus.Stopped, null, null);
+        Assert.Equal(("Engine disconnected", FooterTone.Off), (disconnected.Details, disconnected.Tone));
     }
 
     [Fact]

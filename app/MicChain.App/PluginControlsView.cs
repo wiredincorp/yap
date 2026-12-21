@@ -27,18 +27,18 @@ public interface IPluginBridge
 
 /// <summary>
 /// yap's own controls for a hosted plugin. Each parameter gets the control
-/// that suits it: a switch for on/off, a stepper for a short list of choices
-/// (key, scale, mode) and a slider for anything continuous. Values follow
-/// edits made in the plugin's own window, and edits here show up there.
-/// A dot marks a parameter that is not at its default; double-click a row, or
-/// use its menu, to reset it, and "Changed" lists only those.
+/// that suits it (see <see cref="PluginParameterKinds"/>): a switch for on/off,
+/// a dropdown listing every named choice (key, scale, mode), and a slider for
+/// anything continuous. Parameters are grouped under the plugin's units when
+/// it describes them, and the search matches names, groups and choices.
+/// Values follow edits made in the plugin's own window, and edits here show up
+/// there. A dot marks a parameter that is not at its default; double-click a
+/// row, or use its menu, to reset it, and "Changed" lists only those.
 /// </summary>
 public sealed class PluginControlsView : UserControl
 {
     /// <summary>Parameters shown at once; the search finds the rest.</summary>
     private const int MaxShown = 96;
-    /// <summary>Lists with at most this many steps get a stepper instead of a slider.</summary>
-    private const int MaxStepperSteps = 32;
     /// <summary>Two columns of rows from this width.</summary>
     private const double TwoColumnWidth = 760;
 
@@ -59,6 +59,8 @@ public sealed class PluginControlsView : UserControl
     private readonly MenuFlyoutItem _resetAll = new() { Text = "Reset changed to defaults", Icon = new FontIcon { Glyph = "\uE777" } };
     private readonly MenuFlyoutItem _window = new() { Icon = new FontIcon { Glyph = "\uE8A7" } };
     private readonly Dictionary<uint, Row> _rows = [];
+    /// <summary>The rows shown, by group; a single group has no heading.</summary>
+    private List<(string Unit, List<Row> Rows)> _groups = [];
     private readonly Dictionary<uint, double> _values = [];
     private readonly Dictionary<uint, double> _pending = [];
     private readonly DispatcherTimer _send = new() { Interval = TimeSpan.FromMilliseconds(40) };
@@ -68,7 +70,7 @@ public sealed class PluginControlsView : UserControl
     private string? _error;
     private int _columns = 1;
 
-    /// <summary>One parameter's controls; only one of Slider, Toggle and Stepper is set.</summary>
+    /// <summary>One parameter's controls; at most one of Slider, Toggle and Choice is set.</summary>
     private sealed class Row
     {
         public required PluginParameter Parameter { get; init; }
@@ -77,7 +79,7 @@ public sealed class PluginControlsView : UserControl
         public required Ellipse Changed { get; init; }
         public Slider? Slider { get; init; }
         public ToggleSwitch? Toggle { get; init; }
-        public bool Stepper { get; init; }
+        public ComboBox? Choice { get; init; }
     }
 
     public PluginControlsView(PluginRef plugin, IPluginBridge? bridge, bool editorOpen, string? error)
@@ -245,10 +247,15 @@ public sealed class PluginControlsView : UserControl
         var query = _search.Text.Trim();
         var changedOnly = _changedFilter.IsChecked == true;
         var matching = visible
-            .Where(p => query.Length == 0 || p.Title.Contains(query, StringComparison.OrdinalIgnoreCase))
+            .Where(p => PluginParameterKinds.Matches(p, query))
             .Where(p => !changedOnly || IsChanged(p, ValueOf(p)))
             .ToList();
-        foreach (var parameter in matching.Take(MaxShown)) { _rows[parameter.Id] = BuildRow(parameter); }
+        _groups = [];
+        foreach (var (unit, parameters) in PluginParameterKinds.Groups(matching.Take(MaxShown)))
+        {
+            var rows = parameters.Select(p => _rows[p.Id] = BuildRow(p)).ToList();
+            _groups.Add((unit, rows));
+        }
         Arrange();
         ShowStatus(visible.Count == 0
             ? "This plugin has no adjustable parameters here; use its own window."
@@ -260,21 +267,39 @@ public sealed class PluginControlsView : UserControl
         UpdateCount();
     }
 
-    /// <summary>Lays the rows out in one or two columns, filled down each column in order.</summary>
+    /// <summary>
+    /// Lays the rows out in one or two columns, filled down each column in order.
+    /// With several groups, each starts with its name across the columns.
+    /// </summary>
     private void Arrange()
     {
         _list.Children.Clear();
         _list.ColumnDefinitions.Clear(); _list.RowDefinitions.Clear();
         for (var c = 0; c < _columns; c++) { _list.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); }
-        var rows = _rows.Values.ToList();
-        var perColumn = (rows.Count + _columns - 1) / Math.Max(1, _columns);
-        for (var r = 0; r < perColumn; r++) { _list.RowDefinitions.Add(new() { Height = GridLength.Auto }); }
-        for (var i = 0; i < rows.Count; i++)
+        var top = 0;
+        foreach (var (unit, rows) in _groups)
         {
-            var element = rows[i].Root;
-            Grid.SetColumn(element, perColumn == 0 ? 0 : i / perColumn);
-            Grid.SetRow(element, perColumn == 0 ? 0 : i % perColumn);
-            _list.Children.Add(element);
+            if (_groups.Count > 1)
+            {
+                var heading = TextStyles.Text(unit, TextStyles.BodyStrong);
+                heading.Margin = new(8, top == 0 ? 0 : 12, 0, 2);
+                AutomationProperties.SetHeadingLevel(heading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level3);
+                _list.RowDefinitions.Add(new() { Height = GridLength.Auto });
+                Grid.SetRow(heading, top); Grid.SetColumnSpan(heading, _columns);
+                _list.Children.Add(heading);
+                top++;
+            }
+            var perColumn = (rows.Count + _columns - 1) / Math.Max(1, _columns);
+            for (var r = 0; r < perColumn; r++) { _list.RowDefinitions.Add(new() { Height = GridLength.Auto }); }
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var element = rows[i].Root;
+                Grid.SetColumn(element, perColumn == 0 ? 0 : i / perColumn);
+                Grid.SetRow(element, top + (perColumn == 0 ? 0 : i % perColumn));
+                Grid.SetColumnSpan(element, 1);
+                _list.Children.Add(element);
+            }
+            top += perColumn;
         }
     }
 
@@ -291,11 +316,12 @@ public sealed class PluginControlsView : UserControl
     {
         var value = ValueOf(parameter);
         var title = string.IsNullOrEmpty(parameter.Units) ? parameter.Title : $"{parameter.Title} ({parameter.Units})";
-        var grid = new Grid { ColumnSpacing = 10, MinHeight = 36 };
+        var kind = PluginParameterKinds.Kind(parameter);
+        var grid = new Grid { ColumnSpacing = 10, MinHeight = 32 };
         grid.ColumnDefinitions.Add(new() { Width = new(6) });
         grid.ColumnDefinitions.Add(new() { Width = new(0.8, GridUnitType.Star), MinWidth = 90 });
         grid.ColumnDefinitions.Add(new() { Width = new(1.2, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new() { Width = new(76) });
+        grid.ColumnDefinitions.Add(new() { Width = new(84) });
 
         // Not at its default: a small accent dot before the name.
         var dot = new Ellipse
@@ -311,20 +337,21 @@ public sealed class PluginControlsView : UserControl
         ToolTipService.SetToolTip(name, $"{title}\nDouble-click to reset to its default");
         grid.Children.Add(name); Grid.SetColumn(name, 1);
 
-        var text = TextStyles.Text(parameter.Text, TextStyles.SecondaryCaption);
+        // The value in body text, not a faint caption, so it reads at a glance.
+        var text = TextStyles.Text(parameter.Text, TextStyles.Body);
         text.VerticalAlignment = VerticalAlignment.Center;
         text.TextAlignment = TextAlignment.Right;
         text.HorizontalAlignment = HorizontalAlignment.Stretch;
 
         Slider? slider = null;
         ToggleSwitch? toggle = null;
-        var stepper = false;
-        if (parameter.ReadOnly)
+        ComboBox? choice = null;
+        if (kind == ParameterControlKind.Text)
         {
             grid.Children.Add(text); Grid.SetColumn(text, 2); Grid.SetColumnSpan(text, 2);
             text.TextAlignment = TextAlignment.Left;
         }
-        else if (parameter.StepCount == 1)
+        else if (kind == ParameterControlKind.Toggle)
         {
             // On/off: a switch, with the plugin's own word for the state beside it.
             toggle = new ToggleSwitch
@@ -337,10 +364,26 @@ public sealed class PluginControlsView : UserControl
             grid.Children.Add(toggle); Grid.SetColumn(toggle, 2);
             grid.Children.Add(text); Grid.SetColumn(text, 3);
         }
-        else if (parameter.StepCount is > 1 and <= MaxStepperSteps)
+        else if (kind == ParameterControlKind.Choice)
         {
-            // A short list of choices: step through them, showing the plugin's name for each.
-            stepper = true;
+            // Named choices: a dropdown with every one, as the plugin names them.
+            choice = new ComboBox
+            {
+                ItemsSource = parameter.Steps, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center,
+                MinWidth = 0, MinHeight = 30, Padding = new(10, 3, 6, 4), FontSize = 13,
+                SelectedIndex = PluginParameterKinds.StepIndex(value, parameter.StepCount),
+            };
+            AutomationProperties.SetName(choice, $"{parameter.Title} parameter");
+            var steps = parameter.StepCount;
+            choice.SelectionChanged += (_, _) =>
+            {
+                if (!_updating && choice.SelectedIndex >= 0) { Edit(parameter, PluginParameterKinds.StepValue(choice.SelectedIndex, steps)); }
+            };
+            grid.Children.Add(choice); Grid.SetColumn(choice, 2); Grid.SetColumnSpan(choice, 2);
+        }
+        else if (kind == ParameterControlKind.Stepper)
+        {
+            // A short list the plugin did not name for us: step through it, showing its text.
             var steps = parameter.StepCount;
             Button Step(string glyph, int direction, string label)
             {
@@ -354,7 +397,6 @@ public sealed class PluginControlsView : UserControl
                 return button;
             }
             text.TextAlignment = TextAlignment.Center;
-            text.Style = TextStyles.Get(TextStyles.Caption);
             var pill = new Grid
             {
                 Height = 30, CornerRadius = new(8), VerticalAlignment = VerticalAlignment.Center,
@@ -390,7 +432,7 @@ public sealed class PluginControlsView : UserControl
             grid.Children.Add(text); Grid.SetColumn(text, 3);
         }
 
-        var root = new Border { Child = grid, Padding = new(2, 2, 10, 2), CornerRadius = new(8), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        var root = new Border { Child = grid, Padding = new(2, 1, 10, 1), CornerRadius = new(6), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         var hover = (Brush)Application.Current.Resources["SegmentTrackBrush"];
         var idle = root.Background;
         root.PointerEntered += (_, _) => root.Background = hover;
@@ -399,7 +441,7 @@ public sealed class PluginControlsView : UserControl
         {
             root.DoubleTapped += (_, e) =>
             {
-                // Double-clicking a stepper's arrows steps twice; it is not a reset.
+                // Double-clicking a stepper's arrows steps twice, and a dropdown opens; neither is a reset.
                 if (FromButton(e.OriginalSource as DependencyObject, root)) { return; }
                 Reset(parameter); e.Handled = true;
             };
@@ -407,7 +449,7 @@ public sealed class PluginControlsView : UserControl
             reset.Click += (_, _) => Reset(parameter);
             root.ContextFlyout = new MenuFlyout { Items = { reset } };
         }
-        var row = new Row { Parameter = parameter, Root = root, Value = text, Changed = dot, Slider = slider, Toggle = toggle, Stepper = stepper };
+        var row = new Row { Parameter = parameter, Root = root, Value = text, Changed = dot, Slider = slider, Toggle = toggle, Choice = choice };
         Show(row, value, parameter.Text);
         return row;
     }
@@ -416,7 +458,7 @@ public sealed class PluginControlsView : UserControl
     {
         for (; element is not null && element != stop; element = VisualTreeHelper.GetParent(element))
         {
-            if (element is ButtonBase) { return true; }
+            if (element is ButtonBase or ComboBox) { return true; }
         }
         return false;
     }
@@ -429,6 +471,11 @@ public sealed class PluginControlsView : UserControl
         {
             if (row.Slider is { } slider && Math.Abs(slider.Value - value) > 1e-9) { slider.Value = value; }
             if (row.Toggle is { } toggle && toggle.IsOn != value >= 0.5) { toggle.IsOn = value >= 0.5; }
+            if (row.Choice is { } choice)
+            {
+                var index = PluginParameterKinds.StepIndex(value, row.Parameter.StepCount);
+                if (choice.SelectedIndex != index) { choice.SelectedIndex = index; }
+            }
             if (text is not null && row.Value.Text != text) { row.Value.Text = text; }
             row.Changed.Opacity = IsChanged(row.Parameter, value) ? 1 : 0;
         }
@@ -438,8 +485,8 @@ public sealed class PluginControlsView : UserControl
     private void StepBy(PluginParameter parameter, int direction)
     {
         var steps = parameter.StepCount;
-        var index = (int)Math.Round(ValueOf(parameter) * steps) + direction;
-        Edit(parameter, Math.Clamp(index, 0, steps) / (double)steps);
+        var index = PluginParameterKinds.StepIndex(ValueOf(parameter), steps) + direction;
+        Edit(parameter, PluginParameterKinds.StepValue(index, steps));
     }
 
     private void Reset(PluginParameter parameter) => Edit(parameter, parameter.DefaultValue);

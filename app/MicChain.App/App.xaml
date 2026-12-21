@@ -18,7 +18,12 @@
                     <SolidColorBrush x:Key="GlassFillBrush" Color="#0AFFFFFF"/>
                     <SolidColorBrush x:Key="GlassStrokeBrush" Color="#14FFFFFF"/>
                     <SolidColorBrush x:Key="SegmentTrackBrush" Color="#12FFFFFF"/>
-                    <SolidColorBrush x:Key="SegmentSelectedBrush" Color="#26FFFFFF"/>
+                    <!-- The selected segment: an accent tint with an accent edge, so it never reads as grey on grey. -->
+                    <SolidColorBrush x:Key="SegmentSelectedBrush" Color="#24A6FF00"/>
+                    <SolidColorBrush x:Key="SegmentSelectedStrokeBrush" Color="#A6FF00"/>
+                    <SolidColorBrush x:Key="SegmentSelectedTextBrush" Color="#FFFFFF"/>
+                    <!-- Settings section labels: accent text, 13:1 on the dark window. -->
+                    <SolidColorBrush x:Key="SettingsSectionBrush" Color="#A6FF00"/>
                     <SolidColorBrush x:Key="EffectIconBrush" Color="#A6FF00"/>
                     <!-- The fader grip is dark in every theme, so its marker line stays bright. -->
                     <SolidColorBrush x:Key="ListenerFaderBrush" Color="#A6FF00"/>
@@ -29,7 +34,11 @@
                     <SolidColorBrush x:Key="GlassFillBrush" Color="#66FFFFFF"/>
                     <SolidColorBrush x:Key="GlassStrokeBrush" Color="#16000000"/>
                     <SolidColorBrush x:Key="SegmentTrackBrush" Color="#0F000000"/>
-                    <SolidColorBrush x:Key="SegmentSelectedBrush" Color="#FFFFFFFF"/>
+                    <SolidColorBrush x:Key="SegmentSelectedBrush" Color="#1F3F7300"/>
+                    <SolidColorBrush x:Key="SegmentSelectedStrokeBrush" Color="#3F7300"/>
+                    <SolidColorBrush x:Key="SegmentSelectedTextBrush" Color="#1A1A1A"/>
+                    <!-- Chartreuse is unreadable on white: the deep green is 5.7:1 on white, 5.2:1 on #F3F3F3. -->
+                    <SolidColorBrush x:Key="SettingsSectionBrush" Color="#3F7300"/>
                     <SolidColorBrush x:Key="EffectIconBrush" Color="#3F7300"/>
                     <SolidColorBrush x:Key="ListenerFaderBrush" Color="#A6FF00"/>
                     <SolidColorBrush x:Key="MonitorFaderBrush" Color="#87CCFF"/>
@@ -40,6 +49,9 @@
                     <SolidColorBrush x:Key="GlassStrokeBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                     <SolidColorBrush x:Key="SegmentTrackBrush" Color="{ThemeResource SystemColorWindowColor}"/>
                     <SolidColorBrush x:Key="SegmentSelectedBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
+                    <SolidColorBrush x:Key="SegmentSelectedStrokeBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
+                    <SolidColorBrush x:Key="SegmentSelectedTextBrush" Color="{ThemeResource SystemColorHighlightTextColor}"/>
+                    <SolidColorBrush x:Key="SettingsSectionBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                     <SolidColorBrush x:Key="EffectIconBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                     <SolidColorBrush x:Key="ListenerFaderBrush" Color="#FFFFFF"/>
                     <SolidColorBrush x:Key="MonitorFaderBrush" Color="#FFFFFF"/>
@@ -115,7 +127,7 @@
                 <Setter Property="Margin" Value="16,0,16,32"/>
             </Style>
             <Style x:Key="SettingsSectionStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
-                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
+                <Setter Property="Foreground" Value="{ThemeResource SettingsSectionBrush}"/>
                 <Setter Property="Margin" Value="16,24,16,8"/>
             </Style>
             <Style x:Key="SettingsGroupStyle" TargetType="Border">
@@ -224,7 +236,7 @@
             <Style x:Key="MonitorFaderStyle" TargetType="Slider" BasedOn="{StaticResource MixerFaderStyle}">
                 <Setter Property="Foreground" Value="{ThemeResource MonitorFaderBrush}"/>
             </Style>
-            <!-- One segment of a segmented control: a raised pill marks the selected one. -->
+            <!-- One segment of a segmented control: an accent-edged pill marks the selected one. -->
             <Style x:Key="SegmentStyle" TargetType="RadioButton">
                 <Setter Property="MinWidth" Value="0"/>
                 <Setter Property="HorizontalAlignment" Value="Stretch"/>
@@ -252,8 +264,8 @@
                                         <VisualState x:Name="Checked">
                                             <VisualState.Setters>
                                                 <Setter Target="Pill.Background" Value="{ThemeResource SegmentSelectedBrush}"/>
-                                                <Setter Target="Pill.BorderBrush" Value="{ThemeResource GlassStrokeBrush}"/>
-                                                <Setter Target="Label.Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}"/>
+                                                <Setter Target="Pill.BorderBrush" Value="{ThemeResource SegmentSelectedStrokeBrush}"/>
+                                                <Setter Target="Label.Foreground" Value="{ThemeResource SegmentSelectedTextBrush}"/>
                                                 <Setter Target="Label.FontWeight" Value="SemiBold"/>
                                             </VisualState.Setters>
                                         </VisualState>
@@ -338,8 +350,8 @@
                                         <VisualState x:Name="Checked">
                                             <VisualState.Setters>
                                                 <Setter Target="Pill.Background" Value="{ThemeResource SegmentSelectedBrush}"/>
-                                                <Setter Target="Pill.BorderBrush" Value="{ThemeResource GlassStrokeBrush}"/>
-                                                <Setter Target="Label.Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}"/>
+                                                <Setter Target="Pill.BorderBrush" Value="{ThemeResource SegmentSelectedStrokeBrush}"/>
+                                                <Setter Target="Label.Foreground" Value="{ThemeResource SegmentSelectedTextBrush}"/>
                                                 <Setter Target="Label.FontWeight" Value="SemiBold"/>
                                             </VisualState.Setters>
                                         </VisualState>

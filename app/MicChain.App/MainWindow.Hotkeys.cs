@@ -112,6 +112,7 @@ public sealed partial class MainWindow
     {
         _preferences = _preferences with { Hotkeys = bindings };
         SavePreferences();
+        _soundboardView?.RefreshHotkeys();
         _ = RegisterHotkeysAsync();
     }
 

@@ -9,37 +9,109 @@ public enum FooterTone { Off, Good, Caution, Problem }
 public sealed record FooterLine(string Title, string Details, FooterTone Tone);
 
 /// <summary>
-/// What the footer's two status buttons say: the output button (where yap
-/// sends its sound, and whether other apps hear it through the virtual mic)
-/// and the headphone EQ button. Pure text, so both read the same in every
-/// state; <c>MainWindow.Footer.cs</c> shows them.
+/// What the footer's status buttons say, grouped by what each one targets:
+/// the microphone (the device and the channels in use), the virtual mic
+/// (where other apps hear yap), the output (where you hear it, with the
+/// stream's delay and rate) and headphone EQ. Pure text, so each reads the
+/// same in every state; <c>MainWindow.Footer.cs</c> shows them.
 /// </summary>
 public static class FooterSummary
 {
     /// <summary>
-    /// The output button. The title is where the sound goes: the cable while
-    /// yap feeds one, the output device otherwise. The details say whether
-    /// other apps hear yap, then the stream's rate and delay.
+    /// Splits a Windows endpoint name into the device and the endpoint on it:
+    /// "Line 1/2 (2- Audient EVO8)" is the endpoint "Line 1/2" of the device
+    /// "Audient EVO8". Windows' renumbering prefix ("2- ") is dropped. A name
+    /// without a trailing bracket is the device alone.
+    /// </summary>
+    public static (string Device, string? Endpoint) SplitName(string name)
+    {
+        var text = name.Trim();
+        if (!text.EndsWith(')')) { return (text, null); }
+        // The bracket that opens the last group, allowing brackets inside it ("Realtek(R) Audio").
+        var depth = 0;
+        for (var i = text.Length - 1; i >= 0; i--)
+        {
+            if (text[i] == ')') { depth++; }
+            else if (text[i] == '(' && --depth == 0)
+            {
+                var endpoint = text[..i].Trim();
+                var device = StripNumber(text[(i + 1)..^1].Trim());
+                if (endpoint.Length == 0 || device.Length == 0) { return (text, null); }
+                return (device, endpoint);
+            }
+        }
+        return (text, null);
+
+        static string StripNumber(string device)
+        {
+            var dash = device.IndexOf("- ", StringComparison.Ordinal);
+            return dash > 0 && device[..dash].All(char.IsAsciiDigit) ? device[(dash + 2)..].Trim() : device;
+        }
+    }
+
+    /// <summary>
+    /// The microphone button. The title is the device ("Audient EVO8"); the
+    /// details are the endpoint on it and the input channels yap takes
+    /// ("Line 1/2 · Input 1").
+    /// </summary>
+    /// <param name="input">The input's endpoint name, as Windows names it.</param>
+    /// <param name="channels">The input channel choice in use, or null when the input has one channel or the engine cannot choose.</param>
+    public static FooterLine Microphone(bool connected, string input, InputChannelChoice? channels)
+    {
+        var (device, endpoint) = SplitName(input);
+        var parts = new List<string>();
+        if (endpoint is not null) { parts.Add(endpoint); }
+        if (channels is not null) { parts.Add(ChannelText(channels)); }
+        var details = !connected ? "Engine disconnected" : parts.Count > 0 ? string.Join(" · ", parts) : "Microphone";
+        return new(device, details, FooterTone.Off);
+    }
+
+    /// <summary>A channel choice in a few words: "Input 1", "Both mixed", "Stereo".</summary>
+    public static string ChannelText(InputChannelChoice choice) => choice.Mode switch
+    {
+        InputChannels.Mono => $"Input {choice.Channel + 1}",
+        InputChannels.Mix => "Inputs mixed",
+        _ => "Stereo",
+    };
+
+    /// <summary>
+    /// The virtual mic button: where other apps hear yap (the cable) over
+    /// whether they do. With no cable yet it says what is missing.
     /// </summary>
     /// <param name="cable">The virtual cable's status; null while yap is still looking.</param>
-    /// <param name="output">The output device's name ("Windows default" when it follows Windows).</param>
+    public static FooterLine VirtualMic(bool connected, CableStatus? cable)
+    {
+        var line = cable switch
+        {
+            null => new FooterLine("Virtual mic", "Looking for cables…", FooterTone.Off),
+            { Working: true, Cable: { } on } => new(on.Name, "Virtual mic on", FooterTone.Good),
+            { Stage: CableStage.Routed, Cable: { } routed } => new(routed.Name, "Check virtual mic", FooterTone.Caution),
+            { Stage: CableStage.NoCable } => new("Virtual mic", "Not set up", FooterTone.Off),
+            { Cable: { } off } => new(off.Name, "Virtual mic off", FooterTone.Off),
+            _ => new("Virtual mic", "Virtual mic off", FooterTone.Off),
+        };
+        return connected ? line : line with { Details = "Engine disconnected", Tone = FooterTone.Off };
+    }
+
+    /// <summary>
+    /// The output button. The title is where you hear yap (the endpoint,
+    /// such as "Speakers" or "Loop-back 1/2"); the details are the stream's
+    /// delay and rate, or why there are none.
+    /// </summary>
+    /// <param name="output">The device's name ("Windows default" when it follows Windows).</param>
+    /// <param name="note">Said before the numbers, such as "Monitor off"; null for nothing.</param>
     /// <param name="sampleRate">The running stream's rate in Hz, or null.</param>
     /// <param name="latencyMs">The total delay, once the meters have measured it.</param>
-    public static FooterLine Output(bool connected, CableStatus? cable, string output, AudioStatus status, int? sampleRate, double? latencyMs)
+    public static FooterLine Output(bool connected, string output, string? note, AudioStatus status, int? sampleRate, double? latencyMs)
     {
-        var (mic, tone) = cable switch
-        {
-            { Working: true } => ("Virtual mic on", FooterTone.Good),
-            { Stage: CableStage.Routed } => ("Check virtual mic", FooterTone.Caution),
-            _ => ("Virtual mic off", FooterTone.Off),
-        };
-        var title = cable is { Stage: CableStage.Routed, Cable: { } routed } ? routed.Name : output;
-        var stream = !connected ? "Engine disconnected"
+        var (device, endpoint) = SplitName(output);
+        var (stream, tone) = !connected ? ("Engine disconnected", FooterTone.Off)
             : status == AudioStatus.Running && sampleRate is { } rate
-                ? latencyMs is { } ms ? $"Delay {ms:0} ms · {Rate(rate)}" : Rate(rate)
-            : status == AudioStatus.Recovering ? "Reconnecting…"
-            : "Audio stopped";
-        return new(title, connected ? $"{mic} · {stream}" : stream, connected ? tone : FooterTone.Off);
+                ? (latencyMs is { } ms ? $"{ms:0} ms · {Rate(rate)}" : Rate(rate), FooterTone.Good)
+            : status == AudioStatus.Recovering ? ("Reconnecting…", FooterTone.Caution)
+            : ("Audio stopped", FooterTone.Off);
+        var details = connected && note is not null ? $"{note} · {stream}" : stream;
+        return new(endpoint ?? device, details, tone);
     }
 
     /// <summary>"88.2 kHz", "48 kHz".</summary>

@@ -348,7 +348,13 @@ public sealed class EngineIntegrationTests
         Assert.Equal(effects, (await engine.GetAudioStateAsync()).Settings.Chain!.Effects);
         await Assert.ThrowsAsync<EngineException>(() => engine.SavePresetAsync("../escape"));
         await Assert.ThrowsAsync<EngineException>(() => engine.ImportPresetAsync(document.Json.Replace("\"version\": 1", "\"version\": 999")));
-        Assert.Contains("voice", (await engine.ListPresetsAsync()).Names);
+        var listed = await engine.ListPresetsAsync();
+        Assert.Contains("voice", listed.Names);
+        Assert.Contains(PresetDocuments.ManageCapability, engine.Info.Capabilities ?? []);
+        Assert.True(listed.Modified?.TryGetValue("voice", out var savedAt) == true && savedAt > 0);
+        var afterDelete = await engine.DeletePresetAsync("voice");
+        Assert.DoesNotContain("voice", afterDelete.Names);
+        await Assert.ThrowsAsync<EngineException>(() => engine.DeletePresetAsync("voice"));
     }
 
     [Fact]

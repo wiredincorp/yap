@@ -31,16 +31,19 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateIconFromResourceEx, CreateWindowExW,
-    DefWindowProcW, DestroyWindow, GA_PARENT, GW_CHILD, GW_OWNER, GWL_EXSTYLE, GWL_STYLE,
-    GetAncestor, GetClientRect, GetWindow, GetWindowLongW, GetWindowRect, HWND_TOP, IDC_ARROW,
-    IsIconic, IsWindow, LR_DEFAULTCOLOR, LWA_ALPHA, LoadCursorW, PostMessageW, RegisterClassW,
-    SW_HIDE, SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes,
-    SetParent, SetWindowLongW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
-    WM_DESTROY, WM_DPICHANGED, WM_SIZE, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_EX_LAYERED, WS_MAXIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_THICKFRAME,
+    DefWindowProcW, DestroyWindow, GA_PARENT, GA_ROOT, GW_CHILD, GW_OWNER, GWL_EXSTYLE, GWL_STYLE,
+    GetAncestor, GetClientRect, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect,
+    HWND_TOP, IDC_ARROW, IsChild, IsIconic, IsWindow, IsWindowVisible, LR_DEFAULTCOLOR, LWA_ALPHA,
+    LoadCursorW, PostMessageW, RegisterClassW, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED,
+    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetParent, SetWindowLongW, SetWindowPos,
+    ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDOWN,
+    WM_MBUTTONDOWN, WM_PARENTNOTIFY, WM_RBUTTONDOWN, WM_SIZE, WM_XBUTTONDOWN, WNDCLASSW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_MAXIMIZEBOX, WS_OVERLAPPEDWINDOW,
+    WS_THICKFRAME,
 };
 use windows::core::{HSTRING, w};
 
@@ -297,6 +300,39 @@ fn find_by_id(id: &str) -> Option<(isize, bool)> {
             .find(|editor| editor.id == id)
             .map(|editor| (editor.hwnd, editor.embedded))
     })
+}
+
+fn is_embedded(hwnd: HWND) -> bool {
+    EDITORS.with(|editors| {
+        editors
+            .borrow()
+            .iter()
+            .any(|editor| editor.hwnd == hwnd.0 as isize && editor.embedded)
+    })
+}
+
+/// First visible, enabled plugin child of `container`, or `container` itself.
+unsafe fn focus_target(container: HWND) -> HWND {
+    // SAFETY: queries window hierarchy on the plugin thread.
+    unsafe {
+        match GetWindow(container, GW_CHILD) {
+            Ok(child)
+                if !child.is_invalid()
+                    && IsWindowVisible(child).as_bool()
+                    && IsWindowEnabled(child).as_bool() =>
+            {
+                child
+            }
+            _ => container,
+        }
+    }
+}
+
+fn is_mouse_down_notify(wparam: WPARAM) -> bool {
+    matches!(
+        (wparam.0 & 0xFFFF) as u32,
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+    )
 }
 
 pub(crate) fn open_ids() -> Vec<String> {
@@ -1014,6 +1050,28 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match message {
+        WM_PARENTNOTIFY if is_mouse_down_notify(wparam) && is_embedded(hwnd) => {
+            // SAFETY: window queries and focus/activation on the plugin thread
+            // for a live embedded container whose child just received a click.
+            unsafe {
+                // Ensure yap's top-level window is foreground before the plugin
+                // opens a popup menu. Frameworks such as JUCE 6+ check whether
+                // GetAncestor(hwnd, GA_ROOT) == GetForegroundWindow() and
+                // immediately dismiss the popup if foreground has not settled.
+                let root = GetAncestor(hwnd, GA_ROOT);
+                if !root.is_invalid() && GetForegroundWindow() != root {
+                    let _ = SetForegroundWindow(root);
+                }
+                // Move Win32 keyboard focus out of yap's WinUI InputSite into
+                // the plugin hierarchy when focus is still outside this editor,
+                // so Esc/arrow keys and focus-sensitive popups reach the plugin.
+                let focus = GetFocus();
+                if focus != hwnd && !IsChild(hwnd, focus).as_bool() {
+                    let _ = SetFocus(Some(focus_target(hwnd)));
+                }
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
+        }
         WM_SIZE if !RESIZING.get() => {
             if let Some((view, _, true)) = find_by_hwnd(hwnd) {
                 let mut client = RECT::default();
@@ -1109,5 +1167,23 @@ unsafe extern "system" fn window_proc(
         }
         // SAFETY: default processing for everything else.
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{WM_CREATE, WM_LBUTTONUP};
+
+    #[test]
+    fn mouse_down_parent_notify_matches_button_presses_only() {
+        assert!(is_mouse_down_notify(WPARAM(WM_LBUTTONDOWN as usize)));
+        assert!(is_mouse_down_notify(WPARAM(WM_RBUTTONDOWN as usize)));
+        assert!(is_mouse_down_notify(WPARAM(WM_MBUTTONDOWN as usize)));
+        assert!(is_mouse_down_notify(WPARAM(
+            WM_XBUTTONDOWN as usize | (1usize << 16)
+        )));
+        assert!(!is_mouse_down_notify(WPARAM(WM_CREATE as usize)));
+        assert!(!is_mouse_down_notify(WPARAM(WM_LBUTTONUP as usize)));
     }
 }

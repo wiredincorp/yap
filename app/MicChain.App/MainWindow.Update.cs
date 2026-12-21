@@ -62,6 +62,7 @@ public sealed partial class MainWindow
             var text = $"yap {_updater!.Available!.Version} is ready. Restart to install it.";
             ToolTipService.SetToolTip(UpdateButton, text);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(UpdateButton, $"Restart to update to yap {_updater.Available.Version}");
+            AnnounceUpdateReady(_updater.Available.Version.ToString());
         }
         UpdateStatus.Text = stage switch
         {
@@ -121,21 +122,22 @@ public sealed partial class MainWindow
     private async Task CheckFromMenuAsync()
     {
         if (_updater is not { } updater) { return; }
-        ShowChainMessage("Checking for updates…");
+        // "Checking…", then the answer in its place.
+        const string key = "update-check";
+        ShowToast(new Toast(ToastSeverity.Info, "Checking for updates…") { Key = key, Windows = false });
         await updater.CheckAsync(_lifetime.Token);
-        var text = updater.Stage switch
+        if (_closed) { return; }
+        Toast? answer = updater.Stage switch
         {
-            UpdateStage.UpToDate when WaitingForStable => $"yap {updater.Current} is a pre-release, and no newer stable release is out yet.",
-            UpdateStage.UpToDate => $"yap {updater.Current} is up to date.",
-            UpdateStage.Ready => $"yap {updater.Available!.Version} is ready. Restart to update from the yap menu or the title bar.",
-            UpdateStage.Failed => "Couldn't check for updates. Check your connection and try again.",
-            UpdateStage.NotInstalled => "Updates apply to installed copies of yap. This copy runs from a build folder.",
-            _ => string.Empty,
+            UpdateStage.UpToDate when WaitingForStable => new(ToastSeverity.Info, $"yap {updater.Current} is a pre-release, and no newer stable release is out yet."),
+            UpdateStage.UpToDate => new(ToastSeverity.Success, $"yap {updater.Current} is up to date."),
+            UpdateStage.Failed => new(ToastSeverity.Warning, "Couldn't check for updates.", "Check your connection and try again."),
+            UpdateStage.NotInstalled => new(ToastSeverity.Info, "Updates apply to installed copies of yap.", "This copy runs from a build folder."),
+            _ => null,
         };
-        ShowChainMessage(text);
-        // The answer stays for a few seconds, unless something else has replaced it.
-        await Task.Delay(TimeSpan.FromSeconds(6));
-        if (!_closed && ChainMessage.Text == text) { ShowChainMessage(string.Empty); }
+        // A ready update has its own notification, with Restart (AnnounceUpdateReady).
+        if (answer is null) { _toasts?.DismissWhere(t => t.Key == key); }
+        else { ShowToast(answer with { Key = key, Windows = false }); }
     }
 
     private void OnAutoUpdateClicked(object sender, RoutedEventArgs e)

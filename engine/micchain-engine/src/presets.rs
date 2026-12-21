@@ -1,7 +1,12 @@
 //! Versioned preset documents. Imported UTF-8 text is retained verbatim.
 use micchain_core::chain::ChainConfig;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 pub const MAX_PRESET_BYTES: usize = 24 * 1024;
 
@@ -44,6 +49,13 @@ pub fn parse(text: &str) -> Result<Preset, String> {
 pub struct PresetStore {
     folder: Option<PathBuf>,
     documents: BTreeMap<String, String>,
+    /// When each preset was last written, in milliseconds since the Unix epoch.
+    modified: BTreeMap<String, u64>,
+}
+
+fn unix_ms(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 impl PresetStore {
@@ -51,6 +63,7 @@ impl PresetStore {
         let mut store = Self {
             folder,
             documents: BTreeMap::new(),
+            modified: BTreeMap::new(),
         };
         if let Some(folder) = &store.folder
             && let Ok(entries) = fs::read_dir(folder)
@@ -65,6 +78,9 @@ impl PresetStore {
                     && let Ok(text) = fs::read_to_string(entry.path())
                     && let Ok(preset) = parse(&text)
                 {
+                    if let Ok(time) = fs::metadata(entry.path()).and_then(|m| m.modified()) {
+                        store.modified.insert(preset.name.clone(), unix_ms(time));
+                    }
                     store.documents.insert(preset.name, text);
                 }
             }
@@ -73,6 +89,10 @@ impl PresetStore {
     }
     pub fn list(&self) -> Vec<String> {
         self.documents.keys().cloned().collect()
+    }
+    /// When each listed preset was last written (ms since the Unix epoch); unknown ones are left out.
+    pub fn modified(&self) -> &BTreeMap<String, u64> {
+        &self.modified
     }
     pub fn export(&self, name: &str) -> Result<String, String> {
         valid_name(name)?;
@@ -93,8 +113,28 @@ impl PresetStore {
             fs::write(&temp, text.as_bytes()).map_err(|e| e.to_string())?;
             fs::rename(temp, path).map_err(|e| e.to_string())?;
         }
+        self.modified
+            .insert(preset.name.clone(), unix_ms(SystemTime::now()));
         self.documents.insert(preset.name.clone(), text);
         Ok(preset)
+    }
+    /// Removes a saved preset and its file.
+    pub fn delete(&mut self, name: &str) -> Result<(), String> {
+        valid_name(name)?;
+        if !self.documents.contains_key(name) {
+            return Err("preset not found".into());
+        }
+        if let Some(folder) = &self.folder {
+            let path = folder.join(format!("preset-{name}.json"));
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        self.documents.remove(name);
+        self.modified.remove(name);
+        Ok(())
     }
     pub fn save(&mut self, name: String, chain: ChainConfig) -> Result<Preset, String> {
         let mut text = serde_json::to_string_pretty(&Preset {
@@ -122,6 +162,23 @@ mod tests {
         assert_eq!(store.export("voice").unwrap(), text);
         store.save("voice".into(), ChainConfig::default()).unwrap();
         assert_eq!(store.list(), ["voice"]);
+        assert!(store.modified().get("voice").is_some_and(|&ms| ms > 0));
+        fs::remove_dir_all(folder).unwrap();
+    }
+    #[test]
+    fn deleting_removes_the_document_and_its_file() {
+        let folder =
+            std::env::temp_dir().join(format!("micchain-presets-delete-{}", std::process::id()));
+        let mut store = PresetStore::open(Some(folder.clone()));
+        store.save("voice".into(), ChainConfig::default()).unwrap();
+        store.save("bright".into(), ChainConfig::default()).unwrap();
+        store.delete("voice").unwrap();
+        assert_eq!(store.list(), ["bright"]);
+        assert!(store.modified().get("voice").is_none());
+        assert!(store.delete("voice").is_err());
+        assert!(store.delete("../escape").is_err());
+        let store = PresetStore::open(Some(folder.clone()));
+        assert_eq!(store.list(), ["bright"]);
         fs::remove_dir_all(folder).unwrap();
     }
     #[test]

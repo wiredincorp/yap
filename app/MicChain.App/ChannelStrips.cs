@@ -157,6 +157,81 @@ public static class ChannelStrips
         _ => "",
     };
 
+    // ---- The console ------------------------------------------------------------------
+
+    /// <summary>A strip's widest and narrowest width, in effective pixels.</summary>
+    public const double StripWidth = 132, MinStripWidth = 104;
+
+    /// <summary>Below this window width the inspector moves under the console.</summary>
+    public const double DockedInspectorWidth = 820;
+
+    /// <summary>The inspector's width while it sits beside the console.</summary>
+    public const double InspectorWidth = 300;
+
+    /// <summary>
+    /// How wide each of <paramref name="count"/> strips is in a console <paramref name="available"/>
+    /// pixels wide: full width when they fit, narrower down to <see cref="MinStripWidth"/>, and
+    /// from there the console scrolls sideways.
+    /// </summary>
+    public static double StripWidthFor(double available, int count, double spacing = 6)
+    {
+        if (count <= 0 || !double.IsFinite(available)) { return StripWidth; }
+        var fit = Math.Floor((available - spacing * (count - 1)) / count);
+        return Math.Clamp(fit, MinStripWidth, StripWidth);
+    }
+
+    /// <summary>The square tag on a strip: MIC, IN2, SFX, APP or MIX.</summary>
+    public static string Tag(ChannelKind? kind) => kind switch
+    {
+        null => "MIC",
+        ChannelKind.Input => "IN2",
+        ChannelKind.Soundboard => "SFX",
+        ChannelKind.Apps => "APP",
+        _ => "CH",
+    };
+
+    /// <summary>The one line under a strip's name: its device, its sounds or its apps.</summary>
+    public static string Sub(ChannelInfo channel, IReadOnlyList<AppAudioInfo> apps, int sounds)
+    {
+        if (channel.Muted) { return "Muted"; }
+        return channel.Kind switch
+        {
+            ChannelKind.Soundboard => sounds switch { 0 => "No sounds yet", 1 => "1 sound", _ => $"{sounds} sounds" },
+            ChannelKind.Apps => Members(channel, apps) is { Count: > 0 } names
+                ? (names.Count <= 2 ? string.Join(", ", names) : $"{names[0]} +{names.Count - 1}")
+                : "No apps yet",
+            _ => channel switch
+            {
+                { Enabled: not true } => "Off",
+                { DeviceId: null or "" } => "Choose an input",
+                { Error: { Length: > 0 } } => "Problem: see Routing",
+                _ => channel.DeviceName ?? "Input",
+            },
+        };
+    }
+
+    /// <summary>
+    /// Call and chat apps already hear you: sharing one into your mic sends your listeners back
+    /// to themselves. Matched on the executable's name.
+    /// </summary>
+    public static bool IsCallApp(string exe)
+    {
+        var name = Path.GetFileNameWithoutExtension(exe ?? string.Empty).ToLowerInvariant();
+        return name is "discord" or "discordptb" or "discordcanary" or "teams" or "ms-teams" or "msteams" or "zoom" or "skype"
+            or "slack" or "whatsapp" or "telegram" or "signal" or "webex" or "ciscocollabhost" or "guilded" or "teamspeak" or "ts3client_win64"
+            or "mumble" or "element" or "facetime";
+    }
+
+    /// <summary>The warning beside a call app.</summary>
+    public const string CallAppWarning = "Call app — causes echo";
+
+    /// <summary>A level as the console's readout: a whole percent, or "−∞" when off.</summary>
+    public static string Readout(double percent) => percent <= 0 ? "OFF" : $"{Math.Round(percent):0}";
+
+    /// <summary>A peak (linear) as the master readout in dBFS, one decimal, or "−∞".</summary>
+    public static string PeakText(float peak) =>
+        peak <= 1e-5f || !float.IsFinite(peak) ? "−∞" : (20 * Math.Log10(peak)).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture).Replace("-", "−");
+
     /// <summary>A group name the user typed, trimmed and at most 40 characters; null when empty.</summary>
     public static string? GroupName(string? text)
     {

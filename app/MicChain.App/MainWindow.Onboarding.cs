@@ -367,7 +367,7 @@ public sealed partial class MainWindow
     private async Task OnGuideClosedAsync()
     {
         _guideQuietTimer.Stop();
-        MainSurface.IsEnabled = PresetOverlay.Visibility != Visibility.Visible;
+        MainSurface.IsEnabled = true;
         foreach (Control tab in SectionTabs.Children) { tab.IsEnabled = true; }
         LogoMenuButton.IsEnabled = SearchCommands.IsEnabled = true;
         UpdateOverview();

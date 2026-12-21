@@ -21,6 +21,8 @@ public sealed record UiPreferences
     public double Height { get; set; } = 760;
     /// <summary>Width of the effect list beside the editor pane, in logical pixels.</summary>
     public double ChainWidth { get; set; } = 340;
+    /// <summary>The soundboard's view (<see cref="SoundboardViewMode"/>); null for the default, Medium pads.</summary>
+    public string? SoundboardView { get; set; }
     /// <summary>The user closed the mixer's "other apps cannot hear yap yet" notice.</summary>
     public bool CableHintDismissed { get; set; }
     /// <summary>
@@ -62,6 +64,11 @@ public sealed record UiPreferences
     /// null, as in a ui.json from before hotkeys, when none are set.
     /// </summary>
     public Dictionary<string, string>? Hotkeys { get; set; }
+    /// <summary>
+    /// Also show yap's notifications in Windows while its window is in the
+    /// background. Off by default, as in a ui.json from before the setting.
+    /// </summary>
+    public bool WindowsNotifications { get; set; }
 
     public static string FilePath => Path.Combine(
         Environment.GetEnvironmentVariable("APPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MicChain", "ui.json");
@@ -110,6 +117,7 @@ public sealed record UiPreferences
         Width = Math.Clamp(value.Width, 360, 2400),
         Height = Math.Clamp(value.Height, 320, 1600),
         ChainWidth = Math.Clamp(value.ChainWidth is 0 ? 340 : value.ChainWidth, 240, 1600),
+        SoundboardView = SoundboardViews.Saved(SoundboardViews.Parse(value.SoundboardView)),
         // Missing: written before the guide existed, by someone already using yap.
         SetupGuideSeen = value.SetupGuideSeen ?? true,
         SetupStep = value.SetupStep is >= 1 and <= 3 ? value.SetupStep : null,

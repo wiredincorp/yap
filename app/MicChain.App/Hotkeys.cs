@@ -116,10 +116,15 @@ public readonly record struct Hotkey(HotkeyModifiers Modifiers, int Key)
     /// </summary>
     public string? InAppUse()
     {
+        if (Modifiers == (HotkeyModifiers.Ctrl | HotkeyModifiers.Shift) && Key == 'S')
+        {
+            return "Ctrl+Shift+S saves as a new preset";
+        }
         if (Modifiers != HotkeyModifiers.Ctrl) { return null; }
         return Key switch
         {
             'K' => "Ctrl+K opens yap's command palette",
+            'S' => "Ctrl+S saves the active preset",
             0xBC => "Ctrl+, opens yap's settings",
             >= '1' and <= '5' => $"Ctrl+{(char)Key} switches yap's pages",
             _ => null,

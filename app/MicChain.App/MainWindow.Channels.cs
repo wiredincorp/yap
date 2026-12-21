@@ -4,7 +4,7 @@ using Microsoft.UI.Xaml.Controls;
 namespace MicChain.App;
 
 // Input channels: which inputs of the device are the microphone. A mic on input 1 of a
-// two-input interface is otherwise heard in the left ear only. Offered in the stream menu,
+// two-input interface is otherwise heard in the left ear only. Offered in the microphone menu,
 // on Settings › Audio and on the Routing page, which share one list of choices.
 public sealed partial class MainWindow
 {
@@ -17,7 +17,7 @@ public sealed partial class MainWindow
     /// <summary>The input's channel count; an unknown one is taken as two, the common case.</summary>
     private int InputChannelCount() => InputChannelChoices.Channels(_state, _devices.Devices) ?? 2;
 
-    /// <summary>Adds the "Input channels" submenu to the stream menu's input group.</summary>
+    /// <summary>Adds the "Input channels" submenu, for the output menu when the microphone pill is hidden.</summary>
     private void AddInputChannelItems(List<MenuFlyoutItemBase> items)
     {
         if (!SupportsInputChannels(_engine) || _state is not { } state) { return; }

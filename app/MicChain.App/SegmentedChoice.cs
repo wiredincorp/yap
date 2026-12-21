@@ -36,13 +36,34 @@ public sealed class SegmentedChoice : UserControl
         _track = new Border
         {
             Padding = new(2), CornerRadius = new(8),
-            Background = (Brush)Application.Current.Resources["SegmentTrackBrush"],
+            Background = ThemeBrush("SegmentTrackBrush", ElementTheme.Default),
             Child = _segments,
         };
         Content = _track;
         HorizontalAlignment = HorizontalAlignment.Left;
         IsTabStop = false;
-        ActualThemeChanged += (_, _) => _track.Background = (Brush)Application.Current.Resources["SegmentTrackBrush"];
+        ActualThemeChanged += (_, _) => _track.Background = ThemeBrush("SegmentTrackBrush", ActualTheme);
+        Loaded += (_, _) => _track.Background = ThemeBrush("SegmentTrackBrush", ActualTheme);
+    }
+
+    /// <summary>
+    /// A brush from App.xaml's theme dictionaries for this control's own theme.
+    /// A plain lookup in the application's resources answers for Windows' theme,
+    /// which is not yap's when the user picks Dark or Light in Settings.
+    /// </summary>
+    private static Brush ThemeBrush(string key, ElementTheme theme)
+    {
+        var resources = Application.Current.Resources;
+        var highContrast = false;
+        try { highContrast = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast; }
+        catch (System.Runtime.InteropServices.COMException) { }
+        var dictionary = highContrast ? "HighContrast" : theme == ElementTheme.Light ? "Light" : theme == ElementTheme.Dark ? "Default" : null;
+        if (dictionary is not null && resources.ThemeDictionaries.TryGetValue(dictionary, out var found)
+            && found is ResourceDictionary themed && themed.TryGetValue(key, out var brush) && brush is Brush value)
+        {
+            return value;
+        }
+        return (Brush)resources[key];
     }
 
     /// <summary>The options, separated by "|".</summary>

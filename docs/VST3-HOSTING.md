@@ -54,6 +54,49 @@
 - **Fallback:** plugins without an editor, or by choice, get yap's parameter
   list, filtered to automatable parameters (editor-only and MIDI proxy
   parameters behind a checkbox).
+- **Popup menus and dropdowns inside embedded editors:** embedded editors are
+  cross-process `WS_CHILD` windows owned by `yap-engine.exe` and parented to
+  `yap.exe`'s `WinUIDesktopWin32WindowClass`, all running on the engine's
+  dedicated `yap-plugins` UI thread (`OleInitialize`, Per-Monitor V2 DPI
+  awareness, live `GetMessageW`/`TranslateMessage`/`DispatchMessageW` pump,
+  `IPlugFrame::resizeView`, no `WS_EX_NOACTIVATE`, `WM_MOUSEACTIVATE` returning
+  `MA_ACTIVATE`). Investigation against installed plugins on Windows
+  (`Auto-Tune Pro` VST3 / JUCE 6.1.4, `soothe2` VST3 / JUCE 5.4.7,
+  `RC-20 Retro Color` VST3 / JUCE, `Serum 2 FX` VST3 / VSTGUI `TrackPopupMenu`,
+  `SonoBus` VST3 / JUCE 7.0.8, `ValhallaVintageVerb` VST2 / JUCE 6.0.8,
+  `FabFilter Pro-Q 3` VST2 / `TrackPopupMenu`) found three concrete mechanisms
+  behind intermittent popup/dropdown dismissal in embedded editors:
+  1. **Cross-process `GetForegroundWindow()` boundary:** while embedded,
+     `GetForegroundWindow()` returns `yap.exe`'s top-level HWND (PID of
+     `yap.exe`), never a window owned by `yap-engine.exe`. Frameworks that check
+     only `GetWindowThreadProcessId(GetForegroundWindow()) == GetCurrentProcessId()`
+     (such as JUCE 5's `Process::isForegroundProcess()` before JUCE 6 added
+     `isEmbeddedInForegroundProcess` via `GetAncestor(hwnd, GA_ROOT)`) see
+     `false` for top-level `PopupMenu`s (`soothe2` and `RC-20` avoid this
+     because their menus are rendered as in-window child components). Even
+     JUCE 6+ (`Auto-Tune Pro`) immediately creates and destroys all popup and
+     shadow HWNDs when a click arrives before `GetForegroundWindow()` settles
+     to `yap.exe` (reproduced via `SetWinEventHook`: `CREATE`/`SHOW`/`DESTROY`
+     burst ending with 0 visible popups).
+  2. **Missing foreground lock grant for embedded editors:** `yap.exe`
+     previously called `AllowSetForegroundWindow(engine.Info.Pid)` only on pop
+     out, not when embedding, re-showing an embedded editor, or re-activating
+     `yap.exe`, allowing Windows' foreground lock to intermittently reject
+     `SetForegroundWindow` calls made by `TrackPopupMenu`-based or popup-owning
+     plugins depending on which process received the previous input event.
+  3. **Win32 focus staying on WinUI's `InputSite`:** clicking a plugin control
+     that does not itself call `SetFocus` left Win32 focus on `yap.exe`'s
+     `InputSite` (`0` `EVENT_OBJECT_FOCUS` events observed in `yap-engine.exe`
+     across embedded clicks), routing `Esc`/arrow navigation to `yap.exe`
+     instead of the plugin dropdown.
+  Hardening: `yap.exe` grants `AllowSetForegroundWindow(engine.Info.Pid)` on
+  embed, when showing an embedded editor, and on window activation; and
+  `YapPluginEditor`'s `WM_PARENTNOTIFY` mouse-down handler ensures the root
+  ancestor (`yap.exe`) is foreground and transfers Win32 focus into the plugin's
+  child window when focus is still outside the editor. Plugins whose framework
+  strictly requires `GetForegroundWindow()` to belong to the plugin's own
+  process for top-level popups still need **Pop out** (where `YapPluginEditor`
+  is top-level in `yap-engine.exe`) or yap's own parameter dropdowns.
 
 ## Safety
 

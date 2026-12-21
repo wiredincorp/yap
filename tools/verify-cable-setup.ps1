@@ -140,18 +140,20 @@ function Find-CableMenuItem([string]$Name) {
 }
 function Get-CableMenuButton {
     # Narrow windows: the virtual mic pill in the Routing view. Wide windows:
-    # the footer's output button. Both open the same virtual microphone menu.
+    # the footer's virtual mic pill. Both open the same virtual microphone menu.
     $pill = Find-Id 'CableSwitch'
     if ($pill -and -not $pill.Current.BoundingRectangle.IsEmpty) { return $pill }
-    Get-Id 'StreamStatus'
+    Get-Id 'VirtualMicStatus'
 }
-function Open-CableMenu([string[]]$Expect = @('Virtual microphone off')) {
+function Open-CableMenu([string[]]$Expect = @('Virtual microphone off'), [string]$ButtonId) {
     # A light-dismiss menu on the off-screen test window can close as it opens
     # when another desktop window activates; opening it again is harmless.
     # The button toggles the menu, so it is pressed only while the menu is closed.
+    # -ButtonId opens another footer pill's menu, such as the output's (StreamStatus).
     for ($attempt = 0; $attempt -lt 5; $attempt++) {
-        if (-not (Find-CableMenuItem 'Virtual microphone off')) {
-            try { Invoke-Element (Get-CableMenuButton) } catch [System.Management.Automation.MethodInvocationException] { Invoke-Pump 600; continue }
+        if (-not (Find-CableMenuItem $Expect[0])) {
+            $button = if ($ButtonId) { Get-Id $ButtonId } else { Get-CableMenuButton }
+            try { Invoke-Element $button } catch [System.Management.Automation.MethodInvocationException] { Invoke-Pump 600; continue }
         }
         $deadline = [DateTime]::UtcNow.AddSeconds(3)
         while ([DateTime]::UtcNow -lt $deadline) {
@@ -159,12 +161,12 @@ function Open-CableMenu([string[]]$Expect = @('Virtual microphone off')) {
             Invoke-Pump 150
         }
     }
-    throw "The virtual microphone menu did not stay open with: $($Expect -join ', ')"
+    throw "The footer menu did not stay open with: $($Expect -join ', ')"
 }
-function Get-CableMenuItem([string]$Name) {
+function Get-CableMenuItem([string]$Name, [string]$ButtonId) {
     for ($attempt = 0; $attempt -lt 3; $attempt++) {
         if ($item = Find-CableMenuItem $Name) { return $item }
-        Open-CableMenu @($Name)
+        Open-CableMenu @($Name) -ButtonId $ButtonId
     }
     throw "menu item '$Name' did not appear"
 }
@@ -172,8 +174,8 @@ function Test-Checked($Item) {
     [object]$toggle = $null
     $Item.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$toggle) -and $toggle.Current.ToggleState -eq 'On'
 }
-function Invoke-CableMenuItem([string]$Name) {
-    $item = Get-CableMenuItem $Name
+function Invoke-CableMenuItem([string]$Name, [string]$ButtonId) {
+    $item = Get-CableMenuItem $Name $ButtonId
     [object]$pattern = $null
     # Radio items toggle rather than invoke; both raise the item's Click.
     if ($item.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { $pattern.Invoke() }
@@ -198,10 +200,10 @@ ConvertTo-Json @(
 try {
     Start-YapApp -Environment @{YAP_UI_TEST_CABLE_ENDPOINTS=$standIn}
     Set-YapWindowSize 1180 760
-    # Wide windows: one footer button for the output and the virtual mic; no separate Output picker.
-    Assert-WithinWindow @('StreamStatus') '1180x760 mixer switcher'
+    # Wide windows: footer pills for the virtual mic and the output; no separate Output picker.
+    Assert-WithinWindow @('MicStatus', 'VirtualMicStatus', 'StreamStatus') '1180x760 mixer switcher'
     if ((Find-Id 'RenderDevice') -and -not (Find-Id 'RenderDevice').Current.BoundingRectangle.IsEmpty) { throw 'The footer still shows a separate Output picker' }
-    $null = Wait-Until { (Get-Id 'StreamStatus').Current.Name -like 'yap Test Virtual Cable A:*' } 'the output button to name cable A' 10
+    $null = Wait-Until { (Get-Id 'VirtualMicStatus').Current.Name -like 'yap Test Virtual Cable A:*' } 'the virtual mic pill to name cable A' 10
     Open-CableMenu @('yap Test Virtual Cable A', 'yap Test Virtual Cable B')
     if (-not (Test-Checked (Get-CableMenuItem 'yap Test Virtual Cable A'))) { throw 'The switcher does not mark the cable in use' }
     if (Test-Checked (Get-CableMenuItem 'yap Test Virtual Cable B')) { throw 'The switcher marks a cable that is not in use' }
@@ -235,12 +237,16 @@ try {
     $null = Save-YapCapture (Join-Path $OutDir 'self-loop.png')
     Invoke-Element $choose
     $null = Wait-Until { -not (Find-Name 'Return to mixer') } 'Choose input to return to the mixer' 10
-    $inputPicker = Get-Id 'CaptureDevice'
-    $expand = $inputPicker.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
-    $null = Wait-Until { $expand.Current.ExpandCollapseState -eq 'Expanded' } 'the Input list to open' 10
-    $expand.Collapse(); Invoke-Pump 400
+    # Wide windows: Choose input opens the footer's microphone menu. Choosing
+    # the device already in use only closes it.
+    $null = Wait-Until { Find-CableMenuItem 'Input settings…' } 'the microphone menu to open' 10
+    $menuItems = [System.Windows.Automation.AndCondition]::new((Get-YapSession).Filter,
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem))
+    $current = @($Desktop.FindAll([System.Windows.Automation.TreeScope]::Descendants, $menuItems)) | Where-Object { $_.Current.Name -like 'Microphone: *' -and (Test-Checked $_) } | Select-Object -First 1
+    if (-not $current) { throw 'The microphone menu does not mark the input in use' }
+    Invoke-CableMenuItem $current.Current.Name 'MicStatus'
     $null = Send-YapRequest 'audio.configure' @{ captureDeviceId = $null }
-    Pass 'Listening to the cable yap sends to is reported, and Choose input opens the Input list'
+    Pass 'Listening to the cable yap sends to is reported, and Choose input opens the microphone menu'
 
     # From a real output: the switcher remembers it, and Stop goes back there.
     $null = Send-YapRequest 'audio.configure' @{ renderDeviceId = $headphones }
@@ -256,20 +262,27 @@ try {
     Wait-Output $headphones 'the previous output'
     Pass 'Turning the virtual microphone off returns yap''s Output to the device it used before the cable'
 
-    # The output button's menu also lists the output devices; cables are the virtual mic's choices.
+    # The output pill: where you hear yap. While a cable carries the output that is the monitor;
+    # otherwise its menu lists the output devices. Cables are the virtual mic pill's choices.
     Open-CableMenu
     Invoke-CableMenuItem 'yap Test Virtual Cable B'
     Wait-Output $cableB 'cable B'
-    Open-CableMenu @('Output: Windows default')
-    if (Test-Checked (Get-CableMenuItem 'Output: Windows default')) { throw 'An output device is checked while a cable is in use' }
-    Invoke-CableMenuItem 'Output: Windows default'
+    Open-CableMenu @('Monitor: Windows default') -ButtonId 'StreamStatus'
+    if (Find-CableMenuItem 'Output: Windows default') { throw 'The output menu offers output devices while a cable carries the output' }
+    if (Find-CableMenuItem 'yap Test Virtual Cable B') { throw 'The output menu repeats the virtual mic pill''s cables' }
+    Invoke-CableMenuItem 'Monitor: Windows default' 'StreamStatus'
+    Open-CableMenu
+    Invoke-CableMenuItem 'Virtual microphone off'
+    Wait-Output $headphones 'the previous output'
+    Open-CableMenu @('Output: Windows default') -ButtonId 'StreamStatus'
+    Invoke-CableMenuItem 'Output: Windows default' 'StreamStatus'
     $null = Wait-Until { $null -eq (State).settings.renderDeviceId } "yap's Output to be Windows default (it is '$((State).settings.renderDeviceId)')" 20
     Invoke-Pump 500
-    Open-CableMenu
-    if (-not (Test-Checked (Get-CableMenuItem 'Virtual microphone off'))) { throw 'The virtual microphone is not off after choosing an output device' }
-    if (-not (Test-Checked (Get-CableMenuItem 'Output: Windows default'))) { throw 'The chosen output device is not checked' }
+    Open-CableMenu @('Output: Windows default') -ButtonId 'StreamStatus'
+    if (-not (Test-Checked (Get-CableMenuItem 'Output: Windows default' 'StreamStatus'))) { throw 'The chosen output device is not checked' }
     $null = Save-YapCapture (Join-Path $OutDir 'output-menu.png')
-    Pass 'The output button''s menu lists the output devices; choosing one while a cable is in use turns the virtual microphone off'
+    Invoke-CableMenuItem 'Output: Windows default' 'StreamStatus'
+    Pass 'The output pill''s menu chooses the monitor while a cable carries the output, and the output device otherwise'
 } finally { Stop-YapApp }
 
 if ($NoticeOnly) {

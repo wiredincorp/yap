@@ -109,7 +109,7 @@ try {
     $null = Get-Name 'Edit Gain 1'
     # Wide windows keep headphone EQ in the footer while it is on, and drop it once it is off.
     $null = Wait-Until { Footer-Shown } 'the footer to keep headphone EQ on the Mic page while it is on'
-    Assert-WithinWindow @('CaptureDevice', 'StreamStatus', 'FooterHeadphones', 'PlayButton') '1100x820 Mic footer with headphone EQ'
+    Assert-WithinWindow @('MicStatus', 'VirtualMicStatus', 'StreamStatus', 'FooterHeadphones', 'PlayButton') '1100x820 Mic footer with headphone EQ'
     Save-Step 'wide-6-mic-footer'
     Invoke-FooterHeadphoneToggle
     $null = Wait-Until { -not (Read-Audio).settings.headphones.enabled } 'the footer menu to turn headphone EQ off'

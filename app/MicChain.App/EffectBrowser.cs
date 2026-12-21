@@ -9,12 +9,16 @@ namespace MicChain.App;
 
 /// <summary>
 /// The Add effect panel: one search box over yap's built-in effects and every
-/// scanned plugin, grouped, filterable and usable from the keyboard.
+/// scanned plugin, grouped, filterable and usable from the keyboard. In a wide
+/// panel the plugin folders sit in a pane on the left; selecting one lists only
+/// its plugins. Dropdowns narrow by type, vendor and category, and Add folder
+/// (bottom right) adds a folder to scan. In a narrow panel the folder pane folds
+/// into a dropdown beside the others.
 /// </summary>
 public sealed class EffectBrowser : UserControl
 {
     /// <summary>One row: a built-in effect, or a plugin with its builds.</summary>
-    private sealed record Choice(string Name, string Detail, string Tag, string Glyph, Func<EffectConfig> Create, PluginGroup? Plugin)
+    private sealed record Choice(string Name, string Detail, string Tag, string Glyph, Func<EffectConfig> Create, PluginGroup? Plugin, EffectKind Kind = EffectKind.Plugin)
     {
         public bool IsBuiltIn => Plugin is null;
     }
@@ -39,6 +43,9 @@ public sealed class EffectBrowser : UserControl
     /// <summary>Glyph for plugins: a puzzle piece.</summary>
     private const string PluginGlyph = "";
     private const int RowLimit = 400;
+    /// <summary>The folder pane shows from this width; below it, the folder is a dropdown.</summary>
+    private const double TwoPaneWidth = 620;
+    private const double FolderPaneWidth = 210;
 
     private readonly TextBox _search = new() { PlaceholderText = "Search effects" };
     private readonly StackPanel _list = new() { Spacing = 0, XYFocusKeyboardNavigation = XYFocusKeyboardNavigationMode.Enabled };
@@ -50,6 +57,14 @@ public sealed class EffectBrowser : UserControl
     private readonly bool _noNoise;
     private IReadOnlyList<PluginGroup> _plugins = [];
     private int _pendingFiles;
+    private readonly PluginFilterBar _filters;
+    private readonly PluginFolderList _folderPane = new() { Width = FolderPaneWidth, Visibility = Visibility.Collapsed };
+    private readonly Border _paneDivider = new() { Width = 1, Margin = new(0, 4, 0, 4), Visibility = Visibility.Collapsed };
+    private readonly Button _addFolder = new();
+    private readonly ProgressRing _scanRing = new() { Width = 16, Height = 16, IsActive = false, Visibility = Visibility.Collapsed };
+    private readonly TextBlock _scanStatus = TextStyles.Text("", TextStyles.SecondaryCaption);
+    private string? _folder;
+    private bool _twoPanes;
 
     /// <summary>An effect was chosen.</summary>
     public event EventHandler<EffectConfig>? Chosen;
@@ -66,9 +81,11 @@ public sealed class EffectBrowser : UserControl
         AutomationProperties.SetAutomationId(_scroller, "EffectBrowserList");
         var results = new StackPanel { Children = { _list, _empty } };
         _scroller.Content = results;
+        _filters = new PluginFilterBar(builtIns: true, plugins: !builtInsOnly);
         var root = new Grid { RowSpacing = 8, ColumnSpacing = 8 };
         root.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         root.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        root.RowDefinitions.Add(new() { Height = GridLength.Auto });
         root.RowDefinitions.Add(new() { Height = GridLength.Auto });
         root.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -77,13 +94,30 @@ public sealed class EffectBrowser : UserControl
         AutomationProperties.SetName(close, "Close effect browser");
         close.Click += (_, _) => Dismissed?.Invoke(this, EventArgs.Empty);
         root.Children.Add(close); Grid.SetColumn(close, 1);
-        root.Children.Add(_scroller); Grid.SetRow(_scroller, 1); Grid.SetColumnSpan(_scroller, 2);
+        root.Children.Add(_filters); Grid.SetRow(_filters, 1); Grid.SetColumnSpan(_filters, 2);
+        // Folders on the left, effects on the right; the pane folds away when narrow.
+        var body = new Grid { ColumnSpacing = 8 };
+        body.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        body.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        body.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        _paneDivider.Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"];
+        body.Children.Add(_folderPane);
+        body.Children.Add(_paneDivider); Grid.SetColumn(_paneDivider, 1);
+        body.Children.Add(_scroller); Grid.SetColumn(_scroller, 2);
+        root.Children.Add(body); Grid.SetRow(body, 2); Grid.SetColumnSpan(body, 2);
         FrameworkElement footer = _scan;
         Content = root;
         // Reset renders at once; the TextChanged that follows it has nothing new to show.
         _search.TextChanged += (_, _) => { if (_search.Text != _renderedQuery) { Render(); } };
         _search.KeyDown += OnSearchKey;
         _scan.Click += (_, _) => ScanRequested?.Invoke(this, EventArgs.Empty);
+        _filters.Changed += (_, _) =>
+        {
+            // The dropdown and the pane show the same folder; "Clear filters" resets both.
+            _folder = _filters.Folder; _folderPane.Selected = _folder;
+            Render();
+        };
+        _folderPane.SelectionChanged += (_, _) => { _folder = _folderPane.Selected; _filters.Folder = _folder; Render(); };
         _noNoise = builtInsOnly && !noiseSuppression;
         SetCapabilities(null);
         // Favorites, hiding and recent use change from the library too.
@@ -99,16 +133,52 @@ public sealed class EffectBrowser : UserControl
             note.Margin = new(8, 0, 8, 4);
             AutomationProperties.SetAutomationId(note, "HeadphonePluginNote");
             footer = note;
+            // A handful of built-ins needs no filters or folders.
+            _filters.Visibility = Visibility.Collapsed;
         }
-        else { PluginShelf.Changed += (_, _) => QueueRender(); }
+        else
+        {
+            PluginShelf.Changed += (_, _) => { UpdateFolders(); QueueRender(); };
+            PluginFolderHost.Changed += (_, _) => { if (DispatcherQueue.HasThreadAccess) { UpdateFolders(); } else { DispatcherQueue.TryEnqueue(UpdateFolders); } };
+            // The scan link on the left; what a scan is doing, and Add folder, on the right.
+            _addFolder.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new FontIcon { Glyph = "\uE8F4", FontSize = 14 }, new TextBlock { Text = "Add folder" } } };
+            AutomationProperties.SetName(_addFolder, "Add a plugin folder");
+            AutomationProperties.SetAutomationId(_addFolder, "AddPluginFolder");
+            ToolTipService.SetToolTip(_addFolder, "Choose a folder of VST3 or VST2 plugins. yap scans it safely, each file in its own process.");
+            _addFolder.Click += async (_, _) => await AddFolderAsync();
+            _scanStatus.VerticalAlignment = VerticalAlignment.Center;
+            _scanStatus.MaxWidth = 260;
+            var bar = new Grid { ColumnSpacing = 8 };
+            bar.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+            bar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            bar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            bar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            _scan.HorizontalAlignment = HorizontalAlignment.Left;
+            bar.Children.Add(_scan);
+            bar.Children.Add(_scanRing); Grid.SetColumn(_scanRing, 1);
+            bar.Children.Add(_scanStatus); Grid.SetColumn(_scanStatus, 2);
+            bar.Children.Add(_addFolder); Grid.SetColumn(_addFolder, 3);
+            footer = bar;
+        }
         root.Children.Add(footer);
-        Grid.SetRow(footer, 2);
+        Grid.SetRow(footer, 3);
         Grid.SetColumnSpan(footer, 2);
         // On a short page, let the note or plugin scan link scroll with the
         // results. A fixed footer can leave less than one row for the list.
         var scrollFooter = false;
+        var scrollFilters = false;
         root.SizeChanged += (_, e) =>
         {
+            SetTwoPanes(!builtInsOnly && e.NewSize.Width >= TwoPaneWidth);
+            // Short, as at a large interface scale: the filters scroll with the
+            // results too, so the list keeps a few rows.
+            var tight = e.NewSize.Height < 360;
+            if (tight != scrollFilters)
+            {
+                scrollFilters = tight;
+                if (tight) { root.Children.Remove(_filters); _filters.Margin = new(0, 0, 0, 4); results.Children.Insert(0, _filters); }
+                else { results.Children.Remove(_filters); _filters.Margin = new(0); root.Children.Add(_filters); Grid.SetRow(_filters, 1); Grid.SetColumnSpan(_filters, 2); }
+            }
             var small = e.NewSize.Height < 255;
             if (small == scrollFooter) { return; }
             scrollFooter = small;
@@ -116,15 +186,64 @@ public sealed class EffectBrowser : UserControl
             else { results.Children.Remove(footer); root.Children.Add(footer); }
         };
         SetPlugins([]);
+        if (!builtInsOnly) { UpdateFolders(); }
     }
 
     public event EventHandler? Dismissed;
+
+    /// <summary>The folder pane beside the list, or the folder as a dropdown in a narrow panel.</summary>
+    private void SetTwoPanes(bool two)
+    {
+        if (two == _twoPanes) { return; }
+        _twoPanes = two;
+        _folderPane.Visibility = _paneDivider.Visibility = two ? Visibility.Visible : Visibility.Collapsed;
+        _filters.ShowFolder = !two;
+        _folderPane.Selected = _folder;
+        _filters.Folder = _folder;
+    }
+
+    /// <summary>The folders and how many plugins each holds, in the pane and the dropdown, and the scan's progress.</summary>
+    private void UpdateFolders()
+    {
+        var scanning = PluginFolderHost.Scanning;
+        _scanRing.IsActive = scanning;
+        _scanRing.Visibility = scanning ? Visibility.Visible : Visibility.Collapsed;
+        _scanStatus.Text = scanning ? PluginFolderHost.Status : string.Empty;
+        ToolTipService.SetToolTip(_scanStatus, scanning ? PluginFolderHost.Status : null);
+        _addFolder.IsEnabled = !scanning && PluginFolderHost.AddFolder is not null;
+        _scan.IsEnabled = !scanning;
+        // A scan reports progress often; the lists are rebuilt only when what they show changed.
+        var folders = PluginFolderHost.Folders;
+        var key = (folders, _plugins, PluginShelf.State.Hidden, _builtIns);
+        if (key == _foldersShown) { return; }
+        _foldersShown = key;
+        var shown = _plugins.Where(g => !PluginShelf.State.IsHidden(g.Key)).ToList();
+        _folderPane.Update(folders, PluginFilter.FolderCounts(shown, folders), shown.Count, _builtIns.Count);
+        _filters.SetOptions(PluginFilter.Vendors(_plugins, builtIns: true),
+            PluginFilter.AllCategories(_plugins, _builtIns.Select(b => b.Kind)),
+            ((string? Tag, string Label)[])[(PluginFilter.BuiltInFolder, "Built-in"), .. folders.Where(f => f.Exists || !f.Standard).Select(f => ((string?)f.Path, f.Label))]);
+    }
+
+    private (IReadOnlyList<PluginFolder>, IReadOnlyList<PluginGroup>, IReadOnlyList<string>, IReadOnlyList<Choice>)? _foldersShown;
+
+    private async Task AddFolderAsync()
+    {
+        if (PluginFolderHost.AddFolder is not { } add) { return; }
+        var folder = await add();
+        if (folder is null) { return; }
+        // Show the new folder; its plugins appear as the scan finds them.
+        _folder = folder;
+        _folderPane.Selected = folder;
+        _filters.Folder = folder;
+        Render();
+    }
 
     /// <summary>What the connected engine can run; built-ins it can't are left out.</summary>
     public void SetCapabilities(IReadOnlyCollection<string>? capabilities)
     {
         _builtIns = BuiltIns.Where(b => NoiseGuide.Offered(b.Kind, _noNoise, capabilities))
-            .Select(b => new Choice(Label(b.Kind), b.Description, "Built-in", b.Glyph, () => Default(b.Kind), null)).ToList();
+            .Select(b => new Choice(Label(b.Kind), b.Description, "Built-in", b.Glyph, () => Default(b.Kind), null, b.Kind)).ToList();
+        if (_filters?.Visibility == Visibility.Visible) { UpdateFolders(); }
         QueueRender();
     }
 
@@ -132,6 +251,7 @@ public sealed class EffectBrowser : UserControl
     {
         _plugins = PluginLibrary.Group(plugins).Where(g => !g.Surround).ToList();
         UpdateScanLink();
+        if (_filters.Visibility == Visibility.Visible) { UpdateFolders(); }
         QueueRender();
     }
 
@@ -231,10 +351,19 @@ public sealed class EffectBrowser : UserControl
         _renderedQuery = _search.Text;
         var shelf = PluginShelf.State;
         var words = PluginLibrary.Words(_search.Text);
-        var plugins = _plugins.Where(g => !shelf.IsHidden(g.Key)).ToList();
+        var filter = Filter;
+        var plugins = _plugins.Where(g => !shelf.IsHidden(g.Key) && PluginFilter.Matches(g, filter, shelf)).ToList();
         var sections = new List<(string Title, IReadOnlyList<Choice> Choices)>();
-        var builtIns = _builtIns.Where(c => words.All(w => $"{c.Name} {c.Detail} {SearchTerms(c.Name)} built-in".Contains(w, StringComparison.CurrentCultureIgnoreCase))).ToList();
-        if (words.Length == 0)
+        var builtIns = _builtIns.Where(c => PluginFilter.Matches(c.Kind, filter)
+            && words.All(w => $"{c.Name} {c.Detail} {SearchTerms(c.Name)} built-in".Contains(w, StringComparison.CurrentCultureIgnoreCase))).ToList();
+        if (filter.Source == EffectSource.Recent)
+        {
+            // Most recent first, as used.
+            var byKey = plugins.ToDictionary(g => g.Key);
+            var recent = shelf.Recent.Where(byKey.ContainsKey).Select(k => byKey[k]).Where(g => PluginLibrary.Matches(g, words)).Select(PluginChoice).ToList();
+            if (recent.Count > 0) { sections.Add(("Recently used", recent)); }
+        }
+        else if (words.Length == 0 && filter.IsDefault)
         {
             var byKey = plugins.ToDictionary(g => g.Key);
             var favorites = plugins.Where(g => shelf.IsFavorite(g.Key)).Select(PluginChoice).ToList();
@@ -251,7 +380,7 @@ public sealed class EffectBrowser : UserControl
             // Favorites first among the matches.
             var matches = plugins.Where(g => PluginLibrary.Matches(g, words))
                 .OrderByDescending(g => shelf.IsFavorite(g.Key)).Select(PluginChoice).ToList();
-            if (matches.Count > 0) { sections.Add(("Plugins", matches)); }
+            if (matches.Count > 0) { sections.Add((filter.Source == EffectSource.Favorites ? "Favorites" : "Plugins", matches)); }
         }
         _list.Children.Clear();
         foreach (var (title, choices) in sections)
@@ -262,9 +391,22 @@ public sealed class EffectBrowser : UserControl
         var any = sections.Any(s => s.Choices.Count > 0);
         _empty.Text = _search.Text.Contains("echo", StringComparison.OrdinalIgnoreCase)
             ? "For echo, try headphones and turn off mic monitoring. These effects don’t cancel echoes."
-            : $"Nothing matches “{_search.Text}”. Try “bass”, “volume” or “keyboard”." + (shelf.Hidden.Count > 0 ? " Hidden plugins are listed under Settings › Plugins." : string.Empty);
+            : !filter.IsDefault
+                ? (words.Length > 0 ? $"Nothing matches “{_search.Text}” with these filters." : EmptyFilterText(filter, shelf)) + " Clear filters to see everything."
+                : $"Nothing matches “{_search.Text}”. Try “bass”, “volume” or “keyboard”." + (shelf.Hidden.Count > 0 ? " Hidden plugins are listed under Settings › Plugins." : string.Empty);
         _empty.Visibility = any ? Visibility.Collapsed : Visibility.Visible;
     }
+
+    /// <summary>The filters that apply now; the folder comes from the pane or, when narrow, the dropdown.</summary>
+    private EffectFilter Filter => _filters.Visibility == Visibility.Visible ? _filters.Filter with { Folder = _folder } : new EffectFilter();
+
+    private static string EmptyFilterText(EffectFilter filter, PluginShelfState shelf) => filter.Source switch
+    {
+        EffectSource.Favorites when shelf.Favorites.Count == 0 => "No favorites yet. Right-click a plugin to add it to favorites.",
+        EffectSource.Recent when shelf.Recent.Count == 0 => "No plugins used yet.",
+        _ when filter.Folder is { } folder && folder != PluginFilter.BuiltInFolder => $"No plugins found in {PluginFolders.Label(folder)}" + (PluginFolderHost.Scanning ? " yet; the scan is still running." : "."),
+        _ => "No effects match these filters.",
+    };
 
     private static TextBlock Header(string text)
     {

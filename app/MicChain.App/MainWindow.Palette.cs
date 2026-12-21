@@ -33,7 +33,7 @@ public sealed partial class MainWindow
     /// <summary>Back to the mixer from Settings or the preset dialog, for commands that work there.</summary>
     private void ShowMixer()
     {
-        if (PresetOverlay.Visibility == Visibility.Visible) { ClosePresets(restoreFocus: false); }
+        ClosePresets();
         if (SettingsSurface.Visibility == Visibility.Visible) { OnSettingsClicked(this, new RoutedEventArgs()); }
     }
 
@@ -176,8 +176,9 @@ public sealed partial class MainWindow
             var choice = starter;
             commands.Add(new(choice.Name, "Built-in preset", "", () => _ = LoadStarterAsync(choice), choice.Description, "preset load starter"));
         }
-        commands.Add(new("Save current chain as a preset…", "Preset", "", () => OpenPresets(focusName: true), Keywords: "preset store"));
-        commands.Add(new("Manage presets…", "Preset", "", () => OpenPresets(focusName: false), Keywords: "preset import export delete"));
+        commands.Add(new("Save preset", "Preset", "", () => _ = SavePresetAsync(), "Ctrl+S", "preset store save"));
+        commands.Add(new("Save as a new preset…", "Preset", "", () => OpenPresets(saveAs: true), "Ctrl+Shift+S", "preset store save as copy"));
+        commands.Add(new("Presets…", "Preset", "", () => OpenPresets(saveAs: false), Keywords: "preset import export rename duplicate delete manage"));
 
     }
 

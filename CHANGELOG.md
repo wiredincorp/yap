@@ -2,6 +2,75 @@
 
 ## Unreleased
 
+## 1.5.0-a
+
+This release redesigns the mixer into a compact dual-lane console with a
+unified preset switcher, upgrades the soundboard with pad images, view sizes,
+drag-to-reorder and video audio import, splits the effect browser and plugin
+library by folder with parameter dropdowns, and refreshes the title bar,
+footer, settings contrast and notifications. Installed copies of 1.0.0-alpha.2
+or later update to it on their own (pre-release channel).
+
+### Mixer and presets
+
+- The **Mixer** page is now a compact console of horizontal strips (**MIC**,
+  **IN2**, **SFX**, **APP**, **MIX**) with side-by-side **OUT** and **MON**
+  meter/fader lanes, replacing the **Others hear / My monitor** switch so both
+  mixes are visible at once. Each strip has **M** (mute), **FX** and **···**
+  buttons, and a pinned **MASTER** meter with peak hold sits on the right.
+- Clicking a strip opens its **Sources**, **Effects** and **Routing** tabs in a
+  right-hand inspector (docking below on narrow windows), replacing the old App
+  audio card and Advanced expander.
+- One persistent preset chip on the Mic header and Mixer toolbar replaces the
+  old preset overlay and raw JSON box. It shows an unsaved-changes dot, a
+  plain-English diff with **Revert**, search, **Save** (`Ctrl+S`), **Save as
+  new** (`Ctrl+Shift+S`), file-picker import/export, rename, duplicate and
+  delete (`presets.manage.v1`).
+
+### Soundboard
+
+- **Pad images**: attach pictures (`png`, `jpg`, `gif`, `webp`, `bmp`) via a
+  pad's menu or by dropping an image onto a pad, rendered with a legible scrim
+  and playing progress bar.
+- **Dynamic sizes and List view**: switch between **S**, **M**, **L** grid
+  pads (scaling with window width) and a dense **List** view (`Ctrl+±` /
+  `Ctrl+Wheel` also resize; remembered across restarts).
+- **Click-hold-drag reorder**: press and hold or drag pads in grid or list
+  view to reorder them without breaking click-to-play or file drops, with
+  `Ctrl+Shift+Arrow` and menu moves for keyboard use.
+- **Audio from video**: add or drop video files (`mp4`, `mov`, `mkv`, `webm`,
+  `avi`, `wmv`) to extract their audio track via Windows Media Foundation with
+  progress reporting and silent-video detection.
+
+### Plugins and effects
+
+- **Split-view library and browser**: **Add effect** and **Settings › Plugins**
+  now show scanned folders on the left and effects/plugins on the right, with
+  type/format, vendor and category filters and a bottom-right **Add folder**
+  picker.
+- **Parameter controls**: discrete plugin parameters with named choices render
+  as dropdowns instead of stepping side-to-side, 2-state parameters render as
+  toggles, rows group by plugin unit, and search filters names, units and
+  choices.
+- **Embedded editor popup hardening**: improved foreground and Win32 focus
+  handoff when clicking inside embedded VST3/VST2 editors so native dropdown
+  menus open more reliably across processes, and exposed UI Automation
+  `RangeValue` on built-in parameter controls.
+
+### Shell, footer, notifications and Settings
+
+- Section tabs (**Mic**, **Headphones**, **Mixer**, **Soundboard**) are
+  centred in the title bar, keeping narrow-window fallback and drag regions.
+- The bottom bar is regrouped by target: **Mic** (device name over input
+  channels, with both in its flyout), **Virtual mic** (target cable and on/off),
+  and **Output** (monitor/output device over delay and sample rate).
+- Transient messages now appear as bottom-right in-app notification cards, with
+  an optional off-by-default **Settings › Appearance › Show Windows
+  notifications** toggle for background alerts.
+- Settings section headers use accent text and selected segments stand out
+  clearly in Dark, Light and High Contrast themes; About links **wired-in** to
+  `https://wiredin.dev` without brackets.
+
 ## 1.4.0-a
 
 This release redesigns yap around four tabs, turns the mixer into a set of

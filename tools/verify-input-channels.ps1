@@ -1,6 +1,6 @@
 param([Parameter(Mandatory)][string]$AppPath, [string]$CapturePath)
 
-# Checks the input channel choices in the stream menu and on Settings › Audio.
+# Checks the input channel choices in the microphone menu and on Settings › Audio.
 # Needs a default recording device with two or more channels; audio stays
 # stopped and muted, so nothing is heard.
 $ErrorActionPreference = 'Stop'
@@ -15,27 +15,19 @@ try {
     if (-not $inputs -or $inputs[0].mixFormat.channels -lt 2) { Write-Host 'SKIP the default recording device has one channel'; return }
     if ((Read-Audio).settings.inputChannels -ne 'mono') { throw 'A fresh profile does not default to mono' }
 
-    # The stream menu: Input channels › Mono · Both mixed.
-    $condition = [System.Windows.Automation.AndCondition]::new((Get-YapSession).Filter,
-        [System.Windows.Automation.PropertyCondition]::new($Uia::NameProperty, 'Input channels'),
-        [System.Windows.Automation.PropertyCondition]::new($Uia::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem))
+    # The footer's microphone menu lists the input channels under a heading, beside the devices.
     # Off-screen light-dismiss menus can close as they open: retry the whole step.
     $items = $null
     $named = { param($n) $Desktop.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
         [System.Windows.Automation.AndCondition]::new((Get-YapSession).Filter, [System.Windows.Automation.PropertyCondition]::new($Uia::NameProperty, $n))) }
     for ($attempt = 0; $attempt -lt 6 -and -not $items; $attempt++) {
-        Invoke-Element (Get-Id 'StreamStatus')
-        $sub = $null
-        try { $sub = Wait-Until { $Desktop.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition) } 'the Input channels submenu' 5 } catch { continue }
-        [object]$open = $null
-        if ($sub.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$open)) { $open.Expand() }
-        elseif ($sub.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$open)) { $open.Invoke() }
-        else { throw "The Input channels submenu cannot be opened ($(($sub.GetSupportedPatterns() | ForEach-Object ProgrammaticName) -join ', '))" }
+        if (-not (& $named 'Input settings…')) { Invoke-Element (Get-Id 'MicStatus') }
+        try { $null = Wait-Until { & $named 'Input settings…' } 'the microphone menu' 5 } catch { continue }
         Invoke-Pump 500
         $found = @('Mono · Input 1', 'Mono · Input 2', 'Mono · Both mixed', 'Stereo' | ForEach-Object { & $named $_ })
         if (@($found | Where-Object { $_ }).Count -eq 4) { $items = $found }
     }
-    if (-not $items) { throw 'The stream menu did not show the four input channel choices' }
+    if (-not $items) { throw 'The microphone menu did not show the four input channel choices' }
     if ($CapturePath) { Save-YapCapture $CapturePath }
     # Radio items take Toggle or SelectionItem rather than Invoke.
     $mix = Get-Name 'Mono · Both mixed'
@@ -47,7 +39,7 @@ try {
     Invoke-Pump 400
     $null = Wait-Until { (Read-Audio).settings.inputChannels -eq 'mix' } 'the mix choice to apply'
 
-    # Settings › Audio shows it and can pick a single input. The stream menu
+    # Settings › Audio shows it and can pick a single input. The microphone menu
     # may still be closing, which swallows the first click on the logo.
     Invoke-Pump 800
     try { Switch-YapSettings } catch { Invoke-Pump 800; Switch-YapSettings }
@@ -61,7 +53,7 @@ try {
     Stop-YapApp
     $saved = (Get-YapSavedSettings).audio
     if ($saved.inputChannels -ne 'mono' -or $saved.captureChannel -ne 1) { throw 'The choice was not saved' }
-    Write-Host 'PASS input channels: mono by default, switched from the stream menu and Settings › Audio, and saved.'
+    Write-Host 'PASS input channels: mono by default, switched from the microphone menu and Settings › Audio, and saved.'
 }
 finally {
     Stop-YapApp

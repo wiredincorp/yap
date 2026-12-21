@@ -7,11 +7,11 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 namespace MicChain.App;
 
 /// <summary>
-/// The footer: the play/stop, mute and monitor toggles, the output button
-/// (where yap sends its sound, the virtual mic and the stream's numbers) with
-/// its hover card and menu, the headphone EQ button while it applies, and the
-/// user's arrangement of parts. Each action has one home here; the menus only
-/// hold what the footer itself does not show.
+/// The footer: the play/stop, mute and monitor toggles; one pill per target
+/// with its menu (the microphone and its channels, the virtual mic, and the
+/// output with the stream's numbers and their hover card); the headphone EQ
+/// button while it applies; and the user's arrangement of parts. Each action
+/// has one home here; the menus only hold what the footer itself does not show.
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -38,6 +38,7 @@ public sealed partial class MainWindow
             toggle.Unchecked += (_, _) => UpdateTransport();
         }
         SetUpStatusCard();
+        SetUpNotifications();
 
         void Menu(MenuFlyout menu, Action build, bool afterCable = false)
         {
@@ -45,16 +46,23 @@ public sealed partial class MainWindow
             if (afterCable) { menu.Closed += OnCableMenuClosed; }
             else { menu.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false); }
         }
+        Menu(MicQuickMenu, BuildMicMenu);
+        Menu(VirtualMicQuickMenu, () => BuildVirtualMicMenu(VirtualMicQuickMenu), afterCable: true);
         Menu(StreamQuickMenu, () => BuildStreamMenu(StreamQuickMenu), afterCable: true);
-        Menu(CableSwitchMenu, () => BuildStreamMenu(CableSwitchMenu), afterCable: true);
+        Menu(CableSwitchMenu, () => BuildVirtualMicMenu(CableSwitchMenu), afterCable: true);
         Menu(MonitorQuickMenu, BuildMonitorMenu);
         Menu(HeadphoneQuickMenu, BuildHeadphoneMenu);
         Menu(FooterContextMenu, BuildFooterMenu);
-        // The status menu is as wide as its button, at least, so it reads as the button's own.
-        StreamQuickMenu.MenuFlyoutPresenterStyle = new Style(typeof(MenuFlyoutPresenter))
+        // A pill's menu is as wide as the pill at its fullest, at least, so it reads as the pill's own.
+        var menuWidth = new Style(typeof(MenuFlyoutPresenter))
         {
-            Setters = { new Setter(FrameworkElement.MinWidthProperty, StatusFullWidth + 20) },
+            Setters = { new Setter(FrameworkElement.MinWidthProperty, MicPillMaxWidth + 20) },
         };
+        MicQuickMenu.MenuFlyoutPresenterStyle = VirtualMicQuickMenu.MenuFlyoutPresenterStyle = StreamQuickMenu.MenuFlyoutPresenterStyle = menuWidth;
+        // The output pill names the monitor while the virtual mic carries the output; the mic pill names the input.
+        foreach (var combo in new[] { CaptureDevice, RenderDevice, MonitorDevice }) { combo.SelectionChanged += (_, _) => ShowStreamStatus(); }
+        MonitorButton.Checked += (_, _) => ShowStreamStatus();
+        MonitorButton.Unchecked += (_, _) => ShowStreamStatus();
         UpdateTransport();
         UpdateFooterHeadphones();
     }
@@ -138,31 +146,78 @@ public sealed partial class MainWindow
             _cardRows[name] = (row, value);
         }
         body.Children.Add(rows);
-        body.Children.Add(TextStyles.Text("Click to choose the virtual mic or the output device, or to see where the delay comes from", TextStyles.TertiaryCaption));
+        body.Children.Add(TextStyles.Text("Click to choose where you hear yap, or to see where the delay comes from", TextStyles.TertiaryCaption));
         _statusCard = new ToolTip { Content = body, MaxWidth = 400, Placement = PlacementMode.Top };
         ToolTipService.SetToolTip(StreamStatusButton, _statusCard);
     }
 
     /// <summary>
-    /// The output button's two lines (where yap sends its sound, then whether
-    /// other apps hear it with the stream's rate and delay), its dot and its
-    /// hover card.
+    /// The footer's three pills: the microphone (device, endpoint and
+    /// channels), the virtual mic (the cable, and whether other apps hear
+    /// yap, with its dot) and the output (where you hear yap, with the
+    /// stream's delay and rate, and its hover card).
     /// </summary>
     private void ShowStreamStatus()
     {
-        var line = FooterSummary.Output(_engine is not null, CableCard.Status,
-            _state?.Streams?.Render.DeviceName ?? ChoiceName(RenderDevice),
-            _state?.Status ?? AudioStatus.Stopped, _state?.Streams?.SampleRate, _latencyMs);
-        if (StatusCableText.Text != line.Title) { StatusCableText.Text = line.Title; }
-        if (StreamDetails.Text != line.Details) { StreamDetails.Text = line.Details; }
-        if (_outputTone != line.Tone) { _outputTone = line.Tone; ShowDot(StatusCableDot, line.Tone); }
+        var connected = _engine is not null;
+        var mic = FooterSummary.Microphone(connected, MicrophoneName(), FooterChannelChoice());
+        SetLines(MicTitle, MicDetails, mic);
+        AutomationProperties.SetName(MicStatusButton, $"{mic.Title}: microphone");
+        AutomationProperties.SetItemStatus(MicStatusButton, mic.Details);
+        SetTip(MicStatusButton, $"Microphone: {MicrophoneName()}\n{mic.Details}");
+
+        var virtualMic = FooterSummary.VirtualMic(connected, CableCard.Status);
+        SetLines(VirtualMicTitle, VirtualMicDetails, virtualMic);
+        if (_virtualMicTone != virtualMic.Tone) { _virtualMicTone = virtualMic.Tone; ShowDot(StatusCableDot, virtualMic.Tone); }
         // The name starts with what the button shows, for speech input.
-        AutomationProperties.SetName(StreamStatusButton, $"{line.Title}: output and virtual microphone");
+        AutomationProperties.SetName(VirtualMicButton, $"{virtualMic.Title}: virtual microphone");
+        AutomationProperties.SetItemStatus(VirtualMicButton, virtualMic.Details);
+        SetTip(VirtualMicButton, CableStatusText());
+
+        // While the virtual mic carries yap's output, you hear yourself on the monitor.
+        var cableOutput = CableSetup.InUse(CableCard.Cables, CurrentRenderId) is not null;
+        var (output, note) = cableOutput
+            ? (DeviceOrDefaultName(MonitorDevice), MonitorButton.IsChecked == true ? null : "Monitor off")
+            : (_state?.Streams?.Render.DeviceName ?? DeviceOrDefaultName(RenderDevice), (string?)null);
+        var line = FooterSummary.Output(connected, output, note, _state?.Status ?? AudioStatus.Stopped, _state?.Streams?.SampleRate, _latencyMs);
+        SetLines(StatusCableText, StreamDetails, line);
+        AutomationProperties.SetName(StreamStatusButton, $"{line.Title}: output");
         AutomationProperties.SetItemStatus(StreamStatusButton, line.Details);
         UpdateStatusCard();
+
+        static void SetLines(TextBlock title, TextBlock details, FooterLine line)
+        {
+            if (title.Text != line.Title) { title.Text = line.Title; }
+            if (details.Text != line.Details) { details.Text = line.Details; }
+        }
     }
 
-    private FooterTone? _outputTone;
+    /// <summary>The input's endpoint name: the open stream's, else the chosen device's, else Windows' default microphone.</summary>
+    private string MicrophoneName()
+    {
+        if (_state?.Streams?.Capture.DeviceName is { Length: > 0 } running) { return running; }
+        if (CaptureDevice.SelectedItem is DeviceChoice { Id: { } } chosen) { return chosen.Name; }
+        return _devices.Devices.FirstOrDefault(d => d.Flow == DataFlow.Capture && d.IsDefault)?.Name ?? "Windows default";
+    }
+
+    /// <summary>An output list's choice by name; "Windows default" is named after the device it is now.</summary>
+    private string DeviceOrDefaultName(ComboBox combo)
+    {
+        if (combo.SelectedItem is DeviceChoice { Id: { } } chosen) { return chosen.Name; }
+        return _devices.Devices.FirstOrDefault(d => d.Flow == DataFlow.Render && d.IsDefault)?.Name ?? "Windows default";
+    }
+
+    /// <summary>The input channels in use, when the input has more than one and the engine can choose.</summary>
+    private InputChannelChoice? FooterChannelChoice()
+    {
+        if (!SupportsInputChannels(_engine) || _state is not { } state || InputChannelCount() < 2) { return null; }
+        var choices = InputChannelChoices.For(InputChannelCount(), state.Settings);
+        var index = InputChannelChoices.IndexOf(choices, state.Settings);
+        return index >= 0 ? choices[index] : null;
+    }
+
+    private FooterTone? _virtualMicTone;
+
 
     private void UpdateStatusCard()
     {
@@ -246,29 +301,96 @@ public sealed partial class MainWindow
     // ---- Menus -------------------------------------------------------------
 
     /// <summary>
-    /// The output button's menu (and the Routing view's virtual mic pill on
-    /// narrow windows): one group per job, separated. The virtual mic first,
-    /// then, from the footer, the output device; the Routing view has its own
-    /// Output list beside the pill. It holds only what the footer does not:
-    /// the footer's own buttons and pickers are not repeated here, unless the
-    /// user hid them from the footer.
+    /// The output pill's menu: where the delay comes from, then where you hear
+    /// yap (the output device, or the monitor while the virtual mic carries
+    /// the output), then the microphone or the virtual mic when the user hid
+    /// their own pills, then Audio settings. Groups are separated.
     /// </summary>
     private void BuildStreamMenu(MenuFlyout menu)
     {
-        menu.Items.Clear();
-        List<MenuFlyoutItemBase>[] groups =
+        var cableOutput = CableSetup.InUse(CableCard.Cables, CurrentRenderId) is not null;
+        FillMenu(menu,
         [
-            menu == StreamQuickMenu ? DelayMenuGroup() : [],
-            CableMenuGroup(menu),
-            menu == StreamQuickMenu ? OutputMenuGroup() : [],
-            InputMenuGroup(),
+            DelayMenuGroup(),
+            cableOutput ? MonitorMenuGroup() : OutputMenuGroup(),
+            HiddenFromFooter(FooterLayout.VirtualMic) ? CableMenuGroup(menu) : [],
+            HiddenFromFooter(FooterLayout.Input) ? InputMenuGroup() : [],
             SettingsMenuGroup(menu),
-        ];
+        ]);
+    }
+
+    /// <summary>The virtual mic pill's menu (and the Routing view's pill in narrow windows): off or a cable, then its setup.</summary>
+    private void BuildVirtualMicMenu(MenuFlyout menu) => FillMenu(menu, [CableMenuGroup(menu), SettingsMenuGroup(menu, virtualMic: true)]);
+
+    /// <summary>The microphone pill's menu: the input device, then which of its channels are the mic.</summary>
+    private void BuildMicMenu()
+    {
+        var menu = MicQuickMenu;
+        var devices = new List<MenuFlyoutItemBase> { MenuHeader("Microphone") };
+        devices.AddRange(DeviceItems(CaptureDevice, "MicDeviceMenu", "Microphone"));
+        var settings = new MenuFlyoutItem { Text = "Input settings…" };
+        settings.Click += (_, _) => FocusAudio(InputChannelsChoice);
+        FillMenu(menu, [devices, InputChannelGroup(), [settings]]);
+    }
+
+    private static void FillMenu(MenuFlyout menu, List<MenuFlyoutItemBase>[] groups)
+    {
+        menu.Items.Clear();
         foreach (var group in groups.Where(g => g.Count > 0))
         {
             if (menu.Items.Count > 0) { menu.Items.Add(new MenuFlyoutSeparator()); }
             foreach (var item in group) { menu.Items.Add(item); }
         }
+    }
+
+    /// <summary>The input channel choices, in the menu itself: they belong to the microphone.</summary>
+    private List<MenuFlyoutItemBase> InputChannelGroup()
+    {
+        if (!SupportsInputChannels(_engine) || _state is not { } state) { return []; }
+        if (InputChannelCount() < 2)
+        {
+            var single = new MenuFlyoutItem { Text = "One channel, in both ears", IsEnabled = false };
+            ToolTipService.SetToolTip(single, "This input has a single channel, so it is already heard on both sides.");
+            return [MenuHeader("Input channels"), single];
+        }
+        var items = new List<MenuFlyoutItemBase> { MenuHeader("Input channels") };
+        var choices = InputChannelChoices.For(InputChannelCount(), state.Settings);
+        var current = InputChannelChoices.IndexOf(choices, state.Settings);
+        for (var i = 0; i < choices.Count; i++)
+        {
+            var choice = choices[i];
+            var item = new RadioMenuFlyoutItem { Text = choice.Label, GroupName = "MicChannelsMenu", IsChecked = i == current, IsEnabled = _engine is not null && !_busy };
+            ToolTipService.SetToolTip(item, "Which inputs are your microphone. Mono puts one input in both ears.");
+            item.Click += async (_, _) => await ApplyInputChannelsAsync(choice);
+            items.Add(item);
+        }
+        return items;
+    }
+
+    /// <summary>One radio item per device of a device list, the chosen one checked.</summary>
+    private List<MenuFlyoutItemBase> DeviceItems(ComboBox source, string groupName, string role)
+    {
+        var items = new List<MenuFlyoutItemBase>();
+        if (source.ItemsSource is not IEnumerable<DeviceChoice> devices) { return items; }
+        var selectedId = source.SelectedValue as string;
+        var ready = _engine is not null && !_busy;
+        foreach (var choice in devices)
+        {
+            var id = choice.Id;
+            var item = new RadioMenuFlyoutItem { Text = choice.Name, GroupName = groupName, IsChecked = id == selectedId, IsEnabled = ready };
+            AutomationProperties.SetName(item, $"{role}: {choice.Name}");
+            item.Click += async (_, _) => { if (id != selectedId) { await SelectComboChoiceAsync(source, id); } };
+            items.Add(item);
+        }
+        return items;
+    }
+
+    /// <summary>While the virtual mic carries the output: the device you hear yourself on.</summary>
+    private List<MenuFlyoutItemBase> MonitorMenuGroup()
+    {
+        var items = new List<MenuFlyoutItemBase> { MenuHeader("Hear yourself through") };
+        items.AddRange(DeviceItems(MonitorDevice, "OutputMonitorMenu", "Monitor"));
+        return items.Count > 1 ? items : [];
     }
 
     // ---- Delay breakdown -----------------------------------------------------
@@ -428,13 +550,12 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// The input. The footer's picker is its home; it shows here only when
-    /// the user hid that picker from a wide window's footer.
+    /// The microphone, as submenus. Its pill is its home; it shows in the
+    /// output menu only when the user hid that pill from a wide window's footer.
     /// </summary>
     private List<MenuFlyoutItemBase> InputMenuGroup()
     {
-        var items = new List<MenuFlyoutItemBase>();
-        if (HiddenFromFooter(FooterLayout.Input)) { items.Add(DeviceSubmenu("Input device", CaptureDevice, "QuickInput")); }
+        var items = new List<MenuFlyoutItemBase> { DeviceSubmenu("Microphone", CaptureDevice, "QuickInput") };
         AddInputChannelItems(items);
         return items;
     }
@@ -469,11 +590,12 @@ public sealed partial class MainWindow
     }
 
     /// <summary>One way into Settings: the virtual mic's setup when it needs it, Audio settings otherwise.</summary>
-    private List<MenuFlyoutItemBase> SettingsMenuGroup(MenuFlyout menu)
+    private List<MenuFlyoutItemBase> SettingsMenuGroup(MenuFlyout menu, bool virtualMic = false)
     {
         var status = CableCard.Status;
         var (text, cable) = CableCard.Cables.Count == 0 && status is not null ? ("Set up a virtual mic…", true)
             : status is { Working: false, Stage: CableStage.Routed } ? ("Fix the virtual mic…", true)
+            : virtualMic ? ("Virtual mic settings…", true)
             : ("Audio settings…", false);
         var item = new MenuFlyoutItem { Text = text };
         item.Click += (_, _) => AfterMenuCloses(menu, () =>

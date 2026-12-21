@@ -152,6 +152,11 @@ public sealed class EngineConnection : IAsyncDisposable
         RequestAsync("presets.import", EngineJsonContext.Default.PresetList, token,
             JsonSerializer.SerializeToElement(new PresetDocument(json), EngineJsonContext.Default.PresetDocument));
 
+    /// <summary>Removes a saved preset and its file. Needs "presets.manage.v1".</summary>
+    public Task<PresetList> DeletePresetAsync(string name, CancellationToken token = default) =>
+        RequestAsync("presets.delete", EngineJsonContext.Default.PresetList, token,
+            JsonSerializer.SerializeToElement(new PresetName(name), EngineJsonContext.Default.PresetName));
+
     public Task<AudioState> ResumePluginsAsync(CancellationToken token = default) =>
         RequestAsync("plugins.resume", EngineJsonContext.Default.AudioState, token);
 
