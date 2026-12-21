@@ -11,6 +11,16 @@ public sealed partial class MainWindow
         PluginFolderHost.AddFolder = AddPluginFolderAsync;
         PluginFolderHost.RemoveFolder = RemovePluginFolderAsync;
         PluginFolderHost.Rescan = folder => ScanPluginsAsync(everything: false, reopenFolder: folder);
+        // When yap becomes active, allow the engine process to claim foreground
+        // for TrackPopupMenu and popup menus inside embedded plugin editors.
+        Activated += (_, e) =>
+        {
+            if (e.WindowActivationState != Microsoft.UI.Xaml.WindowActivationState.Deactivated
+                && _engine is { } engine && !_closed)
+            {
+                AllowSetForegroundWindow(engine.Info.Pid);
+            }
+        };
         ShowPluginFolders();
     }
 

@@ -1015,14 +1015,23 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
     nint IPluginBridge.WindowHandle => WinRT.Interop.WindowNative.GetWindowHandle(this);
 
-    Task<PluginEditorSize> IPluginBridge.EmbedEditorAsync(string id, int x, int y) =>
-        Engine.EmbedPluginEditorAsync(id, WinRT.Interop.WindowNative.GetWindowHandle(this), x, y, _lifetime.Token);
+    Task<PluginEditorSize> IPluginBridge.EmbedEditorAsync(string id, int x, int y)
+    {
+        var engine = Engine;
+        // Let embedded plugin menus (TrackPopupMenu, popups) take foreground when needed.
+        AllowSetForegroundWindow(engine.Info.Pid);
+        return engine.EmbedPluginEditorAsync(id, WinRT.Interop.WindowNative.GetWindowHandle(this), x, y, _lifetime.Token);
+    }
 
     Task<PluginEditorSize> IPluginBridge.ResizeEditorAsync(string id, int width, int height) =>
         Engine.ResizePluginEditorAsync(id, width, height, _lifetime.Token);
 
-    async Task IPluginBridge.PlaceEditorAsync(string id, int x, int y, Windows.Foundation.Rect clip, bool visible) =>
-        await Engine.PlacePluginEditorAsync(id, x, y, (int)clip.X, (int)clip.Y, (int)clip.Width, (int)clip.Height, visible, _lifetime.Token);
+    async Task IPluginBridge.PlaceEditorAsync(string id, int x, int y, Windows.Foundation.Rect clip, bool visible)
+    {
+        var engine = Engine;
+        if (visible) { AllowSetForegroundWindow(engine.Info.Pid); }
+        await engine.PlacePluginEditorAsync(id, x, y, (int)clip.X, (int)clip.Y, (int)clip.Width, (int)clip.Height, visible, _lifetime.Token);
+    }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
