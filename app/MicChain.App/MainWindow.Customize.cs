@@ -24,7 +24,8 @@ public sealed partial class MainWindow
     private FrameworkElement FooterPart(string id) => id switch
     {
         FooterLayout.Meters => MeterPanel,
-        FooterLayout.Input => FooterInput,
+        FooterLayout.Input => MicStatusButton,
+        FooterLayout.VirtualMic => VirtualMicButton,
         FooterLayout.Status => StreamStatusButton,
         FooterLayout.Headphones => HeadphoneStatusButton,
         FooterLayout.Presets => FooterPresets,
@@ -125,7 +126,7 @@ public sealed partial class MainWindow
             actions.Children.Add(done);
             var body = new StackPanel { Spacing = 10, Width = 320 };
             body.Children.Add(TextStyles.Text("Customize footer", TextStyles.BodyStrong));
-            body.Children.Add(TextStyles.Text("Drag to reorder, or use the arrows. Uncheck a part to hide it; the output menu offers a hidden input picker.", TextStyles.SecondaryCaption, wrap: true));
+            body.Children.Add(TextStyles.Text("Drag to reorder, or use the arrows. Uncheck a part to hide it; the output menu offers a hidden microphone or virtual mic.", TextStyles.SecondaryCaption, wrap: true));
             body.Children.Add(_footerRows);
             body.Children.Add(actions);
             _footerCustomizer = new Flyout { Content = body, Placement = FlyoutPlacementMode.TopEdgeAlignedRight };

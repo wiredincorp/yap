@@ -418,10 +418,19 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _guideSoundCheck.SetAudio(running);
     }
 
-    /// <summary>Back to the mixer with the Input list open.</summary>
+    /// <summary>Back to the mixer with the Input list open: the footer's microphone menu in wide windows.</summary>
     private void OpenInputPicker()
     {
         ShowPage(MixerPage.Effects);
+        if (_layoutMode is { Tabs: false } && MicStatusButton.Visibility == Visibility.Visible)
+        {
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                MicStatusButton.Focus(FocusState.Programmatic);
+                MicStatusButton.Flyout.ShowAt(MicStatusButton);
+            });
+            return;
+        }
         ShowPage(MixerPage.Effects);
         ShowMixerTab(RoutingTab);
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
@@ -1555,39 +1564,71 @@ public sealed partial class MainWindow : Window, IPluginBridge
     }
 
     private double _deviceWidth = -1;
-    private const double StatusFullWidth = 236, StatusCompactWidth = 160;
+    /// <summary>The footer pills' content widths: the least they keep, and the most they take before the meters get the rest.</summary>
+    private const double PillMinWidth = 96, PillFloorWidth = 64, MicPillMaxWidth = 200, VirtualMicPillMaxWidth = 200, OutputPillMaxWidth = 180;
     private const double HeadphoneFullWidth = 188, HeadphoneCompactWidth = 156;
 
     /// <summary>
-    /// Sizes the footer's input picker and output button to what the row
-    /// leaves after the user's other footer parts and a usable width of
-    /// meters: the picker gets its first 220 px, then the output button its
-    /// full width, then the picker the rest up to 260.
+    /// Sizes the footer's pills (microphone, virtual mic, output) to what the
+    /// row leaves after the user's other footer parts and the meters' share
+    /// (a fifth of the window, 140 to 260 px):
+    /// each keeps 96 px, the rest is shared out up to their full widths, and
+    /// what is left after that goes to the meters. Short of even that, the
+    /// pills give way together down to 64 px, and their text trims.
     /// </summary>
     private void FitFooterDevices(double width, bool roomy)
     {
         // Transport: two 36 px toggles and the monitor with its chevron (56), 8 px apart.
-        // Output and headphone EQ: their content and 20 px of padding. Parts sit 16 px apart.
-        // The meters get at least 320 px before the picker grows past 140.
+        // Pills and headphone EQ: their content and 20 px of padding. Parts sit 16 px apart.
         var visible = FooterLayout.Visible(_preferences.FooterOrder, _preferences.FooterHidden, tabs: false, _footerHeadphones);
-        const double padding = 32, gap = 16;
+        const double padding = 32, gap = 16, pillPadding = 20;
         var transport = visible.Contains(FooterLayout.Transport) ? 144 : 0;
-        var statusMin = roomy ? StatusFullWidth : StatusCompactWidth;
-        var status = visible.Contains(FooterLayout.Status);
-        var headphoneWidth = visible.Contains(FooterLayout.Headphones) ? (roomy ? HeadphoneFullWidth : HeadphoneCompactWidth) + 20 : 0;
-        var meters = visible.Contains(FooterLayout.Meters) ? 320 : 0;
+        var headphoneWidth = visible.Contains(FooterLayout.Headphones) ? (roomy ? HeadphoneFullWidth : HeadphoneCompactWidth) + pillPadding : 0;
+        var meters = visible.Contains(FooterLayout.Meters) ? Math.Clamp(width * 0.2, 140, 260) : 0;
         // Without meters, a spacer column takes the room: one more gap.
         var gaps = (visible.Count - (meters > 0 ? 1 : 0)) * gap;
-        var free = width - padding - transport - (status ? statusMin + 20 : 0) - headphoneWidth - gaps - meters;
-        var input = visible.Contains(FooterLayout.Input) ? Math.Clamp(free, 140, 220) : 0;
-        var statusWidth = status ? Math.Clamp(statusMin + free - input, statusMin, StatusFullWidth) : statusMin;
-        if (input > 0) { input += Math.Clamp(free - input - (statusWidth - statusMin), 0, 40); }
-        input = Math.Round(input);
-        statusWidth = Math.Round(statusWidth);
-        if (input == _deviceWidth && statusWidth == Details.Width) { return; }
-        _deviceWidth = input;
-        if (input > 0) { CaptureDevice.Width = input; }
-        Details.Width = statusWidth;
+        var pills = new List<(Grid Content, double Max)>();
+        if (visible.Contains(FooterLayout.Input)) { pills.Add((MicPill, MicPillMaxWidth)); }
+        if (visible.Contains(FooterLayout.VirtualMic)) { pills.Add((VirtualMicPill, VirtualMicPillMaxWidth)); }
+        if (visible.Contains(FooterLayout.Status)) { pills.Add((Details, OutputPillMaxWidth)); }
+        var room = width - padding - transport - headphoneWidth - gaps - meters - pills.Count * pillPadding;
+        var widths = FooterPillWidths(room, pills.Select(p => p.Max).ToList());
+        var key = widths.Sum() + widths.Count * 1000;
+        if (key == _deviceWidth) { return; }
+        _deviceWidth = key;
+        for (var i = 0; i < pills.Count; i++) { pills[i].Content.Width = widths[i]; }
+    }
+
+    /// <summary>
+    /// Shares <paramref name="room"/> between pills: each its minimum, then
+    /// equal shares of the rest up to each one's maximum, or, short of the
+    /// minimums, equal widths no smaller than the floor.
+    /// </summary>
+    private static List<double> FooterPillWidths(double room, IReadOnlyList<double> max)
+    {
+        if (max.Count == 0) { return []; }
+        var widths = max.Select(_ => PillMinWidth).ToList();
+        var spare = room - PillMinWidth * max.Count;
+        if (spare < 0)
+        {
+            var each = Math.Max(PillFloorWidth, Math.Floor(room / max.Count));
+            return max.Select(_ => each).ToList();
+        }
+        // Equal shares; a pill that reaches its maximum hands the rest on.
+        for (var open = max.Count; open > 0 && spare >= 1;)
+        {
+            var share = spare / open;
+            open = 0;
+            for (var i = 0; i < widths.Count; i++)
+            {
+                var add = Math.Min(share, max[i] - widths[i]);
+                if (add <= 0) { continue; }
+                widths[i] += add;
+                spare -= add;
+                if (widths[i] < max[i]) { open++; }
+            }
+        }
+        return widths.Select(w => Math.Round(w)).ToList();
     }
 
     private void AdaptAbout(double width)
@@ -1618,13 +1659,11 @@ public sealed partial class MainWindow : Window, IPluginBridge
         MixerSurface.Padding = new(16, 0, 16, compact ? 4 : 16);
         MixerTabs.Margin = new(0, 0, 0, compact ? 4 : 12);
         Notices.Margin = new(0, 0, 0, compact ? 4 : 12);
-        // The input stacks over the output in the Routing view, or has its own
-        // cell in the footer; the footer's output button chooses the output there.
-        Place(InputPart, tabs ? RoutingGrid : FooterInput, 0);
+        // The input stacks over the output in the Routing view; wide windows
+        // choose both from the footer's microphone and output pills instead.
         Place(PresetHeader, tabs ? FooterPresets : EffectsEditor.SidebarPresets, 0);
         UpdateMixerTabs();
         UpdateFooterPresets();
-        if (tabs) { CaptureDevice.ClearValue(FrameworkElement.WidthProperty); }
         _deviceWidth = -1;
         UpdateMixerView();
         QueueTitleBarRegions();
@@ -1645,11 +1684,9 @@ public sealed partial class MainWindow : Window, IPluginBridge
         MeterPanel.ColumnSpacing = sideBySide ? 16 : 0;
         Grid.SetRow(OutputMeterHost, sideBySide ? 0 : 1);
         Grid.SetColumn(OutputMeterHost, sideBySide ? 1 : 0);
-        // Wide windows: the output button carries the virtual mic, narrower when
-        // the row is short of room. Tabbed windows: the pill in the Routing view.
+        // Wide windows: the virtual mic has its own footer pill. Tabbed windows: the pill in the Routing view.
         CableSwitch.Visibility = tabs ? Visibility.Visible : Visibility.Collapsed;
-        // (FitFooterDevices widens the output button when the row has room.)
-        Details.Width = mode.ShowMetadata ? StatusFullWidth : StatusCompactWidth;
+        // (FitFooterDevices sizes the footer's pills to the row.)
         // Narrow windows: headphone EQ takes the presets' row, as wide as the row leaves.
         if (tabs) { HeadphoneDetails.ClearValue(FrameworkElement.WidthProperty); }
         else { HeadphoneDetails.Width = mode.ShowMetadata ? HeadphoneFullWidth : HeadphoneCompactWidth; }
@@ -1721,7 +1758,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     private void Place(FrameworkElement element, Panel target, int index)
     {
         if (target.Children.Contains(element)) { return; }
-        foreach (var panel in new Panel[] { RoutingPageBody, EffectsEditor.SidebarPresets, FooterPresets, RoutingGrid, FooterInput })
+        foreach (var panel in new Panel[] { RoutingPageBody, EffectsEditor.SidebarPresets, FooterPresets, RoutingGrid })
         {
             if (panel != target) { panel.Children.Remove(element); }
         }

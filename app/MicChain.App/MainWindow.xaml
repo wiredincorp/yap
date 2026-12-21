@@ -123,7 +123,7 @@
         <Grid x:Name="RoutingGrid" RowSpacing="12" HorizontalAlignment="Stretch">
          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
          <!-- Each picker's icon sits inside it, left of the device name. -->
-         <!-- Input is its own part: it stacks here in narrow windows and takes its own place in the footer of wide ones (ApplyFooterLayout). Output stays here; the footer's output button chooses it in wide windows. -->
+         <!-- Input and output for narrow windows; wide ones choose both from the footer's microphone and output pills, which these lists back. -->
          <local:MovablePart x:Name="InputPart" HorizontalContentAlignment="Stretch" VerticalAlignment="Center">
          <Grid x:Name="InputPicker">
           <ComboBox x:Name="CaptureDevice" Height="36" Padding="36,5,0,7" CornerRadius="8" VerticalAlignment="Center" AccessKey="I" PlaceholderText="Input" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="OnRoutingChanged" AutomationProperties.Name="Input" ToolTipService.ToolTip="Input: your microphone"/>
@@ -562,15 +562,15 @@
   </Grid>
 
   <!--
-    Footer: one row on wide windows (meters · input · output and virtual mic ·
-    headphone EQ when it applies · transport), rows on tabbed ones (meters,
+    Footer: one row on wide windows (meters · microphone · virtual mic ·
+    output and delay · headphone EQ when it applies · transport), rows on tabbed ones (meters,
     then presets, or headphone EQ on its page, and transport).
     ApplyFooterLayout arranges the parts in the user's order and leaves out the
     ones they hid; its right-click menu customizes it.
   -->
   <Grid Grid.Row="3" x:Name="Footer" Padding="16,12" ColumnSpacing="16" RowSpacing="8" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource GlassStrokeBrush}">
    <Grid.ContextFlyout><MenuFlyout x:Name="FooterContextMenu" Placement="Top"/></Grid.ContextFlyout>
-   <Grid.ColumnDefinitions><ColumnDefinition Width="*" MinWidth="120"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+   <Grid.ColumnDefinitions><ColumnDefinition Width="*" MinWidth="120"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
    <!-- Meters stack, or sit side by side in the footer of a tabbed window (ApplyLayoutMode). -->
    <Grid x:Name="MeterPanel" RowSpacing="4" VerticalAlignment="Center">
@@ -579,18 +579,43 @@
     <ContentControl x:Name="InputMeterHost" HorizontalContentAlignment="Stretch"/>
     <ContentControl x:Name="OutputMeterHost" Grid.Row="1" HorizontalContentAlignment="Stretch"/>
    </Grid>
-   <!-- The input picker on wide windows; the Routing view has it on narrow ones. -->
-   <Grid x:Name="FooterInput" Grid.Column="1" VerticalAlignment="Center"/>
    <!--
-     Output: where yap sends its sound (the virtual cable, or a device) over
-     whether other apps hear it and the stream's rate and delay. Its menu
-     chooses the virtual mic or the output device; its hover card lists the
-     stream's numbers (MainWindow.Footer.cs).
+     Wide windows: one pill per target, each a title over details with a menu
+     (MainWindow.Footer.cs). The microphone (device over the endpoint and the
+     channels in use; its menu chooses both), the virtual mic (the cable other
+     apps hear yap through over whether they do; its menu turns it on, off or
+     to another cable) and the output (where you hear yap over the stream's
+     delay and rate; its menu chooses the device and takes the delay apart).
+     Narrow windows have these in the Routing view.
    -->
-   <Button x:Name="StreamStatusButton" Grid.Column="2" Height="36" Padding="10,0,10,0" CornerRadius="8" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" AccessKey="O" AutomationProperties.AutomationId="StreamStatus" AutomationProperties.Name="Output and virtual microphone">
-    <Grid x:Name="Details" ColumnSpacing="10" Width="236">
+   <Button x:Name="MicStatusButton" Grid.Column="1" Height="36" Padding="10,0,10,0" CornerRadius="8" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" AccessKey="I" AutomationProperties.AutomationId="MicStatus" AutomationProperties.Name="Microphone">
+    <Grid x:Name="MicPill" ColumnSpacing="8" Width="180">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <FontIcon Glyph="&#xE720;" FontSize="14" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="0">
+      <TextBlock x:Name="MicTitle" Text="Microphone" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+      <TextBlock x:Name="MicDetails" Style="{StaticResource TertiaryCaptionTextStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+     </StackPanel>
+     <FontIcon Grid.Column="2" Glyph="&#xE70E;" FontSize="10" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+    </Grid>
+    <Button.Flyout><MenuFlyout x:Name="MicQuickMenu" Placement="TopEdgeAlignedLeft"/></Button.Flyout>
+   </Button>
+   <Button x:Name="VirtualMicButton" Grid.Column="2" Height="36" Padding="10,0,10,0" CornerRadius="8" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" AccessKey="V" AutomationProperties.AutomationId="VirtualMicStatus" AutomationProperties.Name="Virtual microphone">
+    <Grid x:Name="VirtualMicPill" ColumnSpacing="8" Width="180">
      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
      <Ellipse x:Name="StatusCableDot" Width="8" Height="8" VerticalAlignment="Center" StrokeThickness="1.5" Stroke="{ThemeResource TextFillColorTertiaryBrush}"/>
+     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="0">
+      <TextBlock x:Name="VirtualMicTitle" Text="Virtual mic" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+      <TextBlock x:Name="VirtualMicDetails" Style="{StaticResource TertiaryCaptionTextStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+     </StackPanel>
+     <FontIcon Grid.Column="2" Glyph="&#xE70E;" FontSize="10" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+    </Grid>
+    <Button.Flyout><MenuFlyout x:Name="VirtualMicQuickMenu" Placement="TopEdgeAlignedLeft"/></Button.Flyout>
+   </Button>
+   <Button x:Name="StreamStatusButton" Grid.Column="3" Height="36" Padding="10,0,10,0" CornerRadius="8" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" AccessKey="O" AutomationProperties.AutomationId="StreamStatus" AutomationProperties.Name="Output">
+    <Grid x:Name="Details" ColumnSpacing="8" Width="160">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <FontIcon Glyph="&#xE7F5;" FontSize="14" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
      <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="0">
       <TextBlock x:Name="StatusCableText" Text="Output" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
       <TextBlock x:Name="StreamDetails" Style="{StaticResource TertiaryCaptionTextStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
@@ -604,7 +629,7 @@
      plays from and to, and whether it works. Its menu turns it on and off
      and chooses its devices (MainWindow.Footer.cs).
    -->
-   <Button x:Name="HeadphoneStatusButton" Grid.Column="3" Visibility="Collapsed" Height="36" Padding="10,0,10,0" CornerRadius="8" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" AccessKey="H" AutomationProperties.AutomationId="FooterHeadphones" AutomationProperties.Name="Headphone EQ">
+   <Button x:Name="HeadphoneStatusButton" Grid.Column="4" Visibility="Collapsed" Height="36" Padding="10,0,10,0" CornerRadius="8" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" AccessKey="H" AutomationProperties.AutomationId="FooterHeadphones" AutomationProperties.Name="Headphone EQ">
     <Grid x:Name="HeadphoneDetails" ColumnSpacing="10" Width="188">
      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
      <Ellipse x:Name="HeadphoneDot" Width="8" Height="8" VerticalAlignment="Center" StrokeThickness="1.5" Stroke="{ThemeResource TextFillColorTertiaryBrush}"/>
@@ -621,7 +646,7 @@
      Transport: one play/stop toggle, mute and monitor, each with its own
      state colour (TransportColors). Icons, named for screen readers.
    -->
-   <StackPanel x:Name="Transport" Grid.Column="4" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+   <StackPanel x:Name="Transport" Grid.Column="5" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
     <local:TransportToggle x:Name="PlayButton" AccessKey="P" Width="36" Height="36" Padding="0" CornerRadius="8" AutomationProperties.Name="Start audio" ToolTipService.ToolTip="Start audio">
      <FontIcon x:Name="PlayGlyph" Glyph="&#xE768;" FontSize="16"/>
     </local:TransportToggle>

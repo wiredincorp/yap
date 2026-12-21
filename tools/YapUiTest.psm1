@@ -271,6 +271,15 @@ function Get-YapOutputId {
     if ($tab -and -not $tab.Current.BoundingRectangle.IsEmpty) { 'RenderDevice' } else { 'StreamStatus' }
 }
 
+function Get-YapInputId {
+    <#
+    The control that chooses yap's input: the Input list in the Routing view
+    of narrow windows, the footer's microphone pill in wider ones.
+    #>
+    $tab = Find-Id 'RoutingTab'
+    if ($tab -and -not $tab.Current.BoundingRectangle.IsEmpty) { 'CaptureDevice' } else { 'MicStatus' }
+}
+
 function Invoke-MenuItem([string]$Name) {
     $condition = [System.Windows.Automation.AndCondition]::new($script:S.Filter,
         [System.Windows.Automation.PropertyCondition]::new($Uia::NameProperty, $Name),

@@ -18,7 +18,7 @@ public sealed class FooterLayoutTests
     {
         // A newer version's part, a repeat, and no "headphones" or "presets" (added in a later version, say).
         var order = FooterLayout.Order(["transport", "mixer-v9", "meters", "input", "status", "transport"]);
-        Assert.Equal(["transport", "meters", "input", "headphones", "presets", "status"], order);
+        Assert.Equal(["transport", "meters", "input", "headphones", "presets", "virtualmic", "status"], order);
         Assert.Equal(["meters"], FooterLayout.Hidden(["meters", "nope", "meters"]));
     }
 
@@ -48,11 +48,27 @@ public sealed class FooterLayoutTests
     public void A_saved_output_picker_hands_its_place_to_the_output_button()
     {
         // Saved before the output picker joined the status button.
-        Assert.Equal(["transport", "status", "meters", "headphones", "presets", "input"],
+        Assert.Equal(["transport", "virtualmic", "status", "meters", "headphones", "presets", "input"],
             FooterLayout.Order(["transport", "output", "meters", "input", "status"]));
         Assert.Equal(["meters"], FooterLayout.Hidden(["output", "meters"]));
         // The old default order, with the output picker hidden, is today's default.
         Assert.True(FooterLayout.IsDefault(["meters", "input", "output", "status", "presets", "transport"], ["output"]));
+    }
+
+    [Fact]
+    public void A_footer_arranged_before_the_virtual_mic_pill_keeps_its_order_and_gets_the_pill_before_the_output()
+    {
+        // The virtual mic used to be part of the output button ("status").
+        Assert.Equal(["transport", "meters", "input", "virtualmic", "status", "headphones", "presets"],
+            FooterLayout.Order(["transport", "meters", "input", "status", "headphones", "presets"]));
+        Assert.Equal(["status", "virtualmic", "meters", "input", "headphones", "presets", "transport"],
+            FooterLayout.Order(["status", "virtualmic", "meters", "input", "headphones", "presets", "transport"]));
+        // The old default order is today's default, so nothing is saved for it.
+        Assert.True(FooterLayout.IsDefault(["meters", "input", "status", "headphones", "presets", "transport"], null));
+        Assert.Equal(["meters", "input", "status", "transport"], FooterLayout.Visible(null, ["virtualmic"], tabs: false));
+        // Like the microphone and output pills, it lives in the Routing view of narrow windows.
+        Assert.False(FooterLayout.AppliesTo("virtualmic", tabs: true));
+        Assert.Equal("Wide windows", FooterLayout.Where("virtualmic"));
     }
 
     [Fact]
@@ -69,7 +85,7 @@ public sealed class FooterLayoutTests
     [Fact]
     public void Each_layout_shows_only_its_own_parts()
     {
-        Assert.Equal(["meters", "input", "status", "transport"], FooterLayout.Visible(null, null, tabs: false));
+        Assert.Equal(["meters", "input", "virtualmic", "status", "transport"], FooterLayout.Visible(null, null, tabs: false));
         Assert.Equal(["meters", "presets", "transport"], FooterLayout.Visible(null, null, tabs: true));
         Assert.Equal(["transport", "presets"], FooterLayout.Visible(["transport", "meters", "input", "status", "presets"], ["meters"], tabs: true));
     }
@@ -77,11 +93,11 @@ public sealed class FooterLayoutTests
     [Fact]
     public void Headphone_EQ_shows_only_when_it_applies_and_takes_the_presets_place_in_narrow_windows()
     {
-        Assert.Equal(["meters", "input", "status", "headphones", "transport"], FooterLayout.Visible(null, null, tabs: false, headphones: true));
+        Assert.Equal(["meters", "input", "virtualmic", "status", "headphones", "transport"], FooterLayout.Visible(null, null, tabs: false, headphones: true));
         Assert.Equal(["meters", "headphones", "transport"], FooterLayout.Visible(null, null, tabs: true, headphones: true));
         // Hidden by the user: it stays hidden, and the presets still give way on its page.
         Assert.Equal(["meters", "transport"], FooterLayout.Visible(null, ["headphones"], tabs: true, headphones: true));
-        Assert.Equal(["meters", "input", "status", "transport"], FooterLayout.Visible(null, ["headphones"], tabs: false, headphones: true));
+        Assert.Equal(["meters", "input", "virtualmic", "status", "transport"], FooterLayout.Visible(null, ["headphones"], tabs: false, headphones: true));
     }
 
     [Fact]
