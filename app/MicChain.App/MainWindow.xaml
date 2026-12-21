@@ -457,7 +457,7 @@
     </ScrollViewer>
 
     <ScrollViewer x:Name="PluginsScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-     <StackPanel x:Name="PluginSettingsBody" Style="{StaticResource SettingsPageStyle}" Spacing="12">
+     <StackPanel x:Name="PluginSettingsBody" Style="{StaticResource SettingsPageStyle}" MaxWidth="1100" Spacing="12">
       <Grid ColumnSpacing="16" RowSpacing="8" Margin="0,16,0,0">
        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -476,14 +476,8 @@
                 AutomationProperties.Name="Rescan all plugin files"/>
        </StackPanel>
       </Grid>
+      <!-- The library lists the scanned folders beside the plugins, with Add folder below them. -->
       <ContentControl x:Name="PluginLibraryHost" HorizontalContentAlignment="Stretch"/>
-      <Expander Header="Plugin folders" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-       <StackPanel Spacing="12">
-        <TextBlock Text="yap always scans the standard VST3 and VST2 folders. Add other folders here, one per line." Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="Wrap"/>
-        <TextBox x:Name="PluginPaths" AcceptsReturn="True" Height="96" TextWrapping="Wrap" AutomationProperties.Name="Additional plugin folders"/>
-        <Button Content="Save folders" Click="OnSavePluginPathsClicked"/>
-       </StackPanel>
-      </Expander>
      </StackPanel>
     </ScrollViewer>
 

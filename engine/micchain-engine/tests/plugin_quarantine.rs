@@ -155,6 +155,17 @@ async fn a_crashing_plugin_is_bypassed_while_the_rest_of_the_chain_keeps_process
         "{statuses:?}"
     );
 
+    // A list parameter carries the name of every choice for yap's dropdown;
+    // a continuous one carries none. The fixture describes no units.
+    let parameters = host.parameters("survivor").await.unwrap();
+    let crash = parameters.iter().find(|p| p.id == CRASH).unwrap();
+    assert_eq!(crash.step_count, 3);
+    assert_eq!(crash.steps.len(), 4, "{:?}", crash.steps);
+    assert_eq!(crash.steps[0], "Off");
+    assert_eq!(crash.steps[3], "Abort in controller");
+    let gain = parameters.iter().find(|p| p.id == GAIN).unwrap();
+    assert!(gain.steps.is_empty() && gain.unit.is_empty() && !gain.is_list);
+
     // Each instance halves the signal, so the output shows which ones run.
     host.set_parameter("crasher", GAIN, 0.5).await.unwrap();
     host.set_parameter("survivor", GAIN, 0.5).await.unwrap();

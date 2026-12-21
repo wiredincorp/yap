@@ -90,7 +90,6 @@ public sealed partial class MainWindow : Window, IPluginBridge
             if (!starter || StarterPresets.All.Any(s => s.Name == name)) { ShowActivePreset(new(name, starter)); }
         }
         EditorChoice.SelectedItem = _preferences.Editor;
-        PluginPaths.Text = _preferences.PluginPaths;
         ShowVersion();
         StartUpdates();
         InputMeterHost.Content = _input;
@@ -103,6 +102,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _library.SetEntries(catalog);
         _library.SetProblems(ReadLines(ScanProblemsFile), ReadLines(ScanLeftoversFile));
         _library.ScanRequested += async (_, _) => await ScanPluginsAsync(everything: false);
+        SetUpPluginFolders();
         _ = CheckPluginFilesAsync();
         _library.AddRequested += (_, entry) =>
         {
@@ -172,7 +172,9 @@ public sealed partial class MainWindow : Window, IPluginBridge
         // width keeps a page whose content is narrower (Plugins) from drifting off centre.
         foreach (var (scroll, body) in new (ScrollViewer, FrameworkElement)[] { (SettingsScroll, SettingsBody), (AudioScroll, AudioSettingsBody), (HotkeysScroll, HotkeysHost), (PluginsScroll, PluginSettingsBody) })
         {
-            scroll.SizeChanged += (_, e) => body.Width = Math.Max(0, Math.Min(SettingsColumnWidth, e.NewSize.Width - 32));
+            // Plugins is wider: its folder pane sits beside the plugin list.
+            var column = body == PluginSettingsBody ? PluginSettingsColumnWidth : SettingsColumnWidth;
+            scroll.SizeChanged += (_, e) => body.Width = Math.Max(0, Math.Min(column, e.NewSize.Width - 32));
         }
         EffectsEditor.PluginRetryRequested += OnPluginRetryRequested;
         Root.Loaded += (_, _) =>
@@ -997,14 +999,23 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
     nint IPluginBridge.WindowHandle => WinRT.Interop.WindowNative.GetWindowHandle(this);
 
-    Task<PluginEditorSize> IPluginBridge.EmbedEditorAsync(string id, int x, int y) =>
-        Engine.EmbedPluginEditorAsync(id, WinRT.Interop.WindowNative.GetWindowHandle(this), x, y, _lifetime.Token);
+    Task<PluginEditorSize> IPluginBridge.EmbedEditorAsync(string id, int x, int y)
+    {
+        var engine = Engine;
+        // Let embedded plugin menus (TrackPopupMenu, popups) take foreground when needed.
+        AllowSetForegroundWindow(engine.Info.Pid);
+        return engine.EmbedPluginEditorAsync(id, WinRT.Interop.WindowNative.GetWindowHandle(this), x, y, _lifetime.Token);
+    }
 
     Task<PluginEditorSize> IPluginBridge.ResizeEditorAsync(string id, int width, int height) =>
         Engine.ResizePluginEditorAsync(id, width, height, _lifetime.Token);
 
-    async Task IPluginBridge.PlaceEditorAsync(string id, int x, int y, Windows.Foundation.Rect clip, bool visible) =>
-        await Engine.PlacePluginEditorAsync(id, x, y, (int)clip.X, (int)clip.Y, (int)clip.Width, (int)clip.Height, visible, _lifetime.Token);
+    async Task IPluginBridge.PlaceEditorAsync(string id, int x, int y, Windows.Foundation.Rect clip, bool visible)
+    {
+        var engine = Engine;
+        if (visible) { AllowSetForegroundWindow(engine.Info.Pid); }
+        await engine.PlacePluginEditorAsync(id, x, y, (int)clip.X, (int)clip.Y, (int)clip.Width, (int)clip.Height, visible, _lifetime.Token);
+    }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
@@ -1612,43 +1623,27 @@ public sealed partial class MainWindow : Window, IPluginBridge
         if (MixerTabs.Visibility == Visibility.Visible && tab.IsChecked != true) { tab.IsChecked = true; }
     }
 
-    private void OnSavePluginPathsClicked(object sender, RoutedEventArgs e)
-    {
-        _preferences = _preferences with { PluginPaths = PluginPaths.Text };
-        SavePreferences(); ShowSettingsResult("Plugin folders saved. Scan to look in them.");
-    }
-
     private async void OnInspectPluginsClicked(object sender, RoutedEventArgs e) => await ScanPluginsAsync(everything: false);
 
     private async void OnRescanAllPluginsClicked(object sender, RoutedEventArgs e) => await ScanPluginsAsync(everything: true);
 
-    private IEnumerable<string> PluginRoots()
-    {
-        var programs = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        return new[]
-        {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Common", "VST3"),
-            Path.Combine(programs, "Common Files", "VST3"),
-            // The usual VST2 folders: there is no single standard one.
-            Path.Combine(programs, "VSTPlugins"),
-            Path.Combine(programs, "Steinberg", "VSTPlugins"),
-            Path.Combine(programs, "Common Files", "VST2"),
-            Path.Combine(programs, "Common Files", "Steinberg", "VST2"),
-        }.Concat(_preferences.PluginPaths.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-    }
+    private IEnumerable<string> PluginRoots() =>
+        PluginFolders.StandardRoots().Concat(PluginFolders.Parse(_preferences.PluginPaths));
 
     /// <summary>
     /// Finds the VST3 and VST2 files and opens the new and changed ones in the engine's
     /// inspector, a few at a time, each in its own process. Unchanged files reuse
-    /// what the last scan found, unless <paramref name="everything"/> is set.
+    /// what the last scan found, unless <paramref name="everything"/> is set, or
+    /// they are in <paramref name="reopenFolder"/>.
     /// </summary>
-    private async Task ScanPluginsAsync(bool everything)
+    private async Task ScanPluginsAsync(bool everything, string? reopenFolder = null)
     {
         if (_scanning) { return; }
         _scanning = true;
         ScanPluginsButton.IsEnabled = RescanAllPluginsButton.IsEnabled = false;
         ScanProgress.IsActive = true;
         ScanProgress.Visibility = Visibility.Visible;
+        PluginFolderHost.SetScan(true, "Looking for plugin files…");
         try
         {
             PluginStatus.Text = "Looking for plugin files…";
@@ -1664,7 +1659,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
             for (var i = 0; i < files.Length; i++)
             {
                 if (files[i].Stamp is not { } stamp) { leftovers.Add(files[i].Bundle); continue; }
-                if (!everything && PluginScanCache.Reusable(cache, files[i].Bundle, stamp) is { } saved) { results[i] = saved; }
+                var reopen = everything || (reopenFolder is not null && PluginFolders.Contains(reopenFolder, files[i].Bundle));
+                if (!reopen && PluginScanCache.Reusable(cache, files[i].Bundle, stamp) is { } saved) { results[i] = saved; }
                 else { toOpen.Add(i); }
             }
             var opened = 0;
@@ -1672,6 +1668,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             // scan should not starve the audio engine of CPU.
             using var gate = new SemaphoreSlim(Math.Clamp(Environment.ProcessorCount / 4, 1, 4));
             PluginStatus.Text = toOpen.Count == 0 ? "No new or changed plugin files." : $"Opening {toOpen.Count} new or changed plugin files…";
+            PluginFolderHost.SetScan(true, PluginStatus.Text);
             await Task.WhenAll(toOpen.Select(async i =>
             {
                 await gate.WaitAsync(token);
@@ -1679,6 +1676,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
                 finally { gate.Release(); }
                 opened++;
                 PluginStatus.Text = $"Opened {opened} of {toOpen.Count}: {Path.GetFileName(files[i].Bundle)}";
+                PluginFolderHost.SetScan(true, $"Opened {opened} of {toOpen.Count}");
             }));
             token.ThrowIfCancellationRequested();
 
@@ -1709,6 +1707,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         finally
         {
             _scanning = false;
+            PluginFolderHost.SetScan(false, PluginStatus.Text);
             ScanPluginsButton.IsEnabled = RescanAllPluginsButton.IsEnabled = true;
             ScanProgress.IsActive = false;
             ScanProgress.Visibility = Visibility.Collapsed;

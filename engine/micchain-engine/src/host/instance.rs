@@ -35,6 +35,15 @@ const PARAMETER_QUEUE: usize = 1024;
 /// Parameters reported to clients for the generic controls.
 const MAX_LISTED_PARAMETERS: i32 = 4096;
 
+/// A parameter with at most this many steps has each step's name listed, so
+/// yap's controls can offer the choices in a dropdown.
+const MAX_LISTED_STEPS: i32 = 128;
+
+/// Step names read for one listing across all parameters. A plugin with
+/// thousands of list parameters gets names for the first ones; the rest step
+/// through their values as before.
+const MAX_LISTED_STEP_NAMES: usize = 8192;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParameterInfo {
@@ -50,6 +59,17 @@ pub struct ParameterInfo {
     pub bypass: bool,
     /// Automatable parameters are part of the sound; others are often editor-only.
     pub can_automate: bool,
+    /// The plugin marks this a list of named choices (`kIsList`).
+    pub is_list: bool,
+    /// The name of each step, from 0 to `step_count`, for parameters with 2 to
+    /// [`MAX_LISTED_STEPS`] steps whose plugin names every step. Empty otherwise.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<String>,
+    /// The unit (group) the parameter belongs to, such as "Band 1" or
+    /// "Compressor › Sidechain", for plugins that describe units. Empty for
+    /// parameters of the root unit.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub unit: String,
 }
 
 /// Parameter edits on their way from the controller side to the processor.
@@ -593,6 +613,8 @@ impl Instance {
             return Vec::new();
         };
         let mut list = Vec::new();
+        let units = self.unit_names();
+        let mut step_names = MAX_LISTED_STEP_NAMES;
         // SAFETY: SDK calls on a live controller; out structs are zeroed PODs.
         unsafe {
             for index in 0..self.parameter_count() {
@@ -602,6 +624,14 @@ impl Instance {
                 }
                 let value = controller.getParamNormalized(info.id);
                 let flags = info.flags;
+                let steps = if (2..=MAX_LISTED_STEPS).contains(&info.stepCount)
+                    && step_names > info.stepCount as usize
+                {
+                    step_names -= info.stepCount as usize + 1;
+                    self.step_names(info.id, info.stepCount)
+                } else {
+                    Vec::new()
+                };
                 list.push(ParameterInfo {
                     id: info.id,
                     title: read_string128(&info.title),
@@ -614,10 +644,81 @@ impl Instance {
                     hidden: flags & ParameterInfo_::ParameterFlags_::kIsHidden != 0,
                     bypass: flags & ParameterInfo_::ParameterFlags_::kIsBypass != 0,
                     can_automate: flags & ParameterInfo_::ParameterFlags_::kCanAutomate != 0,
+                    is_list: flags & ParameterInfo_::ParameterFlags_::kIsList != 0,
+                    steps,
+                    unit: units.get(&info.unitId).cloned().unwrap_or_default(),
                 });
             }
         }
         list
+    }
+
+    /// The plugin's name for each step of a parameter, or nothing if it does
+    /// not name one of them (some return the same number text for every value).
+    fn step_names(&self, id: u32, step_count: i32) -> Vec<String> {
+        let Some(controller) = &self.controller else {
+            return Vec::new();
+        };
+        let mut names = Vec::with_capacity(step_count as usize + 1);
+        for step in 0..=step_count {
+            let value = f64::from(step) / f64::from(step_count);
+            let mut text: String128 = [0; 128];
+            // SAFETY: SDK call with writable String128 storage, on the plugin thread.
+            if unsafe { controller.getParamStringByValue(id, value, &mut text) } != kResultOk {
+                return Vec::new();
+            }
+            names.push(read_string128(&text));
+        }
+        // All steps alike tells nothing a slider wouldn't.
+        if names.iter().all(|name| name == &names[0]) {
+            return Vec::new();
+        }
+        names
+    }
+
+    /// Unit names by ID, each with its parents ("Compressor › Sidechain"), for
+    /// controllers that implement `IUnitInfo`. The root unit is left out.
+    fn unit_names(&self) -> HashMap<i32, String> {
+        let mut names = HashMap::new();
+        let Some(units) = self
+            .controller
+            .as_ref()
+            .and_then(|controller| controller.cast::<IUnitInfo>())
+        else {
+            return names;
+        };
+        let mut found: HashMap<i32, (i32, String)> = HashMap::new();
+        // SAFETY: SDK calls on the controller's own IUnitInfo; UnitInfo is a zeroed POD.
+        unsafe {
+            for index in 0..units.getUnitCount().clamp(0, MAX_LISTED_PARAMETERS) {
+                let mut info: UnitInfo = std::mem::zeroed();
+                if units.getUnitInfo(index, &mut info) == kResultOk {
+                    found.insert(info.id, (info.parentUnitId, read_string128(&info.name)));
+                }
+            }
+        }
+        for &id in found.keys() {
+            if id == kRootUnitId {
+                continue;
+            }
+            let mut path = Vec::new();
+            let mut current = id;
+            // Bounded: a malformed tree with a cycle stops after a few levels.
+            while current != kRootUnitId && path.len() < 8 {
+                let Some((parent, name)) = found.get(&current) else {
+                    break;
+                };
+                if !name.trim().is_empty() {
+                    path.push(name.trim().to_owned());
+                }
+                current = *parent;
+            }
+            if !path.is_empty() {
+                path.reverse();
+                names.insert(id, path.join(" › "));
+            }
+        }
+        names
     }
 
     pub(crate) fn text_for(&self, id: u32, value: f64) -> String {

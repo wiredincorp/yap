@@ -14,6 +14,15 @@ public sealed record PluginVariant(string Label, PluginCatalogEntry Entry);
 public sealed record PluginGroup(string Key, string Name, string Vendor, string SubCategories, IReadOnlyList<PluginVariant> Variants, bool Surround)
 {
     public PluginVariant Preferred => Variants[0];
+
+    /// <summary>
+    /// Every file the plugin was found in, including builds that are not offered
+    /// (a VST2 copy of a VST3 plugin), so a folder lists all the plugins inside it.
+    /// </summary>
+    public IReadOnlyList<string> Files { get; init; } = [];
+
+    /// <summary><see cref="Files"/>, or the variants' files for a group made without them.</summary>
+    public IEnumerable<string> AllFiles => Files.Count > 0 ? Files : Variants.Select(v => v.Entry.Path);
     public PluginVariant? Variant(string classId) => Variants.FirstOrDefault(v => v.Entry.ClassId == classId);
 }
 
@@ -74,7 +83,10 @@ public static partial class PluginLibrary
                     .DistinctBy(v => v.Label)
                     .ToList();
                 var first = variants[0].Entry;
-                return new PluginGroup(group.Key, SplitLayout(first.Name).Name, first.Vendor, first.SubCategories, variants, IsSurround(first));
+                return new PluginGroup(group.Key, SplitLayout(first.Name).Name, first.Vendor, first.SubCategories, variants, IsSurround(first))
+                {
+                    Files = group.Select(e => e.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                };
             })
             .OrderBy(g => g.Name, StringComparer.CurrentCultureIgnoreCase)
             .ToList();

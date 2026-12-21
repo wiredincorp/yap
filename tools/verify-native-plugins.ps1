@@ -147,19 +147,13 @@ function Check-BuiltIns {
     Switch-YapSettings
     foreach($tab in 'AppearanceTab','AudioTab','PluginsTab','AboutButton'){
      Select-Element (Get-Id $tab)
-     if($tab-eq'PluginsTab'){
-      (Get-Name 'Plugin folders').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand();Invoke-Pump 250
-     }
      $ids=switch($tab){
       'AppearanceTab'{@('ThemeChoice','TintPresetChoice','ScaleChoice','EditorChoice')}
       'AudioTab'{@('InputChannelsChoice','GainDb','MonitorDevice','RefreshDevicesButton')}
-      'PluginsTab'{@('ScanPluginsButton','PluginPaths')}
+      'PluginsTab'{@('ScanPluginsButton','LibraryAddPluginFolder')}
       'AboutButton'{@('CreatorName','AboutVersion')}
      }
      Assert-Reachable $ids "$context/$tab"
-     if($tab-eq'PluginsTab'){
-      (Get-Name 'Plugin folders').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse();Invoke-Pump 250
-     }
      if($scale-eq'Auto'){Capture "$context-$tab.png"}
     }
     Switch-YapSettings
