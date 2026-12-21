@@ -38,6 +38,7 @@ public sealed partial class MainWindow
             toggle.Unchecked += (_, _) => UpdateTransport();
         }
         SetUpStatusCard();
+        SetUpNotifications();
 
         void Menu(MenuFlyout menu, Action build, bool afterCable = false)
         {

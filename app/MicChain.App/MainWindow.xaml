@@ -30,6 +30,7 @@
     The title bar: the yap menu (status, transport, presets, Settings) and
     search on the left, the section tabs in the window's true centre, and
     "Restart to update" before the caption buttons once an update is ready.
+    Messages show as notifications at the bottom right (MainWindow.Notifications.cs).
     The logo's tile is the audio status: accent while audio runs, white while
     it is stopped. Non-interactive parts of the bar drag the window. When the
     tabs cannot sit centred clear of both sides they move to a row below
@@ -70,12 +71,6 @@
    <Button x:Name="UpdateButton" Grid.Column="2" Visibility="Collapsed" Style="{StaticResource AccentButtonStyle}" Height="28" Padding="10,0" CornerRadius="14" Margin="0,0,8,0" VerticalAlignment="Center" Click="OnRestartToUpdateClicked" AutomationProperties.AutomationId="RestartToUpdate">
     <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE896;" FontSize="12"/><TextBlock x:Name="UpdateLabel" Text="Restart to update" FontSize="12"/></StackPanel>
    </Button>
-   <!-- The latest message. It fades after a few seconds; the bar still drags the window. -->
-   <Grid x:Name="TitleMessage" Grid.Column="1" ColumnSpacing="8" Margin="12,0,12,0" VerticalAlignment="Center" Opacity="0" IsHitTestVisible="False">
-    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-    <Ellipse Width="4" Height="4" VerticalAlignment="Center" Fill="{ThemeResource TextFillColorTertiaryBrush}"/>
-    <TextBlock x:Name="ChainMessage" Grid.Column="1" Style="{StaticResource SecondaryCaptionTextStyle}" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
-   </Grid>
   </Grid>
 
   <InfoBar x:Name="EngineError" Grid.Row="1" Margin="16,0,16,8" Visibility="Collapsed" IsOpen="False" Severity="Error" IsClosable="True" Title="Audio engine">
@@ -343,6 +338,14 @@
         <local:SegmentedChoice x:Name="EditorChoice" Options="Inline|Pop out" SelectionChanged="OnAppearanceChanged" AutomationProperties.Name="Double-click or Enter opens"/>
        </local:SettingRow>
       </Border>
+
+      <TextBlock Text="Notifications" Style="{StaticResource SettingsSectionStyle}"/>
+      <Border Style="{StaticResource SettingsGroupStyle}">
+       <local:SettingRow Title="Show Windows notifications" Description="While yap is in the background or minimised, its warnings and updates also appear in Windows.">
+        <ToggleSwitch x:Name="WindowsNotificationsToggle" Style="{StaticResource RowToggleStyle}" Toggled="OnWindowsNotificationsToggled" AutomationProperties.Name="Show Windows notifications"/>
+       </local:SettingRow>
+      </Border>
+      <TextBlock x:Name="WindowsNotificationsStatus" Style="{StaticResource SettingsNoteStyle}" Visibility="Collapsed"/>
      </StackPanel>
     </ScrollViewer>
 

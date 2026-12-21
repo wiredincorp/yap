@@ -90,7 +90,10 @@ public sealed partial class MainWindow
         if (glitching && key != _asioSuggested && capture?.AsioBuffer?.StepUp is { } up)
         {
             _asioSuggested = key;
-            ShowChainMessage($"The ASIO input is dropping out. Settings › Audio suggests the {AsioBufferAdvice.Name(up)} buffer.");
+            ShowToast(new Toast(ToastSeverity.Warning, "The ASIO input is dropping out.", $"Settings › Audio suggests the {AsioBufferAdvice.Name(up)} buffer.")
+            {
+                Key = "asio-buffer", ActionLabel = "Show me", Action = () => FocusAudio(AsioBufferRow),
+            });
         }
     }
 

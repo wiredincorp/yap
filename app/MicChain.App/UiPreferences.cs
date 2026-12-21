@@ -62,6 +62,11 @@ public sealed record UiPreferences
     /// null, as in a ui.json from before hotkeys, when none are set.
     /// </summary>
     public Dictionary<string, string>? Hotkeys { get; set; }
+    /// <summary>
+    /// Also show yap's notifications in Windows while its window is in the
+    /// background. Off by default, as in a ui.json from before the setting.
+    /// </summary>
+    public bool WindowsNotifications { get; set; }
 
     public static string FilePath => Path.Combine(
         Environment.GetEnvironmentVariable("APPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MicChain", "ui.json");

@@ -328,6 +328,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         ReconnectButton.Visibility = _engine is null || timeout ? Visibility.Visible : Visibility.Collapsed;
         EngineError.Visibility = Visibility.Visible;
         EngineError.IsOpen = true;
+        AnnounceEngineError(EngineError.Message);
         QueueSetupGuideRefresh();
     }
 
@@ -802,6 +803,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         AudioProblemBar.Message = problem?.Message ?? string.Empty;
         AudioProblemBar.IsOpen = problem is not null;
         AudioProblemBar.Severity = problem?.IsError == true ? InfoBarSeverity.Error : InfoBarSeverity.Warning;
+        AnnounceAudioProblem(problem?.Message, problem?.IsError == true);
         UpdateNotices();
         UpdateTransport();
         if (state.Streams is { } streams)
@@ -898,27 +900,6 @@ public sealed partial class MainWindow : Window, IPluginBridge
         UpdatePresetActions();
     }
 
-    private DispatcherTimer? _messageTimer;
-
-    /// <summary>
-    /// Shows a short message in the title bar, after the logo. It fades after a
-    /// few seconds, longer for longer text; an empty text hides it now.
-    /// </summary>
-    private void ShowChainMessage(string text)
-    {
-        _messageTimer?.Stop();
-        if (string.IsNullOrEmpty(text)) { Motion.FadeTo(TitleMessage, 0, Motion.Fast); return; }
-        ChainMessage.Text = text;
-        Motion.FadeTo(TitleMessage, 1, Motion.Fast);
-        if (_messageTimer is null)
-        {
-            _messageTimer = new DispatcherTimer();
-            _messageTimer.Tick += (_, _) => { _messageTimer.Stop(); Motion.FadeTo(TitleMessage, 0, Motion.Medium); };
-        }
-        _messageTimer.Interval = TimeSpan.FromSeconds(Math.Clamp(3 + text.Length * 0.06, 4, 10));
-        _messageTimer.Start();
-    }
-
     /// <summary>The cable card's "Discord can hear you" check, for engines that can listen to a cable.</summary>
     private async Task<CableHearing?> CheckCableHearingAsync(CancellationToken token)
     {
@@ -978,7 +959,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     private async void OnResumePluginsClicked(object sender, RoutedEventArgs e) => await RunCommandAsync(async engine =>
     {
         ShowState(await engine.ResumePluginsAsync(_lifetime.Token), false);
-        ShowChainMessage("Plugins resumed.");
+        ShowToast(new Toast(ToastSeverity.Success, "Plugins resumed.") { Windows = false });
     });
 
     private EngineConnection Engine => _engine ?? throw new IOException("The audio engine is not connected.");
