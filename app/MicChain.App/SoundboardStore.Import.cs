@@ -54,7 +54,8 @@ public sealed partial class SoundboardStore
 
     private static async Task TranscodeAsync(string source, string target, IProgress<double>? progress, CancellationToken cancellationToken)
     {
-        var input = await Windows.Storage.StorageFile.GetFileFromPathAsync(source);
+        // StorageFile wants a full path with backslashes.
+        var input = await Windows.Storage.StorageFile.GetFileFromPathAsync(System.IO.Path.GetFullPath(source));
         // A video (or anything else) with no audio stream has nothing to add:
         // say so rather than "can't read". Unknown here means let the transcoder try.
         Windows.Media.MediaProperties.MediaEncodingProfile? found = null;
