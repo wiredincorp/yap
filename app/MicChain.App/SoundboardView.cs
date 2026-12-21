@@ -1,63 +1,72 @@
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Shapes = Microsoft.UI.Xaml.Shapes;
 using MicChain.EngineClient;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.System;
 
 namespace MicChain.App;
 
 /// <summary>
 /// The soundboard: a pad per sound that plays it into the mic (and the
 /// monitor), number keys for the first nine, and a trim editor with the
-/// sound's waveform. Sounds are added from a picker or dropped on the page.
+/// sound's waveform. Sounds are added from a picker or dropped on the page
+/// (audio, or the sound of a video); a picture dropped on a pad goes on it.
+/// Pads come in three sizes or a list, and move by dragging them (or with
+/// Ctrl+Shift+arrow keys).
 /// </summary>
 internal sealed class SoundboardView : UserControl
 {
     private readonly IMixerHost _host;
     private readonly SoundboardStore _store;
     private readonly Border _card = TextStyles.Card();
-    private readonly ItemsRepeater _pads = new()
-    {
-        Layout = new UniformGridLayout { MinItemWidth = 176, MinItemHeight = 96, MinRowSpacing = 12, MinColumnSpacing = 12, ItemsStretch = UniformGridLayoutItemsStretch.Fill },
-    };
+    private readonly PadPanel _pads = new();
     private readonly ScrollViewer _padScroll;
     private readonly TextBlock _count = TextStyles.Text("", TextStyles.SecondaryCaption);
+    private readonly ProgressBar _importProgress = new() { Minimum = 0, Maximum = 1, Height = 3, MinHeight = 3, Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Bottom, Margin = new(0, 0, 0, -6) };
     private readonly Grid _toolbar = new() { ColumnSpacing = 8, Margin = new(0, 0, 0, 8) };
     private readonly Slider _volume = new() { Width = 120, Minimum = 0, Maximum = 200, StepFrequency = 1, SmallChange = 5, LargeChange = 10, IsThumbToolTipEnabled = false };
     private readonly TextBlock _volumeText = TextStyles.Text("100%", TextStyles.SecondaryCaption);
+    private readonly StackPanel _volumeGroup;
+    private readonly Border _views;
+    private readonly Dictionary<SoundboardViewMode, RadioButton> _viewButtons = [];
     private readonly Button _stopAll = new() { Height = 32, CornerRadius = new(8) };
     private readonly Button _add = new() { Height = 32, CornerRadius = new(8), Style = TextStyles.Get("AccentButtonStyle") };
     private readonly DispatcherTimer _poll = new() { Interval = TimeSpan.FromMilliseconds(80) };
     private readonly DispatcherTimer _volumeSend = new() { Interval = TimeSpan.FromMilliseconds(120) };
-    private readonly Dictionary<string, Pad> _padById = [];
+    private readonly Dictionary<string, SoundPad> _padById = [];
+    private readonly Dictionary<string, double> _playing = [];
+    private readonly Dictionary<string, ImageSource> _pictures = [];
+    private SoundboardViewMode _mode;
     private TrimEditor? _trim;
     private int _importing;
+    private string? _importStatus;
+    private bool _settingView;
+    private DateTime _lastWheelStep;
+    private string? _dropTarget;
+    private DropKind _dropKind;
 
-    private sealed class Pad
-    {
-        public required SoundClip Clip;
-        public required Grid Root;
-        public required Border Progress;
-        public required FontIcon State;
-        public required TextBlock Name;
-        public required TextBlock Detail;
-        public bool Playing;
-    }
+    private enum DropKind { None, Picture, Sounds, PicturesOnly }
 
-    public SoundboardView(IMixerHost host, SoundboardStore store)
+    public SoundboardView(IMixerHost host, SoundboardStore store, SoundboardViewMode mode = SoundboardViews.Default)
     {
         _host = host;
         _store = store;
+        _mode = mode;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
 
-        _stopAll.Content = MixerPages.Label("", "Stop all");
+        _stopAll.Content = MixerPages.Label("\uE71A", "Stop all");
         ToolTipService.SetToolTip(_stopAll, "Stop every sound (Esc)");
         _stopAll.Click += async (_, _) => await StopAsync(null);
-        _add.Content = MixerPages.Label("", "Add sounds");
-        ToolTipService.SetToolTip(_add, "Add MP3, WAV, M4A and other audio files");
+        _add.Content = MixerPages.Label("\uE710", "Add sounds");
+        ToolTipService.SetToolTip(_add, "Add audio files, or the sound of a video");
         AutomationProperties.SetAutomationId(_add, "AddSounds");
         _add.Click += async (_, _) => await PickAsync();
         _volume.Value = Math.Round(store.Volume * 100);
@@ -74,38 +83,56 @@ internal sealed class SoundboardView : UserControl
         };
         _volume.DoubleTapped += (_, _) => _volume.Value = 100;
         _volumeSend.Tick += async (_, _) => { _volumeSend.Stop(); _store.Save(); await SendVolumeAsync(); };
-        var volume = new StackPanel
+        _volumeGroup = new StackPanel
         {
-            Orientation = Orientation.Horizontal, Spacing = 8, Margin = new(0, 0, 8, 0),
-            Children = { new FontIcon { Glyph = "", FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Style = TextStyles.Get("TertiaryIconStyle") }, _volume, _volumeText },
+            Orientation = Orientation.Horizontal, Spacing = 8, Margin = new(0, 0, 4, 0),
+            Children = { new FontIcon { Glyph = "\uE767", FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Style = TextStyles.Get("TertiaryIconStyle") }, _volume, _volumeText },
         };
         _volume.VerticalAlignment = _volumeText.VerticalAlignment = VerticalAlignment.Center;
-        _count.Margin = new(0, 4, 0, 0);
+        _views = BuildViewSwitch();
         _count.VerticalAlignment = VerticalAlignment.Center;
         _toolbar.ColumnDefinitions.Add(new());
-        _toolbar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        _toolbar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        _toolbar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        for (var i = 0; i < 4; i++) { _toolbar.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); }
         _toolbar.Children.Add(_count);
-        _toolbar.Children.Add(volume); Grid.SetColumn(volume, 1);
-        _toolbar.Children.Add(_stopAll); Grid.SetColumn(_stopAll, 2);
-        _toolbar.Children.Add(_add); Grid.SetColumn(_add, 3);
+        _toolbar.Children.Add(_views); Grid.SetColumn(_views, 1);
+        _toolbar.Children.Add(_volumeGroup); Grid.SetColumn(_volumeGroup, 2);
+        _toolbar.Children.Add(_stopAll); Grid.SetColumn(_stopAll, 3);
+        _toolbar.Children.Add(_add); Grid.SetColumn(_add, 4);
+        _toolbar.Children.Add(_importProgress); Grid.SetColumnSpan(_importProgress, 5);
         AutomationProperties.SetName(_add, "Add sounds");
         AutomationProperties.SetName(_stopAll, "Stop all sounds");
+        AutomationProperties.SetName(_importProgress, "Adding sounds");
         int last = -1;
         SizeChanged += (_, e) =>
         {
-            var band = e.NewSize.Width < 360 ? 0 : e.NewSize.Width < 550 ? 1 : 2;
+            var band = e.NewSize.Width < 380 ? 0 : e.NewSize.Width < 600 ? 1 : 2;
             if (band == last) { return; }
             last = band;
-            _volume.Width = band == 0 ? 80 : 120;
+            _volume.Width = band == 0 ? 72 : band == 1 ? 88 : 120;
             _volumeText.Visibility = _count.Visibility = band == 0 ? Visibility.Collapsed : Visibility.Visible;
-            _stopAll.Content = band < 2 ? new FontIcon { Glyph = "", FontSize = 14 } : MixerPages.Label("", "Stop all");
-            _add.Content = band < 2 ? new FontIcon { Glyph = "", FontSize = 14 } : MixerPages.Label("", "Add sounds");
+            _volumeGroup.Visibility = band == 0 ? Visibility.Collapsed : Visibility.Visible;
+            _stopAll.Content = band < 2 ? new FontIcon { Glyph = "\uE71A", FontSize = 14 } : MixerPages.Label("\uE71A", "Stop all");
+            _add.Content = band < 2 ? new FontIcon { Glyph = "\uE710", FontSize = 14 } : MixerPages.Label("\uE710", "Add sounds");
         };
 
         _padScroll = new ScrollViewer { Content = _pads, HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new(0, 0, 4, 0) };
+        _pads.Mode = _mode;
+        _pads.VerticalAlignment = VerticalAlignment.Top;
+        _pads.Moved += OnPadMoved;
+        // Arrow keys move focus between pads in their grid.
+        _pads.XYFocusKeyboardNavigation = XYFocusKeyboardNavigationMode.Enabled;
         AutomationProperties.SetName(_pads, "Sounds");
+        // Ctrl + mouse wheel resizes the pads, as Ctrl+Plus and Ctrl+Minus do.
+        _padScroll.AddHandler(PointerWheelChangedEvent, new PointerEventHandler((_, e) =>
+        {
+            if (!e.KeyModifiers.HasFlag(VirtualKeyModifiers.Control)) { return; }
+            e.Handled = true;
+            if (DateTime.UtcNow - _lastWheelStep < TimeSpan.FromMilliseconds(160)) { return; }
+            var delta = e.GetCurrentPoint(_padScroll).Properties.MouseWheelDelta;
+            if (delta == 0) { return; }
+            _lastWheelStep = DateTime.UtcNow;
+            SetMode(SoundboardViews.Step(_mode, Math.Sign(delta)));
+        }), true);
         var root = new Grid();
         root.RowDefinitions.Add(new() { Height = GridLength.Auto });
         root.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
@@ -113,36 +140,75 @@ internal sealed class SoundboardView : UserControl
         root.Children.Add(_card); Grid.SetRow(_card, 1);
         Content = root;
 
-        // Drop files anywhere on the page.
+        // Drop sounds or videos anywhere on the page; a picture goes on the pad it is dropped on.
         AllowDrop = true;
+        DragEnter += async (_, e) => await ClassifyDropAsync(e, null);
         DragOver += (_, e) =>
         {
-            if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) { return; }
-            e.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy;
-            e.DragUIOverride.Caption = "Add to the soundboard";
+            if (!e.DataView.Contains(StandardDataFormats.StorageItems)) { return; }
+            e.AcceptedOperation = _dropKind == DropKind.Sounds ? DataPackageOperation.Copy : DataPackageOperation.None;
+            if (_dropKind == DropKind.Sounds) { e.DragUIOverride.Caption = "Add to the soundboard"; }
+            else if (_dropKind is DropKind.PicturesOnly or DropKind.Picture) { e.DragUIOverride.Caption = "Drop a picture on a pad"; }
         };
         Drop += async (_, e) =>
         {
-            if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) { return; }
-            var items = await e.DataView.GetStorageItemsAsync();
-            await ImportAsync(items.OfType<Windows.Storage.StorageFile>().Select(file => file.Path).Where(path => path.Length > 0).ToArray());
+            if (!e.DataView.Contains(StandardDataFormats.StorageItems)) { return; }
+            var paths = await DroppedPathsAsync(e.DataView);
+            var sounds = paths.Where(path => !SoundboardStore.IsImage(path)).ToArray();
+            if (sounds.Length == 0 && paths.Count > 0) { _host.ShowMessage("Drop a picture onto a pad to put it on that sound."); return; }
+            await ImportAsync(sounds);
         };
-        // 1 to 9 play the first nine pads; Esc stops everything.
+        // 1 to 9 play the first nine pads; Esc stops everything (or puts back a pad being moved).
         KeyDown += async (_, e) =>
         {
             if (_trim is not null || FocusManager.GetFocusedElement(XamlRoot) is TextBox) { return; }
-            if (e.Key == Windows.System.VirtualKey.Escape && _padById.Values.Any(pad => pad.Playing)) { e.Handled = true; await StopAsync(null); return; }
+            var control = IsDown(VirtualKey.Control);
+            var shift = IsDown(VirtualKey.Shift);
+            if (e.Key == VirtualKey.Escape && _pads.IsDragging) { e.Handled = true; _pads.CancelDrag(); return; }
+            if (e.Key == VirtualKey.Escape && _padById.Values.Any(pad => pad.Playing)) { e.Handled = true; await StopAsync(null); return; }
+            if (control && shift && e.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down && FocusedPad() is { } focused)
+            {
+                e.Handled = true;
+                var (dx, dy) = e.Key switch { VirtualKey.Left => (-1, 0), VirtualKey.Right => (1, 0), VirtualKey.Up => (0, -1), _ => (0, 1) };
+                MovePad(focused, Reorder.Step(IndexOf(focused), _store.Clips.Count, _pads.Columns, dx, dy));
+                return;
+            }
+            if (control && !shift && e.Key is (VirtualKey)187 or VirtualKey.Add) { e.Handled = true; SetMode(SoundboardViews.Step(_mode, 1)); return; }
+            if (control && !shift && e.Key is (VirtualKey)189 or VirtualKey.Subtract) { e.Handled = true; SetMode(SoundboardViews.Step(_mode, -1)); return; }
+            if (control || IsDown(VirtualKey.Menu)) { return; }
             var number = e.Key switch
             {
-                >= Windows.System.VirtualKey.Number1 and <= Windows.System.VirtualKey.Number9 => e.Key - Windows.System.VirtualKey.Number1,
-                >= Windows.System.VirtualKey.NumberPad1 and <= Windows.System.VirtualKey.NumberPad9 => e.Key - Windows.System.VirtualKey.NumberPad1,
+                >= VirtualKey.Number1 and <= VirtualKey.Number9 => e.Key - VirtualKey.Number1,
+                >= VirtualKey.NumberPad1 and <= VirtualKey.NumberPad9 => e.Key - VirtualKey.NumberPad1,
                 _ => -1,
             };
             if (number >= 0 && number < _store.Clips.Count) { e.Handled = true; await PlayAsync(_store.Clips[number]); }
         };
         _poll.Tick += async (_, _) => await PollAsync();
         Unloaded += (_, _) => { _poll.Stop(); _trim?.StopPreview(); };
+        // Pads take their colours when built: build them again for a new theme.
+        ActualThemeChanged += (_, _) => { if (_trim is null) { Render(); } };
         Render();
+    }
+
+    private static bool IsDown(VirtualKey key) =>
+        (InputKeyboardSource.GetKeyStateForCurrentThread(key) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
+
+    /// <summary>The view was switched (pad size or list), to keep in ui.json.</summary>
+    public event EventHandler<SoundboardViewMode>? ViewModeChanged;
+
+    /// <summary>The global hotkey that plays a sound, by its id, shown on its pad; null when none.</summary>
+    public Func<string, string?>? HotkeyFor
+    {
+        get => _hotkeyFor;
+        set { _hotkeyFor = value; RefreshHotkeys(); }
+    }
+    private Func<string, string?>? _hotkeyFor;
+
+    /// <summary>Hotkeys changed in Settings: pads show the new keys.</summary>
+    public void RefreshHotkeys()
+    {
+        if (_trim is null) { Render(keepFocus: true); }
     }
 
     /// <summary>Sets the soundboard volume (linear, 1 is as recorded), as its slider does: for the Channels page.</summary>
@@ -180,27 +246,97 @@ internal sealed class SoundboardView : UserControl
     public void FocusFirst()
     {
         if (_trim is not null) { return; }
-        var first = _store.Clips.Count > 0 && _padById.TryGetValue(_store.Clips[0].Id, out var pad) ? pad.Root.Children[0] as Control : _add;
+        Control? first = _store.Clips.Count > 0 && _padById.TryGetValue(_store.Clips[0].Id, out var pad) ? pad.Main : _add;
         first?.Focus(FocusState.Programmatic);
     }
 
-    private void Render()
+    private Border BuildViewSwitch()
     {
+        var group = $"SoundboardView{Guid.NewGuid():N}";
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+        foreach (var mode in new[] { SoundboardViewMode.Small, SoundboardViewMode.Medium, SoundboardViewMode.Large, SoundboardViewMode.List })
+        {
+            object content = mode switch
+            {
+                SoundboardViewMode.List => new FontIcon { Glyph = "\uE8FD", FontSize = 13 },
+                _ => new TextBlock { Text = mode.ToString()[..1], FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, MinWidth = 13, TextAlignment = TextAlignment.Center },
+            };
+            var button = new RadioButton
+            {
+                GroupName = group, Content = content, IsChecked = mode == _mode,
+                Style = TextStyles.Get("CompactSegmentStyle"), Padding = new(8, 5, 8, 5),
+            };
+            var title = SoundboardViews.Title(mode);
+            AutomationProperties.SetName(button, title);
+            ToolTipService.SetToolTip(button, mode switch
+            {
+                SoundboardViewMode.List => "List: one sound per row",
+                _ => $"{title} (Ctrl+Plus and Ctrl+Minus resize)",
+            });
+            button.Checked += (_, _) => { if (!_settingView) { SetMode(mode); } };
+            _viewButtons[mode] = button;
+            row.Children.Add(button);
+        }
+        var track = new Border
+        {
+            Padding = new(2), CornerRadius = new(8), VerticalAlignment = VerticalAlignment.Center,
+            Background = (Brush)Application.Current.Resources["SegmentTrackBrush"], Child = row,
+        };
+        AutomationProperties.SetName(track, "Soundboard view");
+        return track;
+    }
+
+    private void SetMode(SoundboardViewMode mode)
+    {
+        if (mode == _mode) { return; }
+        _mode = mode;
+        _settingView = true;
+        try { foreach (var (key, button) in _viewButtons) { button.IsChecked = key == mode; } }
+        finally { _settingView = false; }
+        ViewModeChanged?.Invoke(this, mode);
+        if (_trim is not null) { return; }
+        Render(keepFocus: true);
+        if (_store.Clips.Count > 0) { Motion.Enter(_pads, dy: 4, duration: Motion.Fast, fromScale: 0.99f); }
+    }
+
+    private void Render(bool keepFocus = false)
+    {
+        var focusedId = keepFocus ? FocusedPad()?.Sound.Id : null;
         _trim?.StopPreview();
         _trim = null;
         _padById.Clear();
         ClipsChanged?.Invoke(this, EventArgs.Empty);
         var clips = _store.Clips;
-        _count.Text = _importing > 0 ? $"Adding {_importing}…" : clips.Count == 1 ? "1 sound" : $"{clips.Count} sounds";
-        _toolbar.Visibility = clips.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ShowCount();
+        _toolbar.Visibility = clips.Count > 0 || _importing > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _pads.Children.Clear();
         if (clips.Count == 0)
         {
-            var add = new Button { Content = MixerPages.Label("", "Add sounds"), Style = TextStyles.Get("AccentButtonStyle"), CornerRadius = new(8) };
+            var add = new Button { Content = MixerPages.Label("\uE710", "Add sounds"), Style = TextStyles.Get("AccentButtonStyle"), CornerRadius = new(8) };
             AutomationProperties.SetName(add, "Add sounds");
             AutomationProperties.SetAutomationId(add, "AddFirstSound");
             add.Click += async (_, _) => await PickAsync();
-            var empty = MixerPages.Empty("", "Play sounds into your mic",
-                "Add MP3, WAV, M4A and other audio files, or drop them here. Trim each one, then click a pad or press 1 to 9 to play it to everyone who hears your mic.", add);
+            var empty = MixerPages.Empty("\uE8D6", "Play sounds into your mic",
+                "Drop audio files or videos here (yap keeps just the sound), or add them from your PC. Then drop a picture on a pad to give it a face. Click a pad or press 1 to 9 to play it to everyone who hears your mic.", add);
+            var kinds = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center };
+            foreach (var (glyph, text) in new[] { ("\uE8D6", "Audio"), ("\uE714", "Video"), ("\uE8B9", "Pictures") })
+            {
+                kinds.Children.Add(new Border
+                {
+                    CornerRadius = new(10), Padding = new(8, 3, 10, 4),
+                    Background = (Brush)Application.Current.Resources["SegmentTrackBrush"],
+                    Child = new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal, Spacing = 6,
+                        Children =
+                        {
+                            new FontIcon { Glyph = glyph, FontSize = 12, Style = TextStyles.Get("TertiaryIconStyle") },
+                            TextStyles.Text(text, TextStyles.SecondaryCaption),
+                        },
+                    },
+                });
+            }
+            empty.Children.Insert(empty.Children.Count - 1, kinds);
             // Keep the first action visible above the fold at 150% scale.
             var compact = false;
             void FitEmpty()
@@ -212,6 +348,7 @@ internal sealed class SoundboardView : UserControl
                 empty.Children.Remove(add);
                 empty.Children.Insert(compact ? 0 : empty.Children.Count, add);
                 add.Margin = compact ? new(0) : new(0, 8, 0, 0);
+                kinds.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
             }
             var scroll = new ScrollViewer
             {
@@ -222,99 +359,105 @@ internal sealed class SoundboardView : UserControl
             _card.Child = scroll;
             return;
         }
-        var tiles = new List<UIElement>();
-        for (var i = 0; i < clips.Count; i++) { tiles.Add(BuildPad(clips[i], i)); }
-        _pads.ItemsSource = tiles;
+        _pads.Mode = _mode;
+        for (var i = 0; i < clips.Count; i++) { _pads.Add(BuildPad(clips[i], i, clips.Count)); }
         _card.Child = _padScroll;
-    }
-
-    private Grid BuildPad(SoundClip clip, int index)
-    {
-        var name = TextStyles.Text(clip.Name, TextStyles.BodyStrong, wrap: true);
-        name.MaxLines = 2;
-        name.TextTrimming = TextTrimming.CharacterEllipsis;
-        var detail = TextStyles.Text(Detail(clip), TextStyles.SecondaryCaption);
-        var state = new FontIcon { Glyph = "", FontSize = 16, Style = TextStyles.Get("EffectIconStyle"), VerticalAlignment = VerticalAlignment.Center };
-        // The name at the top (clear of the corner's menu button), the key, length and play state along the bottom.
-        name.Margin = new(0, 0, 28, 0);
-        var body = new Grid { RowSpacing = 8 };
-        body.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
-        body.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        body.Children.Add(name);
-        var bottom = new Grid { ColumnSpacing = 8 };
-        bottom.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        bottom.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        bottom.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        if (index < 9)
+        ApplyPlaying();
+        if (focusedId is not null && _padById.TryGetValue(focusedId, out var again))
         {
-            var key = new Border
-            {
-                CornerRadius = new(4), Padding = new(5, 0, 5, 1), MinWidth = 18, VerticalAlignment = VerticalAlignment.Center,
-                Background = (Brush)Application.Current.Resources["SegmentTrackBrush"],
-                Child = new TextBlock { Text = (index + 1).ToString(), FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"] },
-            };
-            ToolTipService.SetToolTip(key, $"Press {index + 1} to play");
-            bottom.Children.Add(key);
+            Motion.WhenLoaded(again.Main, () => again.Main.Focus(FocusState.Keyboard));
         }
-        detail.VerticalAlignment = VerticalAlignment.Center;
-        bottom.Children.Add(detail); Grid.SetColumn(detail, 1);
-        bottom.Children.Add(state); Grid.SetColumn(state, 2);
-        body.Children.Add(bottom); Grid.SetRow(bottom, 1);
-
-        var main = new Button
-        {
-            HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch,
-            Padding = new(14, 12, 12, 14), CornerRadius = new(12), Content = body,
-        };
-        AutomationProperties.SetName(main, $"Play {clip.Name}");
-        ToolTipService.SetToolTip(main, $"Play {clip.Name}" + (index < 9 ? $" ({index + 1})" : string.Empty));
-        main.Click += async (_, _) => await PlayAsync(clip);
-
-        var more = new Button
-        {
-            Style = TextStyles.Get("QuietButtonStyle"), Width = 28, Height = 28, Margin = new(0, 6, 6, 0),
-            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
-            Content = new FontIcon { Glyph = "", FontSize = 14 },
-        };
-        AutomationProperties.SetName(more, $"More for {clip.Name}");
-        ToolTipService.SetToolTip(more, "Trim, rename, volume and more");
-        var menu = PadMenu(clip, index);
-        more.Flyout = menu;
-        main.ContextFlyout = menu;
-
-        var progress = new Border
-        {
-            Height = 3, CornerRadius = new(2), Margin = new(14, 0, 14, 5), VerticalAlignment = VerticalAlignment.Bottom,
-            Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"],
-            RenderTransform = new ScaleTransform { ScaleX = 0 }, RenderTransformOrigin = new(0, 0.5), Opacity = 0, IsHitTestVisible = false,
-        };
-        var root = new Grid { Children = { main, more, progress } };
-        _padById[clip.Id] = new Pad { Clip = clip, Root = root, Progress = progress, State = state, Name = name, Detail = detail };
-        return root;
     }
 
-    private MenuFlyout PadMenu(SoundClip clip, int index)
+    private void ShowCount()
     {
+        var clips = _store.Clips.Count;
+        var text = clips == 1 ? "1 sound" : $"{clips} sounds";
+        var pictures = _store.Clips.Count(c => c.Image is not null);
+        if (_importStatus is not null) { text = _importStatus; }
+        else if (clips >= SoundboardStore.MaxSounds) { text += " (full)"; }
+        _count.Text = text;
+        ToolTipService.SetToolTip(_count, _importStatus is null && clips > 0 ? $"{clips} of {SoundboardStore.MaxSounds} sounds, {pictures} with a picture" : null);
+    }
+
+    private SoundPad BuildPad(SoundClip clip, int index, int count)
+    {
+        var pad = new SoundPad(clip, index, _mode, HotkeyFor?.Invoke(clip.Id));
+        pad.SetCount(count);
+        pad.Main.Click += async (_, _) => await PlayAsync(pad.Sound);
+        // Built when it opens, so its items match the pad's place now.
         var menu = new MenuFlyout();
-        var play = new MenuFlyoutItem { Text = "Play", Icon = new FontIcon { Glyph = "" } };
+        menu.Opening += (_, _) => FillMenu(menu, pad);
+        pad.More.Flyout = menu;
+        pad.Main.ContextFlyout = menu;
+        pad.AllowDrop = true;
+        pad.DragEnter += async (_, e) => await ClassifyDropAsync(e, pad);
+        pad.DragOver += (_, e) =>
+        {
+            if (!e.DataView.Contains(StandardDataFormats.StorageItems)) { return; }
+            e.Handled = true;
+            var kind = _dropTarget == pad.Sound.Id ? _dropKind : DropKind.None;
+            e.AcceptedOperation = kind is DropKind.Picture or DropKind.Sounds ? DataPackageOperation.Copy : DataPackageOperation.None;
+            e.DragUIOverride.Caption = kind switch
+            {
+                DropKind.Picture => $"Put on {pad.Sound.Name}",
+                DropKind.Sounds => "Add to the soundboard",
+                DropKind.PicturesOnly => "Drop one picture on a pad",
+                _ => string.Empty,
+            };
+        };
+        pad.Drop += async (_, e) =>
+        {
+            if (!e.DataView.Contains(StandardDataFormats.StorageItems)) { return; }
+            e.Handled = true;
+            var paths = await DroppedPathsAsync(e.DataView);
+            if (paths.Count == 1 && SoundboardStore.IsImage(paths[0])) { await ApplyPictureAsync(pad.Sound.Id, paths[0]); return; }
+            var sounds = paths.Where(path => !SoundboardStore.IsImage(path)).ToArray();
+            if (sounds.Length == 0) { _host.ShowMessage("Drop one picture on a pad to put it on that sound."); return; }
+            await ImportAsync(sounds);
+        };
+        _padById[clip.Id] = pad;
+        LoadPicture(pad);
+        return pad;
+    }
+
+    private void FillMenu(MenuFlyout menu, SoundPad pad)
+    {
+        var clip = pad.Sound;
+        var index = IndexOf(pad);
+        var count = _store.Clips.Count;
+        menu.Items.Clear();
+        var play = new MenuFlyoutItem { Text = "Play", Icon = new FontIcon { Glyph = "\uE768" } };
         play.Click += async (_, _) => await PlayAsync(clip);
-        var trim = new MenuFlyoutItem { Text = "Trim, rename and volume…", Icon = new FontIcon { Glyph = "" } };
+        var trim = new MenuFlyoutItem { Text = "Trim, rename and volume…", Icon = new FontIcon { Glyph = "\uE70F" } };
         trim.Click += (_, _) => OpenTrim(clip);
-        var first = new MenuFlyoutItem { Text = "Move to start", Icon = new FontIcon { Glyph = "" }, IsEnabled = index > 0 };
-        first.Click += (_, _) => { _store.Move(clip.Id, 0); Render(); };
-        var earlier = new MenuFlyoutItem { Text = "Move earlier", Icon = new FontIcon { Glyph = "" }, IsEnabled = index > 0 };
-        earlier.Click += (_, _) => { _store.Move(clip.Id, index - 1); Render(); };
-        var later = new MenuFlyoutItem { Text = "Move later", Icon = new FontIcon { Glyph = "" }, IsEnabled = index < _store.Clips.Count - 1 };
-        later.Click += (_, _) => { _store.Move(clip.Id, index + 1); Render(); };
-        var hotkey = new MenuFlyoutItem { Text = "Set a hotkey…", Icon = new FontIcon { Glyph = "" } };
+        var hotkey = new MenuFlyoutItem { Text = "Set a hotkey…", Icon = new FontIcon { Glyph = "\uE765" } };
         ToolTipService.SetToolTip(hotkey, "Play this sound with a key, from any app");
         hotkey.Click += (_, _) => HotkeyRequested?.Invoke(this, clip.Id);
-        var remove = new MenuFlyoutItem { Text = "Remove", Icon = new FontIcon { Glyph = "" } };
+        var picture = new MenuFlyoutItem { Text = clip.Image is null ? "Set picture…" : "Change picture…", Icon = new FontIcon { Glyph = "\uE8B9" } };
+        ToolTipService.SetToolTip(picture, "PNG, JPEG, GIF, WebP or BMP. You can also drop one on the pad.");
+        picture.Click += async (_, _) => await PickPictureAsync(clip.Id);
+        var noPicture = new MenuFlyoutItem { Text = "Remove picture", Icon = new FontIcon { Glyph = "\uE711" } };
+        noPicture.Click += (_, _) =>
+        {
+            if (_store.RemoveImage(clip.Id) is null) { return; }
+            ForgetPicture(clip.Image);
+            Render(keepFocus: true);
+        };
+        MenuFlyoutItem MoveItem(string text, string glyph, int to, string? keys)
+        {
+            var item = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph }, IsEnabled = to != index };
+            if (keys is not null) { item.KeyboardAcceleratorTextOverride = keys; }
+            item.Click += (_, _) => MovePad(pad, to);
+            return item;
+        }
+        var list = _mode == SoundboardViewMode.List && _pads.Columns == 1;
+        var remove = new MenuFlyoutItem { Text = "Remove", Icon = new FontIcon { Glyph = "\uE74D" } };
         remove.Click += async (_, _) =>
         {
             await StopAsync(clip.Id);
             _store.Remove(clip.Id);
+            ForgetPicture(clip.Image);
             Render();
             _host.ShowMessage($"Removed {clip.Name} from the soundboard.");
         };
@@ -322,21 +465,159 @@ internal sealed class SoundboardView : UserControl
         menu.Items.Add(trim);
         menu.Items.Add(hotkey);
         menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(first);
-        menu.Items.Add(earlier);
-        menu.Items.Add(later);
+        menu.Items.Add(picture);
+        if (clip.Image is not null) { menu.Items.Add(noPicture); }
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(MoveItem("Move to start", "\uE892", 0, null));
+        menu.Items.Add(MoveItem(list ? "Move up" : "Move left", list ? "\uE70E" : "\uE76B", Math.Max(0, index - 1), list ? "Ctrl+Shift+Up" : "Ctrl+Shift+Left"));
+        menu.Items.Add(MoveItem(list ? "Move down" : "Move right", list ? "\uE70D" : "\uE76C", Math.Min(count - 1, index + 1), list ? "Ctrl+Shift+Down" : "Ctrl+Shift+Right"));
+        menu.Items.Add(MoveItem("Move to end", "\uE893", count - 1, null));
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(remove);
-        return menu;
     }
 
-    private static string Detail(SoundClip clip)
+    private int IndexOf(SoundPad pad) => _pads.Children.IndexOf(pad);
+
+    private SoundPad? FocusedPad()
     {
-        var text = Time(clip.LengthMs);
-        if (clip.Trimmed) { text += " · trimmed"; }
-        if (Math.Abs(clip.Volume - 1) > 0.001) { text += $" · {Decibels(clip.Volume):+0.#;-0.#;0} dB"; }
-        return text;
+        if (XamlRoot is null) { return null; }
+        for (var node = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject; node is not null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is SoundPad pad) { return pad; }
+            if (ReferenceEquals(node, this)) { break; }
+        }
+        return null;
     }
+
+    private void MovePad(SoundPad pad, int to)
+    {
+        var hadFocus = FocusedPad() == pad;
+        _pads.Move(pad, to);
+        if (hadFocus) { pad.Main.Focus(FocusState.Keyboard); }
+        pad.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = Motion.Enabled });
+    }
+
+    /// <summary>A pad was dragged or moved by key: keep the order and renumber the pads.</summary>
+    private void OnPadMoved(SoundPad pad, int from, int to)
+    {
+        _store.Move(pad.Sound.Id, to);
+        var index = 0;
+        foreach (var each in _pads.Pads) { each.SetIndex(index++, HotkeyFor?.Invoke(each.Sound.Id)); }
+        ClipsChanged?.Invoke(this, EventArgs.Empty);
+        if (FrameworkElementAutomationPeer.FromElement(pad.Main) is { } peer)
+        {
+            peer.RaiseNotificationEvent(AutomationNotificationKind.ActionCompleted, AutomationNotificationProcessing.ImportantMostRecent,
+                $"Moved {pad.Sound.Name} to {to + 1} of {_store.Clips.Count}", "SoundMoved");
+        }
+    }
+
+    // Pictures --------------------------------------------------------------
+
+    private int PictureWidth => _mode switch
+    {
+        SoundboardViewMode.List => 96,
+        SoundboardViewMode.Small => 320,
+        SoundboardViewMode.Large => 640,
+        _ => 480,
+    };
+
+    private void LoadPicture(SoundPad pad)
+    {
+        if (_store.ImagePathOf(pad.Sound) is not { } path) { return; }
+        var key = $"{pad.Sound.Image}|{PictureWidth}";
+        if (_pictures.TryGetValue(key, out var cached)) { pad.SetPicture(cached); return; }
+        var width = PictureWidth;
+        _ = Load();
+
+        async Task Load()
+        {
+            if (await DecodeAsync(path, width) is not { } source) { return; }
+            _pictures[key] = source;
+            if (_padById.TryGetValue(pad.Sound.Id, out var current) && ReferenceEquals(current, pad)) { pad.SetPicture(source); }
+        }
+    }
+
+    private void ForgetPicture(string? image)
+    {
+        if (image is null) { return; }
+        foreach (var key in _pictures.Keys.Where(k => k.StartsWith(image + "|", StringComparison.Ordinal)).ToArray()) { _pictures.Remove(key); }
+    }
+
+    /// <summary>Decodes a picture at about the size it shows; a GIF stays on its first frame. Null when Windows can't read it.</summary>
+    private static async Task<ImageSource?> DecodeAsync(string path, int width)
+    {
+        try
+        {
+            var bitmap = new BitmapImage { DecodePixelType = DecodePixelType.Logical, DecodePixelWidth = width, AutoPlay = false };
+            await using var stream = File.OpenRead(path);
+            await bitmap.SetSourceAsync(stream.AsRandomAccessStream());
+            return bitmap.PixelWidth > 0 ? bitmap : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException or ArgumentException) { return null; }
+    }
+
+    private async Task PickPictureAsync(string id)
+    {
+        var picker = new Windows.Storage.Pickers.FileOpenPicker
+        {
+            SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.PicturesLibrary,
+            ViewMode = Windows.Storage.Pickers.PickerViewMode.Thumbnail,
+        };
+        foreach (var extension in SoundboardStore.ImageExtensions) { picker.FileTypeFilter.Add(extension); }
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, _host.WindowHandle);
+        Windows.Storage.StorageFile? file;
+        try { file = await picker.PickSingleFileAsync(); }
+        catch (Exception e) when (e is System.Runtime.InteropServices.COMException or UnauthorizedAccessException) { _host.ShowMessage("Couldn't open the file picker."); return; }
+        if (file is { Path.Length: > 0 }) { await ApplyPictureAsync(id, file.Path); }
+    }
+
+    private async Task ApplyPictureAsync(string id, string path)
+    {
+        var name = Path.GetFileName(path);
+        if (!SoundboardStore.IsImage(path)) { _host.ShowMessage($"{name} isn't a picture yap shows (PNG, JPEG, GIF, WebP or BMP)."); return; }
+        // Check Windows can show it before it is copied in.
+        if (await DecodeAsync(path, 32) is null) { _host.ShowMessage($"Windows can't show {name}."); return; }
+        SoundClip? updated;
+        try { updated = _store.SetImage(id, path); }
+        catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException) { _host.ShowMessage(e.Message); return; }
+        if (updated is null) { return; }
+        Render(keepFocus: true);
+        _host.ShowMessage($"Put {name} on {updated.Name}.");
+    }
+
+    // Dropping files ----------------------------------------------------------
+
+    private static async Task<IReadOnlyList<string>> DroppedPathsAsync(DataPackageView view)
+    {
+        try
+        {
+            var items = await view.GetStorageItemsAsync();
+            return items.OfType<Windows.Storage.StorageFile>().Select(file => file.Path).Where(path => path.Length > 0).ToArray();
+        }
+        catch (Exception e) when (e is System.Runtime.InteropServices.COMException or UnauthorizedAccessException) { return []; }
+    }
+
+    /// <summary>Works out once, as a drag comes in, what dropping it would do: a picture for a pad, sounds to add, or nothing.</summary>
+    private async Task ClassifyDropAsync(DragEventArgs e, SoundPad? pad)
+    {
+        if (!e.DataView.Contains(StandardDataFormats.StorageItems)) { return; }
+        if (pad is not null) { e.Handled = true; }
+        var deferral = e.GetDeferral();
+        try
+        {
+            var paths = await DroppedPathsAsync(e.DataView);
+            var pictures = paths.Count(SoundboardStore.IsImage);
+            _dropTarget = pad?.Sound.Id;
+            _dropKind = paths.Count == 0 ? DropKind.None
+                : pad is not null && paths.Count == 1 && pictures == 1 ? DropKind.Picture
+                : pictures == paths.Count ? DropKind.PicturesOnly
+                : DropKind.Sounds;
+            e.AcceptedOperation = _dropKind is DropKind.Picture or DropKind.Sounds ? DataPackageOperation.Copy : DataPackageOperation.None;
+        }
+        finally { deferral.Complete(); }
+    }
+
+    // Playing -----------------------------------------------------------------
 
     internal static double Decibels(double gain) => 20 * Math.Log10(Math.Max(gain, 1e-4));
 
@@ -381,20 +662,22 @@ internal sealed class SoundboardView : UserControl
 
     private void ShowPlaying(SoundboardState? state)
     {
-        var playing = state?.Playing.ToDictionary(p => p.Id, p => p.Progress) ?? [];
+        _playing.Clear();
+        foreach (var playing in state?.Playing ?? []) { _playing[playing.Id] = playing.Progress; }
+        ApplyPlaying();
+        if (_playing.Count == 0) { _poll.Stop(); }
+    }
+
+    private void ApplyPlaying()
+    {
         foreach (var pad in _padById.Values)
         {
-            var now = playing.TryGetValue(pad.Clip.Id, out var progress);
-            if (pad.Progress.RenderTransform is ScaleTransform scale) { scale.ScaleX = now ? Math.Clamp(progress, 0, 1) : 0; }
-            pad.Progress.Opacity = now ? 1 : 0;
-            if (now != pad.Playing)
-            {
-                pad.Playing = now;
-                pad.State.Glyph = now ? "" : "";
-            }
+            var now = _playing.TryGetValue(pad.Sound.Id, out var progress);
+            pad.SetPlaying(now, progress);
         }
-        if (playing.Count == 0) { _poll.Stop(); }
     }
+
+    // Adding sounds -----------------------------------------------------------
 
     private async Task PickAsync()
     {
@@ -415,22 +698,40 @@ internal sealed class SoundboardView : UserControl
     {
         if (paths.Count == 0) { return; }
         _importing += paths.Count;
-        _count.Text = $"Adding {_importing}…";
+        _toolbar.Visibility = Visibility.Visible;
+        _importProgress.Visibility = Visibility.Visible;
+        _importProgress.Value = 0;
         var added = 0;
+        var done = 0;
         string? problem = null;
         foreach (var path in paths)
         {
-            try { await _store.ImportAsync(path); added++; }
+            var name = Path.GetFileName(path);
+            var verb = SoundboardStore.IsVideo(path) ? "Taking the sound from" : "Adding";
+            var prefix = paths.Count > 1 ? $"{verb} {name} ({done + 1} of {paths.Count})" : $"{verb} {name}";
+            ShowImport(prefix, done, paths.Count, 0);
+            var progress = new Progress<double>(part => ShowImport(prefix, done, paths.Count, part));
+            try { await _store.ImportAsync(path, progress, _host.Lifetime); added++; }
+            catch (OperationCanceledException) { break; }
             catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
             {
                 problem ??= error.Message;
             }
-            finally { _importing--; }
+            finally { _importing--; done++; }
         }
+        _importStatus = null;
+        _importProgress.Visibility = _importing > 0 ? Visibility.Visible : Visibility.Collapsed;
         Render();
         _host.ShowMessage(problem is not null
             ? added > 0 ? $"Added {added} of {paths.Count} sounds. {problem}" : problem
             : added == 1 ? "Added a sound. Click its pad to play it." : $"Added {added} sounds.");
+    }
+
+    private void ShowImport(string prefix, int done, int total, double part)
+    {
+        _importStatus = part > 0.005 && part < 1 ? $"{prefix}… {part:0%}" : $"{prefix}…";
+        _importProgress.Value = Math.Clamp((done + part) / Math.Max(1, total), 0, 1);
+        ShowCount();
     }
 
     private void OpenTrim(SoundClip clip)
@@ -445,6 +746,7 @@ internal sealed class SoundboardView : UserControl
         }, () =>
         {
             _store.Remove(clip.Id);
+            ForgetPicture(clip.Image);
             Render();
             _host.ShowMessage($"Removed {clip.Name} from the soundboard.");
         });

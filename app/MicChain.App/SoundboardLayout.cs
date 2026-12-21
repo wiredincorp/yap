@@ -52,19 +52,22 @@ public readonly record struct PadSlot(double X, double Y, double Width, double H
 /// Where each pad sits for a width, in logical pixels (so the interface scale
 /// is already in the width). Columns fill the width: each view has a smallest
 /// pad width and pads grow up to the next column's worth, so a narrow laptop
-/// window and a 4K window both end flush with the edge.
+/// window and a 4K window both end flush with the edge, and Large stays large
+/// on a big screen.
 /// </summary>
 public sealed record PadGrid(int Columns, double ItemWidth, double ItemHeight, double ColumnGap, double RowGap)
 {
     public static PadGrid For(SoundboardViewMode mode, double width)
     {
         width = double.IsFinite(width) ? Math.Max(0, width) : 0;
+        // On very wide windows (a 4K screen) the smallest pad grows too, so
+        // each size keeps about as many columns as it has at 1080p.
         var (minimum, gap, rowGap) = mode switch
         {
-            SoundboardViewMode.Small => (108.0, 8.0, 8.0),
-            SoundboardViewMode.Large => (232.0, 14.0, 14.0),
+            SoundboardViewMode.Small => (Math.Max(108.0, width / 18), 8.0, 8.0),
+            SoundboardViewMode.Large => (Math.Max(232.0, width / 8), 14.0, 14.0),
             SoundboardViewMode.List => (420.0, 12.0, 4.0),
-            _ => (160.0, 10.0, 10.0),
+            _ => (Math.Max(160.0, width / 12), 10.0, 10.0),
         };
         var columns = Math.Max(1, (int)Math.Floor((width + gap) / (minimum + gap)));
         if (mode == SoundboardViewMode.List) { columns = Math.Min(columns, 3); }
