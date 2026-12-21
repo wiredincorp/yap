@@ -12,11 +12,18 @@
  <local:ScaleHost x:Name="Host">
  <Grid x:Name="Root">
   <Grid.Resources>
-   <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#A6FF00"/>
-   <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#96E600"/>
-   <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#80C400"/>
-   <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#A6FF00"/>
-   <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="#000000"/>
+   <ResourceDictionary>
+    <!-- Accent text (links): chartreuse on dark, the deep green on light, where chartreuse is unreadable. -->
+    <ResourceDictionary.ThemeDictionaries>
+     <ResourceDictionary x:Key="Default"><SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#A6FF00"/></ResourceDictionary>
+     <ResourceDictionary x:Key="Light"><SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#3F7300"/></ResourceDictionary>
+     <ResourceDictionary x:Key="HighContrast"><SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="{ThemeResource SystemColorHotlightColor}"/></ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries>
+    <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#A6FF00"/>
+    <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#96E600"/>
+    <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#80C400"/>
+    <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="#000000"/>
+   </ResourceDictionary>
   </Grid.Resources>
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
   <!--
@@ -490,7 +497,13 @@
       <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="6">
        <Image Source="ms-appx:///Assets/yap-icon.png" Width="84" Height="84" Margin="0,0,0,12"/>
        <TextBlock x:Name="CreatorName" Text="forthesound" Style="{StaticResource DisplayTextBlockStyle}" FontSize="40" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="NoWrap"/>
-       <TextBlock Text="a (wired-in) project" Style="{StaticResource SecondaryBodyTextStyle}" TextAlignment="Center"/>
+       <!-- "a wired-in project", with wired-in a link to the studio's site. -->
+       <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+        <TextBlock Text="a" Style="{StaticResource SecondaryBodyTextStyle}" VerticalAlignment="Center"/>
+        <HyperlinkButton x:Name="WiredInLink" Content="wired-in" NavigateUri="https://wiredin.dev" Padding="4,0" MinHeight="0" FontSize="14" VerticalAlignment="Center"
+                         AutomationProperties.Name="wired-in, opens wiredin.dev" ToolTipService.ToolTip="wiredin.dev"/>
+        <TextBlock Text="project" Style="{StaticResource SecondaryBodyTextStyle}" VerticalAlignment="Center"/>
+       </StackPanel>
        <TextBlock x:Name="AboutVersion" Style="{StaticResource TertiaryCaptionTextStyle}" TextAlignment="Center" Margin="0,2,0,0"/>
        <StackPanel x:Name="UpdatePanel" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center" Margin="0,8,0,0">
         <TextBlock x:Name="UpdateStatus" Style="{StaticResource TertiaryCaptionTextStyle}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
