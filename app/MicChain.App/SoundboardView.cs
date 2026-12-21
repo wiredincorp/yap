@@ -186,8 +186,13 @@ internal sealed class SoundboardView : UserControl
         };
         _poll.Tick += async (_, _) => await PollAsync();
         Unloaded += (_, _) => { _poll.Stop(); _trim?.StopPreview(); };
-        // Pads take their colours when built: build them again for a new theme.
-        ActualThemeChanged += (_, _) => { if (_trim is null) { Render(); } };
+        // Pads and toolbar tracks take their colours when built: refresh them for a new theme.
+        ActualThemeChanged += (_, _) =>
+        {
+            _views.Background = SoundPad.ThemeBrush("SegmentTrackBrush", ActualTheme);
+            if (_trim is null) { Render(); }
+        };
+        Loaded += (_, _) => _views.Background = SoundPad.ThemeBrush("SegmentTrackBrush", ActualTheme);
         Render();
     }
 
@@ -324,7 +329,7 @@ internal sealed class SoundboardView : UserControl
                 kinds.Children.Add(new Border
                 {
                     CornerRadius = new(10), Padding = new(8, 3, 10, 4),
-                    Background = (Brush)Application.Current.Resources["SegmentTrackBrush"],
+                    Background = SoundPad.ThemeBrush("SegmentTrackBrush", ActualTheme),
                     Child = new StackPanel
                     {
                         Orientation = Orientation.Horizontal, Spacing = 6,
@@ -382,7 +387,7 @@ internal sealed class SoundboardView : UserControl
 
     private SoundPad BuildPad(SoundClip clip, int index, int count)
     {
-        var pad = new SoundPad(clip, index, _mode, HotkeyFor?.Invoke(clip.Id));
+        var pad = new SoundPad(clip, index, _mode, HotkeyFor?.Invoke(clip.Id), ActualTheme);
         pad.SetCount(count);
         pad.Main.Click += async (_, _) => await PlayAsync(pad.Sound);
         // Built when it opens, so its items match the pad's place now.
@@ -577,10 +582,12 @@ internal sealed class SoundboardView : UserControl
         if (!SoundboardStore.IsImage(path)) { _host.ShowMessage($"{name} isn't a picture yap shows (PNG, JPEG, GIF, WebP or BMP)."); return; }
         // Check Windows can show it before it is copied in.
         if (await DecodeAsync(path, 32) is null) { _host.ShowMessage($"Windows can't show {name}."); return; }
+        var previous = _store.Clips.FirstOrDefault(c => c.Id == id)?.Image;
         SoundClip? updated;
         try { updated = _store.SetImage(id, path); }
         catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException) { _host.ShowMessage(e.Message); return; }
         if (updated is null) { return; }
+        ForgetPicture(previous);
         Render(keepFocus: true);
         _host.ShowMessage($"Put {name} on {updated.Name}.");
     }

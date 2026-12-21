@@ -71,7 +71,7 @@ $captures = @()
 try {
     Start-YapApp
     Select-Element (Get-Id 'SectionSoundboard')
-    foreach ($size in $Sizes) {
+    foreach ($size in ($Sizes | ForEach-Object { $_ -split ',' })) {
         $w, $h = $size.Split('x') | ForEach-Object { [int]$_ }
         Set-YapWindowSize $w $h
         if ($Empty) {
@@ -92,21 +92,23 @@ try {
             $captures += Save-YapCapture (Join-Path $OutDir "$Theme-$Scale-$size-$view.png")
         }
     }
-    # The view is kept in ui.json.
-    $null = Wait-Until { (Get-YapPreferences).SoundboardView -eq 'List' } 'ui.json to keep the List view' 5
-    # Menu moves are kept in soundboard.json; the drag uses the same path.
-    Select-Element (Get-Name 'Medium pads')
-    Invoke-YapRowAction 'More for Airhorn' 'Move right'
-    $order = Wait-Until {
+    if (-not $Empty) {
+        # The view is kept in ui.json.
+        $null = Wait-Until { (Get-YapPreferences).SoundboardView -eq 'List' } 'ui.json to keep the List view' 5
+        # Menu moves are kept in soundboard.json; the drag uses the same path.
+        Select-Element (Get-Name 'Medium pads')
+        Invoke-YapRowAction 'More for Airhorn' 'Move right'
+        $order = Wait-Until {
+            $saved = Get-Content (Join-Path $folder 'soundboard.json') -Raw | ConvertFrom-Json
+            if ($saved.sounds[1].name -eq 'Airhorn') { $saved.sounds.name }
+        } 'Airhorn to move right' 5
+        Invoke-YapRowAction 'More for Airhorn' 'Move to end'
+        $null = Wait-Until { ((Get-Content (Join-Path $folder 'soundboard.json') -Raw | ConvertFrom-Json).sounds | Select-Object -Last 1).name -eq 'Airhorn' } 'Airhorn to move to the end' 5
         $saved = Get-Content (Join-Path $folder 'soundboard.json') -Raw | ConvertFrom-Json
-        if ($saved.sounds[1].name -eq 'Airhorn') { $saved.sounds.name }
-    } 'Airhorn to move right' 5
-    Invoke-YapRowAction 'More for Airhorn' 'Move to end'
-    $null = Wait-Until { ((Get-Content (Join-Path $folder 'soundboard.json') -Raw | ConvertFrom-Json).sounds | Select-Object -Last 1).name -eq 'Airhorn' } 'Airhorn to move to the end' 5
-    $saved = Get-Content (Join-Path $folder 'soundboard.json') -Raw | ConvertFrom-Json
-    if (@($saved.sounds | Where-Object image).Count -ne 6) { throw 'Pictures were lost from soundboard.json' }
-    "order after moves: $($saved.sounds.name -join ', ')"
-    $captures += Save-YapCapture (Join-Path $OutDir "$Theme-$Scale-after-moves.png")
+        if (@($saved.sounds | Where-Object image).Count -ne 6) { throw 'Pictures were lost from soundboard.json' }
+        "order after moves: $($saved.sounds.name -join ', ')"
+        $captures += Save-YapCapture (Join-Path $OutDir "$Theme-$Scale-after-moves.png")
+    }
 } finally {
     Stop-YapApp
 }

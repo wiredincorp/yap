@@ -18,6 +18,7 @@ internal sealed class SoundPad : Grid
 {
     private static readonly TimeSpan PressTime = TimeSpan.FromMilliseconds(90);
     private readonly SoundboardViewMode _mode;
+    private readonly ElementTheme _theme;
     private readonly Border _picture;
     private readonly Border _scrim;
     private readonly Border _hover;
@@ -38,10 +39,11 @@ internal sealed class SoundPad : Grid
     private bool _pointerOver;
     private bool _lifted;
 
-    public SoundPad(SoundClip clip, int index, SoundboardViewMode mode, string? hotkey)
+    public SoundPad(SoundClip clip, int index, SoundboardViewMode mode, string? hotkey, ElementTheme theme = ElementTheme.Default)
     {
         Sound = clip;
         _mode = mode;
+        _theme = theme;
         var list = mode == SoundboardViewMode.List;
         var radius = mode switch { SoundboardViewMode.Small => 8.0, SoundboardViewMode.Large => 14.0, SoundboardViewMode.List => 8.0, _ => 11.0 };
         var corners = new CornerRadius(radius);
@@ -62,7 +64,7 @@ internal sealed class SoundPad : Grid
                 },
             },
         };
-        _hover = new Border { CornerRadius = inner, Opacity = 0, IsHitTestVisible = false, Background = Resource("SubtleFillColorSecondaryBrush") };
+        _hover = new Border { CornerRadius = inner, Opacity = 0, IsHitTestVisible = false, Background = ThemeBrush("SubtleFillColorSecondaryBrush", theme) };
 
         _name = TextStyles.Text(clip.Name, TextStyles.BodyStrong, wrap: !list);
         _name.MaxLines = mode == SoundboardViewMode.Small ? 2 : list ? 1 : 3;
@@ -72,11 +74,14 @@ internal sealed class SoundPad : Grid
         _detail = TextStyles.Text(Detail(clip, mode), TextStyles.SecondaryCaption);
         _detail.VerticalAlignment = VerticalAlignment.Center;
         _state = new FontIcon { Glyph = "\uE768", FontSize = list ? 14 : mode == SoundboardViewMode.Small ? 13 : 16, Style = TextStyles.Get("EffectIconStyle"), VerticalAlignment = VerticalAlignment.Center };
-        _keyText = new TextBlock { FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Foreground = Resource("TextFillColorSecondaryBrush") };
+        _keyText = TextStyles.Text("", TextStyles.SecondaryCaption);
+        _keyText.FontSize = 11;
+        _keyText.HorizontalAlignment = HorizontalAlignment.Center;
+        _keyText.VerticalAlignment = VerticalAlignment.Center;
         _key = new Border
         {
             CornerRadius = new(4), Padding = new(5, 0, 5, 1), MinWidth = 18, VerticalAlignment = VerticalAlignment.Center,
-            Background = Resource("SegmentTrackBrush"), Child = _keyText,
+            Background = ThemeBrush("SegmentTrackBrush", theme), Child = _keyText,
         };
         _moreGlyph = new FontIcon { Glyph = "\uE712", FontSize = 14 };
 
@@ -94,11 +99,11 @@ internal sealed class SoundPad : Grid
             row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             face.Children.Remove(_picture);
-            _placeholder = new FontIcon { Glyph = "\uE8D6", FontSize = 16, Foreground = Resource("TextFillColorTertiaryBrush") };
+            _placeholder = new FontIcon { Glyph = "\uE8D6", FontSize = 16, Style = TextStyles.Get("TertiaryIconStyle") };
             var thumb = new Grid
             {
                 Width = 40, Height = 40, CornerRadius = new(6), VerticalAlignment = VerticalAlignment.Center,
-                Background = Resource("SegmentTrackBrush"), Children = { _placeholder, _picture },
+                Background = ThemeBrush("SegmentTrackBrush", theme), Children = { _placeholder, _picture },
             };
             row.Children.Add(thumb);
             // The number key sits before the name, the detail under it.
@@ -114,11 +119,13 @@ internal sealed class SoundPad : Grid
             row.Children.Add(text); SetColumn(text, 1);
             if (hotkey is { Length: > 0 })
             {
+                var hotkeyText = TextStyles.Text(hotkey, TextStyles.SecondaryCaption);
+                hotkeyText.FontSize = 11;
                 _hotkey = new Border
                 {
                     CornerRadius = new(4), Padding = new(6, 1, 6, 2), VerticalAlignment = VerticalAlignment.Center,
-                    Background = Resource("SegmentTrackBrush"),
-                    Child = new TextBlock { Text = hotkey, FontSize = 11, Foreground = Resource("TextFillColorSecondaryBrush") },
+                    Background = ThemeBrush("SegmentTrackBrush", theme),
+                    Child = hotkeyText,
                 };
                 ToolTipService.SetToolTip(_hotkey, $"Plays from any app with {hotkey}");
                 row.Children.Add(_hotkey); SetColumn(_hotkey, 2);
@@ -173,13 +180,13 @@ internal sealed class SoundPad : Grid
         _ring = new Border
         {
             CornerRadius = corners, BorderThickness = new(2), Opacity = 0, IsHitTestVisible = false,
-            BorderBrush = Resource("AccentFillColorDefaultBrush"),
+            BorderBrush = ThemeBrush("AccentFillColorDefaultBrush", theme),
         };
         _progress = new Border
         {
             Height = 3, CornerRadius = new(2), VerticalAlignment = VerticalAlignment.Bottom,
             Margin = list ? new(60, 0, 12, 3) : mode == SoundboardViewMode.Small ? new(10, 0, 10, 4) : new(14, 0, 14, 5),
-            Background = Resource("AccentFillColorDefaultBrush"),
+            Background = ThemeBrush("AccentFillColorDefaultBrush", theme),
             RenderTransform = _progressScale, RenderTransformOrigin = new(0, 0.5), Opacity = 0, IsHitTestVisible = false,
         };
         Children.Add(Main);
@@ -273,8 +280,8 @@ internal sealed class SoundPad : Grid
             _name.ClearValue(TextBlock.ForegroundProperty);
             _detail.ClearValue(TextBlock.ForegroundProperty);
             _state.ClearValue(IconElement.ForegroundProperty);
-            _key.Background = Resource("SegmentTrackBrush");
-            _keyText.Foreground = Resource("TextFillColorSecondaryBrush");
+            _key.Background = ThemeBrush("SegmentTrackBrush", _theme);
+            _keyText.ClearValue(TextBlock.ForegroundProperty);
             More.ClearValue(Control.BackgroundProperty);
             More.ClearValue(Control.ForegroundProperty);
         }
@@ -295,7 +302,8 @@ internal sealed class SoundPad : Grid
     public void SetLifted(bool lifted)
     {
         _lifted = lifted;
-        Scale = lifted ? new Vector3(1.05f, 1.05f, 1) : Vector3.One;
+        var zoom = _mode == SoundboardViewMode.List ? 1.01f : 1.03f;
+        Scale = lifted ? new Vector3(zoom, zoom, 1) : Vector3.One;
         _ring.Opacity = lifted || Playing ? 1 : 0;
         Opacity = lifted ? 0.94 : 1;
         ShowHover();
@@ -304,7 +312,8 @@ internal sealed class SoundPad : Grid
     private void Press(bool down)
     {
         if (_lifted || !Motion.Enabled) { return; }
-        Scale = down ? new Vector3(0.97f, 0.97f, 1) : Vector3.One;
+        var press = _mode == SoundboardViewMode.List ? 0.99f : 0.97f;
+        Scale = down ? new Vector3(press, press, 1) : Vector3.One;
     }
 
     private void ShowHover() => _hover.Opacity = _pointerOver && !_lifted ? 1 : 0;
@@ -325,5 +334,20 @@ internal sealed class SoundPad : Grid
         return text;
     }
 
-    private static Brush Resource(string key) => (Brush)Application.Current.Resources[key];
+    internal static Brush ThemeBrush(string key, ElementTheme theme)
+    {
+        var name = theme == ElementTheme.Light ? "Light" : "Default";
+        if (FindIn(Application.Current.Resources, name, key) is Brush found) { return found; }
+        return (Brush)Application.Current.Resources[key];
+    }
+
+    private static object? FindIn(ResourceDictionary dictionary, string theme, string key)
+    {
+        if (dictionary.ThemeDictionaries.TryGetValue(theme, out var entry) && entry is ResourceDictionary themed && themed.TryGetValue(key, out var value)) { return value; }
+        foreach (var merged in dictionary.MergedDictionaries)
+        {
+            if (FindIn(merged, theme, key) is { } found) { return found; }
+        }
+        return null;
+    }
 }
