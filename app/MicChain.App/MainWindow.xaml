@@ -140,18 +140,8 @@
        </local:MovablePart>
        <!-- Presets: top of the effects sidebar, or this view in narrow windows (AdaptLayout). -->
        <local:MovablePart x:Name="PresetHeader" VerticalAlignment="Center" HorizontalContentAlignment="Stretch">
-        <Grid ColumnSpacing="8" VerticalAlignment="Center">
-         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-         <DropDownButton x:Name="PresetChoice" Height="32" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" VerticalAlignment="Center" AutomationProperties.Name="Preset" ToolTipService.ToolTip="Load a preset">
-          <TextBlock x:Name="PresetChoiceText" Text="Preset" TextTrimming="CharacterEllipsis"/>
-          <DropDownButton.Flyout>
-           <MenuFlyout x:Name="PresetChoiceMenu" Placement="BottomEdgeAlignedLeft" Opening="OnPresetChoiceOpening" Closed="OnPresetChoiceClosed"/>
-          </DropDownButton.Flyout>
-         </DropDownButton>
-         <Button x:Name="PresetMenu" Grid.Column="1" Style="{StaticResource QuietButtonStyle}" AutomationProperties.Name="Presets" ToolTipService.ToolTip="Save, load, import and export presets" Width="32" Height="32" VerticalAlignment="Center" Click="OnPresetsClicked">
-          <FontIcon Glyph="&#xE74E;" FontSize="16"/>
-         </Button>
-        </Grid>
+        <!-- The preset chip and Save (MainWindow.Presets.cs). -->
+        <Grid x:Name="PresetHeaderSlot" VerticalAlignment="Center"/>
        </local:MovablePart>
        <ContentControl x:Name="RoutingLevels" IsEnabled="False" HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch">
         <Grid ColumnSpacing="12" RowSpacing="10">
@@ -518,33 +508,6 @@
    </Grid>
    </Grid>
   </UserControl>
-
-  <Grid x:Name="PresetOverlay" Grid.Row="1" Grid.RowSpan="2" Visibility="Collapsed">
-   <Border x:Name="PresetScrim" Background="#7A000000" Tapped="OnPresetScrimTapped"/>
-   <Border x:Name="PresetDialogCard" Margin="16" MaxWidth="460" MaxHeight="620" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" CornerRadius="14" BorderThickness="1" BorderBrush="{ThemeResource GlassStrokeBrush}">
-    <ScrollViewer x:Name="PresetPanel" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled" Padding="20">
-     <StackPanel Spacing="12">
-      <Grid>
-       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-       <TextBlock Text="Presets" Style="{StaticResource SubtitleTextBlockStyle}" VerticalAlignment="Center"/>
-       <Button x:Name="ClosePresetsButton" Grid.Column="1" Width="32" Height="32" Style="{StaticResource QuietButtonStyle}" AutomationProperties.Name="Close presets" Click="OnClosePresetsClicked">
-        <FontIcon Glyph="&#xE8BB;" FontSize="12"/>
-       </Button>
-      </Grid>
-      <ComboBox x:Name="ManagedPreset" Header="Saved presets" PlaceholderText="Choose a preset" HorizontalAlignment="Stretch" SelectionChanged="OnManagedPresetChanged"/>
-      <StackPanel x:Name="PresetActions" Orientation="Horizontal" Spacing="8">
-       <Button x:Name="LoadPresetButton" Content="Load selected" Click="OnLoadPresetClicked" IsEnabled="False"/>
-       <Button x:Name="ExportPresetButton" Content="Export JSON" Click="OnExportPresetClicked" AutomationProperties.Name="Export selected JSON" IsEnabled="False"/>
-      </StackPanel>
-      <TextBox x:Name="PresetName" Header="Save as" PlaceholderText="voice" MaxLength="64"/>
-      <Button x:Name="SavePresetButton" Content="Save current chain" Click="OnSavePresetClicked" HorizontalAlignment="Stretch" Style="{StaticResource AccentButtonStyle}"/>
-      <TextBox x:Name="PresetJson" Header="Preset JSON" AcceptsReturn="True" Height="120" TextWrapping="Wrap"/>
-      <Button x:Name="ImportPresetButton" Content="Import JSON" Click="OnImportPresetClicked" HorizontalAlignment="Stretch"/>
-      <TextBlock x:Name="PresetResult" Style="{StaticResource SecondaryCaptionTextStyle}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
-     </StackPanel>
-    </ScrollViewer>
-   </Border>
-  </Grid>
 
   <!--
     Footer: one row on wide windows (meters · input · output and virtual mic ·

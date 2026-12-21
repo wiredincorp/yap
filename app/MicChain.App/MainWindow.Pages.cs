@@ -32,7 +32,12 @@ public sealed partial class MainWindow : IMixerHost
         SetUpNavigation();
         _soundboardView = new SoundboardView(this, SoundboardStore.Load(SoundboardStore.DefaultFolder));
         SoundboardHost.Content = _soundboardView;
-        _channelsView = new ChannelsView(this, level => _soundboardView?.SetVolume(level))
+        _channelsView = new ChannelsView(this, new MixerActions(
+            SetSoundboardVolume: level => _soundboardView?.SetVolume(level),
+            SoundCount: () => _soundboardView?.Clips.Count ?? 0,
+            OpenMicEffects: () => NavigateTo(MixerPage.Effects),
+            OpenSoundboard: () => NavigateTo(MixerPage.Soundboard),
+            ToggleMute: () => { MuteButton.IsChecked = MuteButton.IsChecked != true; OnMuteClicked(this, new RoutedEventArgs()); }))
         {
             EditorCreated = editor =>
             {
@@ -49,6 +54,7 @@ public sealed partial class MainWindow : IMixerHost
             },
         };
         ChannelsHost.Content = _channelsView;
+        SetUpPresets();
         foreach (var page in Enum.GetValues<MixerPage>())
         {
             var shortcut = new Microsoft.UI.Xaml.Input.KeyboardAccelerator
@@ -59,8 +65,6 @@ public sealed partial class MainWindow : IMixerHost
             shortcut.Invoked += (_, e) => { NavigateTo(page); e.Handled = true; };
             Root.KeyboardAccelerators.Add(shortcut);
         }
-        // The presets dialog grows from its middle as it opens, like the Ctrl+K card.
-        PresetDialogCard.SizeChanged += (_, e) => PresetDialogCard.CenterPoint = new((float)(e.NewSize.Width / 2), (float)(e.NewSize.Height / 2), 0);
     }
 
     // Keep both keyboard destinations without treating app selection as another page.
@@ -185,13 +189,6 @@ public sealed partial class MainWindow : IMixerHost
         if (section is null) { return; }
         Reveal(section);
         if (tab == PluginsTab) { _library.PlayEntrance(); }
-    }
-
-    /// <summary>The presets dialog opening: the dimming fades in and the card drops into place.</summary>
-    private void RevealPresets()
-    {
-        Motion.Enter(PresetScrim, dy: 0, duration: Motion.Fast);
-        Motion.Enter(PresetDialogCard, dy: -Motion.Rise, fromScale: 0.98f);
     }
 
     /// <summary>Ctrl+K: the pages, the soundboard's sounds and stopping them.</summary>
