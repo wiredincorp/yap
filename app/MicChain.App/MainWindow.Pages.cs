@@ -30,7 +30,11 @@ public sealed partial class MainWindow : IMixerHost
     private void SetUpPages()
     {
         SetUpNavigation();
-        _soundboardView = new SoundboardView(this, SoundboardStore.Load(SoundboardStore.DefaultFolder));
+        _soundboardView = new SoundboardView(this, SoundboardStore.Load(SoundboardStore.DefaultFolder), SoundboardViews.Parse(_preferences.SoundboardView))
+        {
+            HotkeyFor = id => _preferences.Hotkeys?.GetValueOrDefault(HotkeyAction.Pad(id)),
+        };
+        _soundboardView.ViewModeChanged += (_, mode) => { _preferences = _preferences with { SoundboardView = SoundboardViews.Saved(mode) }; SavePreferences(); };
         SoundboardHost.Content = _soundboardView;
         _channelsView = new ChannelsView(this, new MixerActions(
             SetSoundboardVolume: level => _soundboardView?.SetVolume(level),
