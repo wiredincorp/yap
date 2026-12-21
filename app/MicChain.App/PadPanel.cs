@@ -191,6 +191,7 @@ internal sealed class PadPanel : Panel
         _hold?.Stop();
         if (_pressed is not { } pad || _pointer is null) { return; }
         // Taking the pointer from the pad's button means its click never fires.
+        pad.Main.ReleasePointerCapture(_pointer);
         if (!pad.CapturePointer(_pointer)) { CancelPress(); return; }
         _pressed = null;
         _dragged = pad;
