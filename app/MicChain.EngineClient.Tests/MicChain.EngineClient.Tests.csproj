@@ -32,6 +32,7 @@
   <ItemGroup><Compile Include="..\MicChain.App\LimiterGuide.cs" Link="LimiterGuide.cs"/><Compile Include="..\MicChain.App\NoiseGuide.cs" Link="NoiseGuide.cs"/><Compile Include="..\MicChain.App\GateGuide.cs" Link="GateGuide.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\EffectHelp.cs" Link="EffectHelp.cs"/><Compile Include="..\MicChain.App\EffectPlacement.cs" Link="EffectPlacement.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\PluginLibrary.cs" Link="PluginLibrary.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="..\MicChain.App\PluginFolders.cs" Link="PluginFolders.cs"/><Compile Include="..\MicChain.App\PluginFilter.cs" Link="PluginFilter.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\CompressorGuide.cs" Link="CompressorGuide.cs"/><Compile Include="..\MicChain.App\StarterPresets.cs" Link="StarterPresets.cs"/><Compile Include="..\MicChain.App\CommandSearch.cs" Link="CommandSearch.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\SoundboardStore.cs" Link="SoundboardStore.cs"/></ItemGroup>
   <ItemGroup><Compile Include="..\MicChain.App\GainHint.cs" Link="GainHint.cs"/><Compile Include="..\MicChain.App\MonitorTapChoice.cs" Link="MonitorTapChoice.cs"/></ItemGroup>
