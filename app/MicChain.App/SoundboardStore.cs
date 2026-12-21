@@ -6,9 +6,12 @@ namespace MicChain.App;
 /// <summary>
 /// A soundboard sound: a WAV file in the soundboard folder, a name, the part
 /// of it that plays (the trim) and its volume. Times are in milliseconds;
-/// no <see cref="EndMs"/> plays to the end.
+/// no <see cref="EndMs"/> plays to the end. <see cref="Image"/> is an optional
+/// picture for its pad, a file in the soundboard folder; a soundboard.json from
+/// before pictures has none, and one without a picture is written as before.
 /// </summary>
-public sealed record SoundClip(string Id, string Name, string File, double DurationMs, double StartMs = 0, double? EndMs = null, double Volume = 1.0)
+public sealed record SoundClip(string Id, string Name, string File, double DurationMs, double StartMs = 0, double? EndMs = null, double Volume = 1.0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Image = null)
 {
     [JsonIgnore] public double PlayEndMs => Math.Clamp(EndMs ?? DurationMs, 0, DurationMs);
     [JsonIgnore] public double PlayStartMs => Math.Clamp(StartMs, 0, PlayEndMs);
@@ -45,6 +48,9 @@ public sealed partial class SoundboardStore
 
     public string PathOf(SoundClip clip) => System.IO.Path.Combine(Folder, clip.File);
 
+    /// <summary>The pad picture's path, or null when the sound has none.</summary>
+    public string? ImagePathOf(SoundClip clip) => clip.Image is { } image ? System.IO.Path.Combine(Folder, image) : null;
+
     public static SoundboardStore Load(string folder)
     {
         var store = new SoundboardStore(folder);
@@ -53,8 +59,12 @@ public sealed partial class SoundboardStore
             if (System.IO.File.Exists(store.ListPath)
                 && JsonSerializer.Deserialize(System.IO.File.ReadAllText(store.ListPath), SoundboardJsonContext.Default.SoundboardDocument) is { } document)
             {
-                // A sound whose file is gone has nothing left to play.
-                store._clips.AddRange(document.Sounds.Where(clip => clip.Id.Length > 0 && System.IO.File.Exists(store.PathOf(clip))));
+                // A sound whose file is gone has nothing left to play. A picture
+                // that is gone, or that names anything but a file in this
+                // folder, is dropped and the sound kept.
+                store._clips.AddRange(document.Sounds
+                    .Where(clip => clip.Id.Length > 0 && System.IO.File.Exists(store.PathOf(clip)))
+                    .Select(clip => clip.Image is { } image && (!IsPlainFileName(image) || !System.IO.File.Exists(System.IO.Path.Combine(folder, image))) ? clip with { Image = null } : clip));
                 store.Volume = Math.Clamp(document.Volume, 0, 2);
             }
         }
@@ -98,8 +108,55 @@ public sealed partial class SoundboardStore
         var clip = _clips[index];
         _clips.RemoveAt(index);
         Save();
-        try { System.IO.File.Delete(PathOf(clip)); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        Delete(PathOf(clip));
+        if (ImagePathOf(clip) is { } image) { Delete(image); }
     }
+
+    /// <summary>
+    /// Copies a picture into the folder and puts it on the sound's pad, in
+    /// place of any it had. Returns the updated sound, or null when there is
+    /// no such sound.
+    /// </summary>
+    public SoundClip? SetImage(string id, string sourcePath)
+    {
+        var index = _clips.FindIndex(c => c.Id == id);
+        if (index < 0) { return null; }
+        if (!IsImage(sourcePath)) { throw new InvalidOperationException($"{System.IO.Path.GetFileName(sourcePath)} isn't a picture yap shows (PNG, JPEG, GIF, WebP or BMP)."); }
+        var info = new FileInfo(sourcePath);
+        if (!info.Exists) { throw new InvalidOperationException($"Couldn't find {info.Name}."); }
+        if (info.Length > MaxImageBytes) { throw new InvalidOperationException($"{info.Name} is larger than {MaxImageBytes / (1024 * 1024)} MB. Pick a smaller picture."); }
+        Directory.CreateDirectory(Folder);
+        var file = Guid.NewGuid().ToString("N") + System.IO.Path.GetExtension(sourcePath).ToLowerInvariant();
+        System.IO.File.Copy(sourcePath, System.IO.Path.Combine(Folder, file), overwrite: true);
+        var old = _clips[index];
+        var clip = old with { Image = file };
+        _clips[index] = clip;
+        Save();
+        if (ImagePathOf(old) is { } previous) { Delete(previous); }
+        return clip;
+    }
+
+    /// <summary>Takes the picture off a sound's pad and deletes its copy.</summary>
+    public SoundClip? RemoveImage(string id)
+    {
+        var index = _clips.FindIndex(c => c.Id == id);
+        if (index < 0) { return null; }
+        var old = _clips[index];
+        if (old.Image is null) { return old; }
+        var clip = old with { Image = null };
+        _clips[index] = clip;
+        Save();
+        if (ImagePathOf(old) is { } previous) { Delete(previous); }
+        return clip;
+    }
+
+    private static void Delete(string path)
+    {
+        try { System.IO.File.Delete(path); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static bool IsPlainFileName(string name) =>
+        name.Length > 0 && name == System.IO.Path.GetFileName(name) && name.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) < 0 && name is not ("." or "..");
 
     public void Move(string id, int to)
     {
@@ -119,8 +176,24 @@ public sealed partial class SoundboardStore
         return name.Length == 0 ? "Sound" : name.Length > 48 ? name[..48].TrimEnd() : name;
     }
 
-    /// <summary>Files the soundboard takes: anything Windows decodes; these are offered in the picker.</summary>
-    public static readonly string[] Extensions = [".wav", ".mp3", ".m4a", ".aac", ".wma", ".flac", ".ogg", ".opus", ".mp4"];
+    /// <summary>Audio files the soundboard takes: anything Windows decodes; these are offered in the picker.</summary>
+    public static readonly string[] AudioExtensions = [".wav", ".mp3", ".m4a", ".aac", ".wma", ".flac", ".ogg", ".opus"];
+
+    /// <summary>Videos whose sound the soundboard takes, decoded by Windows (Media Foundation).</summary>
+    public static readonly string[] VideoExtensions = [".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv"];
+
+    /// <summary>Everything the soundboard adds as a sound: audio, and the sound of a video.</summary>
+    public static readonly string[] Extensions = [.. AudioExtensions, .. VideoExtensions];
+
+    /// <summary>Pictures a pad shows. A GIF shows its first frame.</summary>
+    public static readonly string[] ImageExtensions = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"];
+
+    /// <summary>Pictures larger than this are refused rather than copied.</summary>
+    public const long MaxImageBytes = 25L * 1024 * 1024;
+
+    public static bool IsSound(string path) => Extensions.Contains(System.IO.Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+    public static bool IsVideo(string path) => VideoExtensions.Contains(System.IO.Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+    public static bool IsImage(string path) => ImageExtensions.Contains(System.IO.Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>A WAV file's audio, enough to draw it and know its length.</summary>
