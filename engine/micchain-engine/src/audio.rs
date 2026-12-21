@@ -170,6 +170,7 @@ pub enum PresetCommand {
     Load(String),
     Export(String),
     Import(String),
+    Delete(String),
 }
 
 /// Cloneable handle to the controller task.
@@ -830,12 +831,12 @@ impl Controller {
 
     async fn preset(&mut self, command: PresetCommand) -> Result<serde_json::Value, String> {
         match command {
-            PresetCommand::List => Ok(json!({ "names": self.presets.list() })),
+            PresetCommand::List => Ok(self.preset_list()),
             PresetCommand::Save(name) => {
                 let mut chain = self.settings.chain.clone();
                 self.plugins.refresh_states(&mut chain).await;
                 self.presets.save(name, chain)?;
-                Ok(json!({ "names": self.presets.list() }))
+                Ok(self.preset_list())
             }
             PresetCommand::Load(name) => {
                 let mut chain = crate::presets::parse(&self.presets.export(&name)?)?.chain;
@@ -846,9 +847,18 @@ impl Controller {
             PresetCommand::Export(name) => Ok(json!({ "json": self.presets.export(&name)? })),
             PresetCommand::Import(text) => {
                 self.presets.import(text)?;
-                Ok(json!({ "names": self.presets.list() }))
+                Ok(self.preset_list())
+            }
+            PresetCommand::Delete(name) => {
+                self.presets.delete(&name)?;
+                Ok(self.preset_list())
             }
         }
+    }
+
+    /// The saved presets' names, and when each was last written ("presets.manage.v1").
+    fn preset_list(&self) -> serde_json::Value {
+        json!({ "names": self.presets.list(), "modified": self.presets.modified() })
     }
 
     fn state(&self) -> AudioState {
