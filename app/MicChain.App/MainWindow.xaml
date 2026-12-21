@@ -27,16 +27,18 @@
   </Grid.Resources>
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
   <!--
-    The title bar: the yap menu (status, transport, presets, Settings) on the
-    left, "Restart to update" beside it once an update is ready, then the
-    latest message ("Plugins resumed.", "Up to date"). The logo's tile is the
-    audio status: accent while audio runs, white while it is stopped.
-    Non-interactive parts of the bar drag the window.
+    The title bar: the yap menu (status, transport, presets, Settings) and
+    search on the left, the section tabs in the window's true centre, and
+    "Restart to update" before the caption buttons once an update is ready.
+    The logo's tile is the audio status: accent while audio runs, white while
+    it is stopped. Non-interactive parts of the bar drag the window. When the
+    tabs cannot sit centred clear of both sides they move to a row below
+    (ArrangeNavigation).
   -->
   <Grid x:Name="AppTitleBar" ColumnSpacing="4">
    <Grid.RowDefinitions><RowDefinition Height="48"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition x:Name="CaptionSpace" Width="138"/></Grid.ColumnDefinitions>
-   <StackPanel Orientation="Horizontal" Spacing="2" Margin="8,0,0,0" VerticalAlignment="Center">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition x:Name="CaptionSpace" Width="138"/></Grid.ColumnDefinitions>
+   <StackPanel x:Name="TitleLeft" Orientation="Horizontal" Spacing="2" Margin="8,0,0,0" VerticalAlignment="Center">
    <!-- While Settings is open: back to the mixer. -->
    <Button x:Name="SettingsButton" Visibility="Collapsed" Style="{StaticResource QuietButtonStyle}" Width="36" Height="32" VerticalAlignment="Center" Click="OnSettingsClicked" AutomationProperties.Name="Return to mixer" ToolTipService.ToolTip="Back to the mixer (Esc)">
     <FontIcon Glyph="&#xE72B;" FontSize="16"/>
@@ -57,19 +59,19 @@
    </Button>
    <Button x:Name="SearchCommands" Style="{StaticResource QuietButtonStyle}" Width="36" Height="32" ToolTipService.ToolTip="Search yap (Ctrl+K)" AutomationProperties.Name="Search yap"><FontIcon Glyph="&#xE721;" FontSize="16"/></Button>
    </StackPanel>
-   <!-- The same four buttons move below the caption controls when space is tight. -->
-   <StackPanel x:Name="SectionTabs" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="Sections">
+   <!-- Centred in the whole bar (the window's width), or on a row of their own below when space is tight. -->
+   <StackPanel x:Name="SectionTabs" Grid.ColumnSpan="4" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="Sections">
     <RadioButton x:Name="SectionEffects" Content="Mic" GroupName="Section" Style="{StaticResource SectionTabStyle}" IsChecked="True"/>
     <RadioButton x:Name="SectionHeadphones" Content="Headphones" GroupName="Section" Style="{StaticResource SectionTabStyle}"/>
     <RadioButton x:Name="SectionMixer" Content="Mixer" GroupName="Section" Style="{StaticResource SectionTabStyle}"/>
     <RadioButton x:Name="SectionSoundboard" Content="Soundboard" GroupName="Section" Style="{StaticResource SectionTabStyle}"/>
    </StackPanel>
    <!-- Appears only once a new version is downloaded and verified. -->
-   <Button x:Name="UpdateButton" Grid.Column="2" Visibility="Collapsed" Style="{StaticResource AccentButtonStyle}" Height="28" Padding="10,0" CornerRadius="14" VerticalAlignment="Center" Click="OnRestartToUpdateClicked" AutomationProperties.AutomationId="RestartToUpdate">
+   <Button x:Name="UpdateButton" Grid.Column="2" Visibility="Collapsed" Style="{StaticResource AccentButtonStyle}" Height="28" Padding="10,0" CornerRadius="14" Margin="0,0,8,0" VerticalAlignment="Center" Click="OnRestartToUpdateClicked" AutomationProperties.AutomationId="RestartToUpdate">
     <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE896;" FontSize="12"/><TextBlock x:Name="UpdateLabel" Text="Restart to update" FontSize="12"/></StackPanel>
    </Button>
    <!-- The latest message. It fades after a few seconds; the bar still drags the window. -->
-   <Grid x:Name="TitleMessage" Grid.Column="3" ColumnSpacing="8" Margin="12,0,12,0" VerticalAlignment="Center" Opacity="0" IsHitTestVisible="False">
+   <Grid x:Name="TitleMessage" Grid.Column="1" ColumnSpacing="8" Margin="12,0,12,0" VerticalAlignment="Center" Opacity="0" IsHitTestVisible="False">
     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
     <Ellipse Width="4" Height="4" VerticalAlignment="Center" Fill="{ThemeResource TextFillColorTertiaryBrush}"/>
     <TextBlock x:Name="ChainMessage" Grid.Column="1" Style="{StaticResource SecondaryCaptionTextStyle}" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
