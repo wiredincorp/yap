@@ -628,7 +628,11 @@ public sealed class EqShapeConverter : JsonConverter<EqShape>
 }
 
 public sealed record ChainConfig(bool Bypassed, IReadOnlyList<EffectConfig> Effects);
-public sealed record PresetList(IReadOnlyList<string> Names);
+/// <summary>
+/// The saved presets. <paramref name="Modified"/> (engines with "presets.manage.v1") says when each
+/// was last written, in milliseconds since 1970; older engines leave it out.
+/// </summary>
+public sealed record PresetList(IReadOnlyList<string> Names, IReadOnlyDictionary<string, long>? Modified = null);
 public sealed record PresetName(string Name);
 public sealed record PresetDocument(string Json);
 internal sealed record MeterDescriptor(string Name, int Version, int ByteLength);

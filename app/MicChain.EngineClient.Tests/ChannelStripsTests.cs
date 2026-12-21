@@ -178,4 +178,47 @@ public sealed class ChannelStripsTests
         patch = JsonSerializer.Serialize(new ChannelPatch("mic", Monitor: 0.5), EngineJsonContext.Default.ChannelPatch);
         Assert.Equal("""{"id":"mic","monitor":0.5}""", patch);
     }
+
+    [Fact]
+    public void Console_strips_fit_width_label_tags_subs_call_apps_and_peaks()
+    {
+        Assert.Equal(ChannelStrips.StripWidth, ChannelStrips.StripWidthFor(800, 4));
+        Assert.Equal(ChannelStrips.MinStripWidth, ChannelStrips.StripWidthFor(200, 4));
+        Assert.InRange(ChannelStrips.StripWidthFor(480, 4), ChannelStrips.MinStripWidth, ChannelStrips.StripWidth);
+        Assert.Equal(ChannelStrips.StripWidth, ChannelStrips.StripWidthFor(double.NaN, 3));
+
+        Assert.Equal("MIC", ChannelStrips.Tag(null));
+        Assert.Equal("IN2", ChannelStrips.Tag(ChannelKind.Input));
+        Assert.Equal("SFX", ChannelStrips.Tag(ChannelKind.Soundboard));
+        Assert.Equal("APP", ChannelStrips.Tag(ChannelKind.Apps));
+
+        var sfx = new ChannelInfo("soundboard", ChannelKind.Soundboard, "Soundboard", 1, false, NoChain, true, 0);
+        Assert.Equal("No sounds yet", ChannelStrips.Sub(sfx, [], 0));
+        Assert.Equal("1 sound", ChannelStrips.Sub(sfx, [], 1));
+        Assert.Equal("24 sounds", ChannelStrips.Sub(sfx, [], 24));
+        Assert.Equal("Muted", ChannelStrips.Sub(sfx with { Muted = true }, [], 24));
+
+        var apps = new[]
+        {
+            App("spotify.exe", "Spotify", group: "apps"),
+            App("chrome.exe", "Chrome", group: "apps"),
+            App("game.exe", "Game", group: "apps"),
+        };
+        Assert.Equal("Spotify +2", ChannelStrips.Sub(Group("apps"), apps, 0));
+        Assert.Equal("Spotify, Chrome", ChannelStrips.Sub(Group("apps"), apps[..2], 0));
+        Assert.Equal("No apps yet", ChannelStrips.Sub(Group("apps"), [], 0));
+
+        Assert.True(ChannelStrips.IsCallApp("Discord.exe"));
+        Assert.True(ChannelStrips.IsCallApp("ms-teams.exe"));
+        Assert.True(ChannelStrips.IsCallApp("Zoom.exe"));
+        Assert.False(ChannelStrips.IsCallApp("Spotify.exe"));
+        Assert.False(ChannelStrips.IsCallApp("obs64.exe"));
+
+        Assert.Equal("OFF", ChannelStrips.Readout(0));
+        Assert.Equal("75", ChannelStrips.Readout(75));
+        Assert.Equal("−∞", ChannelStrips.PeakText(0));
+        Assert.Equal("−∞", ChannelStrips.PeakText(float.NaN));
+        Assert.Equal("0.0", ChannelStrips.PeakText(1f));
+        Assert.Equal("−6.0", ChannelStrips.PeakText(0.501187f));
+    }
 }

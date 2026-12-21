@@ -37,10 +37,6 @@ public sealed partial class MainWindow : Window, IPluginBridge
     /// <summary>Plugin folders an uninstaller left without a plugin inside.</summary>
     private static string ScanLeftoversFile => Path.Combine(Path.GetDirectoryName(UiPreferences.FilePath)!, "plugin-scan-leftovers.txt");
     private bool _scanning;
-    private IReadOnlyList<string> _presetNames = [];
-    private ActivePreset? _activePreset;
-    private sealed record ActivePreset(string Name, bool Starter);
-    private const string BuiltInPresetPrefix = "built-in:";
 
     public MainWindow()
     {
@@ -60,7 +56,6 @@ public sealed partial class MainWindow : Window, IPluginBridge
         {
             if (_guide.IsOpen) { _guide.Close(); e.Handled = true; }
             else if (_palette.IsOpen) { _palette.Close(); e.Handled = true; }
-            else if (PresetOverlay.Visibility == Visibility.Visible) { ClosePresets(restoreFocus: true); e.Handled = true; }
             else if (ActiveChainEditor.CloseBrowser()) { e.Handled = true; }
             else if (SettingsSurface.Visibility == Visibility.Visible) { OnSettingsClicked(this, new RoutedEventArgs()); LogoMenuButton.Focus(FocusState.Keyboard); e.Handled = true; }
             else if (MixerTabs.Visibility == Visibility.Visible && EffectsTab.IsChecked != true) { EffectsTab.IsChecked = true; e.Handled = true; }
@@ -239,6 +234,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
             _chain.Connect(state);
             _headphoneChain.Connect(state);
             ShowPresets(await engine.ListPresetsAsync(_lifetime.Token));
+            await LoadPresetBaselineAsync(engine);
             _engineVersion = engine.Info.Version;
             ShowVersion();
             if (_soundboardView is { } soundboard) { _ = soundboard.EngineConnectedAsync(); }
@@ -895,9 +891,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     {
         ChainControls.IsEnabled = enabled;
         _headphoneView?.SetControlsEnabled(enabled);
-        PresetChoice.IsEnabled = PresetMenu.IsEnabled = enabled;
-        SavePresetButton.IsEnabled = ImportPresetButton.IsEnabled = enabled;
-        UpdatePresetActions();
+        SetPresetControlsEnabled(enabled);
     }
 
     /// <summary>The cable card's "Discord can hear you" check, for engines that can listen to a cable.</summary>
@@ -1063,6 +1057,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _input.Push(20 * Math.Log10(Math.Max(meters.InputPeak, 1e-7)));
         PushSetupGuideMeter(meters.InputPeak);
         _channelsView?.PushMicPeak((float)meters.InputPeak);
+        _channelsView?.PushOutputPeak((float)meters.OutputPeak);
         _output.Push(20 * Math.Log10(Math.Max(meters.OutputPeak, 1e-7)));
         // The measured delay leaves out the plugins' own, which they report,
         // and inline noise suppression's, which the engine reports.
@@ -1129,135 +1124,6 @@ public sealed partial class MainWindow : Window, IPluginBridge
         await engine.DisposeAsync();
     }
 
-    private void ShowPresets(PresetList presets)
-    {
-        var managed = ManagedPreset.SelectedItem as string;
-        _presetNames = presets.Names;
-        // A saved preset that was deleted or renamed elsewhere is no longer the one loaded.
-        if (_activePreset is { Starter: false } active && !presets.Names.Contains(active.Name)) { ShowActivePreset(null); }
-        ManagedPreset.ItemsSource = presets.Names;
-        ManagedPreset.SelectedItem = presets.Names.Contains(managed ?? "") ? managed
-            : _activePreset is { Starter: false } loaded ? loaded.Name : presets.Names.FirstOrDefault();
-    }
-
-    /// <summary>The preset last loaded or saved, shown on the preset button.</summary>
-    private void ShowActivePreset(ActivePreset? preset)
-    {
-        _activePreset = preset;
-        UpdateOverview();
-        PresetChoiceText.Text = preset?.Name ?? "Preset";
-        PresetChoiceText.Foreground = preset is null
-            ? (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
-            : (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
-        ToolTipService.SetToolTip(PresetChoice, preset is null ? "Load a preset"
-            : preset.Starter ? $"Built-in preset: {preset.Name}. Load another, or save it as your own." : $"Preset: {preset.Name}. Load another.");
-        var stored = preset is null ? null : preset.Starter ? BuiltInPresetPrefix + preset.Name : preset.Name;
-        if (_preferences.Preset != stored) { _preferences = _preferences with { Preset = stored }; SavePreferences(); }
-        QueueSetupGuideRefresh();
-    }
-
-    private void OnPresetChoiceOpening(object? sender, object e)
-    {
-        EffectsEditor.SetOverlayOpen(true);
-        // As wide as the button it drops from.
-        PresetChoiceMenu.MenuFlyoutPresenterStyle = new Style(typeof(MenuFlyoutPresenter))
-        { Setters = { new Setter(FrameworkElement.MinWidthProperty, PresetChoice.ActualWidth) } };
-        PresetChoiceMenu.Items.Clear();
-        AddPresetItems(PresetChoiceMenu.Items, "PresetChoice");
-    }
-
-    private void OnPresetChoiceClosed(object? sender, object e) => EffectsEditor.SetOverlayOpen(false);
-
-    /// <summary>
-    /// Your presets first, then the built-in ones in a submenu, then saving and
-    /// managing. Shared by the preset button and the app menu.
-    /// </summary>
-    private void AddPresetItems(IList<MenuFlyoutItemBase> items, string group)
-    {
-        var connected = _engine is not null && !_busy;
-        foreach (var name in _presetNames)
-        {
-            var presetName = name;
-            var item = new RadioMenuFlyoutItem { Text = presetName, GroupName = group, IsChecked = _activePreset is { Starter: false } a && a.Name == presetName, IsEnabled = connected };
-            item.Click += async (_, _) => await LoadPresetAsync(presetName);
-            items.Add(item);
-        }
-        if (_presetNames.Count == 0)
-        {
-            items.Add(new MenuFlyoutItem { Text = "No saved presets yet", IsEnabled = false });
-        }
-        var builtIn = new MenuFlyoutSubItem { Text = "Built-in", Icon = new FontIcon { Glyph = "\uE734" }, IsEnabled = connected };
-        foreach (var starter in StarterPresets.All)
-        {
-            var choice = starter;
-            var item = new RadioMenuFlyoutItem { Text = choice.Name, GroupName = group + "BuiltIn", IsChecked = _activePreset is { Starter: true } a && a.Name == choice.Name };
-            ToolTipService.SetToolTip(item, choice.Description);
-            item.Click += async (_, _) => await LoadStarterAsync(choice);
-            builtIn.Items.Add(item);
-        }
-        items.Add(new MenuFlyoutSeparator());
-        items.Add(builtIn);
-        items.Add(new MenuFlyoutSeparator());
-        var save = new MenuFlyoutItem { Text = "Save current chain…", Icon = new FontIcon { Glyph = "\uE74E" }, IsEnabled = connected };
-        save.Click += (_, _) => OpenPresets(focusName: true);
-        items.Add(save);
-        var manage = new MenuFlyoutItem { Text = "Manage presets…", Icon = new FontIcon { Glyph = "\uE8F1" } };
-        manage.Click += (_, _) => OpenPresets(focusName: false);
-        items.Add(manage);
-    }
-
-    private void OpenPresets(bool focusName)
-    {
-        if (PresetOverlay.Visibility != Visibility.Visible) { OnPresetsClicked(this, new RoutedEventArgs()); }
-        if (!focusName) { return; }
-        if (string.IsNullOrWhiteSpace(PresetName.Text) && _activePreset is { } active) { PresetName.Text = active.Starter ? $"My {active.Name.ToLowerInvariant()}" : active.Name; }
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-        {
-            if (PresetOverlay.Visibility == Visibility.Visible) { PresetName.Focus(FocusState.Programmatic); PresetName.SelectAll(); }
-        });
-    }
-
-    private void OnPresetsClicked(object sender, RoutedEventArgs e)
-    {
-        if (PresetOverlay.Visibility == Visibility.Visible) { ClosePresets(restoreFocus: true); return; }
-        if (SettingsSurface.Visibility == Visibility.Visible) { OnSettingsClicked(this, new RoutedEventArgs()); }
-        if (_activePreset is { Starter: false } active) { ManagedPreset.SelectedItem = active.Name; }
-        ShowPresetResult(string.Empty);
-        PresetOverlay.Visibility = Visibility.Visible;
-        RevealPresets();
-        MainSurface.IsEnabled = false;
-        UpdateMixerView();
-        PresetPanel.ChangeView(null, 0, null, disableAnimation: true);
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-        {
-            if (PresetOverlay.Visibility == Visibility.Visible) { ClosePresetsButton.Focus(FocusState.Programmatic); }
-        });
-    }
-
-    private void OnClosePresetsClicked(object sender, RoutedEventArgs e) => ClosePresets(restoreFocus: true);
-
-    private void OnPresetScrimTapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e) => ClosePresets(restoreFocus: true);
-
-    private void ClosePresets(bool restoreFocus)
-    {
-        if (PresetOverlay.Visibility != Visibility.Visible) { return; }
-        PresetOverlay.Visibility = Visibility.Collapsed;
-        MainSurface.IsEnabled = true;
-        UpdateMixerView();
-        if (restoreFocus) { PresetMenu.Focus(FocusState.Programmatic); }
-    }
-
-    private void OnManagedPresetChanged(object sender, SelectionChangedEventArgs e) => UpdatePresetActions();
-
-    private void UpdatePresetActions() =>
-        LoadPresetButton.IsEnabled = ExportPresetButton.IsEnabled = SavePresetButton.IsEnabled && ManagedPreset.SelectedItem is string;
-
-    private void ShowPresetResult(string message)
-    {
-        PresetResult.Text = message;
-        PresetResult.Visibility = message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
-
     private async void OnApplyChainClicked(object sender, RoutedEventArgs e) => await RunCommandAsync(async engine =>
     {
         if (await _chain.ApplyAsync(chain => engine.SetChainAsync(chain, _lifetime.Token), immediately: true) is not { } state) { return; }
@@ -1266,56 +1132,6 @@ public sealed partial class MainWindow : Window, IPluginBridge
     });
 
     private void OnDiscardChainClicked(object sender, RoutedEventArgs e) => _chain.Discard();
-
-    private async void OnSavePresetClicked(object sender, RoutedEventArgs e) => await RunCommandAsync(async engine =>
-    {
-        // The engine saves its own chain; an edit still in the debounce goes first.
-        if (_chain.IsDirty && await _chain.ApplyAsync(chain => engine.SetChainAsync(chain, _lifetime.Token), immediately: true) is { } applied)
-        {
-            _state = applied;
-        }
-        ShowPresets(await engine.SavePresetAsync(PresetName.Text, _lifetime.Token));
-        ShowActivePreset(new(PresetName.Text, false));
-        ManagedPreset.SelectedItem = PresetName.Text;
-        ShowPresetResult($"Saved {PresetName.Text}.");
-    });
-
-    private async void OnLoadPresetClicked(object sender, RoutedEventArgs e) =>
-        await LoadPresetAsync(ManagedPreset.SelectedItem as string);
-
-    private async Task LoadPresetAsync(string? name) => await RunCommandAsync(async engine =>
-    {
-        if (name is null) { return; }
-        if (await _chain.ReplaceAsync(() => engine.LoadPresetAsync(name, _lifetime.Token)) is not { } state) { return; }
-        ShowState(state, false);
-        ShowActivePreset(new(name, false));
-        ManagedPreset.SelectedItem = name;
-        if (PresetOverlay.Visibility == Visibility.Visible) { ShowPresetResult($"Loaded {name}."); }
-        else { ShowChainMessage($"Loaded {name}. Device, monitor volume and mute settings were preserved."); }
-    });
-
-    /// <summary>A built-in chain replaces the current one; nothing is written to the preset folder.</summary>
-    private async Task LoadStarterAsync(StarterPresets.Starter starter) => await RunCommandAsync(async engine =>
-    {
-        if (await _chain.ReplaceAsync(() => engine.SetChainAsync(starter.Chain, _lifetime.Token)) is not { } state) { return; }
-        ShowState(state, false);
-        ShowActivePreset(new(starter.Name, true));
-        if (EffectsEditor.View is ChainView.Split or ChainView.Editor) { EffectsEditor.ShowOverview(); }
-        ShowChainMessage($"Loaded the built-in {starter.Name} preset. Save it to keep your own changes as a preset.");
-    });
-
-    private async void OnExportPresetClicked(object sender, RoutedEventArgs e) => await RunCommandAsync(async engine =>
-    {
-        if (ManagedPreset.SelectedItem is not string name) { return; }
-        PresetJson.Text = (await engine.ExportPresetAsync(name, _lifetime.Token)).Json;
-        ShowPresetResult($"Exported {name} as JSON.");
-    });
-
-    private async void OnImportPresetClicked(object sender, RoutedEventArgs e) => await RunCommandAsync(async engine =>
-    {
-        ShowPresets(await engine.ImportPresetAsync(PresetJson.Text, _lifetime.Token));
-        ShowPresetResult("Preset imported. Select it to load it.");
-    });
 
     private async void OnRoutingChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -1344,7 +1160,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
     private void OnSettingsClicked(object sender, RoutedEventArgs e)
     {
-        ClosePresets(restoreFocus: false);
+        ClosePresets();
         var settings = SettingsSurface.Visibility != Visibility.Visible;
         if (!settings) { _ = SettingsSoundCheck.CancelAsync(); }
         SettingsSurface.Visibility = settings ? Visibility.Visible : Visibility.Collapsed;
@@ -1464,12 +1280,13 @@ public sealed partial class MainWindow : Window, IPluginBridge
         ApplyTintButton.IsEnabled = TintHex.IsEnabled && UiPreferences.TryNormalizeTint(TintHex.Text,out _);
         TintStrengthText.Text = $"{_preferences.TintStrength}%";
         Footer.Background = new SolidColorBrush(highContrast ? contrastBackground : WindowAppearance.FooterLayer(light));
-        PresetScrim.Background = WindowAppearance.ScrimBrush(light, highContrast, contrastBackground);
-        PresetDialogCard.Background = new SolidColorBrush(highContrast ? contrastBackground : WindowAppearance.DialogColor(_preferences, light));
-        _palette.CardBackground = PresetDialogCard.Background;
-        _palette.ScrimBackground = PresetScrim.Background;
-        _guide.CardBackground = PresetDialogCard.Background;
-        _guide.ScrimBackground = PresetScrim.Background;
+        var scrim = WindowAppearance.ScrimBrush(light, highContrast, contrastBackground);
+        var card = new SolidColorBrush(highContrast ? contrastBackground : WindowAppearance.DialogColor(_preferences, light));
+        _palette.CardBackground = card;
+        _palette.ScrimBackground = scrim;
+        _guide.CardBackground = card;
+        _guide.ScrimBackground = scrim;
+        SetPresetCardBackground(card);
         var accent = highContrast ? _systemUi.GetColorValue(Windows.UI.ViewManagement.UIColorType.Foreground) : Windows.UI.Color.FromArgb(255,166,255,0);
         var onAccent = highContrast ? contrastBackground : Microsoft.UI.Colors.Black;
         foreach (var key in new[] {"CheckBoxCheckBackgroundFillChecked","CheckBoxCheckBackgroundFillCheckedPointerOver","CheckBoxCheckBackgroundStrokeChecked","ToggleButtonBackgroundChecked","ToggleButtonBackgroundCheckedPointerOver","ProgressBarForeground"})
@@ -1676,7 +1493,6 @@ public sealed partial class MainWindow : Window, IPluginBridge
         Grid.SetRow(PluginScanActions, mode.CompactPlugins ? 1 : 0);
         Grid.SetColumn(PluginScanActions, mode.CompactPlugins ? 0 : 1);
         Grid.SetColumnSpan(PluginScanActions, mode.CompactPlugins ? 2 : 1);
-        PresetActions.Orientation = mode.StackPresetActions ? Orientation.Vertical : Orientation.Horizontal;
         // Centred section bar, unless it needs the whole row.
         SettingsTabs.HorizontalAlignment = mode.CompactPlugins ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
         // Stack short device pickers under the description without clipping
@@ -1770,7 +1586,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         // The chain area stays visible and hides its own parts: collapsing the whole
         // control drops its list from UI Automation (and screen readers) after later layout changes.
         var view = !tabs ? ChainView.Split : EditorTab.IsChecked == true ? ChainView.Editor : ChainView.List;
-        var active = !_inTray && SettingsSurface.Visibility != Visibility.Visible && PresetOverlay.Visibility != Visibility.Visible && !routing;
+        var active = !_inTray && SettingsSurface.Visibility != Visibility.Visible && !routing;
         EffectsEditor.View = routing || !effects ? ChainView.Hidden : view;
         EffectsEditor.IsSurfaceActive = active && effects;
         if (!active || !effects || view == ChainView.List) { _ = _micPreview.CancelAsync(); }

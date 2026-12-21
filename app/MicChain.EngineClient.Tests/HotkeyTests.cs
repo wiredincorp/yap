@@ -70,6 +70,8 @@ public sealed class HotkeyTests
 
     [Theory]
     [InlineData("Ctrl+K")]
+    [InlineData("Ctrl+S")]
+    [InlineData("Ctrl+Shift+S")]
     [InlineData("Ctrl+,")]
     [InlineData("Ctrl+3")]
     public void Yaps_own_window_shortcuts_are_a_conflict(string text)
