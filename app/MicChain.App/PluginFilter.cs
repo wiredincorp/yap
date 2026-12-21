@@ -26,15 +26,15 @@ public static class PluginFilter
     public const string UnknownVendor = "Unknown vendor";
     public const string Uncategorized = "Other";
 
-    public static readonly IReadOnlyList<(EffectSource Source, string Label)> Sources =
-    [
+    public static readonly IReadOnlyList<(EffectSource Source, string Label)> Sources = new (EffectSource Source, string Label)[]
+    {
         (EffectSource.All, "All types"),
         (EffectSource.BuiltIn, "Built-in"),
         (EffectSource.Vst3, "VST3"),
         (EffectSource.Vst2, "VST2"),
         (EffectSource.Favorites, "Favorites"),
         (EffectSource.Recent, "Recently used"),
-    ];
+    };
 
     /// <summary>Sub-category words that describe a channel layout or a processing mode, not what the effect does.</summary>
     private static readonly HashSet<string> NotCategories = new(StringComparer.OrdinalIgnoreCase)
@@ -102,7 +102,7 @@ public static class PluginFilter
     public static IReadOnlyList<string> Vendors(IEnumerable<PluginGroup> groups, bool builtIns) =>
         groups.GroupBy(g => Vendor(g.Vendor), StringComparer.CurrentCultureIgnoreCase)
             .Select(g => g.Key)
-            .Concat(builtIns ? [BuiltInVendor] : [])
+            .Concat(builtIns ? new[] { BuiltInVendor } : Array.Empty<string>())
             .Distinct(StringComparer.CurrentCultureIgnoreCase)
             .OrderBy(v => v == UnknownVendor)
             .ThenBy(v => v, StringComparer.CurrentCultureIgnoreCase)

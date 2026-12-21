@@ -333,7 +333,7 @@ public sealed partial class MainWindow
         FillMenu(menu, [devices, InputChannelGroup(), [settings]]);
     }
 
-    private static void FillMenu(MenuFlyout menu, IEnumerable<List<MenuFlyoutItemBase>> groups)
+    private static void FillMenu(MenuFlyout menu, List<MenuFlyoutItemBase>[] groups)
     {
         menu.Items.Clear();
         foreach (var group in groups.Where(g => g.Count > 0))

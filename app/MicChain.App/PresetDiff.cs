@@ -86,37 +86,37 @@ public static class PresetDiff
         string? Flag(string what, bool x, bool y) => x == y ? null : $"{Label(name, what)} {(y ? "on" : "off")}";
         var lines = a.Kind switch
         {
-            EffectKind.Gain => [Db("", a.GainDb, b.GainDb)],
-            EffectKind.HighPass =>
-            [
+            EffectKind.Gain => new string?[] { Db("", a.GainDb, b.GainDb) },
+            EffectKind.HighPass => new string?[]
+            {
                 Moved(a.FrequencyHz, b.FrequencyHz) ? $"{name} {Hertz(a.FrequencyHz)} → {Hertz(b.FrequencyHz)}" : null,
                 Moved(a.SlopeDb, b.SlopeDb) ? $"{name} slope {Number(a.SlopeDb)} → {Number(b.SlopeDb)} dB/oct" : null,
-            ],
-            EffectKind.Gate =>
-            [
+            },
+            EffectKind.Gate => new string?[]
+            {
                 Db("threshold", a.ThresholdDb, b.ThresholdDb, signed: false), Db("range", a.RangeDb, b.RangeDb, signed: false),
                 Ms("attack", a.AttackMs, b.AttackMs), Ms("hold", a.HoldMs, b.HoldMs), Ms("release", a.ReleaseMs, b.ReleaseMs),
                 Flag("voice only", a.VoiceAware, b.VoiceAware),
-            ],
-            EffectKind.Compressor =>
-            [
+            },
+            EffectKind.Compressor => new string?[]
+            {
                 Db("threshold", a.ThresholdDb, b.ThresholdDb, signed: false),
                 Moved(a.Ratio, b.Ratio) ? $"{name} ratio {Number(a.Ratio)}:1 → {Number(b.Ratio)}:1" : null,
                 Ms("attack", a.AttackMs, b.AttackMs), Ms("release", a.ReleaseMs, b.ReleaseMs),
                 Db("knee", a.KneeDb, b.KneeDb, signed: false), Db("makeup", a.GainDb, b.GainDb),
                 Moved(a.Mix, b.Mix) ? $"{name} mix {Number(a.Mix)}% → {Number(b.Mix)}%" : null,
-            ],
-            EffectKind.Limiter =>
-            [
+            },
+            EffectKind.Limiter => new string?[]
+            {
                 Db("drive", a.GainDb, b.GainDb), Db("ceiling", a.CeilingDb, b.CeilingDb), Ms("release", a.ReleaseMs, b.ReleaseMs),
-            ],
-            EffectKind.NoiseSuppression =>
-            [
+            },
+            EffectKind.NoiseSuppression => new string?[]
+            {
                 Db("amount", a.RangeDb, b.RangeDb, signed: false),
                 a.HighQuality == b.HighQuality && a.Inline == b.Inline ? null : $"{name} mode {Mode(a)} → {Mode(b)}",
-            ],
+            },
             EffectKind.Equalizer => Bands(name, a.EffectiveBands(), b.EffectiveBands()),
-            _ => (IEnumerable<string?>)[],
+            _ => Array.Empty<string?>(),
         };
         return lines.OfType<string>();
     }

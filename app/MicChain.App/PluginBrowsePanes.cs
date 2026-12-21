@@ -171,7 +171,7 @@ public sealed class PluginFilterBar : UserControl
     private readonly HyperlinkButton _clear = new() { Content = "Clear filters", Padding = new(6, 4, 6, 4), Visibility = Visibility.Collapsed };
     private IReadOnlyList<string> _vendors = [];
     private IReadOnlyList<string> _categories = [];
-    private IReadOnlyList<(string? Tag, string Label)> _folders = [(null, "All folders")];
+    private List<(string? Tag, string Label)> _folders = [(null, "All folders")];
     private readonly IReadOnlyList<(EffectSource Source, string Label)> _sources;
     private bool _updating;
 

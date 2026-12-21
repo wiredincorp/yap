@@ -221,7 +221,7 @@ public sealed class EffectBrowser : UserControl
         _folderPane.Update(folders, PluginFilter.FolderCounts(shown, folders), shown.Count, _builtIns.Count);
         _filters.SetOptions(PluginFilter.Vendors(_plugins, builtIns: true),
             PluginFilter.AllCategories(_plugins, _builtIns.Select(b => b.Kind)),
-            [(PluginFilter.BuiltInFolder, "Built-in"), .. folders.Where(f => f.Exists || !f.Standard).Select(f => ((string?)f.Path, f.Label))]);
+            ((string? Tag, string Label)[])[(PluginFilter.BuiltInFolder, "Built-in"), .. folders.Where(f => f.Exists || !f.Standard).Select(f => ((string?)f.Path, f.Label))]);
     }
 
     private (IReadOnlyList<PluginFolder>, IReadOnlyList<PluginGroup>, IReadOnlyList<string>, IReadOnlyList<Choice>)? _foldersShown;

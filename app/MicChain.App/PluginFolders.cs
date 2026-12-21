@@ -20,8 +20,8 @@ public static class PluginFolders
     public static IReadOnlyList<string> StandardRoots()
     {
         var programs = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        return
-        [
+        return new[]
+        {
             System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Common", "VST3"),
             System.IO.Path.Combine(programs, "Common Files", "VST3"),
             // The usual VST2 folders: there is no single standard one.
@@ -29,7 +29,7 @@ public static class PluginFolders
             System.IO.Path.Combine(programs, "Steinberg", "VSTPlugins"),
             System.IO.Path.Combine(programs, "Common Files", "VST2"),
             System.IO.Path.Combine(programs, "Common Files", "Steinberg", "VST2"),
-        ];
+        };
     }
 
     /// <summary>The folders the user added, from the preference text: one per line, blank lines and repeats left out.</summary>
