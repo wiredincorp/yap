@@ -34,9 +34,13 @@ A **channel** is a slot on the mix bus with:
 - whether it is **monitored**: heard in the monitor as well as sent to the
   stream.
 
-The bus holds at most 8 channels (`MAX_CHANNELS`). The engine uses up to 7:
-soundboard, default app group, second input and up to 4 more app groups
-(`MAX_GROUPS` is 5 and counts the default group).
+The bus holds at most 16 channels (`MAX_CHANNELS`): the soundboard, the second
+input and up to 14 app groups (`MAX_GROUPS`, which counts the default group).
+
+Since 1.6 a group holds one app: the engine gives every shared app its own
+(`app_strips.rs`) and splits groups from older settings, each app keeping the
+levels and effects its group had. The default group takes the apps there is no
+room for.
 
 Voices always play into the soundboard channel. Each captured source names the
 channel it plays into; a source whose channel has gone plays into the default

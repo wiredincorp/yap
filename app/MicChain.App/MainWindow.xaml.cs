@@ -45,7 +45,15 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _tintSaveTimer.Tick += (_,_) => { _tintSaveTimer.Stop(); SavePreferences(); };
         var settingsShortcut = new Microsoft.UI.Xaml.Input.KeyboardAccelerator
         { Key = (Windows.System.VirtualKey)0xBC /* VK_OEM_COMMA */, Modifiers = Windows.System.VirtualKeyModifiers.Control };
-        settingsShortcut.Invoked += (_, e) => { OnSettingsClicked(this, new RoutedEventArgs()); e.Handled = true; };
+        settingsShortcut.Invoked += (_, e) =>
+        {
+            if (!_guide.IsOpen)
+            {
+                _palette.Close(restoreFocus: false);
+                OnSettingsClicked(this, new RoutedEventArgs());
+            }
+            e.Handled = true;
+        };
         Root.KeyboardAccelerators.Add(settingsShortcut);
         // Window-wide shortcuts live on Root, which is the whole window. WinUI
         // would show Root's first accelerator ("Ctrl+,") as a tooltip wherever
@@ -90,6 +98,15 @@ public sealed partial class MainWindow : Window, IPluginBridge
             if (!starter || StarterPresets.All.Any(s => s.Name == name)) { ShowActivePreset(new(name, starter)); }
         }
         EditorChoice.SelectedItem = _preferences.Editor;
+        ConfirmRemovalToggle.IsOn = _preferences.ConfirmEffectRemoval;
+        ConfirmRemovalToggle.Toggled += (_, _) =>
+        {
+            _preferences = _preferences with { ConfirmEffectRemoval = ConfirmRemovalToggle.IsOn };
+            EffectsEditor.ConfirmEffectRemoval = ConfirmRemovalToggle.IsOn;
+            if (_headphoneView is { } headphones) { headphones.Editor.ConfirmEffectRemoval = ConfirmRemovalToggle.IsOn; }
+            foreach (var editor in _channelsView?.Editors ?? []) { editor.ConfirmEffectRemoval = ConfirmRemovalToggle.IsOn; }
+            SavePreferences();
+        };
         ShowVersion();
         StartUpdates();
         InputMeterHost.Content = _input;
@@ -195,7 +212,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
     private void SetTransportEnabled(bool enabled)
     {
-        MonitorButton.IsEnabled = MonitorMenuButton.IsEnabled = MuteButton.IsEnabled = PlayButton.IsEnabled = enabled;
+        MonitorButton.IsEnabled = ListeningDevice.IsEnabled = ListeningTap.IsEnabled = DirectOutput.IsEnabled = enabled;
+        MuteButton.IsEnabled = PlayButton.IsEnabled = enabled;
         UpdateTransport();
     }
 
@@ -240,7 +258,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
             _engineVersion = engine.Info.Version;
             ShowVersion();
             if (_soundboardView is { } soundboard) { _ = soundboard.EngineConnectedAsync(); }
-        _channelsView?.EngineChanged();
+            _channelsView?.EngineChanged();
+            _ = RefreshListeningVolumeAsync();
             EngineError.IsOpen = false;
             UpdateNotices();
         }
@@ -509,24 +528,12 @@ public sealed partial class MainWindow : Window, IPluginBridge
         if (change.Problem is not null) { ShowCableSettings(); }
     }
 
-    /// <summary>
-    /// Opens Settings at one tab. A SelectorBar that was collapsed until now
-    /// drops a selection made before its first layout, and keeps the item
-    /// marked selected in XAML, so the selection is made again after layout.
-    /// </summary>
-    private void ShowSettingsTab(SelectorBarItem tab)
+    /// <summary>Opens Settings at one tab.</summary>
+    private void ShowSettingsTab(RadioButton tab)
     {
         if (SettingsSurface.Visibility != Visibility.Visible) { OnSettingsClicked(this, new RoutedEventArgs()); }
-        void Select()
-        {
-            foreach (var item in SettingsTabs.Items) { item.IsSelected = item == tab; }
-            SettingsTabs.SelectedItem = tab;
-        }
-        Select();
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-        {
-            if (SettingsSurface.Visibility == Visibility.Visible) { Select(); }
-        });
+        tab.IsChecked = true;
+        OnSettingsTabChanged(tab);
     }
 
     /// <summary>The live engine and saved preferences behind cable routing.</summary>
@@ -851,6 +858,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         finally { _showingState = false; }
         UpdateEngineControls();
         ShowStreamStatus();
+        SyncListeningFlyout();
     }
 
     private static void SelectDevice(Microsoft.UI.Xaml.Controls.ComboBox combo, string? id, string? savedName)
@@ -1120,6 +1128,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         _headphoneView?.ShowState(null, false);
         _channelsView?.ShowState(null);
         _channelsView?.EngineChanged();
+        ResetListeningState();
         UpdateFooterHeadphones();
         _headphoneView?.SetControlsEnabled(false);
         engine.DevicesChanged -= OnDevicesChanged;
@@ -1173,32 +1182,29 @@ public sealed partial class MainWindow : Window, IPluginBridge
     {
         ClosePresets();
         var settings = SettingsSurface.Visibility != Visibility.Visible;
-        if (!settings) { _ = SettingsSoundCheck.CancelAsync(); }
+        if (settings) { _sectionMotion.Finish(); _mixerTabMotion.Finish(); }
+        else { _settingsMotion.Finish(); _ = SettingsSoundCheck.CancelAsync(); }
         SettingsSurface.Visibility = settings ? Visibility.Visible : Visibility.Collapsed;
         SectionTabs.Visibility = settings ? Visibility.Collapsed : Visibility.Visible;
+        SettingsTabs.Visibility = settings ? Visibility.Visible : Visibility.Collapsed;
         MixerSurface.Visibility = settings ? Visibility.Collapsed : Visibility.Visible;
         // The back arrow shows beside the yap menu while Settings is open. Hiding
         // it while it has focus would drop keyboard focus (and confuse screen
         // readers), so focus moves to the yap menu first.
         if (!settings && SettingsButton.FocusState != FocusState.Unfocused) { LogoMenuButton.Focus(SettingsButton.FocusState); }
         SettingsButton.Visibility = settings ? Visibility.Visible : Visibility.Collapsed;
+        RecheckNavigation();
         QueueTitleBarRegions();
         UpdateMixerView();
         Reveal(settings ? SettingsSurface : MixerSurface);
     }
 
-    private void OnSettingsTabChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs e)
+    private void OnSettingsTabChanged(RadioButton selected)
     {
-        var selected = sender.SelectedItem;
-        SettingsScroll.Visibility = selected == AppearanceTab ? Visibility.Visible : Visibility.Collapsed;
         if (selected != AudioTab) { _ = SettingsSoundCheck.CancelAsync(); }
-        AudioScroll.Visibility = selected == AudioTab ? Visibility.Visible : Visibility.Collapsed;
-        HotkeysScroll.Visibility = selected == HotkeysTab ? Visibility.Visible : Visibility.Collapsed;
-        PluginsScroll.Visibility = selected == PluginsTab ? Visibility.Visible : Visibility.Collapsed;
-        AboutScroll.Visibility = selected == AboutButton ? Visibility.Visible : Visibility.Collapsed;
+        ShowSettingsSection(selected);
         if (selected == PluginsTab) { _ = RefreshPluginCompatibilityAsync(); }
         if (_preferencesReady) { AdaptLayout(); }
-        RevealSettingsSection(selected);
     }
 
     private void OnAppearanceChanged(object sender, SelectionChangedEventArgs e)
@@ -1294,16 +1300,18 @@ public sealed partial class MainWindow : Window, IPluginBridge
         var scrim = WindowAppearance.ScrimBrush(light, highContrast, contrastBackground);
         var card = new SolidColorBrush(highContrast ? contrastBackground : WindowAppearance.DialogColor(_preferences, light));
         _palette.CardBackground = card;
-        _palette.ScrimBackground = scrim;
+        _palette.CardBorderThickness = new Thickness(highContrast ? 1 : 0);
+        // In-app acrylic can wash the whole mixer out behind search.
+        _palette.ScrimBackground = highContrast ? scrim
+            : new SolidColorBrush(Windows.UI.Color.FromArgb(light ? (byte)92 : (byte)148, 0, 0, 0));
         _guide.CardBackground = card;
         _guide.ScrimBackground = scrim;
         SetPresetCardBackground(card);
         var accent = highContrast ? _systemUi.GetColorValue(Windows.UI.ViewManagement.UIColorType.Foreground) : Windows.UI.Color.FromArgb(255,166,255,0);
         var onAccent = highContrast ? contrastBackground : Microsoft.UI.Colors.Black;
-        foreach (var key in new[] {"CheckBoxCheckBackgroundFillChecked","CheckBoxCheckBackgroundFillCheckedPointerOver","CheckBoxCheckBackgroundStrokeChecked","ToggleButtonBackgroundChecked","ToggleButtonBackgroundCheckedPointerOver","ProgressBarForeground"})
+        foreach (var key in new[] {"CheckBoxCheckBackgroundFillChecked","CheckBoxCheckBackgroundFillCheckedPointerOver","CheckBoxCheckBackgroundStrokeChecked","ProgressBarForeground"})
         { Application.Current.Resources[key] = new SolidColorBrush(accent); }
-        foreach (var key in new[] {"CheckBoxCheckGlyphForegroundChecked","ToggleButtonForegroundChecked"})
-        { Application.Current.Resources[key] = new SolidColorBrush(onAccent); }
+        Application.Current.Resources["CheckBoxCheckGlyphForegroundChecked"] = new SolidColorBrush(onAccent);
         var sliderAccent=highContrast?accent:light?Windows.UI.Color.FromArgb(255,63,99,0):accent;
         foreach(var key in new[]{"SliderThumbBackground","SliderThumbBackgroundPointerOver","SliderThumbBackgroundPressed","SliderTrackValueFill","SliderTrackValueFillPointerOver","SliderTrackValueFillPressed"})
         {Application.Current.Resources[key]=new SolidColorBrush(sliderAccent);}
@@ -1323,8 +1331,6 @@ public sealed partial class MainWindow : Window, IPluginBridge
     private readonly record struct LayoutMode(bool Tabs, bool WrapFooter, bool SplitBottom, bool ShowMetadata, bool ShowCounters,
         bool CompactTransport, bool CompactPlugins, bool StackPresetActions, bool SideBySideMeters, bool Short);
     private LayoutMode? _layoutMode;
-    /// <summary>The Settings tabs' own padding, kept so narrow windows can tighten it and wide ones restore it.</summary>
-    private Thickness? _settingsTabPadding;
     private double _creatorFontSize = -1;
 
     /// <summary>
@@ -1374,11 +1380,11 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
     private double _deviceWidth = -1;
     /// <summary>The footer pills' content widths: the least they keep, and the most they take before the meters get the rest.</summary>
-    private const double PillMinWidth = 96, PillFloorWidth = 64, MicPillMaxWidth = 200, VirtualMicPillMaxWidth = 200, OutputPillMaxWidth = 180;
+    private const double PillMinWidth = 96, PillFloorWidth = 64, MicPillMaxWidth = 200, ListeningPillMaxWidth = 200;
     private const double HeadphoneFullWidth = 188, HeadphoneCompactWidth = 156;
 
     /// <summary>
-    /// Sizes the footer's pills (microphone, virtual mic, output) to what the
+    /// Sizes the footer's pills (microphone and headphones) to what the
     /// row leaves after the user's other footer parts and the meters' share
     /// (a fifth of the window, 140 to 260 px):
     /// each keeps 96 px, the rest is shared out up to their full widths, and
@@ -1387,20 +1393,20 @@ public sealed partial class MainWindow : Window, IPluginBridge
     /// </summary>
     private void FitFooterDevices(double width, bool roomy)
     {
-        // Transport: two 36 px toggles and the monitor with its chevron (56), 8 px apart.
+        // Two 36 px toggles, plus the compact listening button when the picker is hidden.
         // Pills and headphone EQ: their content and 20 px of padding. Parts sit 16 px apart.
         var visible = FooterLayout.Visible(_preferences.FooterOrder, _preferences.FooterHidden, tabs: false, _footerHeadphones);
         const double padding = 32, gap = 16, pillPadding = 20;
-        var transport = visible.Contains(FooterLayout.Transport) ? 144 : 0;
+        var transport = visible.Contains(FooterLayout.Transport) ? (visible.Contains(FooterLayout.Status) ? 80 : 124) : 0;
+        var latency = visible.Contains(FooterLayout.Latency) ? 80 : 0;
         var headphoneWidth = visible.Contains(FooterLayout.Headphones) ? (roomy ? HeadphoneFullWidth : HeadphoneCompactWidth) + pillPadding : 0;
         var meters = visible.Contains(FooterLayout.Meters) ? Math.Clamp(width * 0.2, 140, 260) : 0;
         // Without meters, a spacer column takes the room: one more gap.
         var gaps = (visible.Count - (meters > 0 ? 1 : 0)) * gap;
         var pills = new List<(Grid Content, double Max)>();
         if (visible.Contains(FooterLayout.Input)) { pills.Add((MicPill, MicPillMaxWidth)); }
-        if (visible.Contains(FooterLayout.VirtualMic)) { pills.Add((VirtualMicPill, VirtualMicPillMaxWidth)); }
-        if (visible.Contains(FooterLayout.Status)) { pills.Add((Details, OutputPillMaxWidth)); }
-        var room = width - padding - transport - headphoneWidth - gaps - meters - pills.Count * pillPadding;
+        if (visible.Contains(FooterLayout.Status)) { pills.Add((ListeningPill, ListeningPillMaxWidth)); }
+        var room = width - padding - transport - latency - headphoneWidth - gaps - meters - pills.Count * pillPadding;
         var widths = FooterPillWidths(room, pills.Select(p => p.Max).ToList());
         var key = widths.Sum() + widths.Count * 1000;
         if (key == _deviceWidth) { return; }
@@ -1493,31 +1499,24 @@ public sealed partial class MainWindow : Window, IPluginBridge
         MeterPanel.ColumnSpacing = sideBySide ? 16 : 0;
         Grid.SetRow(OutputMeterHost, sideBySide ? 0 : 1);
         Grid.SetColumn(OutputMeterHost, sideBySide ? 1 : 0);
-        // Wide windows: the virtual mic has its own footer pill. Tabbed windows: the pill in the Routing view.
+        // Wide windows: the virtual mic shares the input menu. Tabbed windows: the pill in the Routing view.
         CableSwitch.Visibility = tabs ? Visibility.Visible : Visibility.Collapsed;
         // (FitFooterDevices sizes the footer's pills to the row.)
         // Narrow windows: headphone EQ takes the presets' row, as wide as the row leaves.
         if (tabs) { HeadphoneDetails.ClearValue(FrameworkElement.WidthProperty); }
         else { HeadphoneDetails.Width = mode.ShowMetadata ? HeadphoneFullWidth : HeadphoneCompactWidth; }
         HeadphoneStatusButton.HorizontalAlignment = tabs ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
-        MonitorMenuButton.Visibility = tabs ? Visibility.Collapsed : Visibility.Visible;
         Grid.SetRow(PluginScanActions, mode.CompactPlugins ? 1 : 0);
         Grid.SetColumn(PluginScanActions, mode.CompactPlugins ? 0 : 1);
         Grid.SetColumnSpan(PluginScanActions, mode.CompactPlugins ? 2 : 1);
-        // Centred section bar, unless it needs the whole row.
-        SettingsTabs.HorizontalAlignment = mode.CompactPlugins ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
         // Stack short device pickers under the description without clipping
         // the dropdown arrow at the largest interface size.
         MonitorDevice.MinWidth = AsioDriverChoice.MinWidth = AsioBufferChoice.MinWidth = mode.StackPresetActions ? 120 : 240;
         MonitorTapChoiceBox.MinWidth = InputChannelsChoice.MinWidth = mode.StackPresetActions ? 120 : 200;
-        // Narrow windows use less horizontal padding between Settings tabs.
-        SettingsTabs.Margin = mode.CompactPlugins ? new Thickness(4, 0, 4, 4) : new Thickness(16, 0, 16, 4);
-        var padding = _settingsTabPadding ??= AppearanceTab.Padding;
-        foreach (var tab in SettingsTabs.Items) { tab.Padding = mode.CompactPlugins ? padding with { Left = 6, Right = 6 } : padding; }
     }
 
     /// <summary>Controls that can sit in the title bar; everything else there drags the window.</summary>
-    private FrameworkElement[] TitleBarControls => [SettingsButton, LogoMenuButton, SearchCommands, SectionTabs, UpdateButton];
+    private FrameworkElement[] TitleBarControls => [SettingsButton, LogoMenuButton, SearchCommands, SectionTabs, SettingsTabs, UpdateButton];
     private bool _titleBarRegionsQueued;
 
     private void QueueTitleBarRegions()
@@ -1537,8 +1536,8 @@ public sealed partial class MainWindow : Window, IPluginBridge
         if (_closed || AppTitleBar.XamlRoot is not { } xr) { return; }
         var rasterization = xr.RasterizationScale;
         var rects = new List<RectInt32>();
-        // While the setup guide covers the window, its title bar only drags it.
-        foreach (var control in _guide.IsOpen ? Array.Empty<FrameworkElement>() : TitleBarControls)
+        // Keep native caption buttons and dragging available above modal content.
+        foreach (var control in _guide.IsOpen || _palette.IsCovering ? Array.Empty<FrameworkElement>() : TitleBarControls)
         {
             if (control.ActualWidth <= 0 || control.Visibility != Visibility.Visible || !IsInside(control, AppTitleBar)) { continue; }
             var bounds = control.TransformToVisual(null).TransformBounds(new Windows.Foundation.Rect(0, 0, control.ActualWidth, control.ActualHeight));
@@ -1580,9 +1579,9 @@ public sealed partial class MainWindow : Window, IPluginBridge
         var tabs = _layoutMode?.Tabs == true && HasLocalTabs;
         UpdateMixerTabs();
         var routing = tabs && _page == MixerPage.Effects && RoutingTab.IsChecked == true;
-        RoutingPage.Visibility = routing ? Visibility.Visible : Visibility.Collapsed;
+        RoutingPage.Visibility = routing || _mixerTabMotion.IsLeaving(RoutingPage) ? Visibility.Visible : Visibility.Collapsed;
         var page = routing ? MixerPage.Effects : _page;
-        SoundboardHost.Visibility = page == MixerPage.Soundboard ? Visibility.Visible : Visibility.Collapsed;
+        SoundboardHost.Visibility = page == MixerPage.Soundboard || _sectionMotion.IsLeaving(SoundboardHost) ? Visibility.Visible : Visibility.Collapsed;
         var headphones = page == MixerPage.Headphones;
         HeadphoneHost.Visibility = headphones ? Visibility.Visible : Visibility.Collapsed;
         // The footer stays on every page: whether audio runs, its levels and
@@ -1591,7 +1590,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
         RoutingTabColumn.Width = _page != MixerPage.Effects ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
         UpdateFooterPresets();
         UpdateNotices();
-        ChannelsHost.Visibility = page == MixerPage.Channels ? Visibility.Visible : Visibility.Collapsed;
+        ChannelsHost.Visibility = page == MixerPage.Channels || _sectionMotion.IsLeaving(ChannelsHost) ? Visibility.Visible : Visibility.Collapsed;
         if (_channelsView is { } channels) { channels.Active = !_inTray && channelsList && SettingsSurface.Visibility != Visibility.Visible; }
         var effects = page == MixerPage.Effects;
         // The chain area stays visible and hides its own parts: collapsing the whole
@@ -1612,7 +1611,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     private void OnMixerTabChanged(object sender, RoutedEventArgs e)
     {
         if (!_preferencesReady || _switching) { return; }
-        var wasRouting = RoutingPage.Visibility == Visibility.Visible;
+        var wasRouting = RoutingPage.Visibility == Visibility.Visible && !_mixerTabMotion.IsLeaving(RoutingPage);
         UpdateMixerView();
         RevealMixerTab(wasRouting);
     }
@@ -1682,7 +1681,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
 
             var items = results.OfType<PluginScanCache.Item>().ToList();
             var catalog = items.SelectMany(item => item.Effects).ToList();
-            problems.AddRange(items.Where(item => item.Problem is not null).Select(item => $"{Path.GetFileName(item.Bundle)} — {item.Problem}"));
+            problems.AddRange(items.Where(item => item.Problem is not null).Select(item => $"{Path.GetFileName(item.Bundle)} · {item.Problem}"));
             var before = PluginCatalog.Load();
             PluginScanCache.Save(items);
             PluginCatalog.Save(catalog);
@@ -1819,7 +1818,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
                 }
             }
             catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
-            { problems.Add($"{folder} — {error.Message}"); }
+            { problems.Add($"{folder} · {error.Message}"); }
         }
         return bundles.Order(StringComparer.OrdinalIgnoreCase).ToArray();
     }
@@ -2016,6 +2015,7 @@ public sealed partial class MainWindow : Window, IPluginBridge
     {
         _closed = true;
         _tintSaveTimer.Stop();
+        _listeningVolumeTimer?.Stop();
         _updateTimer.Stop();
         _guideQuietTimer.Stop();
         QueueUpdateOnExit();

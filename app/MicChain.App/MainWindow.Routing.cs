@@ -117,10 +117,10 @@ public sealed partial class MainWindow
         }
         else
         {
-            RoutingRate.Text = "—";
-            RoutingInputName.Text = RoutingOutputName.Text = "—";
+            RoutingRate.Text = "Idle";
+            RoutingInputName.Text = RoutingOutputName.Text = "Idle";
             RoutingInputInfo.Text = RoutingOutputInfo.Text = string.Empty;
-            RoutingLatency.Text = RoutingHealth.Text = "—";
+            RoutingLatency.Text = RoutingHealth.Text = "Idle";
             _lastRoutingMeters = null;
             ToolTipService.SetToolTip(RoutingInputInfo, null);
         }

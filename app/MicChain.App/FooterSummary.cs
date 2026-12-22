@@ -51,19 +51,64 @@ public static class FooterSummary
 
     /// <summary>
     /// The microphone button. The title is the device ("Audient EVO8"); the
-    /// details are the endpoint on it and the input channels yap takes
-    /// ("Line 1/2 · Input 1").
+    /// details show the endpoint/channels or bundled virtual mic status when provided.
     /// </summary>
     /// <param name="input">The input's endpoint name, as Windows names it.</param>
     /// <param name="channels">The input channel choice in use, or null when the input has one channel or the engine cannot choose.</param>
-    public static FooterLine Microphone(bool connected, string input, InputChannelChoice? channels)
+    /// <param name="cable">Optional virtual cable status bundled into the microphone dropdown.</param>
+    public static FooterLine Microphone(bool connected, string input, InputChannelChoice? channels, CableStatus? cable = null)
     {
         var (device, endpoint) = SplitName(input);
         var parts = new List<string>();
         if (endpoint is not null) { parts.Add(endpoint); }
         if (channels is not null) { parts.Add(ChannelText(channels)); }
-        var details = !connected ? "Engine disconnected" : parts.Count > 0 ? string.Join(" · ", parts) : "Microphone";
-        return new(device, details, FooterTone.Off);
+        if (cable is null)
+        {
+            var plain = !connected ? "Engine disconnected" : parts.Count > 0 ? string.Join(" · ", parts) : "Microphone";
+            return new(device, plain, FooterTone.Off);
+        }
+        var tone = VirtualMic(connected, cable).Tone;
+        if (!connected) { return new(device, "Engine disconnected", FooterTone.Off); }
+        var details = cable switch
+        {
+            { Stage: CableStage.Routed, Working: false } => "Check virtual mic",
+            { Working: true } => (channels is not null ? ChannelText(channels) : endpoint) is { } extra
+                ? $"Virtual mic on · {extra}"
+                : "Virtual mic on",
+            _ => parts.Count > 0
+                ? string.Join(" · ", parts)
+                : cable.Stage == CableStage.NoCable ? "No virtual mic" : "Virtual mic off",
+        };
+        return new(device, details, tone);
+    }
+
+    /// <summary>
+    /// The headphones dropdown button: monitor/listening device over whether
+    /// self-monitoring is on (with MON level percent) or direct output is used.
+    /// </summary>
+    public static FooterLine Listening(bool connected, string output, bool monitoring, bool cableOutput, float? monitorLevel)
+    {
+        var (device, endpoint) = SplitName(output);
+        var title = endpoint ?? device;
+        if (!connected) { return new(title, "Engine disconnected", FooterTone.Off); }
+        if (monitoring)
+        {
+            var percent = monitorLevel is { } level ? $" · {ChannelStrips.MixPercent(level):0}%" : string.Empty;
+            return new(title, $"Monitor on{percent}", FooterTone.Good);
+        }
+        return new(title, cableOutput ? "Monitor off" : "Direct output", FooterTone.Off);
+    }
+
+    /// <summary>Plain visible latency indicator: milliseconds while running, else concise state.</summary>
+    public static FooterLine Latency(bool connected, AudioStatus status, int? sampleRate, double? latencyMs)
+    {
+        var (value, tone) = !connected ? ("Offline", FooterTone.Off)
+            : status == AudioStatus.Recovering ? ("Reconnecting", FooterTone.Caution)
+            : status != AudioStatus.Running ? ("Idle", FooterTone.Off)
+            : latencyMs is { } ms ? ($"{ms:0} ms", FooterTone.Good)
+            : sampleRate is { } rate ? (Rate(rate), FooterTone.Good)
+            : ("Running", FooterTone.Good);
+        return new(value, "Latency", tone);
     }
 
     /// <summary>A channel choice in a few words: "Input 1", "Both mixed", "Stereo".</summary>

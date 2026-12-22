@@ -2,7 +2,8 @@
 <Application
     x:Class="MicChain.App.App"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:MicChain.App">
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
@@ -18,10 +19,18 @@
                     <SolidColorBrush x:Key="GlassFillBrush" Color="#0AFFFFFF"/>
                     <SolidColorBrush x:Key="GlassStrokeBrush" Color="#14FFFFFF"/>
                     <SolidColorBrush x:Key="SegmentTrackBrush" Color="#12FFFFFF"/>
-                    <!-- The selected segment: an accent tint with an accent edge, so it never reads as grey on grey. -->
-                    <SolidColorBrush x:Key="SegmentSelectedBrush" Color="#24A6FF00"/>
-                    <SolidColorBrush x:Key="SegmentSelectedStrokeBrush" Color="#A6FF00"/>
-                    <SolidColorBrush x:Key="SegmentSelectedTextBrush" Color="#FFFFFF"/>
+                    <SolidColorBrush x:Key="SegmentHoverBrush" Color="#18FFFFFF"/>
+                    <SolidColorBrush x:Key="SegmentPressedBrush" Color="#24FFFFFF"/>
+                    <SolidColorBrush x:Key="ButtonBackground" Color="#393D3B"/>
+                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#474D49"/>
+                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#2B302D"/>
+                    <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#303431"/>
+                    <SolidColorBrush x:Key="ButtonForeground" Color="#F6F8F6"/>
+                    <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#A5ADA7"/>
+                    <SolidColorBrush x:Key="AccentButtonBackground" Color="#A6FF00"/>
+                    <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#BCFF40"/>
+                    <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#8CDA00"/>
+                    <SolidColorBrush x:Key="AccentButtonForeground" Color="#152000"/>
                     <!-- Settings section labels: accent text, 13:1 on the dark window. -->
                     <SolidColorBrush x:Key="SettingsSectionBrush" Color="#A6FF00"/>
                     <SolidColorBrush x:Key="EffectIconBrush" Color="#A6FF00"/>
@@ -34,9 +43,18 @@
                     <SolidColorBrush x:Key="GlassFillBrush" Color="#66FFFFFF"/>
                     <SolidColorBrush x:Key="GlassStrokeBrush" Color="#16000000"/>
                     <SolidColorBrush x:Key="SegmentTrackBrush" Color="#0F000000"/>
-                    <SolidColorBrush x:Key="SegmentSelectedBrush" Color="#1F3F7300"/>
-                    <SolidColorBrush x:Key="SegmentSelectedStrokeBrush" Color="#3F7300"/>
-                    <SolidColorBrush x:Key="SegmentSelectedTextBrush" Color="#1A1A1A"/>
+                    <SolidColorBrush x:Key="SegmentHoverBrush" Color="#12000000"/>
+                    <SolidColorBrush x:Key="SegmentPressedBrush" Color="#1C000000"/>
+                    <SolidColorBrush x:Key="ButtonBackground" Color="#E3E7E2"/>
+                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#D5DCD4"/>
+                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#C5CEC4"/>
+                    <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#ECEFEB"/>
+                    <SolidColorBrush x:Key="ButtonForeground" Color="#181C19"/>
+                    <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#626962"/>
+                    <SolidColorBrush x:Key="AccentButtonBackground" Color="#3F7300"/>
+                    <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#346200"/>
+                    <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#294E00"/>
+                    <SolidColorBrush x:Key="AccentButtonForeground" Color="#FFFFFF"/>
                     <!-- Chartreuse is unreadable on white: the deep green is 5.7:1 on white, 5.2:1 on #F3F3F3. -->
                     <SolidColorBrush x:Key="SettingsSectionBrush" Color="#3F7300"/>
                     <SolidColorBrush x:Key="EffectIconBrush" Color="#3F7300"/>
@@ -48,9 +66,8 @@
                     <SolidColorBrush x:Key="GlassFillBrush" Color="{ThemeResource SystemColorWindowColor}"/>
                     <SolidColorBrush x:Key="GlassStrokeBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                     <SolidColorBrush x:Key="SegmentTrackBrush" Color="{ThemeResource SystemColorWindowColor}"/>
-                    <SolidColorBrush x:Key="SegmentSelectedBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
-                    <SolidColorBrush x:Key="SegmentSelectedStrokeBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
-                    <SolidColorBrush x:Key="SegmentSelectedTextBrush" Color="{ThemeResource SystemColorHighlightTextColor}"/>
+                    <SolidColorBrush x:Key="SegmentHoverBrush" Color="{ThemeResource SystemColorButtonFaceColor}"/>
+                    <SolidColorBrush x:Key="SegmentPressedBrush" Color="{ThemeResource SystemColorButtonFaceColor}"/>
                     <SolidColorBrush x:Key="SettingsSectionBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                     <SolidColorBrush x:Key="EffectIconBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
                     <SolidColorBrush x:Key="ListenerFaderBrush" Color="#FFFFFF"/>
@@ -75,9 +92,8 @@
             <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" Color="#B8FF33"/>
             <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeChecked" Color="#A6FF00"/>
             <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="#000000"/>
-            <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#A6FF00"/>
-            <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#B8FF33"/>
-            <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#000000"/>
+            <!-- Native buttons read these values for both implicit and explicit styles. -->
+            <CornerRadius x:Key="ControlCornerRadius">8</CornerRadius>
             <SolidColorBrush x:Key="ProgressBarForeground" Color="#A6FF00"/>
 
             <!--
@@ -140,11 +156,14 @@
                 <Setter Property="Background" Value="{ThemeResource GlassStrokeBrush}"/>
             </Style>
             <!-- A switch at the end of a settings row: no On/Off words, flush with the row's edge. -->
-            <Style x:Key="RowToggleStyle" TargetType="ToggleSwitch">
+            <Style x:Key="RowToggleStyle" TargetType="ToggleSwitch" BasedOn="{StaticResource DefaultToggleSwitchStyle}">
                 <Setter Property="OnContent" Value=""/>
                 <Setter Property="OffContent" Value=""/>
                 <Setter Property="MinWidth" Value="0"/>
-                <Setter Property="Margin" Value="0,0,-12,0"/>
+                <!-- Only the track is visible. Exclude the template's empty label column. -->
+                <Setter Property="Width" Value="40"/>
+                <Setter Property="HorizontalAlignment" Value="Right"/>
+                <Setter Property="VerticalAlignment" Value="Center"/>
             </Style>
             <Style x:Key="SettingsNoteStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorTertiaryBrush}"/>
@@ -160,12 +179,56 @@
             </Style>
 
             <!-- Borderless icon button for toolbars and list rows. -->
-            <Style x:Key="QuietButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
-                <Setter Property="Background" Value="Transparent"/>
-                <Setter Property="BorderBrush" Value="Transparent"/>
-                <Setter Property="BorderThickness" Value="0"/>
+            <Style x:Key="QuietButtonStyle" TargetType="Button">
                 <Setter Property="Padding" Value="0"/>
+                <Setter Property="MinWidth" Value="0"/>
+                <Setter Property="MinHeight" Value="0"/>
                 <Setter Property="CornerRadius" Value="8"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="Foreground" Value="{ThemeResource ButtonForeground}"/>
+                <Setter Property="HorizontalAlignment" Value="Left"/>
+                <Setter Property="VerticalAlignment" Value="Center"/>
+                <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                <Setter Property="VerticalContentAlignment" Value="Center"/>
+                <Setter Property="UseSystemFocusVisuals" Value="True"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Grid x:Name="RootGrid" CornerRadius="{TemplateBinding CornerRadius}" Background="{TemplateBinding Background}"
+                                  BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal"/>
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="RootGrid.Background" Value="{ThemeResource SegmentHoverBrush}"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="RootGrid.Background" Value="{ThemeResource SegmentPressedBrush}"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Opacity" Value="0.45"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                                <ContentPresenter x:Name="ContentPresenter"
+                                    Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                    ContentTransitions="{TemplateBinding ContentTransitions}"
+                                    Foreground="{TemplateBinding Foreground}"
+                                    HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                    VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                    Padding="{TemplateBinding Padding}"
+                                    AutomationProperties.AccessibilityView="Raw"/>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
             </Style>
 
             <!-- Solid effect glyphs in the accent colour (a deeper green in light theme). -->
@@ -236,9 +299,19 @@
             <Style x:Key="MonitorFaderStyle" TargetType="Slider" BasedOn="{StaticResource MixerFaderStyle}">
                 <Setter Property="Foreground" Value="{ThemeResource MonitorFaderBrush}"/>
             </Style>
-            <!-- One segment of a segmented control: an accent-edged pill marks the selected one. -->
+            <Style x:Key="SegmentTrackStyle" TargetType="Border">
+                <Setter Property="Padding" Value="2"/>
+                <Setter Property="CornerRadius" Value="10"/>
+                <Setter Property="Background" Value="{ThemeResource SegmentTrackBrush}"/>
+            </Style>
+
+            <!-- RadioButton drives pointer and check states independently. Keep the
+                 selected fill above the resting fill so hover cannot undo selection. -->
             <Style x:Key="SegmentStyle" TargetType="RadioButton">
                 <Setter Property="MinWidth" Value="0"/>
+                <Setter Property="Padding" Value="12,6"/>
+                <Setter Property="CornerRadius" Value="8"/>
+                <Setter Property="BorderThickness" Value="0"/>
                 <Setter Property="HorizontalAlignment" Value="Stretch"/>
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
                 <Setter Property="UseSystemFocusVisuals" Value="True"/>
@@ -246,26 +319,34 @@
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="RadioButton">
-                            <Grid Background="Transparent">
+                            <Grid>
                                 <VisualStateManager.VisualStateGroups>
                                     <VisualStateGroup x:Name="CommonStates">
                                         <VisualState x:Name="Normal"/>
                                         <VisualState x:Name="PointerOver">
-                                            <VisualState.Setters><Setter Target="Label.Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}"/></VisualState.Setters>
+                                            <VisualState.Setters>
+                                                <Setter Target="Rest.Background" Value="{ThemeResource SegmentHoverBrush}"/>
+                                                <Setter Target="Selected.Background" Value="{ThemeResource AccentButtonBackgroundPointerOver}"/>
+                                            </VisualState.Setters>
                                         </VisualState>
                                         <VisualState x:Name="Pressed">
-                                            <VisualState.Setters><Setter Target="Label.Opacity" Value="0.7"/></VisualState.Setters>
+                                            <VisualState.Setters>
+                                                <Setter Target="Rest.Background" Value="{ThemeResource SegmentPressedBrush}"/>
+                                                <Setter Target="Selected.Background" Value="{ThemeResource AccentButtonBackgroundPressed}"/>
+                                            </VisualState.Setters>
                                         </VisualState>
                                         <VisualState x:Name="Disabled">
-                                            <VisualState.Setters><Setter Target="Label.Foreground" Value="{ThemeResource TextFillColorDisabledBrush}"/></VisualState.Setters>
+                                            <VisualState.Setters>
+                                                <Setter Target="Selected.Opacity" Value="0.45"/>
+                                                <Setter Target="Label.Opacity" Value="0.45"/>
+                                            </VisualState.Setters>
                                         </VisualState>
                                     </VisualStateGroup>
                                     <VisualStateGroup x:Name="CheckStates">
                                         <VisualState x:Name="Checked">
                                             <VisualState.Setters>
-                                                <Setter Target="Pill.Background" Value="{ThemeResource SegmentSelectedBrush}"/>
-                                                <Setter Target="Pill.BorderBrush" Value="{ThemeResource SegmentSelectedStrokeBrush}"/>
-                                                <Setter Target="Label.Foreground" Value="{ThemeResource SegmentSelectedTextBrush}"/>
+                                                <Setter Target="Selected.Visibility" Value="Visible"/>
+                                                <Setter Target="Label.Foreground" Value="{ThemeResource AccentButtonForeground}"/>
                                                 <Setter Target="Label.FontWeight" Value="SemiBold"/>
                                             </VisualState.Setters>
                                         </VisualState>
@@ -273,98 +354,28 @@
                                         <VisualState x:Name="Indeterminate"/>
                                     </VisualStateGroup>
                                 </VisualStateManager.VisualStateGroups>
-                                <Border x:Name="Pill" CornerRadius="6" BorderThickness="1" BorderBrush="Transparent" Background="Transparent"/>
-                                <ContentPresenter x:Name="Label" Content="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="12,6"/>
+                                <Border x:Name="Rest" CornerRadius="{TemplateBinding CornerRadius}" Background="Transparent"/>
+                                <Border x:Name="Selected" CornerRadius="{TemplateBinding CornerRadius}" Background="{ThemeResource AccentButtonBackground}" Visibility="Collapsed"/>
+                                <ContentPresenter x:Name="Label" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                    FontSize="{TemplateBinding FontSize}" Foreground="{TemplateBinding Foreground}"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}"/>
                             </Grid>
                         </ControlTemplate>
                     </Setter.Value>
                 </Setter>
             </Style>
-            <!-- Section tabs remain visually distinct from a view's segmented controls. -->
-            <Style x:Key="SectionTabStyle" TargetType="RadioButton">
-                <Setter Property="MinWidth" Value="0"/>
-                <Setter Property="Height" Value="34"/>
-                <Setter Property="Padding" Value="14,0"/>
-                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
-                <Setter Property="UseSystemFocusVisuals" Value="True"/>
-                <Setter Property="FocusVisualMargin" Value="-1"/>
-                <Setter Property="Template">
-                    <Setter.Value>
-                        <ControlTemplate TargetType="RadioButton">
-                            <Grid Background="Transparent" CornerRadius="6">
-                                <VisualStateManager.VisualStateGroups>
-                                    <VisualStateGroup x:Name="CommonStates">
-                                        <VisualState x:Name="Normal"/>
-                                        <VisualState x:Name="PointerOver">
-                                            <VisualState.Setters><Setter Target="Hover.Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}"/></VisualState.Setters>
-                                        </VisualState>
-                                        <VisualState x:Name="Pressed">
-                                            <VisualState.Setters><Setter Target="Hover.Background" Value="{ThemeResource SubtleFillColorTertiaryBrush}"/></VisualState.Setters>
-                                        </VisualState>
-                                    </VisualStateGroup>
-                                    <VisualStateGroup x:Name="CheckStates">
-                                        <VisualState x:Name="Checked">
-                                            <VisualState.Setters>
-                                                <Setter Target="Indicator.Opacity" Value="1"/>
-                                                <Setter Target="Label.Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}"/>
-                                            </VisualState.Setters>
-                                        </VisualState>
-                                        <VisualState x:Name="Unchecked"/>
-                                    </VisualStateGroup>
-                                </VisualStateManager.VisualStateGroups>
-                                <Border x:Name="Hover" CornerRadius="6"/>
-                                <ContentPresenter x:Name="Label" Content="{TemplateBinding Content}" FontWeight="SemiBold" FontSize="{TemplateBinding FontSize}" Foreground="{TemplateBinding Foreground}" Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                <Border x:Name="Indicator" Height="3" Width="20" CornerRadius="2" VerticalAlignment="Bottom" Background="{ThemeResource AccentFillColorDefaultBrush}" Opacity="0"/>
-                            </Grid>
-                        </ControlTemplate>
-                    </Setter.Value>
-                </Setter>
-            </Style>
-            <!-- A smaller segment for in-editor toolbars: icon or short label, set by Padding. -->
-            <Style x:Key="CompactSegmentStyle" TargetType="RadioButton">
-                <Setter Property="MinWidth" Value="0"/>
+            <Style x:Key="CompactSegmentStyle" TargetType="RadioButton" BasedOn="{StaticResource SegmentStyle}">
                 <Setter Property="Padding" Value="7,5"/>
                 <Setter Property="FontSize" Value="12"/>
-                <Setter Property="HorizontalAlignment" Value="Stretch"/>
-                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
-                <Setter Property="UseSystemFocusVisuals" Value="True"/>
-                <Setter Property="FocusVisualMargin" Value="-1"/>
-                <Setter Property="Template">
-                    <Setter.Value>
-                        <ControlTemplate TargetType="RadioButton">
-                            <Grid Background="Transparent">
-                                <VisualStateManager.VisualStateGroups>
-                                    <VisualStateGroup x:Name="CommonStates">
-                                        <VisualState x:Name="Normal"/>
-                                        <VisualState x:Name="PointerOver">
-                                            <VisualState.Setters><Setter Target="Label.Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}"/></VisualState.Setters>
-                                        </VisualState>
-                                        <VisualState x:Name="Pressed">
-                                            <VisualState.Setters><Setter Target="Label.Opacity" Value="0.7"/></VisualState.Setters>
-                                        </VisualState>
-                                        <VisualState x:Name="Disabled">
-                                            <VisualState.Setters><Setter Target="Label.Foreground" Value="{ThemeResource TextFillColorDisabledBrush}"/></VisualState.Setters>
-                                        </VisualState>
-                                    </VisualStateGroup>
-                                    <VisualStateGroup x:Name="CheckStates">
-                                        <VisualState x:Name="Checked">
-                                            <VisualState.Setters>
-                                                <Setter Target="Pill.Background" Value="{ThemeResource SegmentSelectedBrush}"/>
-                                                <Setter Target="Pill.BorderBrush" Value="{ThemeResource SegmentSelectedStrokeBrush}"/>
-                                                <Setter Target="Label.Foreground" Value="{ThemeResource SegmentSelectedTextBrush}"/>
-                                                <Setter Target="Label.FontWeight" Value="SemiBold"/>
-                                            </VisualState.Setters>
-                                        </VisualState>
-                                        <VisualState x:Name="Unchecked"/>
-                                        <VisualState x:Name="Indeterminate"/>
-                                    </VisualStateGroup>
-                                </VisualStateManager.VisualStateGroups>
-                                <Border x:Name="Pill" CornerRadius="6" BorderThickness="1" BorderBrush="Transparent" Background="Transparent"/>
-                                <ContentPresenter x:Name="Label" Content="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}"/>
-                            </Grid>
-                        </ControlTemplate>
-                    </Setter.Value>
-                </Setter>
+            </Style>
+            <Style x:Key="SectionTabStyle" TargetType="RadioButton" BasedOn="{StaticResource SegmentStyle}">
+                <Setter Property="Height" Value="34"/>
+                <Setter Property="Padding" Value="14,0"/>
+                <Setter Property="Margin" Value="1,0"/>
+            </Style>
+
+            <Style TargetType="ScrollViewer" BasedOn="{StaticResource DefaultScrollViewerStyle}">
+                <Setter Property="local:ScrollEdgeFade.IsEnabled" Value="True"/>
             </Style>
         </ResourceDictionary>
     </Application.Resources>

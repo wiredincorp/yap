@@ -4,7 +4,11 @@
 //!
 //! The audio thread only copies a mono mix into lock-free rings and raises a
 //! few atomics. The FFTs run on the control side, in [`Analyzer::update`].
-use crate::chain::{MAX_EFFECTS, MAX_EQ_BANDS};
+use crate::chain::MAX_EFFECTS;
+
+/// Bands of an EQ whose live gain is reported. Clients map this layout, so it
+/// stays when an EQ holds more ([`crate::chain::MAX_EQ_BANDS`]).
+pub const REPORTED_EQ_BANDS: usize = 8;
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::f64::consts::PI;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -40,7 +44,7 @@ pub fn bin_frequency(index: usize) -> f64 {
 pub struct Telemetry {
     input: [AtomicU32; MAX_EFFECTS],
     reduction: [AtomicU32; MAX_EFFECTS],
-    bands: [[AtomicU32; MAX_EQ_BANDS]; MAX_EFFECTS],
+    bands: [[AtomicU32; REPORTED_EQ_BANDS]; MAX_EFFECTS],
 }
 
 impl Telemetry {
@@ -53,7 +57,9 @@ impl Telemetry {
     }
 
     pub(crate) fn set_band(&self, stage: usize, band: usize, delta_db: f32) {
-        self.bands[stage][band].store(delta_db.to_bits(), Ordering::Relaxed);
+        if let Some(slot) = self.bands[stage].get(band) {
+            slot.store(delta_db.to_bits(), Ordering::Relaxed);
+        }
     }
 }
 
@@ -106,7 +112,7 @@ pub struct AnalysisFrame {
     /// Deepest gain reduction of each stage, in dB (0 or negative).
     pub stage_reduction_db: [f32; MAX_EFFECTS],
     /// Gain change of each dynamic EQ band, in dB.
-    pub band_delta_db: [[f32; MAX_EQ_BANDS]; MAX_EFFECTS],
+    pub band_delta_db: [[f32; REPORTED_EQ_BANDS]; MAX_EFFECTS],
 }
 
 /// How one display point reads the FFT.
@@ -219,7 +225,7 @@ pub fn analysis(sample_rate: u32) -> (AnalysisTap, Analyzer) {
             output: [FLOOR_DB; SPECTRUM_BINS],
             stage_input_db: [FLOOR_DB; MAX_EFFECTS],
             stage_reduction_db: [0.0; MAX_EFFECTS],
-            band_delta_db: [[0.0; MAX_EQ_BANDS]; MAX_EFFECTS],
+            band_delta_db: [[0.0; REPORTED_EQ_BANDS]; MAX_EFFECTS],
         },
     };
     (
@@ -331,7 +337,7 @@ impl Analyzer {
             let reduction =
                 f32::from_bits(self.telemetry.reduction[stage].swap(0, Ordering::Relaxed));
             self.frame.stage_reduction_db[stage] = -reduction;
-            for band in 0..MAX_EQ_BANDS {
+            for band in 0..REPORTED_EQ_BANDS {
                 self.frame.band_delta_db[stage][band] =
                     f32::from_bits(self.telemetry.bands[stage][band].load(Ordering::Relaxed));
             }

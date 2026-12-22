@@ -551,6 +551,12 @@ public sealed record EffectConfig
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<EqBand>? Bands { get; init; }
+    /// <summary>Equalizer only: level of the whole EQ, such as a headphone correction's preamp.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public float OutputDb { get; init; }
+    /// <summary>A name of its own, such as the headphones a correction is for.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public string? Label { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public PluginRef? Plugin { get; init; }
 
@@ -564,6 +570,7 @@ public sealed record EffectConfig
         && ReleaseMs.Equals(other.ReleaseMs) && CeilingDb.Equals(other.CeilingDb) && Plugin == other.Plugin
         && SlopeDb.Equals(other.SlopeDb) && KneeDb.Equals(other.KneeDb) && Mix.Equals(other.Mix)
         && RangeDb.Equals(other.RangeDb) && HoldMs.Equals(other.HoldMs) && Inline == other.Inline
+        && OutputDb.Equals(other.OutputDb) && Label == other.Label
         && HighQuality == other.HighQuality && VoiceAware == other.VoiceAware
         && (Bands is null ? other.Bands is null : other.Bands is not null && Bands.SequenceEqual(other.Bands));
 
@@ -579,7 +586,7 @@ public sealed record EffectConfig
 /// <summary>Band limits; they match <c>MAX_EQ_BANDS</c>, <c>CUT_SLOPES</c> and the validation in chain.rs.</summary>
 public static class EqLimits
 {
-    public const int MaxBands = 8;
+    public const int MaxBands = 16;
     public const float MaxGainDb = 30;
     public const float MinQ = 0.1f, MaxQ = 40;
     public const float MaxRangeDb = 30;

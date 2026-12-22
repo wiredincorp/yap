@@ -1,0 +1,672 @@
+//! What yap keeps in `%APPDATA%\MicChain`, shared with the WinUI app: ui.json,
+//! the soundboard folder and the plugin scan. Keys this app does not know are
+//! left as they are.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use windows::Win32::Media::MediaFoundation::{
+    IMFSourceReader, MF_API_VERSION, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS,
+    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READER_ALL_STREAMS,
+    MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READERF_ENDOFSTREAM, MFAudioFormat_PCM,
+    MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Audio, MFSTARTUP_FULL, MFStartup,
+};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::core::HSTRING;
+
+pub fn data_folder() -> PathBuf {
+    PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("MicChain")
+}
+
+/// Writes through a temporary file, so a crash never leaves half a file.
+fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    fs::write(&temporary, text)?;
+    fs::rename(&temporary, path)
+}
+
+/// A random-enough 32-digit ID for sounds and plugin instances.
+pub fn new_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let part = || {
+        // Each RandomState has its own random keys.
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u128(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+        );
+        hasher.finish()
+    };
+    format!("{:016x}{:016x}", part(), part())
+}
+
+/// ui.json.
+pub struct Prefs {
+    values: Map<String, Value>,
+    /// Off for test runs, which must not touch the user's settings.
+    persist: bool,
+}
+
+impl Prefs {
+    fn path() -> PathBuf {
+        data_folder().join("ui.json")
+    }
+
+    pub fn load(persist: bool) -> Self {
+        let text = fs::read_to_string(Self::path());
+        // Every yap leaves a ui.json, so none means this is the first run.
+        let first_run = matches!(&text, Err(error) if error.kind() == io::ErrorKind::NotFound);
+        let mut values: Map<String, Value> = text
+            .ok()
+            .and_then(|text| serde_json::from_str(text.trim_start_matches('\u{feff}')).ok())
+            .unwrap_or_default();
+        if first_run {
+            values.insert("SetupGuideSeen".into(), json!(false));
+        }
+        Self { values, persist }
+    }
+
+    pub fn text(&self, key: &str) -> Option<&str> {
+        self.values.get(key).and_then(Value::as_str)
+    }
+
+    pub fn number(&self, key: &str) -> Option<f64> {
+        self.values.get(key).and_then(Value::as_f64)
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.values.get(key)
+    }
+
+    pub fn set(&mut self, key: &str, value: Value) {
+        if self.values.get(key) == Some(&value) {
+            return;
+        }
+        self.values.insert(key.into(), value);
+        if self.persist {
+            let _ = write_atomic(
+                &Self::path(),
+                &Value::Object(self.values.clone()).to_string(),
+            );
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoundClip {
+    pub id: String,
+    pub name: String,
+    pub file: String,
+    pub duration_ms: f64,
+    #[serde(default)]
+    pub start_ms: f64,
+    #[serde(default)]
+    pub end_ms: Option<f64>,
+    #[serde(default = "unity")]
+    pub volume: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+fn unity() -> f64 {
+    1.0
+}
+
+impl SoundClip {
+    pub fn end(&self) -> f64 {
+        self.end_ms
+            .unwrap_or(self.duration_ms)
+            .clamp(0.0, self.duration_ms)
+    }
+
+    pub fn length_ms(&self) -> f64 {
+        (self.end() - self.start_ms.min(self.end())).max(0.0)
+    }
+}
+
+/// Pad colours: name, pad fill (white text stays readable on it) and swatch.
+pub const PAD_COLORS: [(&str, u32, u32); 8] = [
+    ("Red", 0x903343, 0xFF6B77),
+    ("Orange", 0x89441F, 0xFF994D),
+    ("Yellow", 0x73570E, 0xFFD34D),
+    ("Green", 0x24643D, 0x72D987),
+    ("Teal", 0x146266, 0x42D7CA),
+    ("Blue", 0x294F92, 0x64AAFF),
+    ("Purple", 0x604095, 0xBB94FF),
+    ("Pink", 0x88345F, 0xFF83C5),
+];
+
+pub const MAX_SOUNDS: usize = 96;
+pub const SOUND_EXTENSIONS: [&str; 15] = [
+    "wav", "mp3", "m4a", "aac", "wma", "flac", "ogg", "opus", "mp4", "m4v", "mov", "mkv", "webm",
+    "avi", "wmv",
+];
+
+#[derive(Default, Serialize, Deserialize)]
+struct SoundboardDocument {
+    #[serde(default)]
+    sounds: Vec<SoundClip>,
+    #[serde(default = "unity")]
+    volume: f64,
+}
+
+pub struct Soundboard {
+    pub folder: PathBuf,
+    pub clips: Vec<SoundClip>,
+    pub volume: f32,
+}
+
+impl Soundboard {
+    pub fn load() -> Self {
+        let folder = data_folder().join("Soundboard");
+        let document: SoundboardDocument = fs::read_to_string(folder.join("soundboard.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or(SoundboardDocument {
+                sounds: Vec::new(),
+                volume: 1.0,
+            });
+        let clips = document
+            .sounds
+            .into_iter()
+            .filter(|clip| !clip.id.is_empty() && folder.join(&clip.file).is_file())
+            .collect();
+        Self {
+            folder,
+            clips,
+            volume: document.volume.clamp(0.0, 2.0) as f32,
+        }
+    }
+
+    pub fn save(&self) {
+        let document = SoundboardDocument {
+            sounds: self.clips.clone(),
+            volume: f64::from(self.volume),
+        };
+        if let Ok(text) = serde_json::to_string_pretty(&document) {
+            let _ = write_atomic(&self.folder.join("soundboard.json"), &text);
+        }
+    }
+
+    pub fn clip_mut(&mut self, id: &str) -> Option<&mut SoundClip> {
+        self.clips.iter_mut().find(|clip| clip.id == id)
+    }
+
+    pub fn clip(&self, id: &str) -> Option<&SoundClip> {
+        self.clips.iter().find(|clip| clip.id == id)
+    }
+
+    pub fn path_of(&self, clip: &SoundClip) -> PathBuf {
+        self.folder.join(&clip.file)
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        let Some(index) = self.clips.iter().position(|clip| clip.id == id) else {
+            return;
+        };
+        let clip = self.clips.remove(index);
+        self.save();
+        // Only files inside the folder are ours to delete.
+        for file in [Some(clip.file), clip.image].into_iter().flatten() {
+            if Path::new(&file)
+                .file_name()
+                .is_some_and(|name| name == file.as_str())
+            {
+                let _ = fs::remove_file(self.folder.join(file));
+            }
+        }
+    }
+
+    pub fn sort_by_color(&mut self) {
+        self.clips.sort_by_key(|clip| {
+            clip.color
+                .as_deref()
+                .and_then(|name| {
+                    PAD_COLORS
+                        .iter()
+                        .position(|c| c.0.eq_ignore_ascii_case(name))
+                })
+                .unwrap_or(PAD_COLORS.len())
+        });
+        self.save();
+    }
+}
+
+/// A sound's name from its file name.
+fn name_for(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .replace(['_', '-'], " ");
+    let name: String = stem
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(48)
+        .collect();
+    if name.is_empty() {
+        "Sound".into()
+    } else {
+        name
+    }
+}
+
+/// Converts any audio or video file Windows can decode to a 16-bit WAV in
+/// `folder`. Slow: run it off the UI thread.
+pub fn import_sound(folder: &Path, source: &Path) -> Result<SoundClip, String> {
+    let shown = source
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let (rate, channels, pcm) =
+        decode(source).map_err(|_| format!("Windows can't read {shown}."))?;
+    let frame = usize::from(channels) * 2;
+    if frame == 0 || pcm.len() < frame {
+        return Err(format!("{shown} has no sound."));
+    }
+    let id = new_id();
+    let file = format!("{id}.wav");
+    let mut wav = Vec::with_capacity(pcm.len() + 44);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(pcm.len() as u32 + 36).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&channels.to_le_bytes());
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&(rate * frame as u32).to_le_bytes());
+    wav.extend_from_slice(&(frame as u16).to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+    wav.extend_from_slice(&pcm);
+    fs::create_dir_all(folder)
+        .and_then(|()| fs::write(folder.join(&file), wav))
+        .map_err(|error| format!("Couldn't save {shown}: {error}"))?;
+    Ok(SoundClip {
+        id,
+        name: name_for(source),
+        file,
+        duration_ms: (pcm.len() / frame) as f64 * 1000.0 / f64::from(rate),
+        start_ms: 0.0,
+        end_ms: None,
+        volume: 1.0,
+        image: None,
+        color: None,
+    })
+}
+
+/// Decodes the first audio track to 16-bit PCM with Media Foundation.
+fn decode(source: &Path) -> windows::core::Result<(u32, u16, Vec<u8>)> {
+    // Ten minutes of 48 kHz stereo; a pad needs far less.
+    const LIMIT: usize = 48_000 * 4 * 600;
+    let audio = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+    // SAFETY: plain COM calls on objects owned here; each locked buffer is
+    // copied within its reported length and unlocked before release.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        MFStartup(MF_API_VERSION, MFSTARTUP_FULL)?;
+        let reader: IMFSourceReader =
+            MFCreateSourceReaderFromURL(&HSTRING::from(source.as_os_str()), None)?;
+        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+        reader.SetStreamSelection(audio, true)?;
+        let wanted = MFCreateMediaType()?;
+        wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        wanted.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+        wanted.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        reader.SetCurrentMediaType(audio, None, &wanted)?;
+        let actual = reader.GetCurrentMediaType(audio)?;
+        let rate = actual.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?;
+        let channels = actual.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)? as u16;
+        let mut pcm = Vec::new();
+        while pcm.len() < LIMIT {
+            let mut flags = 0u32;
+            let mut sample = None;
+            reader.ReadSample(audio, 0, None, Some(&mut flags), None, Some(&mut sample))?;
+            if let Some(sample) = sample {
+                let buffer = sample.ConvertToContiguousBuffer()?;
+                let mut data = std::ptr::null_mut();
+                let mut length = 0u32;
+                buffer.Lock(&mut data, None, Some(&mut length))?;
+                pcm.extend_from_slice(std::slice::from_raw_parts(data, length as usize));
+                buffer.Unlock()?;
+            }
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                break;
+            }
+        }
+        Ok((rate, channels, pcm))
+    }
+}
+
+/// The loudest sample in each of `buckets` slices of a 16-bit or float WAV, 0 to 1.
+pub fn wave_peaks(path: &Path, buckets: usize) -> Vec<f32> {
+    let bytes = fs::read(path).unwrap_or_default();
+    let word = |at: usize| {
+        bytes
+            .get(at..at + 4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
+    };
+    let mut peaks = vec![0.0f32; buckets];
+    let (mut at, mut bits) = (12, 16);
+    while let Some(size) = word(at + 4) {
+        let body = at + 8;
+        match &bytes[at..at + 4] {
+            b"fmt " => bits = word(body + 12).map_or(16, |w| w >> 16),
+            b"data" => {
+                let data = &bytes[body..bytes.len().min(body + size)];
+                let width = bits / 8;
+                if !matches!(bits, 16 | 32) || data.len() < width {
+                    return peaks;
+                }
+                let count = data.len() / width;
+                for (i, sample) in data.chunks_exact(width).enumerate() {
+                    let value = if bits == 16 {
+                        f32::from(i16::from_le_bytes([sample[0], sample[1]])) / 32768.0
+                    } else {
+                        f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]])
+                    };
+                    let slot = &mut peaks[(i * buckets / count).min(buckets - 1)];
+                    *slot = slot.max(value.abs().min(1.0));
+                }
+                return peaks;
+            }
+            _ => {}
+        }
+        at = body + size + (size & 1);
+    }
+    peaks
+}
+
+/// An effect found by a plugin scan (plugin-scan.json).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginEntry {
+    pub path: String,
+    pub class_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub vendor: String,
+    #[serde(default)]
+    pub sub_categories: String,
+}
+
+/// One scanned file (plugin-scan-cache.json).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ScannedFile {
+    bundle: String,
+    stamp: String,
+    effects: Vec<PluginEntry>,
+    problem: Option<String>,
+}
+
+/// A file of the data folder, or `None` when it is missing or broken.
+pub fn read_data<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
+    let text = fs::read_to_string(data_folder().join(name)).ok()?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+pub fn write_data(name: &str, value: &Value) {
+    let _ = write_atomic(&data_folder().join(name), &format!("{value:#}"));
+}
+
+pub fn plugin_folders(extra: &str) -> Vec<PathBuf> {
+    let programs = PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default());
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
+    let mut folders = vec![
+        local.join(r"Programs\Common\VST3"),
+        programs.join(r"Common Files\VST3"),
+        programs.join("VSTPlugins"),
+        programs.join(r"Steinberg\VSTPlugins"),
+        programs.join(r"Common Files\VST2"),
+        programs.join(r"Common Files\Steinberg\VST2"),
+    ];
+    folders.extend(
+        extra
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(PathBuf::from),
+    );
+    folders
+}
+
+fn find_plugins(folder: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        let extension = path
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        // A .vst3 is a file, or a bundle folder that is one plugin.
+        if extension == "vst3" || (extension == "dll" && path.is_file()) {
+            found.push(path);
+        } else if depth > 0 && path.is_dir() {
+            find_plugins(&path, depth - 1, found);
+        }
+    }
+}
+
+/// Size, time (in .NET ticks, as the WinUI app writes them) and name of the
+/// module a bundle loads; `None` for a leftover folder without one.
+fn stamp(bundle: &Path) -> Option<String> {
+    let module = if bundle.is_file() {
+        bundle.to_owned()
+    } else {
+        fs::read_dir(bundle.join(r"Contents\x86_64-win"))
+            .ok()?
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("vst3"))
+            })?
+    };
+    let meta = fs::metadata(&module).ok()?;
+    let since = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    let ticks = 621_355_968_000_000_000u128 + since.as_nanos() / 100;
+    Some(format!(
+        "{}:{ticks}:{}",
+        meta.len(),
+        module.file_name()?.to_string_lossy()
+    ))
+}
+
+/// Looks for new and changed plugins. Each file is opened in its own engine
+/// process, so a plugin that crashes cannot take yap down. Slow: run it off
+/// the UI thread. Returns how many effects were found.
+pub fn scan_plugins(
+    engine: &Path,
+    extra: &str,
+    progress: impl Fn(String),
+) -> Result<usize, String> {
+    let cache_path = data_folder().join("plugin-scan-cache.json");
+    let cache: Vec<ScannedFile> = fs::read_to_string(&cache_path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let mut files = Vec::new();
+    for folder in plugin_folders(extra) {
+        find_plugins(&folder, 6, &mut files);
+    }
+    files.sort();
+    files.dedup();
+    let total = files.len();
+    let mut items = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        let Some(stamp) = stamp(file) else { continue };
+        let bundle = file.to_string_lossy().into_owned();
+        if let Some(known) = cache.iter().find(|c| {
+            c.stamp == stamp && c.problem.is_none() && c.bundle.eq_ignore_ascii_case(&bundle)
+        }) {
+            items.push(known.clone());
+            continue;
+        }
+        progress(format!(
+            "{} of {total}: {}",
+            index + 1,
+            file.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        let (effects, problem) = match inspect(engine, file) {
+            Ok(report) => (effects_in(&bundle, &report), None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        items.push(ScannedFile {
+            bundle,
+            stamp,
+            effects,
+            problem,
+        });
+    }
+    let effects: Vec<&PluginEntry> = items.iter().flat_map(|item| &item.effects).collect();
+    let save = |path: &Path, value: Value| {
+        write_atomic(path, &format!("{value:#}"))
+            .map_err(|e| format!("Couldn't save the plugin list: {e}"))
+    };
+    save(&cache_path, json!(items))?;
+    save(&data_folder().join("plugin-scan.json"), json!(effects))?;
+    Ok(effects.len())
+}
+
+fn inspect(engine: &Path, file: &Path) -> Result<Value, String> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    let mut child = Command::new(engine)
+        .arg("--inspect-vst3")
+        .arg(file)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let mut stdout = child.stdout.take().ok_or("no output")?;
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stdout.read_to_string(&mut text);
+        text
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("did not answer in 30 seconds".into());
+            }
+        }
+    };
+    let text = reader.join().unwrap_or_default();
+    if !status.success() {
+        return Err(format!("could not be opened ({status})"));
+    }
+    serde_json::from_str(&text).map_err(|error| error.to_string())
+}
+
+fn effects_in(bundle: &str, report: &Value) -> Vec<PluginEntry> {
+    let text = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().trim().to_owned();
+    let factory_vendor = text(report, "vendor");
+    let classes = report["classes"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    classes
+        .iter()
+        .filter(|class| class["category"] == "Audio Module Class")
+        .map(|class| {
+            let vendor = text(class, "vendor");
+            PluginEntry {
+                path: bundle.into(),
+                class_id: text(class, "id"),
+                name: text(class, "name"),
+                vendor: if vendor.is_empty() {
+                    factory_vendor.clone()
+                } else {
+                    vendor
+                },
+                sub_categories: text(class, "subCategories"),
+            }
+        })
+        .filter(|entry| {
+            // yap processes a microphone: a plugin needs an audio input.
+            let has = |part: &str| {
+                entry
+                    .sub_categories
+                    .split('|')
+                    .any(|p| p.trim().eq_ignore_ascii_case(part))
+            };
+            !has("Instrument") || has("Fx")
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_come_from_file_names() {
+        assert_eq!(
+            name_for(Path::new(r"C:\a\air_horn--loud.mp3")),
+            "air horn loud"
+        );
+        assert_eq!(name_for(Path::new("--.wav")), "Sound");
+    }
+
+    #[test]
+    fn imports_a_wav_and_reads_its_peaks() {
+        let folder = std::env::temp_dir().join(format!("yap-gpui-{}", new_id()));
+        fs::create_dir_all(&folder).unwrap();
+        // Half a second of mono at 48 kHz: silence, then half scale.
+        let samples: Vec<u8> = (0..24_000)
+            .flat_map(|i| (if i < 12_000 { 0i16 } else { 16_384 }).to_le_bytes())
+            .collect();
+        let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+        wav[4..8].copy_from_slice(&(samples.len() as u32 + 36).to_le_bytes());
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&96_000u32.to_le_bytes());
+        wav.extend_from_slice(b"\x02\0\x10\0data");
+        wav.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&samples);
+        let source = folder.join("my_sound.wav");
+        fs::write(&source, wav).unwrap();
+
+        let clip = import_sound(&folder, &source).unwrap();
+        assert_eq!(clip.name, "my sound");
+        assert!(
+            (clip.duration_ms - 500.0).abs() < 1.0,
+            "{}",
+            clip.duration_ms
+        );
+        let peaks = wave_peaks(&folder.join(&clip.file), 4);
+        assert!(
+            peaks[0] < 0.01 && (peaks[3] - 0.5).abs() < 0.01,
+            "{peaks:?}"
+        );
+        assert!(import_sound(&folder, &folder.join("missing.mp3")).is_err());
+        fs::remove_dir_all(folder).unwrap();
+    }
+}

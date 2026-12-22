@@ -74,13 +74,13 @@ export function Hero({ mic }: { mic: Mic }) {
   }[mic.state];
 
   return (
-    <section id="top" ref={section} className="relative h-[100svh] min-h-[620px] overflow-hidden bg-paper">
+    <section id="top" ref={section} className="relative h-[100svh] min-h-[620px] overflow-hidden bg-paper dark:bg-night">
       <HalftoneField
         variant={theme === 'dark' ? 'dusk' : 'paper'}
         levelRef={mic.levelRef}
         className="hero-field absolute inset-0 h-full w-full"
       />
-      <div className="grain" />
+      <div className="grain dark:hidden" />
 
       <div className="relative z-10 mx-auto flex h-full max-w-[1400px] flex-col px-5 pt-24 pb-[max(1.25rem,env(safe-area-inset-bottom))] md:px-10 md:pt-28 md:pb-10">
         <m.div
@@ -91,11 +91,11 @@ export function Hero({ mic }: { mic: Mic }) {
         >
           <a
             href={WIREDIN_URL}
-            className="label rounded-md bg-paper px-2 py-1.5 text-ink underline-offset-4 hover:underline"
+            className="label rounded-lg bg-paper/85 px-2.5 py-1.5 text-ink underline-offset-4 backdrop-blur-md hover:underline dark:bg-night/85"
           >
-            (wired-in) presents
+            wired-in presents
           </a>
-          <p className="label rounded-md bg-paper px-2 py-1.5 text-right leading-[1.5] text-ink">
+          <p className="label rounded-lg bg-paper/85 px-2.5 py-1.5 text-right leading-[1.5] text-ink backdrop-blur-md dark:bg-night/85">
             v{version}
             <br />
             <span className="text-ink/65">Windows 11 · x64</span>
@@ -144,11 +144,11 @@ export function Hero({ mic }: { mic: Mic }) {
               <br />
               <span className="text-ink/60">Your chain.</span>
             </p>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2 sm:flex-nowrap">
               <a
                 href={DOWNLOAD.href}
                 {...externalProps(DOWNLOAD)}
-                className="flex h-12 flex-1 items-center justify-start gap-2.5 rounded-full bg-ink px-5 text-[15px] font-semibold text-paper transition-transform active:scale-[0.97] md:flex-none md:justify-center md:px-6"
+                className="flex h-12 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-ink px-4 text-[15px] font-semibold text-paper transition-transform active:scale-[0.97] md:flex-none md:px-6"
               >
                 {DOWNLOAD.supported ? (
                   <>
@@ -171,7 +171,7 @@ export function Hero({ mic }: { mic: Mic }) {
                 type="button"
                 onClick={mic.toggle}
                 aria-pressed={live}
-                className={`flex h-12 items-center justify-center gap-2 rounded-full px-5 text-[15px] font-semibold transition-[transform,background-color,color] active:scale-[0.97] ${
+                className={`flex h-12 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-4 text-[15px] font-semibold transition-[transform,background-color,color] active:scale-[0.97] sm:px-5 ${
                   live ? 'bg-ink text-paper' : 'bg-volt text-night'
                 }`}
               >

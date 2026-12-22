@@ -13,10 +13,34 @@ namespace MicChain.App;
 public sealed record SoundClip(string Id, string Name, string File, double DurationMs, double StartMs = 0, double? EndMs = null, double Volume = 1.0,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Image = null)
 {
+    // Only the palette name travels with a clip. Old boards and new media have no color.
+    private readonly string? _color;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Color { get => _color; init => _color = PadColor.Find(value)?.Name; }
+
     [JsonIgnore] public double PlayEndMs => Math.Clamp(EndMs ?? DurationMs, 0, DurationMs);
     [JsonIgnore] public double PlayStartMs => Math.Clamp(StartMs, 0, PlayEndMs);
     [JsonIgnore] public double LengthMs => PlayEndMs - PlayStartMs;
     [JsonIgnore] public bool Trimmed => PlayStartMs > 0 || PlayEndMs < DurationMs;
+}
+
+/// <summary>Menu and sort order. The opaque pad fills support white text and lime playback indicators.</summary>
+internal sealed record PadColor(string Name, int Fill, int Swatch)
+{
+    public static readonly IReadOnlyList<PadColor> Palette =
+    [
+        new("Red",    0x903343, 0xFF6B77),
+        new("Orange", 0x89441F, 0xFF994D),
+        new("Yellow", 0x73570E, 0xFFD34D),
+        new("Green",  0x24643D, 0x72D987),
+        new("Teal",   0x146266, 0x42D7CA),
+        new("Blue",   0x294F92, 0x64AAFF),
+        new("Purple", 0x604095, 0xBB94FF),
+        new("Pink",   0x88345F, 0xFF83C5),
+    ];
+
+    public static PadColor? Find(string? name) =>
+        Palette.FirstOrDefault(color => color.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
 }
 
 public sealed record SoundboardDocument(IReadOnlyList<SoundClip> Sounds, double Volume = 1.0);
@@ -158,6 +182,20 @@ public sealed partial class SoundboardStore
     private static bool IsPlainFileName(string name) =>
         name.Length > 0 && name == System.IO.Path.GetFileName(name) && name.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) < 0 && name is not ("." or "..");
 
+    /// <summary>Sets or clears a sound's pad color. Unknown color names clear it.</summary>
+    public SoundClip? SetColor(string id, string? color)
+    {
+        var index = _clips.FindIndex(c => c.Id == id);
+        if (index < 0) { return null; }
+        var normalized = PadColor.Find(color)?.Name;
+        var old = _clips[index];
+        if (old.Color == normalized) { return old; }
+        var clip = old with { Color = normalized };
+        _clips[index] = clip;
+        Save();
+        return clip;
+    }
+
     public void Move(string id, int to)
     {
         var index = _clips.FindIndex(c => c.Id == id);
@@ -166,6 +204,18 @@ public sealed partial class SoundboardStore
         _clips.RemoveAt(index);
         _clips.Insert(Math.Clamp(to, 0, _clips.Count), clip);
         Save();
+    }
+
+    /// <summary>One explicit reorder. Keeps manual order inside each color and puts uncolored pads last.</summary>
+    public bool SortByColor()
+    {
+        var rank = PadColor.Palette.Select((color, index) => (color.Name, index)).ToDictionary(pair => pair.Name, pair => pair.index);
+        var sorted = _clips.OrderBy(clip => clip.Color is { } name ? rank.GetValueOrDefault(name, rank.Count) : rank.Count).ToArray();
+        if (sorted.SequenceEqual(_clips)) { return false; }
+        _clips.Clear();
+        _clips.AddRange(sorted);
+        Save();
+        return true;
     }
 
     /// <summary>A name for a sound from its file: the file name without extension, tidied.</summary>

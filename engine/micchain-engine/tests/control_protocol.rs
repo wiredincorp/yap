@@ -164,6 +164,37 @@ async fn hello_reports_engine_identity_and_protocol_version() {
 }
 
 #[tokio::test]
+async fn large_presets_round_trip() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    let hello = client
+        .request(json!({"id":1,"method":"engine.hello"}))
+        .await;
+    assert!(
+        hello["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("presets.large.v1"))
+    );
+
+    let mut text =
+        r#"{"version":1,"name":"large","chain":{"bypassed":false,"effects":[]}}"#.to_owned();
+    text.push_str(&"\t".repeat(9 * 1024 * 1024));
+    let import = |s: &str| json!({"id":2,"method":"presets.import","params":{"json":s}});
+    let saved = client.request(import(&text)).await;
+    assert_eq!(saved["result"]["names"], json!(["large"]));
+    let export = client
+        .request(json!({"id":3,"method":"presets.export","params":{"name":"large"}}))
+        .await;
+    assert!(export["result"]["json"].as_str() == Some(&text));
+    let loaded = client
+        .request(json!({"id":4,"method":"presets.load","params":{"name":"large"}}))
+        .await;
+    assert_eq!(loaded["result"]["settings"]["chain"]["bypassed"], false);
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn devices_list_returns_well_formed_devices() {
     let server = RunningServer::start(false);
     let mut client = Client::connect(&server.pipe_name).await;
@@ -1911,5 +1942,30 @@ async fn inline_noise_suppression_reports_its_delay() {
     client
         .request(json!({ "id": 8, "method": "audio.stop" }))
         .await;
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn one_mixer_channel_at_a_time_can_be_listened_to() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    let opened = client
+        .request(json!({"id":1,"method":"channels.analysis"}))
+        .await;
+    assert!(opened["result"]["name"].is_string(), "{opened}");
+    for (id, channel) in [
+        (2, json!("apps")),
+        (3, json!("soundboard")),
+        (4, json!(null)),
+    ] {
+        let reply = client
+            .request(json!({"id":id,"method":"channels.listen","params":{"id":channel}}))
+            .await;
+        assert!(reply["error"].is_null(), "{reply}");
+    }
+    let reply = client
+        .request(json!({"id":5,"method":"channels.listen","params":{"id":"nowhere"}}))
+        .await;
+    assert_eq!(reply["error"]["code"], "invalid_params");
     server.stop().await;
 }

@@ -20,19 +20,21 @@ internal sealed class MixerFader
     private readonly ScaleTransform _meter = new() { ScaleY = 0 };
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(120) };
     private readonly Func<double, Task> _send;
-    private readonly bool _monitor;
+    private readonly bool _monitor, _windows;
     private int _level = 100, _shownLevel = -1;
     private bool _showing, _sending, _pending;
+    private long _lastWindowsEdit;
     private string _name = string.Empty;
     private double _peak;
 
     public Grid Root { get; }
     public Slider Slider => _slider;
 
-    public MixerFader(ResourceDictionary theme, string id, bool monitor, Func<double, Task> send)
+    public MixerFader(ResourceDictionary theme, string id, bool monitor, Func<double, Task> send, bool windows = false)
     {
         _send = send;
         _monitor = monitor;
+        _windows = windows;
         _slider = new Slider
         {
             Style = MixerTheme.Style(theme, monitor ? "LaneMonitorFaderStyle" : "LaneFaderStyle"),
@@ -48,7 +50,7 @@ internal sealed class MixerFader
         AutomationProperties.SetAutomationId(_entry, (monitor ? "ExactMonitor-" : "Exact-") + id);
         _label = new TextBlock
         {
-            Text = monitor ? "MON" : "OUT", Style = MixerTheme.Style(theme, monitor ? "MonLabelStyle" : "OutLabelStyle"),
+            Text = windows ? "VOL" : monitor ? "MON" : "OUT", Style = MixerTheme.Style(theme, monitor ? "MonLabelStyle" : "OutLabelStyle"),
             HorizontalAlignment = HorizontalAlignment.Center,
         };
         var fill = new Border
@@ -61,7 +63,7 @@ internal sealed class MixerFader
             Width = 3, Margin = new(0, 7, 0, 7), Style = MixerTheme.Style(theme, "MeterTrackStyle"),
             Child = fill, HorizontalAlignment = HorizontalAlignment.Center,
         };
-        ToolTipService.SetToolTip(meter, monitor ? "What your ears get from it" : "What others get from it");
+        ToolTipService.SetToolTip(meter, windows ? "Windows playback" : monitor ? "What your ears get from it" : "What others get from it");
         var body = new Grid { ColumnSpacing = 2, HorizontalAlignment = HorizontalAlignment.Center };
         body.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         body.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
@@ -98,6 +100,8 @@ internal sealed class MixerFader
             if (_level == value) { return; }
             _level = value;
             UpdateValue();
+            // Windows writes only enqueue a command. Follow the drag in real time.
+            if (_windows) { _lastWindowsEdit = Environment.TickCount64; _ = _send(ChannelStrips.MixLevel(_level)); return; }
             _pending = true;
             _timer.Stop();
             _timer.Start();
@@ -125,7 +129,7 @@ internal sealed class MixerFader
     {
         if (_name == name && tip is null) { return; }
         _name = name;
-        var label = $"{name}, {(_monitor ? "your monitor" : "what others hear")}";
+        var label = $"{name}, {(_windows ? "Windows volume" : _monitor ? "your monitor" : "what others hear")}";
         AutomationProperties.SetName(_slider, label);
         AutomationProperties.SetName(_entry, $"{label}, percent from 0 to 100");
         ToolTipService.SetToolTip(_slider, tip is null ? $"{label} · Arrow keys adjust by 1% · Double-click for 100%" : $"{tip} Arrow keys adjust by 1%.");
@@ -156,6 +160,7 @@ internal sealed class MixerFader
     public void Show(float level)
     {
         if (_sending || _pending || _entry.FocusState != FocusState.Unfocused) { return; }
+        if (_windows && Environment.TickCount64 - _lastWindowsEdit < 200) { return; }
         var value = (int)ChannelStrips.MixPercent(level);
         if (value == _level) { return; }
         _level = value;
@@ -174,7 +179,7 @@ internal sealed class MixerFader
 
     private void Meter()
     {
-        var fraction = ChannelStrips.MeterFraction((float)Sent);
+        var fraction = ChannelStrips.MeterFraction(_windows ? (float)_peak : (float)Sent);
         if (_meter.ScaleY != fraction) { _meter.ScaleY = fraction; }
     }
 }

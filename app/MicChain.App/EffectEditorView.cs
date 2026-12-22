@@ -77,11 +77,11 @@ internal sealed class EffectEditorView : UserControl
     private readonly ToggleSwitch _enabled = new() { OnContent = "On", OffContent = "Bypassed", MinWidth = 0, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _description = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
     private readonly Border _knobDeck;
-    private readonly Grid _parameters = new() { ColumnSpacing = 6, RowSpacing = 10, HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly Grid _parameters = new() { ColumnSpacing = 8, RowSpacing = 12, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly List<ParameterControl> _controls = [];
     private readonly List<Action<EffectConfig>> _refresh = [];
 
-    // Teenage Engineering–inspired hardware encoder accents (adapted cleanly in light/high-contrast).
+    // Hardware encoder accents (adapted cleanly in light/high-contrast).
     private static readonly Color TeLime = Color.FromArgb(255, 166, 255, 0);
     private static readonly Color TeOrange = Color.FromArgb(255, 255, 112, 67);
     private static readonly Color TeCyan = Color.FromArgb(255, 76, 201, 240);
@@ -114,7 +114,8 @@ internal sealed class EffectEditorView : UserControl
     private Point _lastPress;
     private float _rememberedDynRange = -6;
     private Action<double>? _layoutBandBar;
-    private StackPanel? _bandPills;
+    private Action<double>? _layoutDeckHeader;
+    private FlowPanel? _bandPills;
     private readonly List<(Button Button, Ellipse Dot, TextBlock Label)> _pillWidgets = [];
     private Button? _addPillButton;
 
@@ -255,8 +256,8 @@ internal sealed class EffectEditorView : UserControl
 
         _plotFrame = new Border
         {
-            CornerRadius = new(10),
-            BorderThickness = new(1),
+            CornerRadius = new(12),
+            BorderThickness = new(0),
             Child = _plot,
         };
         body.Children.Add(_plotFrame);
@@ -279,9 +280,9 @@ internal sealed class EffectEditorView : UserControl
 
         _knobDeck = new Border
         {
-            CornerRadius = new(10),
-            BorderThickness = new(1),
-            Padding = new(12, 10, 12, 10),
+            CornerRadius = new(12),
+            BorderThickness = new(0),
+            Padding = new(14, 12, 14, 12),
             Margin = new(0, 2, 0, 0),
             Child = _parameters,
         };
@@ -562,8 +563,11 @@ internal sealed class EffectEditorView : UserControl
         return control;
     }
 
+    /// <summary>One captioned choice row for the knob deck header.</summary>
+    private sealed record DeckRow(string Caption, FrameworkElement Control, string? Unit = null);
+
     /// <summary>A captioned segment row of quick values, lit while the effect matches one.</summary>
-    private FrameworkElement StepPillBar(
+    private DeckRow StepPillBar(
         string caption,
         IReadOnlyList<float> values,
         Func<float, string> labelOf,
@@ -580,7 +584,7 @@ internal sealed class EffectEditorView : UserControl
     /// Settings' choices. Each segment sets the effect one way and is lit while
     /// the effect matches it; none is lit for values set with the knobs.
     /// </summary>
-    private FrameworkElement PillRow(
+    private DeckRow PillRow(
         string caption,
         IReadOnlyList<(string Label, string? Tip, Func<EffectConfig, EffectConfig> Apply, Func<EffectConfig, bool> IsOn)> items,
         string automationPrefix,
@@ -600,34 +604,22 @@ internal sealed class EffectEditorView : UserControl
             segments.Children.Add(button);
         }
 
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        var label = TextStyles.Text(caption, TextStyles.SecondaryCaption);
-        label.VerticalAlignment = VerticalAlignment.Center;
-        row.Children.Add(label);
-        row.Children.Add(Segments(segments, automationPrefix, automationPrefix.Replace(" ", string.Empty)));
-        if (unit is not null)
-        {
-            var suffix = TextStyles.Text(unit, TextStyles.TertiaryCaption);
-            suffix.VerticalAlignment = VerticalAlignment.Center;
-            row.Children.Add(suffix);
-        }
-
         _refresh.Add(v =>
         {
             foreach (var (isOn, button) in buttons) { button.IsChecked = isOn(v); }
         });
-        return row;
+        return new DeckRow(caption, Segments(segments, automationPrefix, automationPrefix.Replace(" ", string.Empty)), unit);
     }
 
-    /// <summary>Cut filter slopes (6–48 dB/oct) as a segment row.</summary>
-    private FrameworkElement SlopeBar(Func<EffectConfig, float> read, Func<EffectConfig, float, EffectConfig> update, string automationName) =>
+    /// <summary>Cut filter slopes (6 to 48 dB/oct) as a segment row.</summary>
+    private DeckRow SlopeBar(Func<EffectConfig, float> read, Func<EffectConfig, float, EffectConfig> update, string automationName) =>
         StepPillBar("Slope", EqLimits.Slopes, s => $"{s:0}", read, update, automationName, "dB/oct");
 
     /// <summary>
     /// Puts quick choices at the top of the knob panel, above a rule, so an
     /// effect's controls are one block: choices first, then the knobs.
     /// </summary>
-    private void DeckHeader(params FrameworkElement[] parts) => DeckHeaderLines(parts);
+    private void DeckHeader(params DeckRow[] parts) => DeckHeaderLines(parts);
 
     /// <summary>The choices above the knobs and the rule under them, once built.</summary>
     private (UIElement Header, UIElement Rule)? _deckHeader;
@@ -655,24 +647,96 @@ internal sealed class EffectEditorView : UserControl
         header.Visibility = rule.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    /// <summary>Like <see cref="DeckHeader"/>, with the choices on several lines.</summary>
-    private void DeckHeaderLines(params FrameworkElement[][] lines)
+    /// <summary>
+    /// Lays out one or more choice lines above the knobs with a shared caption
+    /// column when wide so segmented controls line up cleanly, and stacks captions
+    /// above controls in narrow panes so labels never clip.
+    /// </summary>
+    private void DeckHeaderLines(params DeckRow[][] lines)
     {
-        var header = new StackPanel { Spacing = 8 };
-        foreach (var line in lines)
+        var header = new Grid { ColumnSpacing = 12, RowSpacing = 8 };
+        header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+
+        var entries = new List<(TextBlock Caption, FrameworkElement Controls, int Index)>();
+        for (var i = 0; i < lines.Length; i++)
         {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 20 };
-            foreach (var part in line) { row.Children.Add(part); }
-            header.Children.Add(new ScrollViewer
+            var line = lines[i];
+            if (line.Length == 0) { continue; }
+            header.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            header.RowDefinitions.Add(new() { Height = GridLength.Auto });
+
+            var primary = line[0];
+            var caption = TextStyles.Text(primary.Caption, TextStyles.SecondaryCaption);
+            caption.VerticalAlignment = VerticalAlignment.Center;
+            header.Children.Add(caption);
+            Grid.SetRow(caption, i * 2);
+
+            FrameworkElement WithUnit(DeckRow item)
             {
-                Content = row,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
-                HorizontalScrollMode = ScrollMode.Enabled,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                VerticalScrollMode = ScrollMode.Disabled,
-            });
+                if (item.Unit is null) { return item.Control; }
+                var unit = TextStyles.Text(item.Unit, TextStyles.TertiaryCaption);
+                unit.VerticalAlignment = VerticalAlignment.Center;
+                return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center, Children = { item.Control, unit } };
+            }
+
+            FrameworkElement controlHost;
+            if (line.Length == 1)
+            {
+                controlHost = new ScrollViewer
+                {
+                    Content = WithUnit(primary),
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    HorizontalScrollMode = ScrollMode.Auto,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                    VerticalScrollMode = ScrollMode.Disabled,
+                };
+            }
+            else
+            {
+                var flow = new FlowPanel { Spacing = 16, LineSpacing = 8 };
+                flow.Children.Add(WithUnit(primary));
+                for (var j = 1; j < line.Length; j++)
+                {
+                    var extra = line[j];
+                    var extraCaption = TextStyles.Text(extra.Caption, TextStyles.SecondaryCaption);
+                    extraCaption.VerticalAlignment = VerticalAlignment.Center;
+                    flow.Children.Add(new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 8,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Children = { extraCaption, WithUnit(extra) },
+                    });
+                }
+                controlHost = flow;
+            }
+
+            header.Children.Add(controlHost);
+            entries.Add((caption, controlHost, i));
         }
-        var rule = new Border { Height = 1, Margin = new(-12, 0, -12, 0), Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"] };
+
+        var stacked = (bool?)null;
+        _layoutDeckHeader = width =>
+        {
+            var next = width > 0 && width < 500;
+            if (stacked == next) { return; }
+            stacked = next;
+            header.RowSpacing = next ? 4 : 8;
+            foreach (var (caption, controls, index) in entries)
+            {
+                Grid.SetRow(caption, index * 2);
+                Grid.SetColumn(caption, 0);
+                Grid.SetColumnSpan(caption, next ? 2 : 1);
+                caption.Margin = new(0, next && index > 0 ? 4 : 0, 0, 0);
+                Grid.SetRow(controls, next ? index * 2 + 1 : index * 2);
+                Grid.SetColumn(controls, next ? 0 : 1);
+                Grid.SetColumnSpan(controls, next ? 2 : 1);
+            }
+        };
+        _layoutDeckHeader(600);
+
+        var rule = new Border { Style = TextStyles.Get("SettingsDividerStyle"), Margin = new(-14, 0, -14, 0) };
         _deckHeader = (header, rule);
         _knobDeck.Child = null;
         _knobDeck.Child = new StackPanel { Spacing = 10, Children = { header, rule, _parameters } };
@@ -683,18 +747,19 @@ internal sealed class EffectEditorView : UserControl
         using var timing = ResizeProbe.Time("EffectEditorView.Reflow");
         var width = ActualWidth;
         var count = _parameters.Children.Count;
-        var inner = Math.Max(0, width - 26);
+        var inner = Math.Max(0, width - 28);
         var columns = count switch
         {
             <= 1 => 1,
-            2 => inner >= 200 ? 2 : 1,
-            3 => inner >= 290 ? 3 : 2,
-            5 => inner >= 450 ? 5 : inner >= 280 ? 3 : 2,
-            6 => inner >= 530 ? 6 : inner >= 280 ? 3 : 2,
+            2 => inner >= 210 ? 2 : 1,
+            3 => inner >= 310 ? 3 : 2,
+            5 => inner >= 480 ? 5 : inner >= 300 ? 3 : 2,
+            6 => inner >= 570 ? 6 : inner >= 300 ? 3 : 2,
             // Seven (the compressor): one row, or four over three, never one left alone.
-            7 => inner >= 620 ? 7 : inner >= 360 ? 4 : 2,
-            _ => Math.Max(1, Math.Min(count, (int)Math.Floor((inner + 8) / 104.0))),
+            7 => inner >= 660 ? 7 : inner >= 390 ? 4 : 2,
+            _ => Math.Max(1, Math.Min(count, (int)Math.Floor((inner + 8) / 108.0))),
         };
+        _layoutDeckHeader?.Invoke(inner);
         _layoutBandBar?.Invoke(width);
         UpdateHeaderButtons();
         if (columns == _columns) { return; }
@@ -824,8 +889,7 @@ internal sealed class EffectEditorView : UserControl
             VerticalAlignment = VerticalAlignment.Center,
             Content = new Border
             {
-                Padding = new(2), CornerRadius = new(8),
-                Background = (Brush)Application.Current.Resources["SegmentTrackBrush"],
+                Style = TextStyles.Get("SegmentTrackStyle"),
                 Child = row,
             },
         };
@@ -863,16 +927,9 @@ internal sealed class EffectEditorView : UserControl
     {
         var section = new StackPanel { Spacing = 8 };
 
-        // Quick Pro-Q-style numbered band pill bar.
-        _bandPills = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        var pillScroller = new ScrollViewer
-        {
-            Content = _bandPills,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            VerticalScrollMode = ScrollMode.Disabled,
-        };
-        section.Children.Add(pillScroller);
+        // Quick Pro-Q-style numbered band buttons that wrap cleanly when narrow.
+        _bandPills = new FlowPanel { Spacing = 6, LineSpacing = 6 };
+        section.Children.Add(_bandPills);
 
         // The selected band's own controls head the knob panel, so the band and
         // its knobs read as one unit: shape as a row of response-curve icons,
@@ -940,7 +997,7 @@ internal sealed class EffectEditorView : UserControl
         header.Children.Add(shapePicker);
         header.Children.Add(extra);
         header.Children.Add(ends); Grid.SetColumn(ends, 3);
-        var rule = new Border { Height = 1, Margin = new(-12, 0, -12, 0), Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"] };
+        var rule = new Border { Style = TextStyles.Get("SettingsDividerStyle"), Margin = new(-14, 0, -14, 0) };
 
         // The knob panel becomes header, rule, knobs.
         _knobDeck.Child = null;
@@ -970,12 +1027,15 @@ internal sealed class EffectEditorView : UserControl
             header.Visibility = rule.Visibility = band is null ? Visibility.Collapsed : Visibility.Visible;
             if (band is null) { return; }
             var color = BandColors[_band % BandColors.Length];
-            var quiet = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+            var dark = ActualTheme != ElementTheme.Light;
+            var (ink, _, _, _, _) = ThemeBrushes();
+            var selectedInk = _highContrast ? ink : BrushOf(dark ? Color.FromArgb(255, 21, 32, 0) : Colors.White);
+            var restInk = _highContrast ? ink : BrushOf(dark ? Color.FromArgb(255, 246, 248, 246) : Color.FromArgb(255, 24, 28, 25));
             foreach (var (shape, button, curve) in shapeButtons)
             {
                 var selected = shape == band.Shape;
                 button.IsChecked = selected;
-                curve.Stroke = selected ? new SolidColorBrush(color) : quiet;
+                curve.Stroke = selected ? selectedInk : restInk;
             }
 
             slopePicker.Visibility = band.HasSlope ? Visibility.Visible : Visibility.Collapsed;
@@ -1021,9 +1081,10 @@ internal sealed class EffectEditorView : UserControl
                 var pill = new Button
                 {
                     Content = content,
-                    Height = 26,
-                    Padding = new(8, 0, 8, 0),
-                    CornerRadius = new(13),
+                    Height = 28,
+                    Padding = new(10, 0, 10, 0),
+                    CornerRadius = new(8),
+                    BorderThickness = new(0),
                     Visibility = Visibility.Collapsed,
                 };
                 AutomationProperties.SetName(pill, $"Select band {i + 1}");
@@ -1048,18 +1109,20 @@ internal sealed class EffectEditorView : UserControl
                     Children =
                     {
                         new FontIcon { Glyph = "\uE710", FontSize = 11 },
-                        new TextBlock { Text = "Add band", FontSize = 11.5 },
+                        new TextBlock { Text = "Add band", FontSize = 12 },
                     },
                 },
-                Height = 26,
+                Height = 28,
                 Padding = new(10, 0, 10, 0),
-                CornerRadius = new(13),
+                CornerRadius = new(8),
+                BorderThickness = new(0),
             };
             AutomationProperties.SetName(_addPillButton, $"Add {_label} band");
             _addPillButton.Click += (_, _) => AddBandInWidestGap();
             _bandPills.Children.Add(_addPillButton);
         }
 
+        var selectedBackground = BrushOf(dark ? Color.FromArgb(255, 71, 77, 73) : Color.FromArgb(255, 213, 220, 212));
         for (var i = 0; i < _pillWidgets.Count; i++)
         {
             var (pill, dot, label) = _pillWidgets[i];
@@ -1072,16 +1135,14 @@ internal sealed class EffectEditorView : UserControl
             var selected = i == _band;
             var color = BandColors[i % BandColors.Length];
             pill.Visibility = Visibility.Visible;
-            dot.Fill = new SolidColorBrush(band.Enabled ? color : Color.FromArgb(80, color.R, color.G, color.B));
+            dot.Width = dot.Height = selected ? 9 : 7;
+            dot.Fill = new SolidColorBrush(band.Enabled ? color : Color.FromArgb(90, color.R, color.G, color.B));
             label.Text = $"{i + 1} · {EffectResponse.FormatFrequency(band.FrequencyHz)}" + (band.IsDynamic ? " · D" : string.Empty);
             label.FontWeight = selected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
-            pill.BorderThickness = new(selected ? 1.5 : 1);
-            pill.BorderBrush = new SolidColorBrush(selected
-                ? color
-                : dark ? Color.FromArgb(32, 255, 255, 255) : Color.FromArgb(28, 0, 0, 0));
-            pill.Background = new SolidColorBrush(selected
-                ? Color.FromArgb(40, color.R, color.G, color.B)
-                : dark ? Color.FromArgb(14, 255, 255, 255) : Color.FromArgb(10, 0, 0, 0));
+            pill.BorderThickness = new(_highContrast && selected ? 1.5 : 0);
+            pill.BorderBrush = _highContrast && selected ? BrushOf(dark ? Colors.White : Colors.Black) : null;
+            if (selected && !_highContrast) { pill.Background = selectedBackground; }
+            else { pill.ClearValue(Control.BackgroundProperty); }
             pill.Opacity = band.Enabled ? 1 : 0.55;
         }
 
@@ -1501,15 +1562,23 @@ internal sealed class EffectEditorView : UserControl
         _plotFrame.Background = new SolidColorBrush(_highContrast
             ? (dark ? Color.FromArgb(255, 0, 0, 0) : Color.FromArgb(255, 255, 255, 255))
             : dark ? Color.FromArgb(80, 0, 0, 0) : Color.FromArgb(110, 255, 255, 255));
-        _plotFrame.BorderBrush = new SolidColorBrush(_highContrast
-            ? (dark ? Colors.White : Colors.Black)
-            : dark ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(24, 0, 0, 0));
+        _plotFrame.BorderThickness = new(_highContrast ? 1 : 0);
+        _plotFrame.BorderBrush = _highContrast
+            ? new SolidColorBrush(dark ? Colors.White : Colors.Black)
+            : null;
         _knobDeck.Background = new SolidColorBrush(_highContrast
             ? (dark ? Color.FromArgb(255, 0, 0, 0) : Color.FromArgb(255, 255, 255, 255))
             : dark ? Color.FromArgb(56, 0, 0, 0) : Color.FromArgb(84, 255, 255, 255));
-        _knobDeck.BorderBrush = new SolidColorBrush(_highContrast
-            ? (dark ? Colors.White : Colors.Black)
-            : dark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(22, 0, 0, 0));
+        _knobDeck.BorderThickness = new(_highContrast ? 1 : 0);
+        _knobDeck.BorderBrush = _highContrast
+            ? new SolidColorBrush(dark ? Colors.White : Colors.Black)
+            : null;
+        if (IsEq)
+        {
+            _updating = true;
+            try { foreach (var refresh in _refresh) { refresh(_value); } }
+            finally { _updating = false; }
+        }
 
         var (_, _, accentColor, _, _) = ThemeBrushes();
         _preSpecArea.Fill = new SolidColorBrush(dark ? Color.FromArgb(24, 210, 220, 215) : Color.FromArgb(22, 60, 70, 65));

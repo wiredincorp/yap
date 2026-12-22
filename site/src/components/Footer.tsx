@@ -14,11 +14,12 @@ export function Footer() {
             </div>
           </div>
           <div className="flex flex-col gap-2 md:items-end">
-            <p className="label text-day/65">Code: MIT OR Apache-2.0 · Plugins are never redistributed</p>
+            <a href="/docs/" className="label w-fit text-volt underline underline-offset-4">Documentation</a>
+            <p className="label text-day/65">MIT OR Apache-2.0 · Plugins are never redistributed</p>
             <p className="label text-day/70">
               A{' '}
               <a href={WIREDIN_URL} className="text-volt underline underline-offset-4">
-                (wired-in)
+                wired-in
               </a>{' '}
               project · {new Date().getFullYear()}
             </p>

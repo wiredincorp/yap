@@ -45,7 +45,7 @@ public sealed partial class MainWindow
         style.Setters.Add(new Setter(FrameworkElement.MaxWidthProperty, 420.0));
         style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(16, 14, 16, 14)));
         style.Setters.Add(new Setter(Control.CornerRadiusProperty, new CornerRadius(12)));
-        style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
+        style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(0)));
         if (_presetCardBackground is not null)
         {
             style.Setters.Add(new Setter(Control.BackgroundProperty, _presetCardBackground));
@@ -97,20 +97,14 @@ public sealed partial class MainWindow
         ShowActivePreset(_activePreset);
     }
 
-    /// <summary>The chip and a Save button with its shortcut; in a grid, the chip takes the spare width.</summary>
+    /// <summary>The chip takes the spare width. Keep the shortcut in the Save tooltip.</summary>
     private Grid PresetRow(string chipId, string saveId, Panel? stretch)
     {
         var chip = new PresetChip(chipId);
         chip.Button.Click += (_, _) => OpenPresets(saveAs: false, chip.Button);
         _presetChips.Add(chip);
-        var label = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        label.Children.Add(new TextBlock { Text = "Save", VerticalAlignment = VerticalAlignment.Center });
-        label.Children.Add(new TextBlock
-        {
-            Text = "CTRL S", FontFamily = new Microsoft.UI.Xaml.Media.FontFamily(MixerTheme.Mono), FontSize = 10, Opacity = 0.65,
-            VerticalAlignment = VerticalAlignment.Center, CharacterSpacing = 60,
-        });
-        var save = new Button { Content = label, Height = 32, Padding = new(10, 0, 10, 0), CornerRadius = new(8), VerticalAlignment = VerticalAlignment.Center };
+        var save = PresetPanel.ActionButton("Save");
+        save.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetAutomationId(save, saveId);
         AutomationProperties.SetName(save, "Save preset");
         save.Click += (_, _) => _ = SavePresetAsync();
@@ -130,17 +124,15 @@ public sealed partial class MainWindow
         }
         grid.Children.Add(chip);
         grid.Children.Add(save); Grid.SetColumn(save, 1);
-        // Very narrow rows keep the chip; the shortcut text goes first, then the Save button.
+        // Very narrow rows still offer Save inside the picker.
         grid.SizeChanged += (_, e) =>
         {
             var width = e.NewSize.Width;
-            var showSave = width >= 220;
-            var showShortcut = width >= 285;
+            var showSave = width >= 194;
             save.Visibility = showSave ? Visibility.Visible : Visibility.Collapsed;
-            ((FrameworkElement)label.Children[1]).Visibility = showShortcut ? Visibility.Visible : Visibility.Collapsed;
             if (stretch is null)
             {
-                var reserve = showSave ? (showShortcut ? 126 : 78) : 8;
+                var reserve = showSave ? 78 : 8;
                 chip.MaxWidth = Math.Clamp(width - reserve, 88, 260);
             }
         };
@@ -300,34 +292,52 @@ public sealed partial class MainWindow
         if (_activePreset is not { Starter: false } active) { OpenPresets(saveAs: true); return; }
         await RunCommandAsync(async engine =>
         {
-            await ApplyPendingChainNowAsync(engine);
-            ShowPresets(await engine.SavePresetAsync(active.Name, _lifetime.Token));
-            ShowActivePreset(active, _chain.Draft);
-            _presetPanel.ShowResult($"Saved {active.Name}.");
-            ShowChainMessage($"Saved {active.Name}.");
+            try
+            {
+                await ApplyPendingChainNowAsync(engine);
+                ShowPresets(await engine.SavePresetAsync(active.Name, _lifetime.Token));
+                ShowActivePreset(active, _chain.Draft);
+                _presetPanel.ShowResult($"Saved {active.Name}.");
+                ShowChainMessage($"Saved {active.Name}.");
+            }
+            catch (EngineException error) when (error.Code == "invalid_params")
+            {
+                var message = $"Couldn't save {active.Name}: {error.Message}.";
+                _presetPanel.ShowResult(message);
+                ShowChainMessage(message);
+            }
         });
     }
 
     private async Task SavePresetAsAsync(string name, PresetStart start, StarterPresets.Starter? starter) => await RunCommandAsync(async engine =>
     {
-        if (start == PresetStart.Current)
+        try
         {
-            await ApplyPendingChainNowAsync(engine);
-            ShowPresets(await engine.SavePresetAsync(name, _lifetime.Token));
-            ShowActivePreset(new(name, false), _chain.Draft);
-            ShowChainMessage($"Saved {name}.");
+            if (start == PresetStart.Current)
+            {
+                await ApplyPendingChainNowAsync(engine);
+                ShowPresets(await engine.SavePresetAsync(name, _lifetime.Token));
+                ShowActivePreset(new(name, false), _chain.Draft);
+                ShowChainMessage($"Saved {name}.");
+            }
+            else
+            {
+                // A new document from a chain other than the current one, then loaded: the sound switches to it.
+                var chain = start == PresetStart.BuiltIn && starter is not null ? starter.Chain : new ChainConfig(false, []);
+                ShowPresets(await engine.ImportPresetAsync(PresetDocuments.Create(name, chain), _lifetime.Token));
+                if (await _chain.ReplaceAsync(() => engine.LoadPresetAsync(name, _lifetime.Token)) is not { } state) { return; }
+                ShowState(state, false);
+                ShowActivePreset(new(name, false), state.Settings.Chain);
+                ShowChainMessage(start == PresetStart.BuiltIn ? $"Saved {name} from {starter?.Name} and switched to it." : $"Saved {name} with no effects and switched to it.");
+            }
+            _presetPanel.ShowResult($"Saved {name}.");
         }
-        else
+        catch (EngineException error) when (error.Code == "invalid_params")
         {
-            // A new document from a chain other than the current one, then loaded: the sound switches to it.
-            var chain = start == PresetStart.BuiltIn && starter is not null ? starter.Chain : new ChainConfig(false, []);
-            ShowPresets(await engine.ImportPresetAsync(PresetDocuments.Create(name, chain), _lifetime.Token));
-            if (await _chain.ReplaceAsync(() => engine.LoadPresetAsync(name, _lifetime.Token)) is not { } state) { return; }
-            ShowState(state, false);
-            ShowActivePreset(new(name, false), state.Settings.Chain);
-            ShowChainMessage(start == PresetStart.BuiltIn ? $"Saved {name} from {starter?.Name} and switched to it." : $"Saved {name} with no effects and switched to it.");
+            var message = $"Couldn't save {name}: {error.Message}.";
+            _presetPanel.ShowResult(message);
+            ShowChainMessage(message);
         }
-        _presetPanel.ShowResult($"Saved {name}.");
     });
 
     private async Task LoadPresetAsync(string? name) => await RunCommandAsync(async engine =>
@@ -374,9 +384,12 @@ public sealed partial class MainWindow
         string text;
         try
         {
-            if ((await file.GetBasicPropertiesAsync()).Size > 64 * 1024) { ShowChainMessage("That file is too large to be a preset."); return; }
-            text = await Windows.Storage.FileIO.ReadTextAsync(file);
+            using var stream = await file.OpenStreamForReadAsync();
+            text = await PresetDocuments.ReadAsync(stream, _lifetime.Token);
         }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return; }
+        catch (InvalidDataException e) { ShowChainMessage(e.Message); return; }
+        catch (System.Text.DecoderFallbackException) { ShowChainMessage("Choose a UTF-8 preset file."); return; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
         {
             ShowChainMessage($"Couldn't read {file.Name}.");
@@ -407,7 +420,7 @@ public sealed partial class MainWindow
         try
         {
             // The document exactly as the engine keeps it.
-            await Windows.Storage.FileIO.WriteTextAsync(file, json, Windows.Storage.Streams.UnicodeEncoding.Utf8);
+            await Windows.Storage.FileIO.WriteBytesAsync(file, System.Text.Encoding.UTF8.GetBytes(json));
             ShowChainMessage($"Exported {name} to {file.Name}.");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
@@ -425,27 +438,45 @@ public sealed partial class MainWindow
         }
         await RunCommandAsync(async engine =>
         {
-            var document = (await engine.ExportPresetAsync(from, _lifetime.Token)).Json;
-            if (PresetDocuments.WithName(document, to) is not { } renamed) { ShowChainMessage($"Couldn't rename {from}."); return; }
-            await engine.ImportPresetAsync(renamed, _lifetime.Token);
-            var list = await engine.DeletePresetAsync(from, _lifetime.Token);
-            var wasActive = _activePreset is { Starter: false } active && active.Name == from;
-            var baseline = _presetBaseline;
-            if (wasActive) { _activePreset = new(to, false); }
-            ShowPresets(list);
-            if (wasActive) { ShowActivePreset(new(to, false), baseline); }
-            ShowChainMessage($"Renamed {from} to {to}.");
+            try
+            {
+                var document = (await engine.ExportPresetAsync(from, _lifetime.Token)).Json;
+                if (PresetDocuments.WithName(document, to) is not { } renamed) { ShowChainMessage($"Couldn't rename {from}."); return; }
+                await engine.ImportPresetAsync(renamed, _lifetime.Token);
+                var list = await engine.DeletePresetAsync(from, _lifetime.Token);
+                var wasActive = _activePreset is { Starter: false } active && active.Name == from;
+                var baseline = _presetBaseline;
+                if (wasActive) { _activePreset = new(to, false); }
+                ShowPresets(list);
+                if (wasActive) { ShowActivePreset(new(to, false), baseline); }
+                ShowChainMessage($"Renamed {from} to {to}.");
+            }
+            catch (EngineException error) when (error.Code == "invalid_params")
+            {
+                var message = $"Couldn't rename {from}: {error.Message}.";
+                _presetPanel.ShowResult(message);
+                ShowChainMessage(message);
+            }
         });
     }
 
     private async Task DuplicatePresetAsync(string name) => await RunCommandAsync(async engine =>
     {
-        var copy = PresetDiff.CopyName(name, _presetNames.ToHashSet());
-        var document = (await engine.ExportPresetAsync(name, _lifetime.Token)).Json;
-        if (PresetDocuments.WithName(document, copy) is not { } duplicate) { ShowChainMessage($"Couldn't duplicate {name}."); return; }
-        ShowPresets(await engine.ImportPresetAsync(duplicate, _lifetime.Token));
-        _presetPanel.ShowResult($"Made {copy}.");
-        ShowChainMessage($"Made {copy}, a copy of {name}.");
+        try
+        {
+            var copy = PresetDiff.CopyName(name, _presetNames.ToHashSet());
+            var document = (await engine.ExportPresetAsync(name, _lifetime.Token)).Json;
+            if (PresetDocuments.WithName(document, copy) is not { } duplicate) { ShowChainMessage($"Couldn't duplicate {name}."); return; }
+            ShowPresets(await engine.ImportPresetAsync(duplicate, _lifetime.Token));
+            _presetPanel.ShowResult($"Made {copy}.");
+            ShowChainMessage($"Made {copy}, a copy of {name}.");
+        }
+        catch (EngineException error) when (error.Code == "invalid_params")
+        {
+            var message = $"Couldn't duplicate {name}: {error.Message}.";
+            _presetPanel.ShowResult(message);
+            ShowChainMessage(message);
+        }
     });
 
     private async Task DeletePresetAsync(string name) => await RunCommandAsync(async engine =>

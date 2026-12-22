@@ -138,4 +138,32 @@ public sealed class CommandSearchTests
         var commands = new[] { C("Virtual microphone", "Settings", keywords: "cable voicemeeter"), C("Gate") };
         Assert.Equal(["Virtual microphone"], CommandSearch.Find(commands, "voicemeeter").Select(c => c.Title));
     }
+
+    [Fact]
+    public void Ties_keep_in_chain_instances_ahead_of_recent_and_library_plugins()
+    {
+        var commands = new[]
+        {
+            C("Mic", "Effects on your voice", "Ctrl+1"),
+            C("Settings", "Customize yap", "Ctrl+,"),
+            C("RC-20 Retro Color", "In chain · 1", "XLN Audio"),
+            C("RC-20 Retro Color", "In chain · 2", "XLN Audio"),
+            C("RC-20 Retro Color", "Add recent", "XLN Audio · Effect · VST3"),
+            C("RC-20 Retro Color", "Add plugin", "XLN Audio · Effect · VST3"),
+        };
+        var found = CommandSearch.Find(commands, "rc20").Select(c => c.Section).ToArray();
+        Assert.Equal(["In chain · 1", "In chain · 2", "Add recent", "Add plugin"], found);
+    }
+
+    [Fact]
+    public void Shortcuts_in_detail_remain_searchable()
+    {
+        var commands = new[]
+        {
+            C("Mic", "Effects on your voice", "Ctrl+1"),
+            C("Headphones", "Effects on what you hear", "Ctrl+4"),
+            C("Settings", "Customize yap", "Ctrl+,"),
+        };
+        Assert.Equal(["Headphones"], CommandSearch.Find(commands, "ctrl+4").Select(c => c.Title));
+    }
 }

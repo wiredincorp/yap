@@ -1,0 +1,153 @@
+//! Wire-compatible effect chain types matching `engine/micchain-core/src/chain.rs`
+//! so `yap-gpui` stays lean without linking `tract-onnx` / `deep-filter-rt`.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EffectKind {
+    Gain,
+    HighPass,
+    Equalizer,
+    Gate,
+    Compressor,
+    Limiter,
+    Plugin,
+    NoiseSuppression,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EqShape {
+    #[default]
+    Bell,
+    LowShelf,
+    HighShelf,
+    LowCut,
+    HighCut,
+    Notch,
+    BandPass,
+    TiltShelf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EqBand {
+    pub shape: EqShape,
+    pub enabled: bool,
+    pub frequency_hz: f32,
+    pub gain_db: f32,
+    pub q: f32,
+    pub slope_db: f32,
+    pub range_db: f32,
+    pub threshold_db: f32,
+}
+
+impl Default for EqBand {
+    fn default() -> Self {
+        Self {
+            shape: EqShape::Bell,
+            enabled: true,
+            frequency_hz: 1000.0,
+            gain_db: 0.0,
+            q: 1.0,
+            slope_db: 12.0,
+            range_db: 0.0,
+            threshold_db: -30.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PluginRef {
+    pub id: String,
+    pub path: String,
+    pub class_id: String,
+    pub name: String,
+    pub vendor: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub controller_state: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EffectConfig {
+    pub kind: EffectKind,
+    pub enabled: bool,
+    pub gain_db: f32,
+    pub frequency_hz: f32,
+    pub q: f32,
+    pub threshold_db: f32,
+    pub ratio: f32,
+    pub attack_ms: f32,
+    pub release_ms: f32,
+    pub ceiling_db: f32,
+    pub slope_db: f32,
+    pub knee_db: f32,
+    pub mix: f32,
+    pub range_db: f32,
+    pub hold_ms: f32,
+    #[serde(skip_serializing_if = "is_false")]
+    pub inline: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub high_quality: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub voice_aware: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bands: Option<Vec<EqBand>>,
+    /// The level of a whole EQ, such as a headphone correction's preamp.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub output_db: f32,
+    /// A name of its own, such as the headphones a correction is for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<PluginRef>,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+impl Default for EffectConfig {
+    fn default() -> Self {
+        Self {
+            kind: EffectKind::Gain,
+            enabled: true,
+            gain_db: 0.0,
+            frequency_hz: 80.0,
+            q: 0.707,
+            threshold_db: -45.0,
+            ratio: 3.0,
+            attack_ms: 10.0,
+            release_ms: 100.0,
+            ceiling_db: -1.0,
+            slope_db: 12.0,
+            knee_db: 0.0,
+            mix: 100.0,
+            range_db: -100.0,
+            hold_ms: 0.0,
+            inline: false,
+            high_quality: false,
+            voice_aware: false,
+            bands: None,
+            output_db: 0.0,
+            label: None,
+            plugin: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChainConfig {
+    pub bypassed: bool,
+    pub effects: Vec<EffectConfig>,
+}

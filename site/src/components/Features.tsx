@@ -18,7 +18,7 @@ function Card({
       whileInView={{ opacity: 1, y: 0 }}
       viewport={{ once: true, amount: 0.25 }}
       transition={{ duration: 0.9, ease: EASE, delay }}
-      className={`relative overflow-hidden rounded-[22px] p-6 md:p-8 ${className}`}
+      className={`relative overflow-hidden rounded-2xl p-6 md:p-8 ${className}`}
     >
       {children}
     </m.article>
@@ -27,7 +27,7 @@ function Card({
 
 function Key({ children }: { children: React.ReactNode }) {
   return (
-    <kbd className="inline-flex h-11 min-w-11 items-center justify-center rounded-[10px] border border-ink/15 bg-paper px-3 font-mono text-[13px] font-semibold shadow-[0_3px_0_rgba(10,10,10,0.15)]">
+    <kbd className="inline-flex h-11 min-w-11 items-center justify-center rounded-lg bg-ink/8 px-3 font-mono text-[13px] font-semibold">
       {children}
     </kbd>
   );
@@ -65,7 +65,7 @@ export function Features() {
   return (
     <section id="features" className="bg-paper px-5 py-24 md:px-10 md:py-40">
       <div className="mx-auto max-w-[1400px]">
-        <p className="label text-ink/60">04 — Built to stay up</p>
+        <p className="label text-ink/60">04 · Built to stay up</p>
         <h2 className="display mt-5 text-[16vw] md:text-[7vw] lg:text-[6.5rem]">
           Built to keep
           <br />
@@ -100,7 +100,7 @@ export function Features() {
             </p>
           </Card>
 
-          <Card className="border border-ink/10 md:col-span-3">
+          <Card className="bg-ink/5 md:col-span-3">
             <p className="label text-ink/60">Any window size</p>
             <p className="mt-6 text-[24px] leading-[1.1] font-bold tracking-[-0.035em] md:text-[30px]">
               Narrow? Effects, Editor and Routing, one at a time.
@@ -108,7 +108,7 @@ export function Features() {
             <Narrow />
           </Card>
 
-          <Card className="flex flex-col justify-between gap-10 border border-ink/10 md:col-span-3" delay={0.08}>
+          <Card className="flex flex-col justify-between gap-10 bg-ink/5 md:col-span-3" delay={0.08}>
             <div>
               <p className="label text-ink/60">Keys</p>
               <p className="mt-6 text-[24px] leading-[1.1] font-bold tracking-[-0.035em] md:text-[30px]">
@@ -136,22 +136,54 @@ export function Features() {
             </dl>
           </Card>
 
-          <Card className="border border-ink/10 md:col-span-2">
+          <Card className="bg-ink/5 md:col-span-3">
+            <p className="label text-ink/60">Soundboard</p>
+            <p className="mt-6 text-[24px] leading-[1.1] font-bold tracking-[-0.035em] md:text-[30px]">
+              Drop a sound, trim it, play it into your mic.
+            </p>
+            <p className="mt-4 text-[15px] leading-snug text-ink/70">
+              Attach pad images, drag to reorder, and trigger clips from a pad or hotkey.
+            </p>
+            <a
+              href="/docs/#soundboard"
+              className="mt-6 inline-flex h-10 items-center rounded-lg bg-ink px-4 text-[14px] font-semibold text-paper transition-transform active:scale-95 dark:bg-volt dark:text-night"
+            >
+              Soundboard guide
+            </a>
+          </Card>
+
+          <Card className="bg-ink/5 md:col-span-3" delay={0.06}>
+            <p className="label text-ink/60">App audio</p>
+            <p className="mt-6 text-[24px] leading-[1.1] font-bold tracking-[-0.035em] md:text-[30px]">
+              Mix music or game audio with separate out and monitor levels.
+            </p>
+            <p className="mt-4 text-[15px] leading-snug text-ink/70">
+              Pick any running app and balance what your call hears separately from your headphones.
+            </p>
+            <a
+              href="/docs/#app-audio"
+              className="mt-6 inline-flex h-10 items-center rounded-lg bg-ink px-4 text-[14px] font-semibold text-paper transition-transform active:scale-95 dark:bg-volt dark:text-night"
+            >
+              App audio guide
+            </a>
+          </Card>
+
+          <Card className="bg-ink/5 md:col-span-2">
             <p className="label text-ink/60">Presets</p>
             <p className="mt-6 text-[22px] leading-[1.1] font-bold tracking-[-0.035em]">
               Versioned JSON. Save, load, import, export.
             </p>
           </Card>
-          <Card className="border border-ink/10 md:col-span-2" delay={0.06}>
+          <Card className="bg-ink/5 md:col-span-2" delay={0.06}>
             <p className="label text-ink/60">Monitor</p>
             <p className="mt-6 text-[22px] leading-[1.1] font-bold tracking-[-0.035em]">
               Hear yourself on a second device. Use headphones.
             </p>
           </Card>
-          <Card className="border border-ink/10 md:col-span-2" delay={0.12}>
+          <Card className="bg-ink/5 md:col-span-2" delay={0.12}>
             <p className="label text-ink/60">Appearance</p>
             <p className="mt-6 text-[22px] leading-[1.1] font-bold tracking-[-0.035em]">
-              Mica or Acrylic, tinted. Light or dark. 100–150%.
+              Mica, Acrylic or Gradient. Light or dark. 100–150%.
             </p>
           </Card>
         </div>

@@ -16,7 +16,7 @@ public static class EffectHelp
     {
         EffectKind.Gain => "Turns your voice up or down before the other effects.",
         EffectKind.HighPass => "Removes rumble, desk bumps and low hum below the cutoff.",
-        EffectKind.Equalizer => "Shapes your tone with up to 8 bands. A dynamic band moves only when that part of your voice gets loud.",
+        EffectKind.Equalizer => "Shapes your tone with up to 16 bands. A dynamic band moves only when that part of your voice gets loud.",
         EffectKind.Gate => "Mutes the room between your words. Sound below the threshold is turned down to the floor.",
         EffectKind.Compressor => "Evens out loud and quiet speech. Sound above the threshold is turned down by the ratio.",
         EffectKind.Limiter => "Raises your level and holds every peak under the max level, so you never clip.",

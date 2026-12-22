@@ -2,6 +2,77 @@
 
 ## Unreleased
 
+## 1.6.0-a
+
+yap has a new app. It opens about twice as fast, looks simpler and keeps your
+settings, presets and sounds. yap is still an alpha.
+
+### Faster
+
+- **Opens twice as fast**: the window is up in 0.25 seconds instead of 0.57 on the same PC.
+- **Smaller install**: about 45 MB on disk instead of 223 MB.
+- **One less thing to install**: yap no longer needs .NET.
+
+### What moved
+
+- **Tabs at the top**: Mic, Headphones, Mixer and Soundboard. `Ctrl+1` to `Ctrl+4` switch between them.
+- **Mic and virtual mic**: one button at the bottom left picks both.
+- **Presets**: at the top of the effect list, with starting points like Clean voice, Podcast and Game chat.
+- **Interface size**: 100% to 150% in **Settings › Appearance**, or `Ctrl +` and `Ctrl -`.
+- **Settings**: Appearance, Audio, Hotkeys, Plugins and About are tabs now. Click the yap logo or press `Ctrl+,`.
+
+### Effects
+
+- **Long lists scroll**: the mouse wheel moves the list when it doesn't fit.
+- **Set the amount with the wheel**: point at an effect's icon and scroll. `Ctrl` and the wheel works anywhere on the effect.
+- **Drag to reorder**: pull an effect sideways to remove it.
+- **EQ**: up to 16 bands, with the note under each one, smoother curves and clean edges.
+- **Your presets**: rename, duplicate, import and export them from the preset menu. Names can have capitals and spaces.
+
+### Headphones
+
+- **Quick or Advanced**: five simple sliders, or the full EQ.
+- **AutoEq**: paste or open a tuning made for your headphones.
+- **Less to set up**: yap picks the way your sound travels and tells you if something is off.
+
+### Mixer
+
+- **Others and You**: every sound has one slider for your call and one for your ears.
+- **Every app has its own strip**: music and a game no longer share one slider. Each has its own levels, mute and effects.
+- **Put them in your order**: hold a strip and drag it where you want it.
+- **Extra mixes**: make another mix for a recorder or a second app, with its own levels.
+- **Hide an app from your speakers**: others still hear it, you don't. It needs an output you don't listen to, such as a spare virtual cable.
+- **Key**: names the key of what is playing, under the levels. It listens for a few seconds and stays put instead of jumping around.
+
+### Soundboard
+
+- **Full color**: pads and the list show each sound's color.
+- **Hotkeys for single sounds**: right-click a sound and choose **Set a hotkey**.
+- **More room**: up to 96 sounds, as small, medium or large pads or a list.
+
+### Plugins
+
+- **Side by side**: folders on the left, plugins on the right.
+- **Favorites**: star the ones you like and switch off the ones you don't.
+
+### Hotkeys
+
+- **A clearer page**: every hotkey is shown as keys, and lights up when you use it. A sound can get its hotkey right there.
+- **They keep working** when you close the window and yap sits in the tray.
+- **Side mouse buttons** can be hotkeys too, such as for push to talk.
+- **New ones**: turn your mic effects or your headphone effects on and off.
+
+### Setup and sound check
+
+- **Setup guide**: five short steps from picking your mic to being heard in Discord. Open it again from **Settings › About**.
+- **Mic level**: talk for five seconds and yap says if your mic is too quiet, too loud or just right.
+- **Sound check**: record ten seconds and hear how you sound to others.
+
+### Why a new app
+
+- **We dropped WinUI for GPUI**: the old window was built with Microsoft's WinUI. The new one uses GPUI, which draws straight on your graphics card. That is why it opens faster and takes less space.
+- **Still an alpha**: yap works day to day, but expect rough edges and changes between builds.
+
 ## 1.5.0-a
 
 This release redesigns the mixer into a compact dual-lane console with a

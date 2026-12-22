@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Builds and tests all of yap: the Rust engine, then the .NET client and WinUI app.
+    Builds and tests all of yap: the audio engine and the app, both Rust.
 
 .EXAMPLE
     ./build.ps1                 # debug build + all tests
@@ -16,8 +16,7 @@ param(
     [switch]$Run,
     # Also check dependency licenses, sources and advisories against deny.toml.
     # Needs cargo-deny (`cargo install cargo-deny --locked`) and network access.
-    [switch]$Deny,
-    [string]$OutputRoot
+    [switch]$Deny
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,10 +27,8 @@ $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue) -and (Test-Path (Join-Path $cargoBin 'cargo.exe'))) {
     $env:PATH = "$cargoBin;$env:PATH"
 }
-foreach ($tool in 'cargo', 'dotnet') {
-    if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
-        throw "'$tool' was not found. See 'Get started' in README.md."
-    }
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    throw "'cargo' was not found. See 'Build from source' in README.md."
 }
 
 function Invoke-Step([string]$Name, [scriptblock]$Step) {
@@ -43,39 +40,24 @@ function Invoke-Step([string]$Name, [scriptblock]$Step) {
 $cargoProfile = @(if ($Configuration -eq 'Release') { '--release' })
 # The tests skip link-time optimisation, which takes far longer than they do (see Cargo.toml).
 $testProfile = @(if ($Configuration -eq 'Release') { '--profile', 'release-test' })
-$solution = Join-Path $repo 'app\MicChain.sln'
 
 Push-Location $repo
 try {
-    $managedOutput = @()
-    if ($OutputRoot) {
-        $OutputRoot = [IO.Path]::GetFullPath($OutputRoot).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
-        $managedOutput = @("-p:BaseOutputPath=$OutputRoot")
-    }
-    Invoke-Step 'Engine: build' { cargo build --workspace @cargoProfile }
+    Invoke-Step 'build' { cargo build --workspace @cargoProfile }
     if (-not $SkipTests) {
-        Invoke-Step 'Engine: format check' { cargo fmt --all -- --check }
-        Invoke-Step 'Engine: clippy' { cargo clippy --workspace --all-targets @cargoProfile -- -D warnings }
-        Invoke-Step 'Engine: tests' { cargo test --workspace @testProfile }
+        Invoke-Step 'format check' { cargo fmt --all -- --check }
+        Invoke-Step 'clippy' { cargo clippy --workspace --all-targets @cargoProfile -- -D warnings }
+        Invoke-Step 'tests' { cargo test --workspace @testProfile }
     }
     if ($Deny) {
         if (-not (Get-Command cargo-deny -ErrorAction SilentlyContinue)) {
             throw "-Deny needs cargo-deny. Install it with 'cargo install cargo-deny --locked'."
         }
-        Invoke-Step 'Engine: dependency policy (cargo-deny)' { cargo deny check }
-    }
-
-    # The engine is already built above, so the .NET build only copies it.
-    Invoke-Step 'App: build' { dotnet build $solution -c $Configuration -p:SkipEngineBuild=true @managedOutput --nologo -v:minimal }
-    if (-not $SkipTests) {
-        Invoke-Step 'App: tests' { dotnet test $solution -c $Configuration --no-build @managedOutput --nologo -v:minimal }
+        Invoke-Step 'dependency policy (cargo-deny)' { cargo deny check }
     }
 
     if ($Run) {
-        $appFolder = if ($OutputRoot) { Join-Path $OutputRoot "x64/$Configuration" } else { Join-Path $repo "app/MicChain.App/bin/x64/$Configuration" }
-        $app = Get-ChildItem $appFolder -Recurse -Filter yap.exe |
-            Select-Object -First 1
-        if (-not $app) { throw 'yap.exe was not found in the build output.' }
+        $app = Get-Item (Join-Path $repo "target/$(if ($Configuration -eq 'Release') { 'release' } else { 'debug' })/yap.exe")
         Write-Host "`nStarting $($app.FullName)" -ForegroundColor Green
         Start-Process $app.FullName
     }

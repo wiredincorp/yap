@@ -261,4 +261,139 @@ public sealed class SoundboardPadTests : IDisposable
     [InlineData(9, 10, 3, 1, 0, 9)]
     public void Keyboard_moves_step_by_one_or_a_row(int index, int count, int columns, int dx, int dy, int to) =>
         Assert.Equal(to, Reorder.Step(index, count, columns, dx, dy));
+
+    [Fact]
+    public void Pad_colors_persist_normalize_and_clear_cleanly()
+    {
+        var store = new SoundboardStore(_folder);
+        var clip = store.Add("Airhorn", Touch("a.wav"), 3000);
+        Assert.Null(clip.Color);
+        Assert.DoesNotContain("\"color\"", File.ReadAllText(Path.Combine(_folder, "soundboard.json")));
+
+        var colored = store.SetColor(clip.Id, "blue")!;
+        Assert.Equal("Blue", colored.Color);
+        Assert.Equal("Blue", Assert.Single(SoundboardStore.Load(_folder).Clips).Color);
+
+        var cleared = store.SetColor(clip.Id, null)!;
+        Assert.Null(cleared.Color);
+        Assert.Null(Assert.Single(SoundboardStore.Load(_folder).Clips).Color);
+        Assert.DoesNotContain("\"color\"", File.ReadAllText(Path.Combine(_folder, "soundboard.json")));
+
+        Assert.Null(store.SetColor("missing", "Red"));
+    }
+
+    [Fact]
+    public void Imported_and_legacy_boards_preserve_valid_colors_and_ignore_unknown_ones()
+    {
+        Touch("a.wav");
+        Touch("b.wav");
+        Touch("c.wav");
+        File.WriteAllText(Path.Combine(_folder, "soundboard.json"), """
+            {
+              "sounds": [
+                { "id": "1", "name": "Legacy", "file": "a.wav", "durationMs": 1000 },
+                { "id": "2", "name": "Lowercase", "file": "b.wav", "durationMs": 1000, "color": "teal" },
+                { "id": "3", "name": "Invalid", "file": "c.wav", "durationMs": 1000, "color": "chartreuse" }
+              ],
+              "volume": 1
+            }
+            """);
+
+        var store = SoundboardStore.Load(_folder);
+        Assert.Equal([null, "Teal", null], store.Clips.Select(c => c.Color));
+        // Newly added media starts uncolored and leaves existing pad colors intact.
+        var added = store.Add("Fresh", Touch("d.wav"), 1500);
+        Assert.Null(added.Color);
+        var reloaded = SoundboardStore.Load(_folder);
+        Assert.Equal([null, "Teal", null, null], reloaded.Clips.Select(c => c.Color));
+    }
+
+    [Fact]
+    public void Color_pictures_trims_and_ids_survive_edits_and_moves()
+    {
+        var store = new SoundboardStore(_folder);
+        var clip = store.Add("Airhorn", Touch("a.wav"), 3000);
+        clip = store.SetImage(clip.Id, Picture("horn.png"))!;
+        clip = store.SetColor(clip.Id, "Purple")!;
+        store.Update(clip with { Name = "Big Horn", StartMs = 150, EndMs = 2400, Volume = 0.75 });
+        clip = store.SetImage(clip.Id, Picture("horn2.webp"))!;
+        Assert.Equal("Purple", clip.Color);
+        Assert.EndsWith(".webp", clip.Image);
+
+        clip = store.RemoveImage(clip.Id)!;
+        Assert.Equal("Purple", clip.Color);
+        Assert.Null(clip.Image);
+
+        var loaded = Assert.Single(SoundboardStore.Load(_folder).Clips);
+        Assert.Equal(clip.Id, loaded.Id);
+        Assert.Equal("Big Horn", loaded.Name);
+        Assert.Equal("Purple", loaded.Color);
+        Assert.Equal(150, loaded.StartMs);
+        Assert.Equal(2400, loaded.EndMs);
+        Assert.Equal(0.75, loaded.Volume);
+    }
+
+    [Fact]
+    public void Sorting_by_color_groups_palette_order_preserves_inner_order_and_puts_uncolored_last()
+    {
+        var store = new SoundboardStore(_folder);
+        var u1 = store.Add("Plain 1", Touch("u1.wav"), 1000);
+        var b1 = store.SetColor(store.Add("Blue 1", Touch("b1.wav"), 1000).Id, "Blue")!;
+        var r1 = store.SetColor(store.Add("Red 1", Touch("r1.wav"), 1000).Id, "Red")!;
+        var u2 = store.Add("Plain 2", Touch("u2.wav"), 1000);
+        var b2 = store.SetColor(store.Add("Blue 2", Touch("b2.wav"), 1000).Id, "Blue")!;
+        var r2 = store.SetColor(store.Add("Red 2", Touch("r2.wav"), 1000).Id, "Red")!;
+        var p1 = store.SetColor(store.Add("Pink 1", Touch("p1.wav"), 1000).Id, "Pink")!;
+
+        Assert.True(store.SortByColor());
+        Assert.Equal([r1.Id, r2.Id, b1.Id, b2.Id, p1.Id, u1.Id, u2.Id], store.Clips.Select(c => c.Id));
+        Assert.Equal(["Red 1", "Red 2", "Blue 1", "Blue 2", "Pink 1", "Plain 1", "Plain 2"],
+            SoundboardStore.Load(_folder).Clips.Select(c => c.Name));
+        // Already grouped: second sort is a no-op.
+        Assert.False(store.SortByColor());
+    }
+
+    [Fact]
+    public void Every_palette_color_meets_accessible_contrast_for_text_accent_and_swatches()
+    {
+        static double Luminance(int rgb)
+        {
+            static double Channel(int value)
+            {
+                var c = value / 255.0;
+                return c <= 0.03928 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+            }
+            return 0.2126 * Channel((rgb >> 16) & 0xFF) + 0.7152 * Channel((rgb >> 8) & 0xFF) + 0.0722 * Channel(rgb & 0xFF);
+        }
+
+        static double Contrast(int a, int b)
+        {
+            var la = Luminance(a);
+            var lb = Luminance(b);
+            return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);
+        }
+
+        Assert.Equal(8, PadColor.Palette.Count);
+        Assert.Equal(PadColor.Palette.Count, PadColor.Palette.Select(c => c.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        foreach (var color in PadColor.Palette)
+        {
+            Assert.True(Contrast(0xFFFFFF, color.Fill) >= 4.5, $"{color.Name} fill contrast with white is too low.");
+            Assert.True(Contrast(0xA6FF00, color.Fill) >= 3.0, $"{color.Name} fill contrast with lime accent is too low.");
+            Assert.True(Contrast(0xF9F9F9, color.Fill) >= 4.5, $"{color.Name} light-theme swatch contrast is too low.");
+            Assert.True(Contrast(0x2C2C2C, color.Swatch) >= 3.0, $"{color.Name} dark-theme swatch contrast is too low.");
+        }
+    }
+
+    [Theory]
+    [InlineData(SoundboardViewMode.Small, 420, 96)]
+    [InlineData(SoundboardViewMode.Small, 1400, 96)]
+    [InlineData(SoundboardViewMode.Medium, 420, 112)]
+    [InlineData(SoundboardViewMode.Medium, 1400, 112)]
+    [InlineData(SoundboardViewMode.Large, 420, 150)]
+    [InlineData(SoundboardViewMode.Large, 1400, 150)]
+    public void Grid_pads_leave_room_for_three_title_lines_and_footer(SoundboardViewMode mode, double width, double minHeight)
+    {
+        var grid = PadGrid.For(mode, width);
+        Assert.True(grid.ItemHeight >= minHeight, $"{mode} at {width}px was {grid.ItemHeight}px tall (expected >= {minHeight}px).");
+    }
 }

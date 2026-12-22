@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
@@ -35,8 +36,6 @@ internal sealed partial class ParameterControl : UserControl
     /// <summary>One dot every 10° of the sweep, both ends included.</summary>
     private const int DotCount = 28;
     private const byte DotOff = 0, DotDefault = 1, DotLit = 2;
-    /// <summary>The knob's value type: fixed-width digits, so a value doesn't shift as it changes.</summary>
-    private static readonly FontFamily ValueFont = new("Cascadia Mono, Consolas");
 
     private static readonly InputSystemCursor HandCursor = InputSystemCursor.Create(InputSystemCursorShape.Hand);
     private static readonly InputSystemCursor VerticalDragCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeNorthSouth);
@@ -138,14 +137,15 @@ internal sealed partial class ParameterControl : UserControl
 
         _valueText = TextStyles.Text(_format(_value), TextStyles.BodyStrong);
         _valueText.FontSize = 12;
+        Typography.SetNumeralAlignment(_valueText, FontNumeralAlignment.Tabular);
         _valueButton = new Button
         {
             Content = _valueText,
             Style = TextStyles.Get("QuietButtonStyle"),
-            Padding = new(6, 2, 6, 2),
+            Padding = new(8, 3, 8, 3),
             MinWidth = 0,
-            MinHeight = 22,
-            CornerRadius = new(4),
+            MinHeight = 26,
+            CornerRadius = new(8),
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = visual == ParameterVisual.Knob ? HorizontalAlignment.Center : HorizontalAlignment.Right,
         };
@@ -155,17 +155,19 @@ internal sealed partial class ParameterControl : UserControl
 
         _editor = new TextBox
         {
-            MinWidth = 68,
-            Width = visual == ParameterVisual.Knob ? 76 : 84,
-            MinHeight = 24,
-            Height = 24,
+            MinWidth = 72,
+            Width = visual == ParameterVisual.Knob ? 88 : 92,
+            MinHeight = 26,
+            Height = 26,
             Padding = new(6, 2, 6, 2),
             FontSize = 12,
+            CornerRadius = new(8),
             TextAlignment = visual == ParameterVisual.Knob ? TextAlignment.Center : TextAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = visual == ParameterVisual.Knob ? HorizontalAlignment.Center : HorizontalAlignment.Right,
             Visibility = Visibility.Collapsed,
         };
+        Typography.SetNumeralAlignment(_editor, FontNumeralAlignment.Tabular);
         AutomationProperties.SetName(_editor, $"{effectLabel} {label}");
         _editor.KeyDown += OnEditorKeyDown;
         _editor.LostFocus += (_, _) => CommitInlineEdit();
@@ -185,11 +187,8 @@ internal sealed partial class ParameterControl : UserControl
                 HorizontalAlignment = HorizontalAlignment.Stretch,
             };
 
-            // Label: a square pip in the parameter's colour and a small spaced capital name.
-            var pip = new Rectangle { Width = 5, Height = 5, RadiusX = 1, RadiusY = 1, Fill = _accentBrush, VerticalAlignment = VerticalAlignment.Center };
-            _nameText.Text = label.ToUpperInvariant();
-            _nameText.FontSize = 10;
-            _nameText.CharacterSpacing = 80;
+            // Label: a square pip in the parameter's colour and a concise caption.
+            var pip = new Rectangle { Width = 6, Height = 6, RadiusX = 1.5, RadiusY = 1.5, Fill = _accentBrush, VerticalAlignment = VerticalAlignment.Center };
             var labelRow = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -229,12 +228,6 @@ internal sealed partial class ParameterControl : UserControl
                 IsHitTestVisible = false,
             };
             _knobCanvas.Children.Add(_notch);
-
-            _valueText.FontFamily = ValueFont;
-            _valueText.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
-            _valueText.FontSize = 11;
-            _editor.FontFamily = ValueFont;
-            _editor.FontSize = 11;
 
             _hitHost = new Grid
             {
@@ -299,6 +292,18 @@ internal sealed partial class ParameterControl : UserControl
         _hitHost.PointerReleased += OnPointerReleased;
         _hitHost.PointerCaptureLost += (_, _) => { _dragging = false; UpdateVisuals(); };
         _hitHost.PointerWheelChanged += OnPointerWheel;
+
+        var editItem = new MenuFlyoutItem { Text = "Edit value…", Icon = new FontIcon { Glyph = "\uE70F" } };
+        editItem.Click += (_, _) => BeginInlineEdit();
+        var resetItem = new MenuFlyoutItem { Text = "Reset to default", Icon = new FontIcon { Glyph = "\uE777" } };
+        resetItem.Click += (_, _) => ApplyValue(_defaultValue);
+        var contextMenu = new MenuFlyout { Items = { editItem, resetItem } };
+        contextMenu.Opening += (_, _) =>
+        {
+            editItem.IsEnabled = IsEnabled;
+            resetItem.IsEnabled = IsEnabled && Math.Abs(_value - _defaultValue) > 1e-6;
+        };
+        _hitHost.ContextFlyout = contextMenu;
 
         KeyDown += OnControlKeyDown;
         ActualThemeChanged += (_, _) => UpdateVisuals();

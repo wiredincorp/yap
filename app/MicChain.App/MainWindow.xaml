@@ -23,6 +23,22 @@
     <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#96E600"/>
     <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#80C400"/>
     <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="#000000"/>
+    <DataTemplate x:Key="PaletteRow" x:DataType="local:PaletteResult">
+     <Grid ColumnSpacing="12" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind AccessibleName}" ToolTipService.ToolTip="{x:Bind AccessibleName}">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <FontIcon Glyph="{x:Bind Action.Glyph}" FontSize="16" Width="20" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+      <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+       <TextBlock Text="{x:Bind Action.Title}" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis"/>
+       <TextBlock Text="{x:Bind Subtitle}" Style="{StaticResource SecondaryCaptionTextStyle}" TextTrimming="CharacterEllipsis" Visibility="{x:Bind SubtitleVisibility}"/>
+      </StackPanel>
+      <Grid Grid.Column="2" VerticalAlignment="Center">
+       <Border CornerRadius="4" Padding="6,2" Background="{ThemeResource SegmentTrackBrush}" Visibility="{x:Bind ShortcutVisibility}">
+        <TextBlock Text="{x:Bind Shortcut}" Style="{StaticResource SecondaryCaptionTextStyle}"/>
+       </Border>
+       <TextBlock Text="{x:Bind Category}" Style="{StaticResource TertiaryCaptionTextStyle}" Visibility="{x:Bind CategoryVisibility}"/>
+      </Grid>
+     </Grid>
+    </DataTemplate>
    </ResourceDictionary>
   </Grid.Resources>
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -67,8 +83,15 @@
     <RadioButton x:Name="SectionMixer" Content="Mixer" GroupName="Section" Style="{StaticResource SectionTabStyle}"/>
     <RadioButton x:Name="SectionSoundboard" Content="Soundboard" GroupName="Section" Style="{StaticResource SectionTabStyle}"/>
    </StackPanel>
+   <StackPanel x:Name="SettingsTabs" Grid.ColumnSpan="4" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.Name="Settings sections">
+    <RadioButton x:Name="AppearanceTab" Content="Appearance" GroupName="SettingsSection" Style="{StaticResource SectionTabStyle}" IsChecked="True"/>
+    <RadioButton x:Name="AudioTab" Content="Audio" GroupName="SettingsSection" Style="{StaticResource SectionTabStyle}"/>
+    <RadioButton x:Name="HotkeysTab" Content="Hotkeys" GroupName="SettingsSection" Style="{StaticResource SectionTabStyle}" AutomationProperties.Name="Global hotkeys"/>
+    <RadioButton x:Name="PluginsTab" Content="Plugins" GroupName="SettingsSection" Style="{StaticResource SectionTabStyle}"/>
+    <RadioButton x:Name="AboutButton" Content="About" GroupName="SettingsSection" Style="{StaticResource SectionTabStyle}" AutomationProperties.Name="About yap"/>
+   </StackPanel>
    <!-- Appears only once a new version is downloaded and verified. -->
-   <Button x:Name="UpdateButton" Grid.Column="2" Visibility="Collapsed" Style="{StaticResource AccentButtonStyle}" Height="28" Padding="10,0" CornerRadius="14" Margin="0,0,8,0" VerticalAlignment="Center" Click="OnRestartToUpdateClicked" AutomationProperties.AutomationId="RestartToUpdate">
+   <Button x:Name="UpdateButton" Grid.Column="2" Visibility="Collapsed" Style="{StaticResource AccentButtonStyle}" Height="28" Padding="10,0" CornerRadius="8" Margin="0,0,8,0" VerticalAlignment="Center" Click="OnRestartToUpdateClicked" AutomationProperties.AutomationId="RestartToUpdate">
     <StackPanel Orientation="Horizontal" Spacing="6"><FontIcon Glyph="&#xE896;" FontSize="12"/><TextBlock x:Name="UpdateLabel" Text="Restart to update" FontSize="12"/></StackPanel>
    </Button>
   </Grid>
@@ -82,7 +105,7 @@
    <Grid x:Name="MixerSurface" Padding="16,0,16,16">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
     <!-- Narrow windows: one view at a time, chosen with a segmented control. -->
-    <Border x:Name="MixerTabs" Padding="2" CornerRadius="8" Margin="0,0,0,12" MaxWidth="480" Background="{ThemeResource SegmentTrackBrush}" Visibility="Collapsed" AutomationProperties.Name="Mixer views">
+    <Border x:Name="MixerTabs" Style="{StaticResource SegmentTrackStyle}" Margin="0,0,0,12" MaxWidth="480" Visibility="Collapsed" AutomationProperties.Name="Mixer views">
      <Grid ColumnSpacing="2">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition x:Name="RoutingTabColumn" Width="*"/></Grid.ColumnDefinitions>
       <RadioButton x:Name="EffectsTab" Content="Effects" GroupName="MixerView" IsChecked="True" Style="{StaticResource CompactSegmentStyle}" FontSize="14" Padding="4,6" Checked="OnMixerTabChanged"/>
@@ -169,7 +192,7 @@
           <TextBlock Text="Monitoring" Style="{StaticResource BodyStrongTextBlockStyle}"/>
           <TextBlock Text="Hear the processed sound on headphones while you talk." Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="Wrap"/>
          </StackPanel>
-         <ToggleSwitch x:Name="RoutingMonitor" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Margin="0,0,-12,0" VerticalAlignment="Center" Toggled="OnRoutingMonitorToggled" AutomationProperties.Name="Monitor"/>
+         <ToggleSwitch x:Name="RoutingMonitor" Grid.Column="1" Style="{StaticResource RowToggleStyle}" Toggled="OnRoutingMonitorToggled" AutomationProperties.Name="Monitor"/>
         </Grid>
         <Grid ColumnSpacing="8">
          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -185,7 +208,7 @@
         <Grid ColumnSpacing="12">
          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
          <TextBlock Text="Audio engine" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center"/>
-         <Border x:Name="RoutingPresetChoice" Grid.Column="1" Padding="2" CornerRadius="8" Background="{ThemeResource SegmentTrackBrush}" AutomationProperties.Name="Audio engine preset">
+         <Border x:Name="RoutingPresetChoice" Grid.Column="1" Style="{StaticResource SegmentTrackStyle}" AutomationProperties.Name="Audio engine preset">
           <Grid ColumnSpacing="2">
            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
            <RadioButton x:Name="RoutingEngineAuto" Content="Auto" GroupName="RoutingEnginePreset" Style="{StaticResource SegmentStyle}" Padding="12,3,12,4" FontSize="12" Checked="OnRoutingEnginePresetChecked" ToolTipService.ToolTip="yap picks the options"/>
@@ -198,12 +221,12 @@
          <Grid ColumnSpacing="12">
           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <TextBlock Text="Smallest shared buffer" VerticalAlignment="Center" TextWrapping="Wrap"/>
-          <ToggleSwitch x:Name="RoutingLowLatency" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Margin="0,0,-12,0" Toggled="OnRoutingEngineOptionToggled" AutomationProperties.Name="Smallest shared buffer"/>
+          <ToggleSwitch x:Name="RoutingLowLatency" Grid.Column="1" Style="{StaticResource RowToggleStyle}" Toggled="OnRoutingEngineOptionToggled" AutomationProperties.Name="Smallest shared buffer"/>
          </Grid>
          <Grid ColumnSpacing="12">
           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <TextBlock Text="Use the input's ASIO driver" VerticalAlignment="Center" TextWrapping="Wrap"/>
-          <ToggleSwitch x:Name="RoutingAsio" Grid.Column="1" OnContent="" OffContent="" MinWidth="0" Margin="0,0,-12,0" Toggled="OnRoutingEngineOptionToggled" AutomationProperties.Name="Use ASIO"/>
+          <ToggleSwitch x:Name="RoutingAsio" Grid.Column="1" Style="{StaticResource RowToggleStyle}" Toggled="OnRoutingEngineOptionToggled" AutomationProperties.Name="Use ASIO"/>
          </Grid>
          <Grid ColumnSpacing="12" Margin="0,4,0,0">
           <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -239,21 +262,21 @@
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <TextBlock Text="Sample rate" Style="{StaticResource TertiaryCaptionTextStyle}"/>
-        <TextBlock x:Name="RoutingRate" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" Text="—"/>
+        <TextBlock x:Name="RoutingRate" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" Text="Idle"/>
         <TextBlock Grid.Row="1" Text="Input" Style="{StaticResource TertiaryCaptionTextStyle}"/>
         <StackPanel Grid.Row="1" Grid.Column="1" Spacing="1">
-         <TextBlock x:Name="RoutingInputName" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" Text="—"/>
+         <TextBlock x:Name="RoutingInputName" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" Text="Idle"/>
          <TextBlock x:Name="RoutingInputInfo" Style="{StaticResource TertiaryCaptionTextStyle}" TextWrapping="Wrap"/>
         </StackPanel>
         <TextBlock Grid.Row="2" Text="Output" Style="{StaticResource TertiaryCaptionTextStyle}"/>
         <StackPanel Grid.Row="2" Grid.Column="1" Spacing="1">
-         <TextBlock x:Name="RoutingOutputName" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" Text="—"/>
+         <TextBlock x:Name="RoutingOutputName" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" Text="Idle"/>
          <TextBlock x:Name="RoutingOutputInfo" Style="{StaticResource TertiaryCaptionTextStyle}" TextWrapping="Wrap"/>
         </StackPanel>
         <TextBlock Grid.Row="3" Text="Latency" Style="{StaticResource TertiaryCaptionTextStyle}"/>
-        <TextBlock x:Name="RoutingLatency" Grid.Row="3" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Text="—"/>
+        <TextBlock x:Name="RoutingLatency" Grid.Row="3" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Text="Idle"/>
         <TextBlock Grid.Row="4" Text="Health" Style="{StaticResource TertiaryCaptionTextStyle}"/>
-        <TextBlock x:Name="RoutingHealth" Grid.Row="4" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Text="—"/>
+        <TextBlock x:Name="RoutingHealth" Grid.Row="4" Grid.Column="1" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Text="Idle"/>
        </Grid>
       </StackPanel>
      </Border>
@@ -262,23 +285,16 @@
    </Grid>
 
    <!--
-     Settings: the section bar (the back arrow is in the title bar), then one centred column per
-     section. Each section is a few groups of rows: what a setting is on the
-     left, its control on the right, applied as soon as it changes.
+     Settings: one centred column per section (section tabs and the back arrow
+     live in the title bar). Each section is a few groups of rows: what a
+     setting is on the left, its control on the right, applied as soon as it changes.
    -->
    <Grid x:Name="SettingsSurface" Visibility="Collapsed">
-    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-    <SelectorBar x:Name="SettingsTabs" Margin="16,0,16,4" HorizontalAlignment="Center" SelectionChanged="OnSettingsTabChanged" AutomationProperties.Name="Settings sections">
-     <SelectorBarItem x:Name="AppearanceTab" Text="Appearance" IsSelected="True"/>
-     <SelectorBarItem x:Name="AudioTab" Text="Audio"/>
-     <SelectorBarItem x:Name="HotkeysTab" Text="Hotkeys" AutomationProperties.Name="Global hotkeys"/>
-     <SelectorBarItem x:Name="PluginsTab" Text="Plugins"/>
-     <SelectorBarItem x:Name="AboutButton" Text="About" AutomationProperties.Name="About yap"/>
-    </SelectorBar>
+    <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
 
-    <ScrollViewer x:Name="SettingsScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+    <ScrollViewer x:Name="SettingsScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
      <StackPanel x:Name="SettingsBody" Style="{StaticResource SettingsPageStyle}">
-      <TextBlock Text="Look" Style="{StaticResource SettingsSectionStyle}"/>
+      <TextBlock Text="Window" Style="{StaticResource SettingsSectionStyle}"/>
       <Border Style="{StaticResource SettingsGroupStyle}">
        <StackPanel>
         <local:SettingRow Title="Theme">
@@ -289,12 +305,12 @@
          <local:SegmentedChoice x:Name="BackgroundChoice" Options="Solid|Mica|Mica Alt|Acrylic" SelectionChanged="OnAppearanceChanged" AutomationProperties.Name="Window background"/>
         </local:SettingRow>
         <Border Style="{StaticResource SettingsDividerStyle}"/>
-        <local:SettingRow Title="Tint" Description="Colours the window background.">
+        <local:SettingRow Title="Tint">
          <local:SegmentedChoice x:Name="TintPresetChoice" Options="Chartreuse|Graphite|Ice|Violet|Rose|Custom" Swatches="#A6FF00|#59636B|#5AA9E6|#A78BFA|#F28BA8|" SelectionChanged="OnTintPresetChanged" AutomationProperties.Name="Window tint"/>
         </local:SettingRow>
         <StackPanel x:Name="TintCustomRow" Visibility="Collapsed">
          <Border Style="{StaticResource SettingsDividerStyle}"/>
-         <local:SettingRow Title="Custom colour" Description="Six hexadecimal digits, for example #A6FF00.">
+         <local:SettingRow Title="Custom colour">
           <StackPanel Orientation="Horizontal" Spacing="8">
            <TextBox x:Name="TintHex" Width="112" MaxLength="7" PlaceholderText="#RRGGBB" TextChanged="OnTintHexChanged" AutomationProperties.Name="Custom color (#RRGGBB)"/>
            <Button x:Name="ApplyTintButton" Content="Use" Click="OnApplyTintClicked" AutomationProperties.Name="Apply custom color"/>
@@ -309,47 +325,45 @@
           <TextBlock x:Name="TintStrengthText" Width="36" Style="{StaticResource SecondaryCaptionTextStyle}" TextAlignment="Right" VerticalAlignment="Center"/>
          </StackPanel>
         </local:SettingRow>
-       </StackPanel>
-      </Border>
-      <TextBlock x:Name="BackdropStatus" Style="{StaticResource SettingsNoteStyle}"/>
-
-      <TextBlock Text="Size" Style="{StaticResource SettingsSectionStyle}"/>
-      <Border Style="{StaticResource SettingsGroupStyle}">
-       <StackPanel>
-        <local:SettingRow Title="Interface size" Description="Auto follows Windows display scaling.">
+        <Border Style="{StaticResource SettingsDividerStyle}"/>
+        <local:SettingRow Title="Interface size" Description="Auto follows Windows scaling.">
          <local:SegmentedChoice x:Name="ScaleChoice" Options="Auto|125%|150%" SelectionChanged="OnAppearanceChanged" AutomationProperties.Name="Interface scale"/>
         </local:SettingRow>
        </StackPanel>
       </Border>
 
-      <TextBlock Text="Editing" Style="{StaticResource SettingsSectionStyle}"/>
+      <TextBlock x:Name="BackdropStatus" Style="{StaticResource SettingsNoteStyle}"/>
+      <TextBlock Text="Behaviour" Style="{StaticResource SettingsSectionStyle}"/>
       <Border Style="{StaticResource SettingsGroupStyle}">
-       <local:SettingRow Title="Open effects" Description="What double-click or Enter does. Pop out is always in an effect's menu.">
-        <local:SegmentedChoice x:Name="EditorChoice" Options="Inline|Pop out" SelectionChanged="OnAppearanceChanged" AutomationProperties.Name="Double-click or Enter opens"/>
-       </local:SettingRow>
-      </Border>
-
-      <TextBlock Text="Notifications" Style="{StaticResource SettingsSectionStyle}"/>
-      <Border Style="{StaticResource SettingsGroupStyle}">
-       <local:SettingRow Title="Show Windows notifications" Description="While yap is in the background or minimised, its warnings and updates also appear in Windows.">
-        <ToggleSwitch x:Name="WindowsNotificationsToggle" Style="{StaticResource RowToggleStyle}" Toggled="OnWindowsNotificationsToggled" AutomationProperties.Name="Show Windows notifications"/>
-       </local:SettingRow>
+       <StackPanel>
+        <local:SettingRow Title="Open effects" Description="Double-click or press Enter.">
+         <local:SegmentedChoice x:Name="EditorChoice" Options="Inline|Pop out" SelectionChanged="OnAppearanceChanged" AutomationProperties.Name="Double-click or Enter opens"/>
+        </local:SettingRow>
+        <Border Style="{StaticResource SettingsDividerStyle}"/>
+        <local:SettingRow Title="Confirm effect removal" Description="Drag an effect sideways to remove it.">
+         <ToggleSwitch x:Name="ConfirmRemovalToggle" Style="{StaticResource RowToggleStyle}" AutomationProperties.Name="Confirm effect removal"/>
+        </local:SettingRow>
+        <Border Style="{StaticResource SettingsDividerStyle}"/>
+        <local:SettingRow Title="Windows notifications" Description="Warnings and updates while yap is in the background.">
+         <ToggleSwitch x:Name="WindowsNotificationsToggle" Style="{StaticResource RowToggleStyle}" Toggled="OnWindowsNotificationsToggled" AutomationProperties.Name="Show Windows notifications"/>
+        </local:SettingRow>
+       </StackPanel>
       </Border>
       <TextBlock x:Name="WindowsNotificationsStatus" Style="{StaticResource SettingsNoteStyle}" Visibility="Collapsed"/>
      </StackPanel>
     </ScrollViewer>
 
-    <ScrollViewer x:Name="AudioScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+    <ScrollViewer x:Name="AudioScroll" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
      <StackPanel x:Name="AudioSettingsBody" Style="{StaticResource SettingsPageStyle}">
       <TextBlock Text="Levels and monitoring" Style="{StaticResource SettingsSectionStyle}"/>
       <Border x:Name="RoutingCard" Style="{StaticResource SettingsGroupStyle}">
        <StackPanel>
-        <local:SettingRow Title="Monitor output" Description="Hear yourself on headphones or another device.">
+        <local:SettingRow Title="Monitor output">
          <ComboBox x:Name="MonitorDevice" MinWidth="240" MaxWidth="360" HorizontalAlignment="Stretch" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="OnAudioSettingChanged" AutomationProperties.Name="Monitor device"/>
         </local:SettingRow>
         <StackPanel x:Name="MonitorTapRow" Visibility="Collapsed">
          <Border Style="{StaticResource SettingsDividerStyle}"/>
-         <local:SettingRow Title="What you hear while speaking" Description="Only changes your mic preview. Others still hear your chosen effects.">
+         <local:SettingRow Title="Mic preview" Description="Only affects what you hear.">
           <ComboBox x:Name="MonitorTapChoiceBox" MinWidth="200" SelectionChanged="OnMonitorTapChanged" AutomationProperties.Name="What the monitor hears"/>
          </local:SettingRow>
          <TextBlock x:Name="MonitorTapStatus" Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="Wrap" Margin="16,0,16,14"/>
@@ -357,22 +371,22 @@
         <Border Style="{StaticResource SettingsDividerStyle}"/>
         <local:SoundCheckPanel x:Name="SettingsSoundCheck" Margin="16,12,16,12"/>
         <Border Style="{StaticResource SettingsDividerStyle}"/>
-        <local:SettingRow Title="Input channels" Description="Which inputs are your microphone. Mono puts one input in both ears.">
+        <local:SettingRow Title="Input channels" Description="Mono plays one input in both ears.">
          <ComboBox x:Name="InputChannelsChoice" MinWidth="200" SelectionChanged="OnAudioSettingChanged" AutomationProperties.Name="Input channels"/>
         </local:SettingRow>
         <Border Style="{StaticResource SettingsDividerStyle}"/>
-        <local:SettingRow Title="Output level" Description="Adjust volume after all effects, in dB.">
+        <local:SettingRow Title="Output level (dB)" Description="Applied after effects.">
          <NumberBox x:Name="GainDb" Width="140" Minimum="-60" Maximum="24" Value="0" SpinButtonPlacementMode="Inline" ValueChanged="OnAudioNumberChanged" AutomationProperties.Name="Output gain (dB)"/>
         </local:SettingRow>
         <StackPanel x:Name="GainLockRow" Visibility="Collapsed">
          <Border Style="{StaticResource SettingsDividerStyle}"/>
-         <local:SettingRow Title="Lock the Windows mic level" Description="Puts the input's level back when another app, such as a chat app with automatic gain, changes it. To change it yourself, turn this off first.">
+         <local:SettingRow Title="Lock Windows mic level" Description="Restores your level if another app changes it.">
           <ToggleSwitch x:Name="GainLock" Style="{StaticResource RowToggleStyle}" Toggled="OnAudioToggled" AutomationProperties.Name="Lock the Windows microphone level"/>
          </local:SettingRow>
          <TextBlock x:Name="GainLockStatus" Visibility="Collapsed" Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="Wrap" Margin="16,0,16,14"/>
         </StackPanel>
         <Border Style="{StaticResource SettingsDividerStyle}"/>
-        <local:SettingRow Title="Devices" Description="Refresh if a device you just plugged in is missing.">
+        <local:SettingRow Title="Audio devices">
          <Button x:Name="RefreshDevicesButton" Content="Refresh" Click="OnRefreshClicked" AutomationProperties.Name="Refresh devices"/>
         </local:SettingRow>
        </StackPanel>
@@ -402,7 +416,7 @@
          </StackPanel>
          <StackPanel x:Name="EngineTuning" Visibility="Collapsed">
           <Border Style="{StaticResource SettingsDividerStyle}"/>
-          <local:SettingRow Title="Safety margin" Description="Extra audio buffer in milliseconds. Increase it if you hear clicks or short dropouts.">
+          <local:SettingRow Title="Safety margin (ms)" Description="Increase if you hear clicks or dropouts.">
            <NumberBox x:Name="MarginMs" Width="140" Minimum="0" Maximum="50" SmallChange="0.5" LargeChange="5" Value="1" SpinButtonPlacementMode="Inline" ValueChanged="OnAudioNumberChanged" AutomationProperties.Name="Safety margin in milliseconds"/>
           </local:SettingRow>
           <Border Style="{StaticResource SettingsDividerStyle}"/>
@@ -452,20 +466,20 @@
      </StackPanel>
     </ScrollViewer>
 
-    <ScrollViewer x:Name="HotkeysScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+    <ScrollViewer x:Name="HotkeysScroll" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
      <ContentControl x:Name="HotkeysHost" HorizontalContentAlignment="Stretch" HorizontalAlignment="Center" Margin="16,0,16,32" IsTabStop="False"/>
     </ScrollViewer>
 
-    <ScrollViewer x:Name="PluginsScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+    <ScrollViewer x:Name="PluginsScroll" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
      <StackPanel x:Name="PluginSettingsBody" Style="{StaticResource SettingsPageStyle}" MaxWidth="1100" Spacing="12">
       <Grid ColumnSpacing="16" RowSpacing="8" Margin="0,16,0,0">
        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-       <StackPanel Spacing="2" VerticalAlignment="Center" Margin="16,0,0,0">
+       <StackPanel Spacing="2" VerticalAlignment="Center">
         <TextBlock Text="Plugin library" Style="{StaticResource SettingsSectionStyle}" Margin="0"/>
         <TextBlock x:Name="PluginStatus" Text="Scan for installed VST3 and VST2 effects." Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="Wrap"/>
        </StackPanel>
-       <StackPanel x:Name="PluginScanActions" Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+       <StackPanel x:Name="PluginScanActions" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
         <ProgressRing x:Name="ScanProgress" IsActive="False" Visibility="Collapsed" Width="20" Height="20"/>
         <Button x:Name="ScanPluginsButton" Click="OnInspectPluginsClicked" Style="{StaticResource AccentButtonStyle}"
                 ToolTipService.ToolTip="Opens new and updated plugin files; unchanged ones keep what the last scan found">
@@ -481,7 +495,7 @@
      </StackPanel>
     </ScrollViewer>
 
-    <ScrollViewer x:Name="AboutScroll" Grid.Row="1" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+    <ScrollViewer x:Name="AboutScroll" Visibility="Collapsed" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
      <Grid x:Name="AboutBody" Padding="16,24,16,24">
       <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="6">
        <Image Source="ms-appx:///Assets/yap-icon.png" Width="84" Height="84" Margin="0,0,0,12"/>
@@ -508,7 +522,7 @@
          <ComboBoxItem Content="Pre-release" Tag="PreRelease"/>
         </ComboBox>
        </StackPanel>
-       <Button x:Name="CopyDiagnosticsButton" Content="Copy diagnostics" HorizontalAlignment="Center" Height="30" Padding="14,0" CornerRadius="15" Margin="0,14,0,0" Click="OnCopyDiagnosticsClicked"
+       <Button x:Name="CopyDiagnosticsButton" Content="Copy diagnostics" HorizontalAlignment="Center" Height="30" Padding="14,0" CornerRadius="8" Margin="0,14,0,0" Click="OnCopyDiagnosticsClicked"
                ToolTipService.ToolTip="Devices, formats, buffers, underruns and plugins as text, for a bug report. No audio is included and nothing is sent."
                AutomationProperties.HelpText="Copies devices, formats, buffers, underruns and plugins as text. No audio is included and nothing is sent."/>
        <TextBlock x:Name="DiagnosticsStatus" Visibility="Collapsed" Style="{StaticResource TertiaryCaptionTextStyle}" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="360" AutomationProperties.LiveSetting="Polite"/>
@@ -516,18 +530,12 @@
       </StackPanel>
      </Grid>
     </ScrollViewer>
-    <TextBlock Grid.Row="2" x:Name="SettingsResult" Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="Wrap" Margin="16,0,16,12" Visibility="Collapsed"/>
+    <TextBlock Grid.Row="1" x:Name="SettingsResult" Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="Wrap" Margin="16,0,16,12" Visibility="Collapsed"/>
    </Grid>
    </Grid>
   </UserControl>
 
-  <!--
-    Footer: one row on wide windows (meters · microphone · virtual mic ·
-    output and delay · headphone EQ when it applies · transport), rows on tabbed ones (meters,
-    then presets, or headphone EQ on its page, and transport).
-    ApplyFooterLayout arranges the parts in the user's order and leaves out the
-    ones they hid; its right-click menu customizes it.
-  -->
+  <!-- ApplyFooterLayout places the controls in the saved order. -->
   <Grid Grid.Row="3" x:Name="Footer" Padding="16,12" ColumnSpacing="16" RowSpacing="8" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource GlassStrokeBrush}">
    <Grid.ContextFlyout><MenuFlyout x:Name="FooterContextMenu" Placement="Top"/></Grid.ContextFlyout>
    <Grid.ColumnDefinitions><ColumnDefinition Width="*" MinWidth="120"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -539,57 +547,72 @@
     <ContentControl x:Name="InputMeterHost" HorizontalContentAlignment="Stretch"/>
     <ContentControl x:Name="OutputMeterHost" Grid.Row="1" HorizontalContentAlignment="Stretch"/>
    </Grid>
-   <!--
-     Wide windows: one pill per target, each a title over details with a menu
-     (MainWindow.Footer.cs). The microphone (device over the endpoint and the
-     channels in use; its menu chooses both), the virtual mic (the cable other
-     apps hear yap through over whether they do; its menu turns it on, off or
-     to another cable) and the output (where you hear yap over the stream's
-     delay and rate; its menu chooses the device and takes the delay apart).
-     Narrow windows have these in the Routing view.
-   -->
-   <Button x:Name="MicStatusButton" Grid.Column="1" Height="36" Padding="10,0,10,0" CornerRadius="8" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" AccessKey="I" AutomationProperties.AutomationId="MicStatus" AutomationProperties.Name="Microphone">
+   <Button x:Name="MicStatusButton" Grid.Column="1" Height="36" Padding="10,0" CornerRadius="8" BorderThickness="0" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" AccessKey="I" AutomationProperties.AutomationId="MicStatus" AutomationProperties.Name="Microphone">
     <Grid x:Name="MicPill" ColumnSpacing="8" Width="180">
      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-     <FontIcon Glyph="&#xE720;" FontSize="14" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+     <Grid VerticalAlignment="Center">
+      <FontIcon Glyph="&#xE720;" FontSize="16"/>
+      <Ellipse x:Name="StatusCableDot" Width="7" Height="7" Margin="0,0,-3,-2" HorizontalAlignment="Right" VerticalAlignment="Bottom" StrokeThickness="1.5" Stroke="{ThemeResource TextFillColorTertiaryBrush}"/>
+     </Grid>
      <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="0">
       <TextBlock x:Name="MicTitle" Text="Microphone" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
-      <TextBlock x:Name="MicDetails" Style="{StaticResource TertiaryCaptionTextStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+      <TextBlock x:Name="MicDetails" Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
      </StackPanel>
      <FontIcon Grid.Column="2" Glyph="&#xE70E;" FontSize="10" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
     </Grid>
     <Button.Flyout><MenuFlyout x:Name="MicQuickMenu" Placement="TopEdgeAlignedLeft"/></Button.Flyout>
    </Button>
-   <Button x:Name="VirtualMicButton" Grid.Column="2" Height="36" Padding="10,0,10,0" CornerRadius="8" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" AccessKey="V" AutomationProperties.AutomationId="VirtualMicStatus" AutomationProperties.Name="Virtual microphone">
-    <Grid x:Name="VirtualMicPill" ColumnSpacing="8" Width="180">
+   <Button x:Name="ListeningButton" Grid.Column="2" Height="36" Padding="10,0" CornerRadius="8" BorderThickness="0" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" AccessKey="O" AutomationProperties.AutomationId="FooterListening" AutomationProperties.Name="Headphones">
+    <Grid x:Name="ListeningPill" ColumnSpacing="8" Width="160">
      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-     <Ellipse x:Name="StatusCableDot" Width="8" Height="8" VerticalAlignment="Center" StrokeThickness="1.5" Stroke="{ThemeResource TextFillColorTertiaryBrush}"/>
+     <Grid VerticalAlignment="Center">
+      <FontIcon Glyph="&#xE7F6;" FontSize="16"/>
+      <Ellipse x:Name="ListeningDot" Width="7" Height="7" Margin="0,0,-3,-2" HorizontalAlignment="Right" VerticalAlignment="Bottom" StrokeThickness="1.5" Stroke="{ThemeResource TextFillColorTertiaryBrush}"/>
+     </Grid>
      <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="0">
-      <TextBlock x:Name="VirtualMicTitle" Text="Virtual mic" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
-      <TextBlock x:Name="VirtualMicDetails" Style="{StaticResource TertiaryCaptionTextStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+      <TextBlock x:Name="ListeningTitle" Text="Headphones" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+      <TextBlock x:Name="ListeningDetails" Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
      </StackPanel>
      <FontIcon Grid.Column="2" Glyph="&#xE70E;" FontSize="10" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
     </Grid>
-    <Button.Flyout><MenuFlyout x:Name="VirtualMicQuickMenu" Placement="TopEdgeAlignedLeft"/></Button.Flyout>
+    <Button.Flyout>
+     <Flyout x:Name="ListeningFlyout" Placement="TopEdgeAlignedRight">
+      <StackPanel Width="280" Spacing="10">
+       <local:TransportToggle x:Name="MonitorButton" AccessKey="M" HorizontalAlignment="Stretch" Height="36" CornerRadius="8" BorderThickness="0" AutomationProperties.Name="Hear myself">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+         <FontIcon Glyph="&#xE7F6;" FontSize="16"/>
+         <TextBlock x:Name="MonitorLabel" Text="Hear myself" VerticalAlignment="Center"/>
+        </StackPanel>
+       </local:TransportToggle>
+       <ComboBox x:Name="ListeningDevice" Header="Monitor output" DisplayMemberPath="Name" SelectedValuePath="Id" CornerRadius="8" HorizontalAlignment="Stretch" AutomationProperties.Name="Monitor output"/>
+       <StackPanel x:Name="ListeningLevel" Spacing="2">
+        <Grid>
+         <TextBlock Text="Listening volume" Style="{StaticResource CaptionTextBlockStyle}"/>
+         <TextBlock x:Name="ListeningValue" HorizontalAlignment="Right" Style="{StaticResource SecondaryCaptionTextStyle}"/>
+        </Grid>
+        <Slider x:Name="ListeningVolume" Minimum="0" Maximum="100" StepFrequency="1" SmallChange="1" LargeChange="10" IsThumbToolTipEnabled="False" IsEnabled="False" AutomationProperties.Name="Listening volume, percent" AutomationProperties.AutomationId="MicMonitorVolume" AutomationProperties.HelpText="Controls MON level for your voice in headphones. Does not change outgoing mic volume."/>
+        <TextBlock Text="Only changes what you hear (MON). Outgoing mic stays unchanged." Style="{StaticResource TertiaryCaptionTextStyle}" TextWrapping="Wrap"/>
+       </StackPanel>
+       <ComboBox x:Name="ListeningTap" Header="Monitor mode" CornerRadius="8" HorizontalAlignment="Stretch" AutomationProperties.Name="Monitor mode"/>
+       <TextBlock x:Name="ListeningNote" Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="Wrap" Visibility="Collapsed"/>
+       <ComboBox x:Name="DirectOutput" Header="Direct output" DisplayMemberPath="Name" SelectedValuePath="Id" CornerRadius="8" HorizontalAlignment="Stretch" Visibility="Collapsed" AutomationProperties.Name="Direct output"/>
+       <Button x:Name="ListeningSettings" Content="Audio settings" HorizontalAlignment="Stretch" Height="34" CornerRadius="8" BorderThickness="0"/>
+      </StackPanel>
+     </Flyout>
+    </Button.Flyout>
    </Button>
-   <Button x:Name="StreamStatusButton" Grid.Column="3" Height="36" Padding="10,0,10,0" CornerRadius="8" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" AccessKey="O" AutomationProperties.AutomationId="StreamStatus" AutomationProperties.Name="Output">
-    <Grid x:Name="Details" ColumnSpacing="8" Width="160">
-     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-     <FontIcon Glyph="&#xE7F5;" FontSize="14" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="0">
-      <TextBlock x:Name="StatusCableText" Text="Output" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
-      <TextBlock x:Name="StreamDetails" Style="{StaticResource TertiaryCaptionTextStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
-     </StackPanel>
-     <FontIcon Grid.Column="2" Glyph="&#xE70E;" FontSize="10" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-    </Grid>
-    <Button.Flyout><MenuFlyout x:Name="StreamQuickMenu" Placement="TopEdgeAlignedRight"/></Button.Flyout>
+   <Button x:Name="StreamStatusButton" Grid.Column="3" Height="36" MinWidth="76" Style="{StaticResource QuietButtonStyle}" Background="Transparent" BorderThickness="0" CornerRadius="8" Padding="8,0" VerticalAlignment="Center" AutomationProperties.AutomationId="StreamStatus" AutomationProperties.Name="Latency">
+    <StackPanel VerticalAlignment="Center" Spacing="0">
+     <TextBlock x:Name="LatencyValue" Text="Idle" TextAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold" TextWrapping="NoWrap"/>
+     <TextBlock x:Name="LatencyLabel" Text="Latency" TextAlignment="Center" Style="{StaticResource SecondaryCaptionTextStyle}" TextWrapping="NoWrap"/>
+    </StackPanel>
    </Button>
    <!--
      Headphone EQ, while it is on or its page is open: on or off, what it
      plays from and to, and whether it works. Its menu turns it on and off
      and chooses its devices (MainWindow.Footer.cs).
    -->
-   <Button x:Name="HeadphoneStatusButton" Grid.Column="4" Visibility="Collapsed" Height="36" Padding="10,0,10,0" CornerRadius="8" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" AccessKey="H" AutomationProperties.AutomationId="FooterHeadphones" AutomationProperties.Name="Headphone EQ">
+   <Button x:Name="HeadphoneStatusButton" Grid.Column="4" Visibility="Collapsed" Height="36" Padding="10,0" CornerRadius="8" BorderThickness="0" VerticalAlignment="Center" HorizontalContentAlignment="Stretch" AccessKey="H" AutomationProperties.AutomationId="FooterHeadphones" AutomationProperties.Name="Headphone EQ">
     <Grid x:Name="HeadphoneDetails" ColumnSpacing="10" Width="188">
      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
      <Ellipse x:Name="HeadphoneDot" Width="8" Height="8" VerticalAlignment="Center" StrokeThickness="1.5" Stroke="{ThemeResource TextFillColorTertiaryBrush}"/>
@@ -602,26 +625,16 @@
     <Button.Flyout><MenuFlyout x:Name="HeadphoneQuickMenu" Placement="TopEdgeAlignedRight"/></Button.Flyout>
    </Button>
    <Grid x:Name="FooterPresets" Visibility="Collapsed" VerticalAlignment="Center"/>
-   <!--
-     Transport: one play/stop toggle, mute and monitor, each with its own
-     state colour (TransportColors). Icons, named for screen readers.
-   -->
    <StackPanel x:Name="Transport" Grid.Column="5" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-    <local:TransportToggle x:Name="PlayButton" AccessKey="P" Width="36" Height="36" Padding="0" CornerRadius="8" AutomationProperties.Name="Start audio" ToolTipService.ToolTip="Start audio">
+    <local:TransportToggle x:Name="PlayButton" AccessKey="P" Width="36" Height="36" Padding="0" CornerRadius="8" BorderThickness="0" AutomationProperties.Name="Start audio" ToolTipService.ToolTip="Start audio">
      <FontIcon x:Name="PlayGlyph" Glyph="&#xE768;" FontSize="16"/>
     </local:TransportToggle>
-    <local:TransportToggle x:Name="MuteButton" AccessKey="U" IsChecked="True" Width="36" Height="36" Padding="0" CornerRadius="8" AutomationProperties.Name="Mute output" ToolTipService.ToolTip="Output muted: click to unmute">
+    <local:TransportToggle x:Name="MuteButton" AccessKey="U" IsChecked="True" Width="36" Height="36" Padding="0" CornerRadius="8" BorderThickness="0" AutomationProperties.Name="Mute output" ToolTipService.ToolTip="Output muted: click to unmute">
      <FontIcon x:Name="MuteGlyph" Glyph="&#xE74F;" FontSize="16"/>
     </local:TransportToggle>
-    <StackPanel Orientation="Horizontal" Spacing="0">
-     <local:TransportToggle x:Name="MonitorButton" AccessKey="M" Width="36" Height="36" Padding="0" CornerRadius="8" AutomationProperties.Name="Monitor: hear yourself" ToolTipService.ToolTip="Monitor: hear yourself">
-      <FontIcon Glyph="&#xE7F6;" FontSize="16"/>
-     </local:TransportToggle>
-     <Button x:Name="MonitorMenuButton" Style="{StaticResource QuietButtonStyle}" Width="20" Height="36" CornerRadius="8" AutomationProperties.Name="Choose monitor device" ToolTipService.ToolTip="Choose monitor device">
-      <FontIcon Glyph="&#xE70E;" FontSize="10"/>
-      <Button.Flyout><MenuFlyout x:Name="MonitorQuickMenu" Placement="TopEdgeAlignedRight"/></Button.Flyout>
-     </Button>
-    </StackPanel>
+    <Button x:Name="MonitorMenuButton" Width="36" Height="36" Padding="0" CornerRadius="8" BorderThickness="0" Visibility="Collapsed" AutomationProperties.Name="Headphones and monitoring" ToolTipService.ToolTip="Headphones and monitoring">
+     <FontIcon Glyph="&#xE7F6;" FontSize="16"/>
+    </Button>
    </StackPanel>
   </Grid>
  </Grid>

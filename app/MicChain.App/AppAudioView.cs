@@ -2,7 +2,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Media;
 using MicChain.EngineClient;
 
 namespace MicChain.App;
@@ -21,12 +20,13 @@ internal sealed class AppAudioView : UserControl
     private IReadOnlyList<AppAudioInfo> _apps = [];
     public event Action<IReadOnlyList<AppAudioInfo>>? SelectionChanged;
     public FrameworkElement SpeakerSettings => _outputPanel;
-    private readonly StackPanel _rows = new() { Spacing = 2 };
+    private readonly StackPanel _rows = new() { Spacing = 8 };
     private readonly TextBlock _empty = TextStyles.Text("No apps in this group yet.", TextStyles.SecondaryCaption, wrap: true);
     private readonly TextBlock _note = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
-    private readonly Button _add = new() { Content = "+ Add an app", HorizontalAlignment = HorizontalAlignment.Stretch, Height = 32, CornerRadius = new(8) };
-    private readonly Flyout _picker = new() { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
-    private readonly StackPanel _pickerList = new() { Spacing = 2, Width = 280 };
+    private readonly Button _add = new() { Content = "+ Add an app", HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 36, CornerRadius = new(8), BorderThickness = new(0) };
+    private Action? _refreshPicker;
+    private ContentDialog? _picker;
+    private int _edits;
     private readonly DispatcherTimer _poll = new() { Interval = TimeSpan.FromMilliseconds(700) };
     private readonly Dictionary<string, Row> _byExe = [];
     private bool _active, _busy, _showing;
@@ -61,7 +61,6 @@ internal sealed class AppAudioView : UserControl
         public required ToggleButton Speakers;
         public required Button More;
         public required Grid Icon;
-        public string? IconPath;
         public required AppAudioInfo App;
     }
 
@@ -73,14 +72,16 @@ internal sealed class AppAudioView : UserControl
         VerticalContentAlignment = VerticalAlignment.Stretch;
         AutomationProperties.SetAutomationId(_add, "AddAppToGroup");
         ToolTipService.SetToolTip(_add, "Share an app that is playing sound, such as music or a game");
-        _picker.Content = new ScrollViewer { Content = _pickerList, MaxHeight = 360, HorizontalScrollMode = ScrollMode.Disabled };
-        _picker.Opening += (_, _) => FillPicker();
-        _add.Flyout = _picker;
+        _add.Click += (_, _) => OpenAdd();
+        _add.Loaded += (_, _) =>
+        {
+            if (_focusWhenLoaded && _active) { _focusWhenLoaded = false; OpenAdd(); }
+        };
         BuildOutputPanel();
         var title = new TextBlock { Text = "APPS IN THIS GROUP", Style = MixerTheme.Style(theme, "MicroLabelStyle") };
         Content = new StackPanel { Spacing = 8, Children = { title, _note, _rows, _empty, _add } };
         _poll.Tick += async (_, _) => await RefreshAsync();
-        Unloaded += (_, _) => _poll.Stop();
+        // The inspector detaches on every tab change. The console owns discovery.
         ShowApps([]);
     }
 
@@ -102,8 +103,8 @@ internal sealed class AppAudioView : UserControl
     /// <summary>Opens the list of apps that can join this group.</summary>
     public void OpenAdd()
     {
-        if (!_add.IsLoaded) { _focusWhenLoaded = true; return; }
-        _picker.ShowAt(_add);
+        if (!_add.IsLoaded || _add.XamlRoot is null) { _focusWhenLoaded = true; return; }
+        OpenPicker(_add.XamlRoot, _group);
     }
 
     public void RevealApps() => OpenAdd();
@@ -203,6 +204,7 @@ internal sealed class AppAudioView : UserControl
     private async Task SetOutputAsync(AppOutputPatch patch)
     {
         if (_host.Engine is not { } engine) { return; }
+        _edits++;
         _sending++;
         try
         {
@@ -226,7 +228,7 @@ internal sealed class AppAudioView : UserControl
             if (_active == value) { return; }
             _active = value;
             if (value) { _ = RefreshAsync(); _poll.Start(); }
-            else { _focusWhenLoaded = false; _poll.Stop(); }
+            else { _focusWhenLoaded = false; _poll.Stop(); _picker?.Hide(); }
         }
     }
 
@@ -246,8 +248,9 @@ internal sealed class AppAudioView : UserControl
         _busy = true;
         try
         {
+            var edits = _edits;
             var list = await engine.GetAppAudioAsync(_host.Lifetime);
-            if (_sending != 0 || _host.Engine != engine) { return; }
+            if (_sending != 0 || edits != _edits || _host.Engine != engine) { return; }
             _output = list.Output;
             ShowApps(list.Apps);
             ShowOutput();
@@ -267,7 +270,8 @@ internal sealed class AppAudioView : UserControl
         _add.IsEnabled = problem is null;
         var key = problem is null ? string.Join('|', apps.Select(app => app.Exe)) : null;
         var changed = key != _shown || !apps.Zip(_apps).All(pair =>
-            pair.First.Enabled == pair.Second.Enabled && pair.First.Group == pair.Second.Group && pair.First.Name == pair.Second.Name);
+            pair.First.Enabled == pair.Second.Enabled && pair.First.Group == pair.Second.Group && pair.First.Name == pair.Second.Name
+            && pair.First.Path == pair.Second.Path && pair.First.Active == pair.Second.Active && pair.First.Running == pair.Second.Running);
         _apps = apps;
         if (key != _shown)
         {
@@ -289,54 +293,151 @@ internal sealed class AppAudioView : UserControl
         }
         UpdateEmpty();
         if (changed) { SelectionChanged?.Invoke(apps); }
-        if (_picker.IsOpen && changed) { FillPicker(); }
+        if (changed) { _refreshPicker?.Invoke(); }
     }
 
     private void UpdateEmpty() =>
         _empty.Visibility = _note.Visibility == Visibility.Collapsed && !_apps.Any(InGroup) ? Visibility.Visible : Visibility.Collapsed;
 
-    /// <summary>The apps that can join: playing or shared elsewhere, call apps marked.</summary>
-    private void FillPicker()
+    // A window-bound dialog keeps the title, warning and action outside the scrolling
+    // list. A row click only selects. Never share a call app on a stray pointer press.
+    public async void OpenPicker(XamlRoot root, string group, string? preselect = null)
     {
-        _pickerList.Children.Clear();
-        _pickerList.Children.Add(new TextBlock { Text = "ADD AN APP", Style = MixerTheme.Style(_theme, "MicroLabelStyle"), Margin = new(8, 0, 0, 6) });
-        var candidates = _apps.Where(app => !InGroup(app)).OrderByDescending(app => app.Active).ThenBy(app => app.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
-        if (candidates.Count == 0)
+        if (_picker is not null || !_active) { return; }
+        _ = RefreshAsync();
+        var dialogTheme = MixerTheme.Create();
+        var list = new ListView
         {
-            _pickerList.Children.Add(TextStyles.Text("No other app is playing sound. Play something in an app, such as Spotify, a browser or a game, and it shows here.", TextStyles.SecondaryCaption, wrap: true));
-            return;
-        }
-        foreach (var app in candidates)
+            SelectionMode = ListViewSelectionMode.Single, IsItemClickEnabled = false,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new(0, 2, 10, 2),
+            MaxHeight = Math.Clamp(root.Size.Height - 320, 140, 360),
+        };
+        AutomationProperties.SetName(list, "Available apps");
+        var empty = TextStyles.Text("Play sound in another app to see it here.", TextStyles.SecondaryCaption, wrap: true);
+        var warnGrid = new Grid { ColumnSpacing = 8 };
+        warnGrid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        warnGrid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        warnGrid.Children.Add(new TextBlock
         {
-            var choice = app;
-            var icon = new Grid { Width = 24, Height = 24, VerticalAlignment = VerticalAlignment.Center };
-            icon.Children.Add(new FontIcon { Glyph = "\uE7F4", FontSize = 16, Style = TextStyles.Get("TertiaryIconStyle") });
-            if (app.Path is { Length: > 0 } path) { _ = ShowIconAsync(icon, path, 24); }
-            var name = TextStyles.Text(app.Name, TextStyles.Body);
-            var call = ChannelStrips.IsCallApp(app.Exe);
-            var where = app.Enabled ? $"In {_groups.FirstOrDefault(g => g.Id == (app.Group ?? "apps"))?.Name ?? "another group"}" : QuietOutput.Status(app, _output);
-            var status = call
-                ? new TextBlock { Text = ChannelStrips.CallAppWarning, Style = MixerTheme.Style(_theme, "WarmTextStyle") }
-                : TextStyles.Text(where, TextStyles.SecondaryCaption);
-            var text = new StackPanel { Children = { name, status }, VerticalAlignment = VerticalAlignment.Center };
-            var grid = new Grid { ColumnSpacing = 10 };
-            grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-            grid.Children.Add(icon);
-            grid.Children.Add(text); Grid.SetColumn(text, 1);
-            var button = new Button
+            Text = "\uE7BA",
+            FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Segoe Fluent Icons"),
+            FontSize = 14,
+            Style = MixerTheme.Style(dialogTheme, "WarmTextStyle"),
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new(0, 2, 0, 0),
+        });
+        var warnText = new TextBlock
+        {
+            Text = "Call app. Sharing it can echo voices back to callers.",
+            Style = MixerTheme.Style(dialogTheme, "WarmTextStyle"),
+            TextWrapping = TextWrapping.Wrap,
+        };
+        warnGrid.Children.Add(warnText); Grid.SetColumn(warnText, 1);
+        var warning = TextStyles.Card(warnGrid);
+        warning.CornerRadius = new(8);
+        warning.Padding = new(12, 8, 12, 8);
+        warning.Visibility = Visibility.Collapsed;
+        var groupName = _groups.FirstOrDefault(g => g.Id == group)?.Name ?? "App audio";
+        var dialogWidth = Math.Clamp(root.Size.Width - 96, 300, 420);
+        var dialog = new ContentDialog
+        {
+            Title = "Add an app", XamlRoot = root, RequestedTheme = root.Content is FrameworkElement owner ? owner.ActualTheme : ActualTheme,
+            PrimaryButtonText = "Share", CloseButtonText = "Cancel", IsPrimaryButtonEnabled = false,
+            PrimaryButtonStyle = TextStyles.Get("AccentButtonStyle"),
+            DefaultButton = ContentDialogButton.None,
+            Content = new StackPanel
             {
-                Content = grid, Style = TextStyles.Get("QuietButtonStyle"), Padding = new(8, 6, 8, 6),
-                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            };
-            AutomationProperties.SetName(button, call ? $"Add {app.Name}. {ChannelStrips.CallAppWarning}" : $"Add {app.Name}");
-            button.Click += async (_, _) =>
-            {
-                _picker.Hide();
-                await SetAsync(choice, choice.Enabled ? null : true, null, _group);
-            };
-            _pickerList.Children.Add(button);
+                Spacing = 12,
+                MinWidth = Math.Min(340, dialogWidth),
+                Width = dialogWidth,
+                Children =
+                {
+                    TextStyles.Text($"Share audio through {groupName}. OUT sends it to your mic.", TextStyles.SecondaryCaption, wrap: true),
+                    list, empty, warning,
+                },
+            },
+        };
+        dialog.Resources.MergedDictionaries.Add(dialogTheme);
+        AppAudioInfo? Selected() => (list.SelectedItem as ListViewItem)?.Tag as AppAudioInfo;
+        void Selection()
+        {
+            var app = Selected();
+            var call = app is not null && ChannelStrips.IsCallApp(app.Exe);
+            dialog.IsPrimaryButtonEnabled = app is not null;
+            dialog.PrimaryButtonText = app?.Enabled == true ? "Move" : "Share";
+            dialog.DefaultButton = app is null ? ContentDialogButton.None : call ? ContentDialogButton.Close : ContentDialogButton.Primary;
+            warning.Visibility = call ? Visibility.Visible : Visibility.Collapsed;
         }
+        void Refresh()
+        {
+            // Retain row identity and order as sessions start and stop.
+            var candidates = ChannelStrips.PickerCandidates(_apps, group)
+                .ToDictionary(app => app.Exe, StringComparer.OrdinalIgnoreCase);
+            foreach (var item in list.Items.OfType<ListViewItem>().ToArray())
+            {
+                var old = (AppAudioInfo)item.Tag;
+                if (!candidates.Remove(old.Exe, out var current)) { list.Items.Remove(item); continue; }
+                if (!SameChoice(old, current)) { FillChoice(item, current, dialogTheme); }
+                else { item.Tag = current; }
+            }
+            foreach (var app in candidates.Values)
+            {
+                var item = new ListViewItem
+                {
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Margin = new(0, 2, 0, 2),
+                    Padding = new(10, 8, 12, 8),
+                    CornerRadius = new(8),
+                };
+                FillChoice(item, app, dialogTheme);
+                list.Items.Add(item);
+                if (string.Equals(app.Exe, preselect, StringComparison.OrdinalIgnoreCase)) { list.SelectedItem = item; }
+            }
+            preselect = null;
+            empty.Visibility = list.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            list.Visibility = list.Items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            Selection();
+        }
+        list.SelectionChanged += (_, _) => Selection();
+        dialog.Opened += (_, _) => { if (list.SelectedItem is { } selected) { list.ScrollIntoView(selected); } };
+        _picker = dialog;
+        _refreshPicker = Refresh;
+        try
+        {
+            Refresh();
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary || !_active || Selected() is not { } choice) { return; }
+            if (!_groups.Any(g => g.Id == group)) { _host.ShowMessage("This app group is no longer available."); return; }
+            await SetAsync(choice, choice.Enabled ? null : true, null, group);
+        }
+        catch (System.Runtime.InteropServices.COMException) { _host.ShowMessage("Close the other dialog and try again."); }
+        finally { _picker = null; _refreshPicker = null; }
+    }
+
+    private static bool SameChoice(AppAudioInfo a, AppAudioInfo b) =>
+        a.Name == b.Name && a.Path == b.Path && a.Enabled == b.Enabled && a.Group == b.Group
+        && a.Active == b.Active && a.Running == b.Running && a.Capturing == b.Capturing
+        && a.SpeakersOff == b.SpeakersOff && a.Error == b.Error;
+
+    private void FillChoice(ListViewItem item, AppAudioInfo app, ResourceDictionary dialogTheme)
+    {
+        var icon = new Grid { Width = 28, Height = 28, VerticalAlignment = VerticalAlignment.Center };
+        icon.Children.Add(new FontIcon { Glyph = "\uE7F4", FontSize = 18, Style = TextStyles.Get("TertiaryIconStyle") });
+        AppIcons.Show(icon, app.Path, 28);
+        var name = TextStyles.Text(app.Name, TextStyles.BodyStrong, wrap: true);
+        var (subtitle, isWarning) = ChannelStrips.PickerSubtitle(app, _groups, _output);
+        var status = isWarning
+            ? new TextBlock { Text = subtitle, Style = MixerTheme.Style(dialogTheme, "WarmTextStyle"), TextWrapping = TextWrapping.Wrap }
+            : TextStyles.Text(subtitle, TextStyles.SecondaryCaption, wrap: true);
+        var text = new StackPanel { Spacing = 2, Children = { name, status }, VerticalAlignment = VerticalAlignment.Center };
+        var grid = new Grid { ColumnSpacing = 12 };
+        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        grid.Children.Add(icon);
+        grid.Children.Add(text); Grid.SetColumn(text, 1);
+        item.Content = grid;
+        item.Tag = app;
+        AutomationProperties.SetName(item, $"{app.Name}, {status.Text}");
     }
 
     private Row BuildRow(AppAudioInfo app)
@@ -346,8 +447,8 @@ internal sealed class AppAudioView : UserControl
         icon.Children.Add(new FontIcon { Glyph = "\uE7F4", FontSize = 18, Style = TextStyles.Get("TertiaryIconStyle") });
         var name = TextStyles.Text(app.Name, TextStyles.BodyStrong);
         name.FontSize = 13;
-        var status = TextStyles.Text("", TextStyles.SecondaryCaption);
-        var text = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center, Children = { name, status } };
+        var status = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
+        var text = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center, Children = { name, status } };
         ToolTipService.SetToolTip(text, app.Exe);
         var gain = new Slider { Minimum = 0, Maximum = 200, StepFrequency = 1, SmallChange = 1, LargeChange = 10, IsThumbToolTipEnabled = false, VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(gain, $"{app.Name} volume");
@@ -358,7 +459,7 @@ internal sealed class AppAudioView : UserControl
         // Takes the app off the speakers while it is shared, when that setting is on.
         var speakers = new ToggleButton
         {
-            Width = 28, Height = 28, Padding = new(0), CornerRadius = new(6), VerticalAlignment = VerticalAlignment.Center,
+            Width = 28, Height = 28, Padding = new(0), CornerRadius = new(8), BorderThickness = new(0), VerticalAlignment = VerticalAlignment.Center,
             Content = new FontIcon { Glyph = "\uE74F", FontSize = 12 }, Visibility = Visibility.Collapsed,
         };
         AutomationProperties.SetName(speakers, $"Take {app.Name} off your speakers");
@@ -439,11 +540,7 @@ internal sealed class AppAudioView : UserControl
         // A row shows while its app is in this group, and stays while its switch was just turned off.
         row.Root.Visibility = InGroup(app) || (row.Switch.IsOn && _sending > 0) ? Visibility.Visible : Visibility.Collapsed;
         if (row.Root.Visibility == Visibility.Collapsed) { return; }
-        if (app.Path is { Length: > 0 } path && row.IconPath is null)
-        {
-            row.IconPath = path;
-            _ = ShowIconAsync(row.Icon, path, 28);
-        }
+        AppIcons.Show(row.Icon, app.Path, 28);
         _showing = true;
         try
         {
@@ -468,17 +565,10 @@ internal sealed class AppAudioView : UserControl
         row.Root.Opacity = app.Running || app.Enabled ? 1 : 0.6;
     }
 
-    private static async Task ShowIconAsync(Grid holder, string path, double size)
-    {
-        // Twice the size, drawn at size, stays sharp at 200% scale.
-        if (await AppIcons.LoadAsync(path, (int)(size * 2)) is not { } source) { return; }
-        holder.Children.Clear();
-        holder.Children.Add(new Image { Source = source, Width = size, Height = size, Stretch = Stretch.Uniform });
-    }
-
     private async Task SetAsync(AppAudioInfo app, bool? enabled, double? gain, string? group = null, bool? offSpeakers = null)
     {
         if (_host.Engine is not { } engine) { return; }
+        _edits++;
         _sending++;
         try
         {

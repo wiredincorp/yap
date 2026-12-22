@@ -3,6 +3,7 @@
 //! the controller that keeps the microphone path running.
 
 pub mod app_output;
+pub mod app_strips;
 pub mod audio;
 pub mod channels;
 pub mod compat;
@@ -21,6 +22,7 @@ pub mod meters;
 pub mod presets;
 
 pub mod host;
+pub mod hotkeys;
 pub mod plugin_chain;
 pub mod plugin_probe;
 pub mod plugins;

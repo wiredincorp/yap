@@ -26,7 +26,7 @@ internal enum ChainTarget { Mic, Hear, Channel, Voice }
 /// own editor window embedded there. Effect models survive pop-out windows.
 /// The list sits on the window material like a sidebar; the pane is glass.
 /// </summary>
-public sealed class ChainEditor : UserControl
+public sealed partial class ChainEditor : UserControl
 {
     private sealed class Model
     {
@@ -44,12 +44,8 @@ public sealed class ChainEditor : UserControl
         /// <summary>"+N ms" when the effect delays the audio by more than about 2 ms.</summary>
         public TextBlock? Delay;
         public Button? More;
-        public FrameworkElement? Icon;
+        public SidebarAmountKnob? Knob;
         public FontIcon? Chevron;
-        public bool Hovered;
-        /// <summary>The thin bar under the summary that shows how much of the effect is heard.</summary>
-        public Grid? Amount;
-        public ColumnDefinition? AmountFill, AmountRest;
         /// <summary>The wheel or keyboard just changed the amount: the summary shows it for a moment.</summary>
         public bool Adjusting;
         /// <summary>Wheel travel short of a whole step (precision touchpads send small deltas).</summary>
@@ -68,7 +64,7 @@ public sealed class ChainEditor : UserControl
     private readonly ObservableCollection<Grid> _rows = [];
     private readonly ListView _list = new()
     {
-        SelectionMode = ListViewSelectionMode.Single, CanReorderItems = true, CanDragItems = true, AllowDrop = true,
+        SelectionMode = ListViewSelectionMode.Single,
         // Items keep 8 px inner padding; the negative margin lines their content
         // up with the heading above them, and the selection highlight reaches a
         // little past it, like a sidebar.
@@ -100,6 +96,7 @@ public sealed class ChainEditor : UserControl
     /// <summary>How long a row shows its amount after the last wheel step or key press.</summary>
     private readonly DispatcherTimer _amountTimer = new() { Interval = TimeSpan.FromMilliseconds(1200) };
     private Model? _adjusting;
+    private Model? _knobDragging;
     private readonly AnalysisSnapshot _analysis = new();
     private Func<AnalysisSnapshot, bool>? _readAnalysis;
     private ulong _lastAnalysisSequence;
@@ -153,6 +150,7 @@ public sealed class ChainEditor : UserControl
         set
         {
             if (_view == value) { return; }
+            CancelRowDrag();
             var previous = _view;
             _view = value; ApplyLayout();
             // Narrow windows: the editor slides in from the side it opens towards,
@@ -186,6 +184,7 @@ public sealed class ChainEditor : UserControl
         }
     }
     public bool PreferPopOut { get; set; }
+    public bool ConfirmEffectRemoval { get; set; } = true;
     public double InterfaceScale { get; private set; } = 1;
 
     public IReadOnlyList<PluginCatalogEntry> AvailablePlugins
@@ -254,7 +253,7 @@ public sealed class ChainEditor : UserControl
         {
             if (_surfaceActive == value) { return; }
             _surfaceActive = value;
-            if (!value) { CloseBrowser(restoreFocus: false); }
+            if (!value) { CancelRowDrag(); CloseBrowser(restoreFocus: false); }
             UpdateSuspension();
         }
     }
@@ -359,7 +358,7 @@ public sealed class ChainEditor : UserControl
         _timer.Tick += (_, _) => { _timer.Stop(); EditDebounced?.Invoke(this, EventArgs.Empty); };
         _analysisTimer.Tick += (_, _) => PollAnalysis();
         _amountTimer.Tick += (_, _) => EndAdjusting();
-        Unloaded += (_, _) => _analysisTimer.Stop();
+        Unloaded += (_, _) => { CancelRowDrag(); EndAdjusting(); _analysisTimer.Stop(); };
         Loaded += (_, _) => UpdateAnalysisPolling();
         ApplyLayout(); RenderRows(); RenderPane();
     }
@@ -455,7 +454,6 @@ public sealed class ChainEditor : UserControl
             if (_view == ChainView.List) { EditRequested?.Invoke(this, EventArgs.Empty); e.Handled = true; }
             else if (PreferPopOut) { OpenSeparately(model); e.Handled = true; }
         };
-        _list.DragItemsCompleted += (_, _) => AdoptRowOrder();
         // Screen readers and UI Automation read the item container, not the panel inside it.
         _list.ContainerContentChanging += (_, e) =>
         {
@@ -464,7 +462,9 @@ public sealed class ChainEditor : UserControl
             AutomationProperties.SetHelpText(e.ItemContainer, AmountHelp);
         };
         var listArea = new Grid();
+        SetUpRowDrag(listArea);
         listArea.Children.Add(_list);
+        listArea.Children.Add(_dragLayer);
         _empty.Children.Add(TextStyles.Text(target switch
         {
             ChainTarget.Hear => "Add Parametric EQ to shape what you hear.",
@@ -560,7 +560,7 @@ public sealed class ChainEditor : UserControl
     {
         for (var element = source as DependencyObject; element is not null && element != stop; element = VisualTreeHelper.GetParent(element))
         {
-            if (element is ButtonBase or ToggleSwitch) { return true; }
+            if (element is ButtonBase or ToggleSwitch or SidebarAmountKnob) { return true; }
         }
         return false;
     }
@@ -568,6 +568,7 @@ public sealed class ChainEditor : UserControl
     public void ApplyPresentation(ElementTheme theme, double scale, UiPreferences preferences, bool highContrast, Windows.UI.Color contrastBackground)
     {
         InterfaceScale = scale;
+        ConfirmEffectRemoval = preferences.ConfirmEffectRemoval;
         _preferences = preferences; _highContrast = highContrast; _contrastBackground = contrastBackground;
         foreach (var model in _effects)
         {
@@ -602,6 +603,8 @@ public sealed class ChainEditor : UserControl
 
     public void CloseEditors()
     {
+        CancelRowDrag();
+        EndAdjusting();
         _analysisTimer.Stop();
         foreach (var model in _effects.ToArray())
         {
@@ -665,9 +668,39 @@ public sealed class ChainEditor : UserControl
         }
     }
 
-    private void Remove(Model model)
+    private bool _confirmingRemoval;
+
+    private async void Remove(Model model, bool confirm = false)
     {
+        if (_confirmingRemoval || !_effects.Contains(model)) { return; }
+        if (confirm)
+        {
+            if (XamlRoot is null) { return; }
+            var dialog = new ContentDialog
+            {
+                XamlRoot = XamlRoot, RequestedTheme = ActualTheme,
+                Title = $"Remove {EffectName(model.Value)}?",
+                Content = "This removes the effect and its settings from this chain.",
+                PrimaryButtonText = "Remove", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close,
+            };
+            _confirmingRemoval = true;
+            Overlay(true);
+            try
+            {
+                if (await dialog.ShowAsync() != ContentDialogResult.Primary) { return; }
+            }
+            catch (System.Runtime.InteropServices.COMException)
+            {
+                Message?.Invoke(this, "Couldn't open the confirmation. Try again.");
+                return;
+            }
+            finally { _confirmingRemoval = false; Overlay(false); }
+        }
+
+        // A preset or a different channel may have replaced this draft while the dialog was open.
         var index = _effects.IndexOf(model);
+        if (index < 0 || !IsLoaded || !_surfaceActive) { return; }
+        if (_adjusting == model) { EndAdjusting(); }
         _effects.Remove(model); model.Closing = true; model.Window?.Close();
         if (model.SeparateWindow && model.Value.Plugin is { } plugin) { _ = Plugins?.CloseEditorAsync(plugin.Id); }
         if (ReferenceEquals(_selected, model)) { _selected = _effects.Count == 0 ? null : _effects[Math.Clamp(index, 0, _effects.Count - 1)]; }
@@ -725,16 +758,6 @@ public sealed class ChainEditor : UserControl
         Motion.SlideFrom(container, (float)(start - end));
     }
 
-    /// <summary>After a drag, the list's order becomes the chain's order.</summary>
-    private void AdoptRowOrder()
-    {
-        var order = _rows.Select(row => (Model)row.Tag).ToList();
-        if (order.SequenceEqual(_effects)) { return; }
-        _effects.Clear(); _effects.AddRange(order);
-        // The rows are already where the drag left them; this only renumbers them.
-        RenderRows(); EditChanged();
-    }
-
     private void UpdateEffect(Model model, EffectConfig value)
     {
         // A popped-out editor of a replaced chain can still report a value while it closes.
@@ -747,9 +770,8 @@ public sealed class ChainEditor : UserControl
             if (summary.Text != summaryText) { summary.Text = summaryText; }
             if (summary.Parent is UIElement text) { text.Opacity = value.Enabled ? 1 : 0.55; }
         }
-        if (model.Icon is { } icon) { icon.Opacity = value.Enabled ? 1 : 0.45; }
         UpdateRowDelay(model);
-        UpdateAmount(model);
+        model.Knob?.Show(value.Mix, value.Enabled);
         model.Editor?.Show(value);
         if (ReferenceEquals(model, _selected))
         {
@@ -833,6 +855,7 @@ public sealed class ChainEditor : UserControl
 
     private void OpenBrowser()
     {
+        CancelRowDrag();
         _browser.Reset();
         _browserOpen = true;
         _browserPanel.Visibility = Visibility.Visible;
@@ -887,6 +910,7 @@ public sealed class ChainEditor : UserControl
 
     private void Overlay(bool open)
     {
+        if (open) { CancelRowDrag(); }
         _overlays = Math.Max(0, _overlays + (open ? 1 : -1));
         UpdateSuspension();
     }
@@ -1045,6 +1069,7 @@ public sealed class ChainEditor : UserControl
     /// </summary>
     private void RenderRows(bool replace = false)
     {
+        CancelRowDrag();
         _syncingSelection = true;
         try
         {
@@ -1093,26 +1118,24 @@ public sealed class ChainEditor : UserControl
         }
         if (model.Enabled is { } enabled) { AutomationProperties.SetName(enabled, $"Enable {name} {index + 1}"); }
         if (model.More is { } more) { AutomationProperties.SetName(more, $"Actions for {name} {index + 1}"); }
+        if (model.Knob is { } knob) { AutomationProperties.SetName(knob, $"Amount for {name} {index + 1}, percent wet"); }
     }
 
     private Grid Row(Model model)
     {
         var name = EffectName(model.Value);
-        // Sidebar row: icon, name and summary, then the row's actions, the
-        // on/off switch and, in the List view, a chevron that opens the editor.
-        var row = new Grid { Tag = model, ColumnSpacing = 12, Padding = RowPadding, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
-        row.ColumnDefinitions.Add(new() { Width = new(24) });
+        var row = new Grid { Tag = model, ColumnSpacing = 8, Padding = RowPadding, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        row.ColumnDefinitions.Add(new() { Width = new(34) });
         row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
 
-        var dim = model.Value.Enabled ? 1 : 0.45;
-        var icon = EffectBrowser.Icon(model.Value, 18);
-        icon.Opacity = dim;
-        model.Icon = icon;
-        row.Children.Add(icon);
+        var knob = new SidebarAmountKnob(mix => SetAmount(model, mix), dragging => SetKnobDragging(model, dragging));
+        knob.Show(model.Value.Mix, model.Value.Enabled);
+        model.Knob = knob;
+        row.Children.Add(knob);
 
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Opacity = model.Value.Enabled ? 1 : 0.55 };
         text.Children.Add(TextStyles.Text(name, TextStyles.BodyStrong));
@@ -1121,22 +1144,7 @@ public sealed class ChainEditor : UserControl
         text.Children.Add(summary);
         row.Children.Add(text); Grid.SetColumn(text, 1);
 
-        // How much of the effect is heard, drawn in the row's bottom padding so
-        // the row keeps its height. It shows while the amount is below 100%,
-        // and on hover as a hint that the wheel changes it.
-        model.AmountFill = new() { Width = new(model.Value.Mix, GridUnitType.Star) };
-        model.AmountRest = new() { Width = new(100 - model.Value.Mix, GridUnitType.Star) };
-        var amount = new Grid
-        {
-            Height = 3, VerticalAlignment = VerticalAlignment.Bottom, Margin = new(0, 0, 0, -6),
-            IsHitTestVisible = false, Opacity = 0, ColumnDefinitions = { model.AmountFill, model.AmountRest },
-        };
-        var track = new Border { Style = TextStyles.Get("AmountTrackStyle") };
-        Grid.SetColumnSpan(track, 2);
-        amount.Children.Add(track);
-        amount.Children.Add(new Border { Style = TextStyles.Get("AmountFillStyle") });
-        model.Amount = amount;
-        row.Children.Add(amount); Grid.SetColumn(amount, 1);
+        ToolTipService.SetToolTip(text, "Drag to move. Hold, then slide sideways to remove.");
         row.PointerWheelChanged += (_, e) => OnRowWheel(model, e);
 
         var status = new FontIcon { Glyph = "\uE7BA", FontSize = 16, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 110, 90)), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
@@ -1153,8 +1161,6 @@ public sealed class ChainEditor : UserControl
         var more = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 16 }, Width = 28, Height = 28, Style = TextStyles.Get("QuietButtonStyle"), VerticalAlignment = VerticalAlignment.Center };
         model.More = more;
         ToolTipService.SetToolTip(more, "Effect actions and amount");
-        row.PointerEntered += (_, _) => { model.Hovered = true; UpdateAmount(model); };
-        row.PointerExited += (_, _) => { model.Hovered = false; UpdateAmount(model); };
 
         // A compact switch, like an iOS settings row: on means the effect processes audio.
         var enabled = new ToggleSwitch
@@ -1175,9 +1181,10 @@ public sealed class ChainEditor : UserControl
         };
         model.Chevron = chevron;
         row.Children.Add(chevron); Grid.SetColumn(chevron, 5);
+        WireRowDrag(row, model);
         row.Tapped += (_, e) =>
         {
-            if (_view != ChainView.List || FromRowControl(e.OriginalSource, row)) { return; }
+            if (IsRowTapSuppressed || _view != ChainView.List || FromRowControl(e.OriginalSource, row)) { return; }
             _selected = model; _list.SelectedItem = row;
             EditRequested?.Invoke(this, EventArgs.Empty); e.Handled = true;
         };
@@ -1201,11 +1208,10 @@ public sealed class ChainEditor : UserControl
         more.Flyout = menu;
         row.Children.Add(more); Grid.SetColumn(more, 3);
         UpdateRowStatus(model);
-        UpdateAmount(model, animate: false);
         row.DoubleTapped += (_, e) =>
         {
             // A double-click on a row control should only activate that control.
-            if (FromRowControl(e.OriginalSource, row)) { return; }
+            if (IsRowTapSuppressed || FromRowControl(e.OriginalSource, row)) { return; }
             if (PreferPopOut) { OpenSeparately(model); e.Handled = true; }
         };
         return row;
@@ -1213,7 +1219,7 @@ public sealed class ChainEditor : UserControl
 
     // ---- Amount ------------------------------------------------------------
 
-    private const string AmountHelp = "Use the wheel or +/- to change the amount. Hold Shift for fine steps. Ctrl+wheel scrolls the list.";
+    private const string AmountHelp = "Drag to move. Hold and slide sideways to remove. Wheel or +/- adjusts amount. Shift for fine steps. Ctrl+wheel scrolls.";
 
     /// <summary>
     /// The wheel over a row changes how much of that effect is heard, in 5%
@@ -1222,7 +1228,7 @@ public sealed class ChainEditor : UserControl
     /// </summary>
     private void OnRowWheel(Model model, PointerRoutedEventArgs e)
     {
-        if (model.Row is not { } row) { return; }
+        if (_rowDrag is not null || model.Row is not { } row) { return; }
         var properties = e.GetCurrentPoint(row).Properties;
         if (properties.IsHorizontalMouseWheel || properties.MouseWheelDelta == 0) { return; }
         e.Handled = true;
@@ -1266,37 +1272,42 @@ public sealed class ChainEditor : UserControl
 
     private void StepAmount(Model model, int direction, bool fine) => SetAmount(model, EffectAmount.Next(model.Value.Mix, direction, fine));
 
+    private void SetKnobDragging(Model model, bool dragging)
+    {
+        if (dragging)
+        {
+            if (_adjusting is { } previous && !ReferenceEquals(previous, model)) { EndAdjusting(); }
+            _knobDragging = model;
+            _adjusting = model;
+            model.Adjusting = true;
+            _amountTimer.Stop();
+            if (model.Summary is { } summary) { summary.Text = RowSummary(model); }
+            return;
+        }
+        if (ReferenceEquals(_knobDragging, model)) { _knobDragging = null; }
+        if (ReferenceEquals(_adjusting, model)) { _amountTimer.Stop(); _amountTimer.Start(); }
+    }
+
     private void SetAmount(Model model, float mix)
     {
         // Show the amount first, so the row's summary updates to it with the edit.
         if (_adjusting is { } previous && !ReferenceEquals(previous, model)) { EndAdjusting(); }
         _adjusting = model;
         model.Adjusting = true;
-        _amountTimer.Stop(); _amountTimer.Start();
+        _amountTimer.Stop();
+        if (!ReferenceEquals(_knobDragging, model)) { _amountTimer.Start(); }
         if (Math.Abs(model.Value.Mix - mix) > 1e-3f) { UpdateEffect(model, model.Value with { Mix = mix }); }
-        else if (model.Summary is { } summary) { summary.Text = RowSummary(model); UpdateAmount(model); }
+        else if (model.Summary is { } summary) { summary.Text = RowSummary(model); }
     }
 
     private void EndAdjusting()
     {
         _amountTimer.Stop();
+        _knobDragging = null;
         if (_adjusting is not { } model) { return; }
         _adjusting = null;
         model.Adjusting = false;
         if (model.Summary is { } summary) { summary.Text = RowSummary(model); }
-        UpdateAmount(model);
-    }
-
-    /// <summary>The amount bar follows the effect's amount; it shows below 100%, on hover and while adjusting.</summary>
-    private static void UpdateAmount(Model model, bool animate = true)
-    {
-        if (model.Amount is not { } amount || model.AmountFill is not { } fill || model.AmountRest is not { } rest) { return; }
-        var mix = Math.Clamp(model.Value.Mix, 0, 100);
-        fill.Width = new(mix, GridUnitType.Star);
-        rest.Width = new(100 - mix, GridUnitType.Star);
-        var visible = mix < 99.5f || model.Hovered || model.Adjusting;
-        var opacity = !visible ? 0 : model.Value.Enabled ? 1 : 0.45;
-        if (animate) { Motion.FadeTo(amount, opacity, Motion.Fast); } else { amount.Opacity = opacity; }
     }
 
     private void FillRowMenu(MenuFlyout menu, Model model, Action<Action> afterMenuCloses)

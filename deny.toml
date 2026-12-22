@@ -44,3 +44,8 @@ unknown-git = "deny"
 
 [advisories]
 yanked = "deny"
+ignore = [
+    # ttf-parser is unmaintained, with no known hole. It comes in through GPUI,
+    # which has no release without it.
+    "RUSTSEC-2026-0192",
+]

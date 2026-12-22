@@ -141,6 +141,22 @@ public sealed class RateMatchTests
         Assert.NotEqual(first.Key, otherCable.Key);
     }
 
+    [Fact]
+    public void Action_summary_gives_one_line_guidance_without_em_dashes()
+    {
+        var cable = VbCable(48_000, 48_000);
+        var single = RateMatch.Evaluate(Streams(96_000, 48_000, native: false), true, cable, [cable])!;
+        Assert.Equal("Set Microphone (EVO8) to 48 kHz in Windows sound settings to avoid resampling delay.", single.Summary);
+        Assert.DoesNotContain("\u2014", single.Summary);
+
+        var multi = RateMatch.Evaluate(Streams(96_000, 44_100, native: false), true, VbCable(44_100, 96_000), [])!;
+        Assert.Equal("Set your mic and VB-Audio Virtual Cable to 48 kHz in Windows sound settings to avoid resampling delay.", multi.Summary);
+
+        var matching = VbCable(96_000, 96_000, " B");
+        var withSwitch = RateMatch.Evaluate(Streams(96_000, 48_000, native: false), true, cable, [cable, matching])!;
+        Assert.Equal("Switch to VB-Audio Virtual Cable B (96 kHz), or set Microphone (EVO8) to 48 kHz in Windows sound settings.", withSwitch.Summary);
+    }
+
     [Theory]
     [InlineData(44_100, "44.1 kHz")]
     [InlineData(48_000, "48 kHz")]

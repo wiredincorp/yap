@@ -21,7 +21,7 @@ internal sealed record MixerActions(
 /// ears) side by side, a master section, and an inspector for the selected strip: its sources,
 /// its effects and its routing. Narrow windows put the inspector under the console.
 /// </summary>
-internal sealed class ChannelsView : UserControl
+internal sealed partial class ChannelsView : UserControl
 {
     private const string MixPrefix = "mix:";
     private readonly IMixerHost _host;
@@ -31,7 +31,7 @@ internal sealed class ChannelsView : UserControl
     // Toolbar.
     private readonly Grid _toolbar = new() { ColumnSpacing = 12, Height = 52 };
     private readonly StackPanel _legend = new() { Orientation = Orientation.Horizontal, Spacing = 14, VerticalAlignment = VerticalAlignment.Center };
-    private readonly Button _addSource = new() { Style = TextStyles.Get("AccentButtonStyle"), Height = 32, Padding = new(12, 0, 14, 0), CornerRadius = new(8) };
+    private readonly Button _addSource = new() { Style = TextStyles.Get("AccentButtonStyle"), Height = 32, Padding = new(12, 0, 14, 0), CornerRadius = new(8), BorderThickness = new(0) };
 
     /// <summary>Where the window puts the preset chip and its Save button.</summary>
     public ContentControl PresetSlot { get; } = new() { VerticalAlignment = VerticalAlignment.Center, HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
@@ -100,9 +100,12 @@ internal sealed class ChannelsView : UserControl
         public required Border Root;
         public required Button Header;
         public required TextBlock Tag;
+        public required Grid Icon;
         public required TextBlock Name;
         public required TextBlock Sub;
         public MixerFader? Out, Mon;
+        public MixerFader? Volume;
+        public WindowsSession? Session;
         public required ToggleButton Mute;
         public Button? Fx;
         public required Button More;
@@ -134,8 +137,10 @@ internal sealed class ChannelsView : UserControl
         _appSources.SelectionChanged += apps =>
         {
             _apps = apps;
+            SyncSessions();
             UpdateVisibility();
             UpdateStrips();
+            RunInspectorUpdates();
         };
 
         // ---- Toolbar: preset chip | legend + Add source ----------------------------------
@@ -145,7 +150,7 @@ internal sealed class ChannelsView : UserControl
         _legend.Children.Add(Legend("OutSwatchStyle", "OUT", "others hear", "OutLabelStyle"));
         _legend.Children.Add(Legend("MonSwatchStyle", "MON", "your ears", "MonLabelStyle"));
         _legend.Margin = new(0, 0, 12, 0);
-        ToolTipService.SetToolTip(_legend, "Every strip has two levels: OUT is what others hear through your virtual mic; MON is what you hear in your monitor.");
+        ToolTipService.SetToolTip(_legend, "OUT goes to your mic. MON goes to your monitor. VOL changes Windows playback only.");
         _addSource.Content = "+ Add source";
         AutomationProperties.SetAutomationId(_addSource, "ChooseApps");
         AutomationProperties.SetName(_addSource, "Add source");
@@ -250,7 +255,8 @@ internal sealed class ChannelsView : UserControl
         Content = new Grid { Children = { _list, _editorHost } };
         _poll.Tick += async (_, _) => await RefreshAsync();
         _meters.Tick += async (_, _) => await PollMetersAsync();
-        Unloaded += (_, _) => { _poll.Stop(); _meters.Stop(); };
+        Loaded += (_, _) => UpdatePolling();
+        Unloaded += (_, _) => StopPolling();
         Render();
     }
 
@@ -278,7 +284,7 @@ internal sealed class ChannelsView : UserControl
             var grid = new Grid { RowSpacing = 6 };
             grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
             grid.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
-            grid.Children.Add(new TextBlock { Text = code, Style = MixerTheme.Style(_theme, label), HorizontalAlignment = HorizontalAlignment.Center });
+            grid.Children.Add(new TextBlock { Text = code, Style = MixerTheme.Style(_theme, label), TextWrapping = TextWrapping.NoWrap, HorizontalAlignment = HorizontalAlignment.Center });
             grid.Children.Add(bar); Grid.SetRow(bar, 1);
             return grid;
         }
@@ -289,7 +295,7 @@ internal sealed class ChannelsView : UserControl
         var monMeter = Meter(_masterMon, "MON", "MonFillStyle", "MonLabelStyle", "Your monitor: the loudest source you hear through yap");
         meters.Children.Add(outMeter);
         meters.Children.Add(monMeter); Grid.SetColumn(monMeter, 1);
-        var grid = new Grid { RowSpacing = 8, Width = 64 };
+        var grid = new Grid { RowSpacing = 8, Width = 74 };
         grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
         grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -348,9 +354,7 @@ internal sealed class ChannelsView : UserControl
         {
             if (_active == value) { return; }
             _active = value;
-            _appSources.Active = value;
-            if (value) { _ = RefreshAsync(); _poll.Start(); _meters.Start(); }
-            else { _poll.Stop(); _meters.Stop(); }
+            UpdatePolling();
         }
     }
 
@@ -464,7 +468,7 @@ internal sealed class ChannelsView : UserControl
 
     private void Render()
     {
-        string? problem = _host.Engine is null ? "Connect to the audio engine to change the mixer."
+        string? problem = _host.Engine is null ? "Connect to the audio engine to use mic and monitor routing."
             : !Supported ? "This audio engine has no mixer. Quit yap from the tray and open it again to update it." : null;
         _note.Text = problem ?? string.Empty;
         _note.Visibility = problem is null ? Visibility.Collapsed : Visibility.Visible;
@@ -490,7 +494,9 @@ internal sealed class ChannelsView : UserControl
                 var strip = BuildMixStrip(mix);
                 AddStrip(strip);
             }
+            SyncSessions();
             if (!_byId.ContainsKey(_selected)) { _selected = ChannelStrips.MicId; }
+            FitStrips();
         }
         foreach (var channel in _channels)
         {
@@ -514,7 +520,7 @@ internal sealed class ChannelsView : UserControl
     /// <summary>A strip: its header (tag, name and one line), the OUT and MON lanes, then M, FX and ···.</summary>
     private Strip BuildStrip(string id, ChannelKind? kind, string name)
     {
-        var (header, tag, title, sub) = StripHeader(id, ChannelStrips.Tag(kind), name);
+        var (header, icon, tag, title, sub) = StripHeader(id, ChannelStrips.Tag(kind), name);
         var outLane = new MixerFader(_theme, id, monitor: false, level => SendMixAsync(id, stream: level));
         var monLane = new MixerFader(_theme, id, monitor: true, level => SendMixAsync(id, monitor: level));
         outLane.Rename(name, ChannelStrips.MixTip(kind, false));
@@ -526,7 +532,7 @@ internal sealed class ChannelsView : UserControl
         lanes.Children.Add(monLane.Root); Grid.SetColumn(monLane.Root, 1);
 
         var mute = new ToggleButton { Content = "M", Style = MixerTheme.Style(_theme, "StripToggleStyle") };
-        mute.Resources.MergedDictionaries.Add(MixerTheme.MuteColors());
+        ApplyStripMuteStyle(mute);
         AutomationProperties.SetAutomationId(mute, "Mute-" + id);
         var fx = new Button { Content = "FX", Style = MixerTheme.Style(_theme, "StripButtonStyle") };
         AutomationProperties.SetAutomationId(fx, "Effects-" + id);
@@ -536,7 +542,7 @@ internal sealed class ChannelsView : UserControl
         ToolTipService.SetToolTip(more, $"{name} options");
         var strip = new Strip
         {
-            Id = id, Root = null!, Header = header, Tag = tag, Name = title, Sub = sub, Out = outLane, Mon = monLane,
+            Id = id, Root = null!, Header = header, Icon = icon, Tag = tag, Name = title, Sub = sub, Out = outLane, Mon = monLane,
             Mute = mute, Fx = fx, More = more,
         };
         strip.Root = StripRoot(header, lanes, Buttons(mute, fx, more));
@@ -560,12 +566,12 @@ internal sealed class ChannelsView : UserControl
     private Strip BuildMixStrip(UserMixInfo mix)
     {
         var id = MixPrefix + mix.Id;
-        var (header, tag, title, sub) = StripHeader(id, "MIX", mix.Name);
+        var (header, icon, tag, title, sub) = StripHeader(id, "MIX", mix.Name);
         var levels = new StackPanel { Spacing = 5 };
         var caption = new TextBlock { Text = "IN THIS MIX", Style = MixerTheme.Style(_theme, "MicroLabelStyle") };
         var body = new StackPanel { Spacing = 8, Children = { caption, levels } };
         var mute = new ToggleButton { Content = "M", Style = MixerTheme.Style(_theme, "StripToggleStyle") };
-        mute.Resources.MergedDictionaries.Add(MixerTheme.MuteColors());
+        ApplyStripMuteStyle(mute);
         AutomationProperties.SetAutomationId(mute, "Mute-" + id);
         var outputs = new Button { Content = "OUT", Style = MixerTheme.Style(_theme, "StripButtonStyle") };
         AutomationProperties.SetName(outputs, $"Outputs of {mix.Name}");
@@ -573,7 +579,7 @@ internal sealed class ChannelsView : UserControl
         var more = new Button { Content = "···", Style = MixerTheme.Style(_theme, "StripButtonStyle") };
         AutomationProperties.SetName(more, $"{mix.Name} options");
         ToolTipService.SetToolTip(more, $"{mix.Name} options");
-        var strip = new Strip { Id = id, Root = null!, Header = header, Tag = tag, Name = title, Sub = sub, Mute = mute, More = more, Levels = levels, Mix = mix };
+        var strip = new Strip { Id = id, Root = null!, Header = header, Icon = icon, Tag = tag, Name = title, Sub = sub, Mute = mute, More = more, Levels = levels, Mix = mix };
         strip.Root = StripRoot(header, body, Buttons(mute, outputs, more));
         mute.Click += async (_, _) => { if (strip.Mix is { } m) { await SetMixAsync(new(m.Id, Muted: mute.IsChecked == true)); } };
         outputs.Click += (_, _) => Select(id, tab: 2);
@@ -583,29 +589,27 @@ internal sealed class ChannelsView : UserControl
         return strip;
     }
 
-    private (Button Header, TextBlock Tag, TextBlock Name, TextBlock Sub) StripHeader(string id, string tagText, string name)
+    private (Button Header, Grid Icon, TextBlock Tag, TextBlock Name, TextBlock Sub) StripHeader(string id, string tagText, string name)
     {
         var tag = new TextBlock { Text = tagText, Style = MixerTheme.Style(_theme, "TagTextStyle") };
-        var tile = new Border { Style = MixerTheme.Style(_theme, "TagStyle"), Child = tag, VerticalAlignment = VerticalAlignment.Top };
+        var tile = new Grid { Width = 30, Height = 30, HorizontalAlignment = HorizontalAlignment.Center, Children = { new Border { Style = MixerTheme.Style(_theme, "TagStyle"), Child = tag } } };
         var title = TextStyles.Text(name, TextStyles.BodyStrong);
         title.FontSize = 13;
         var sub = TextStyles.Text("", TextStyles.TertiaryCaption);
         sub.FontSize = 11;
-        var text = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center, Children = { title, sub } };
-        var grid = new Grid { ColumnSpacing = 8 };
-        grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        grid.Children.Add(tile);
-        grid.Children.Add(text); Grid.SetColumn(text, 1);
+        title.TextAlignment = sub.TextAlignment = TextAlignment.Center;
+        var grid = new StackPanel { Spacing = 2, Children = { tile, title, sub } };
         var header = new Button
         {
-            Content = grid, Style = TextStyles.Get("QuietButtonStyle"), Padding = new(4), HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = grid, Style = TextStyles.Get("QuietButtonStyle"), Padding = new(4),
+            CornerRadius = new(8), BorderThickness = new(0),
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
         };
+        header.Resources["ButtonBackground"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         AutomationProperties.SetAutomationId(header, "Strip-" + id);
         AutomationProperties.SetName(header, $"{name}: show details");
         header.Click += (_, _) => Select(id);
-        return (header, tag, title, sub);
+        return (header, tile, tag, title, sub);
     }
 
     private Border StripRoot(UIElement header, UIElement body, UIElement buttons)
@@ -626,11 +630,51 @@ internal sealed class ChannelsView : UserControl
         for (var i = 0; i < buttons.Length; i++)
         {
             grid.ColumnDefinitions.Add(new());
+            if (buttons[i] is Control action)
+            {
+                action.CornerRadius = new(8);
+                action.BorderThickness = new(0);
+                action.ClearValue(Control.BackgroundProperty);
+            }
             grid.Children.Add(buttons[i]);
             Grid.SetColumn(buttons[i], i);
         }
         return grid;
     }
+
+    private static void ApplyStripMuteStyle(ToggleButton mute)
+    {
+        mute.Resources.MergedDictionaries.Add(StripToggleSurfaceColors());
+        mute.Resources.MergedDictionaries.Add(MixerTheme.MuteColors());
+    }
+
+    private static ResourceDictionary StripToggleSurfaceColors() => (ResourceDictionary)Microsoft.UI.Xaml.Markup.XamlReader.Load("""
+        <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                            xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+         <ResourceDictionary.ThemeDictionaries>
+          <ResourceDictionary x:Key="Default">
+           <SolidColorBrush x:Key="ToggleButtonBackground" Color="#393D3B"/>
+           <SolidColorBrush x:Key="ToggleButtonBackgroundPointerOver" Color="#474D49"/>
+           <SolidColorBrush x:Key="ToggleButtonBackgroundPressed" Color="#2B302D"/>
+           <SolidColorBrush x:Key="ToggleButtonBackgroundDisabled" Color="#303431"/>
+           <SolidColorBrush x:Key="ToggleButtonForeground" Color="#F6F8F6"/>
+          </ResourceDictionary>
+          <ResourceDictionary x:Key="Light">
+           <SolidColorBrush x:Key="ToggleButtonBackground" Color="#E3E7E2"/>
+           <SolidColorBrush x:Key="ToggleButtonBackgroundPointerOver" Color="#D5DCD4"/>
+           <SolidColorBrush x:Key="ToggleButtonBackgroundPressed" Color="#C5CEC4"/>
+           <SolidColorBrush x:Key="ToggleButtonBackgroundDisabled" Color="#ECEFEB"/>
+           <SolidColorBrush x:Key="ToggleButtonForeground" Color="#181C19"/>
+          </ResourceDictionary>
+          <ResourceDictionary x:Key="HighContrast">
+           <SolidColorBrush x:Key="ToggleButtonBackground" Color="{ThemeResource SystemColorButtonFaceColor}"/>
+           <SolidColorBrush x:Key="ToggleButtonBackgroundPointerOver" Color="{ThemeResource SystemColorHighlightColor}"/>
+           <SolidColorBrush x:Key="ToggleButtonBackgroundPressed" Color="{ThemeResource SystemColorHighlightColor}"/>
+           <SolidColorBrush x:Key="ToggleButtonForeground" Color="{ThemeResource SystemColorButtonTextColor}"/>
+          </ResourceDictionary>
+         </ResourceDictionary.ThemeDictionaries>
+        </ResourceDictionary>
+        """);
 
     /// <summary>Which strips show: the second input while it is on, app groups with apps; whatever is selected.</summary>
     private void UpdateVisibility()
@@ -671,6 +715,7 @@ internal sealed class ChannelsView : UserControl
         foreach (var strip in _byId.Values)
         {
             strip.Root.Style = MixerTheme.Style(_theme, strip.Id == _selected ? "SelectedStripStyle" : "StripStyle");
+            if (strip.Session is not null) { continue; }
             if (strip.Mix is { } mix) { UpdateMixStrip(strip, mix); continue; }
             if (strip.Channel is { } channel)
             {
@@ -680,6 +725,11 @@ internal sealed class ChannelsView : UserControl
                 strip.Out.Show(stream);
                 strip.Mon.Show(monitor);
                 var name = channel.Kind == ChannelKind.Apps && channel.Id == "apps" && ChannelStrips.Members(channel, _apps) is { Count: 1 } only ? only[0] : channel.Name;
+                if (channel.Kind == ChannelKind.Apps)
+                {
+                    AppIcons.Show(strip.Icon, ChannelStrips.GroupIcon(channel.Id, _apps), 28);
+                    AutomationProperties.SetName(strip.Header, $"{name}: show details");
+                }
                 SetText(strip.Name, name);
                 SetText(strip.Sub, ChannelStrips.Sub(channel, _apps, sounds));
                 ToolTipService.SetToolTip(strip.Sub, ChannelStrips.Status(channel, _apps, _audioRunning));
@@ -895,7 +945,7 @@ internal sealed class ChannelsView : UserControl
     private void UpdateInspectorHeader()
     {
         if (!_byId.TryGetValue(_selected, out var strip)) { return; }
-        SetText(_inspectorKicker, $"{strip.Tag.Text} · SELECTED");
+        SetText(_inspectorKicker, strip.Session is null ? $"{strip.Tag.Text} · SELECTED" : "WINDOWS PLAYBACK");
         SetText(_inspectorName, strip.Name.Text);
         SetText(_inspectorSub, ToolTipService.GetToolTip(strip.Sub) as string ?? strip.Sub.Text);
         _inspectorSub.TextWrapping = TextWrapping.Wrap;
@@ -917,6 +967,14 @@ internal sealed class ChannelsView : UserControl
         _inspectorBody.Children.Clear();
         _inspectorUpdates.Clear();
         UpdateInspectorHeader();
+        _tabs.Visibility = !(_stacked == true && _inspectorCollapsed) && _byId.GetValueOrDefault(_selected)?.Session is null
+            ? Visibility.Visible : Visibility.Collapsed;
+        if (_byId.GetValueOrDefault(_selected) is { Session: not null } windows)
+        {
+            BuildSessionInspector(windows);
+            _inspectorScroll.ChangeView(null, 0, null, true);
+            return;
+        }
         if (!_byId.TryGetValue(_selected, out var strip) || _host.Engine is null || !Supported)
         {
             _inspectorBody.Children.Add(TextStyles.Text(_note.Text, TextStyles.SecondaryCaption, wrap: true));
@@ -933,8 +991,8 @@ internal sealed class ChannelsView : UserControl
     }
 
     private const string HowItWorks =
-        "Every strip has two levels. OUT is what others hear: the mic that Discord, OBS and games pick. MON is what you hear in your monitor. " +
-        "Drag a fader, use the arrow keys, or click its number to type an exact percent. M mutes a strip everywhere; FX opens its effects. " +
+        "VOL changes Windows playback only. On shared strips, OUT goes to your mic and MON goes to your monitor. " +
+        "Drag a fader, use the arrow keys, or click its number to type a percent. M mutes a strip. FX opens its effects. " +
         "Select a strip to see its sources, effects and routing here.";
 
     private void BuildMic(int tab)
@@ -984,7 +1042,7 @@ internal sealed class ChannelsView : UserControl
             case 0:
                 var count = TextStyles.Text("", TextStyles.Body);
                 _inspectorUpdates.Add(() => count.Text = ChannelStrips.Sub(Current(), _apps, _actions.SoundCount()));
-                var open = new Button { Content = "Open Soundboard" };
+                var open = new Button { Content = "Open Soundboard", CornerRadius = new(8), BorderThickness = new(0) };
                 open.Click += (_, _) => _actions.OpenSoundboard();
                 Add(Section("SOUNDS", count,
                     TextStyles.Text("Sounds you play go to the mixes at this strip's levels.", TextStyles.SecondaryCaption, wrap: true), open));
@@ -1098,7 +1156,7 @@ internal sealed class ChannelsView : UserControl
                 list.Children.Add(row);
             }
         });
-        var button = new Button { Content = action, Style = TextStyles.Get("AccentButtonStyle"), HorizontalAlignment = HorizontalAlignment.Stretch };
+        var button = new Button { Content = action, Style = TextStyles.Get("AccentButtonStyle"), HorizontalAlignment = HorizontalAlignment.Stretch, CornerRadius = new(8), BorderThickness = new(0) };
         AutomationProperties.SetAutomationId(button, "InspectorOpenEffects");
         button.Click += (_, _) => open();
         return Section("CHAIN", list, button, TextStyles.Text(note, TextStyles.TertiaryCaption, wrap: true));
@@ -1330,8 +1388,8 @@ internal sealed class ChannelsView : UserControl
             AutomationProperties.SetName(_collapse, _inspectorCollapsed ? "Show details" : "Hide details");
             var console = _inspectorCollapsed ? Math.Max(260, height - 96) : Math.Clamp(height * 0.56, 260, 420);
             _console.Height = console;
-            _inspector.MinHeight = _inspectorCollapsed ? 0 : 220;
-            _body.Height = Math.Max(height, console + 12 + (_inspectorCollapsed ? 84 : 220));
+            _inspector.MinHeight = _inspectorCollapsed ? 0 : 290;
+            _body.Height = Math.Max(height, console + 12 + (_inspectorCollapsed ? 84 : 290));
         }
         else
         {
@@ -1340,6 +1398,7 @@ internal sealed class ChannelsView : UserControl
             _inspector.MinHeight = 0;
             _body.Height = Math.Max(height, 300);
         }
+        if (_byId.GetValueOrDefault(_selected)?.Session is not null) { _tabs.Visibility = Visibility.Collapsed; }
     }
 
     private Slider? FocusedSlider() =>
@@ -1383,7 +1442,7 @@ internal sealed class ChannelsView : UserControl
     {
         var flyout = new Flyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
         var box = new TextBox { Header = "Name", MaxLength = 40, Width = 240, PlaceholderText = initial };
-        var go = new Button { Content = action, Style = TextStyles.Get("AccentButtonStyle"), HorizontalAlignment = HorizontalAlignment.Right };
+        var go = new Button { Content = action, Style = TextStyles.Get("AccentButtonStyle"), HorizontalAlignment = HorizontalAlignment.Right, CornerRadius = new(8), BorderThickness = new(0) };
         async Task Submit()
         {
             if (ChannelStrips.GroupName(box.Text) is not { } name) { return; }
@@ -1444,6 +1503,7 @@ internal sealed class ChannelsView : UserControl
     {
         var editor = EditorFor(channel.Kind);
         _editing = channel.Id;
+        UpdatePolling();
         _draft = channel.Chain;
         _dirty = false;
         _editorTitles[editor].Text = channel.Name;
@@ -1468,6 +1528,7 @@ internal sealed class ChannelsView : UserControl
         _ = SendChainAsync();
         ShownEditor?.CloseEditors();
         _editing = null;
+        UpdatePolling();
         _editorHost.Visibility = Visibility.Collapsed;
         _list.Visibility = Visibility.Visible;
         EditorChanged?.Invoke();

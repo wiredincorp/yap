@@ -49,12 +49,12 @@ function Switch({ on, onToggle, label }: { on: boolean; onToggle: () => void; la
       aria-checked={on}
       aria-label={label}
       onClick={onToggle}
-      className={`relative h-7 w-12 shrink-0 rounded-full border transition-colors duration-300 ${
-        on ? 'border-night bg-volt' : 'border-ink/25 bg-paper'
+      className={`relative h-7 w-12 shrink-0 rounded-lg transition-colors duration-300 ${
+        on ? 'bg-volt' : 'bg-[#d4d4ce] dark:bg-[#414142]'
       }`}
     >
       <m.span
-        className={`absolute top-1/2 left-1 size-[18px] -translate-y-1/2 rounded-full ${on ? 'bg-night' : 'bg-ink'}`}
+        className={`absolute top-1/2 left-1 size-[18px] -translate-y-1/2 rounded-[5px] ${on ? 'bg-night' : 'bg-ink'}`}
         animate={{ x: on ? 20 : 0 }}
         transition={{ type: 'spring', stiffness: 600, damping: 32 }}
       />
@@ -70,8 +70,8 @@ function Module({ fx, i }: { fx: Effect; i: number }) {
       whileInView={{ opacity: 1, y: 0 }}
       viewport={{ once: true, amount: 0.3 }}
       transition={{ duration: 0.9, ease: EASE, delay: (i % 3) * 0.08 }}
-      className={`flex flex-col gap-5 rounded-[22px] border bg-paper p-5 transition-colors duration-300 md:p-6 ${
-        on ? 'border-ink/10' : 'border-dashed border-ink/20'
+      className={`flex flex-col gap-5 rounded-2xl p-5 transition-colors duration-300 md:p-6 ${
+        on ? 'bg-ink/5' : 'bg-ink/3'
       }`}
     >
       <div className="flex items-start justify-between gap-4">
@@ -96,7 +96,7 @@ export function Chain() {
       <div className="mx-auto max-w-[1400px]">
         <header className="grid gap-6 md:grid-cols-2 md:items-end">
           <div>
-            <p className="label text-ink/60">02 — The chain</p>
+            <p className="label text-ink/60">02 · Effects</p>
             <h2 className="display mt-5 text-[16vw] md:text-[7vw] lg:text-[6.5rem]">
               Six effects.
               <br />
@@ -120,7 +120,7 @@ export function Chain() {
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true, amount: 0.4 }}
           transition={{ duration: 0.9, ease: EASE }}
-          className="mt-3 flex flex-col gap-6 rounded-[22px] bg-night p-6 text-day md:flex-row md:items-center md:justify-between md:p-10"
+          className="mt-3 flex flex-col gap-6 rounded-2xl bg-night p-6 text-day md:flex-row md:items-center md:justify-between md:p-10"
         >
           <div>
             <p className="label text-volt">+ VST3 / VST2</p>

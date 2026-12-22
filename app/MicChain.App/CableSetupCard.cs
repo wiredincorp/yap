@@ -31,17 +31,21 @@ public sealed class CableSetupCard : UserControl
         Visibility = Visibility.Collapsed,
     };
     private readonly StackPanel _passedChecks = new() { Spacing = 6 };
-    private readonly Button _primary = new() { Style = TextStyles.Get("AccentButtonStyle"), Visibility = Visibility.Collapsed };
+    private readonly Button _primary = new() { Style = TextStyles.Get("AccentButtonStyle"), CornerRadius = new(8), BorderThickness = new(0), Visibility = Visibility.Collapsed };
     private readonly StackPanel _appMicrophone = new() { Spacing = 8, Visibility = Visibility.Collapsed };
     private readonly TextBlock _microphoneName = TextStyles.Text("", TextStyles.BodyStrong, wrap: true);
     private readonly TextBlock _result = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
     private readonly HyperlinkButton _soundSettings = new() { Content = "Open Windows sound settings", Padding = new(0), Visibility = Visibility.Collapsed };
-    private readonly Button _setupOptions = new() { Content = "Setup options", Style = TextStyles.Get("QuietButtonStyle"), Padding = new(10, 5, 10, 5), Visibility = Visibility.Collapsed };
-    private readonly StackPanel _rateHint = new() { Spacing = 6, Visibility = Visibility.Collapsed };
-    private readonly TextBlock _rateChain = TextStyles.Text("", TextStyles.Body, wrap: true);
+    private readonly Button _setupOptions = new() { Content = "Setup options", Style = TextStyles.Get("QuietButtonStyle"), CornerRadius = new(8), BorderThickness = new(0), Padding = new(10, 5, 10, 5), Visibility = Visibility.Collapsed };
+    private readonly Border _rateHint = TextStyles.Card();
+    private readonly TextBlock _rateSummary = TextStyles.Text("", TextStyles.SecondaryBody, wrap: true);
+    private readonly StackPanel _rateDetails = new() { Spacing = 4, Margin = new(28, 2, 0, 0), Visibility = Visibility.Collapsed };
+    private readonly Button _rateDetailsToggle = new() { Content = "Details", Style = TextStyles.Get("QuietButtonStyle"), CornerRadius = new(8), BorderThickness = new(0), Padding = new(10, 5, 10, 5) };
+    private readonly TextBlock _rateChain = TextStyles.Text("", TextStyles.Caption, wrap: true);
     private readonly TextBlock _rateCost = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
     private readonly TextBlock _rateAdvice = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
-    private readonly Button _rateSwitch = new() { Visibility = Visibility.Collapsed };
+    private readonly Button _rateSwitch = new() { CornerRadius = new(8), BorderThickness = new(0), Visibility = Visibility.Collapsed };
+    private string? _rateDetailsKey;
     private string? _renderDeviceId, _inputDeviceId, _audioProblem;
     private bool _running, _muted, _connected, _loaded, _lowLatency;
     private MicChain.EngineClient.PassthroughInfo? _streams;
@@ -66,7 +70,7 @@ public sealed class CableSetupCard : UserControl
     /// <summary>Asks the engine whether yap's sound reaches the cable's recording side; null when it cannot check.</summary>
     public Func<CancellationToken, Task<MicChain.EngineClient.CableHearing?>>? CheckHearing { get; set; }
 
-    private readonly Button _hearingButton = new() { Content = "Check virtual microphone", Visibility = Visibility.Collapsed };
+    private readonly Button _hearingButton = new() { Content = "Check virtual microphone", CornerRadius = new(8), BorderThickness = new(0), Visibility = Visibility.Collapsed };
     private readonly TextBlock _hearingText = TextStyles.Text("", TextStyles.Body, wrap: true);
     private readonly FontIcon _hearingIcon = new() { FontSize = 16, VerticalAlignment = VerticalAlignment.Top, Margin = new(0, 2, 0, 0) };
     private readonly Grid _hearingRow = new() { ColumnSpacing = 12, Visibility = Visibility.Collapsed };
@@ -96,7 +100,7 @@ public sealed class CableSetupCard : UserControl
         _result.Visibility = Visibility.Collapsed;
         _microphoneName.IsTextSelectionEnabled = true;
 
-        var copy = new Button { Content = "Copy", Padding = new(10, 4, 10, 4), VerticalAlignment = VerticalAlignment.Center };
+        var copy = new Button { Content = "Copy", CornerRadius = new(8), BorderThickness = new(0), Padding = new(10, 4, 10, 4), VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(copy, "Copy microphone name");
         copy.Click += (_, _) =>
         {
@@ -126,7 +130,7 @@ public sealed class CableSetupCard : UserControl
         _hearingButton.Click += async (_, _) => await CheckHearingAsync();
         _appMicrophone.Children.Add(_hearingRow);
 
-        var again = new Button { Content = "Recheck" };
+        var again = new Button { Content = "Recheck", CornerRadius = new(8), BorderThickness = new(0) };
         AutomationProperties.SetName(again, "Check again");
         again.Click += async (_, _) => { ShowResult(string.Empty); await RefreshAsync(); };
         // Wraps rather than cutting off a button in a narrow window or the setup guide.
@@ -187,30 +191,37 @@ public sealed class CableSetupCard : UserControl
 
     private void BuildRateHint()
     {
+        _rateHint.CornerRadius = new(8);
+        _rateHint.Padding = new(12, 10, 12, 10);
+        _rateHint.Visibility = Visibility.Collapsed;
         AutomationProperties.SetAutomationId(_rateHint, "CableRateHint");
         AutomationProperties.SetAutomationId(_rateChain, "CableRateChain");
+        AutomationProperties.SetAutomationId(_rateDetailsToggle, "CableRateDetailsToggle");
         _rateChain.IsTextSelectionEnabled = true;
         var icon = new FontIcon { Glyph = "", FontSize = 16, VerticalAlignment = VerticalAlignment.Top, Margin = new(0, 2, 0, 0) };
         AutomationProperties.SetName(icon, "Sample rates differ");
         var head = new Grid { ColumnSpacing = 12 };
         head.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        var text = new StackPanel { Spacing = 4 };
+        var text = new StackPanel { Spacing = 2 };
         text.Children.Add(TextStyles.Text("Sample rates differ", TextStyles.BodyStrong));
-        text.Children.Add(_rateChain);
-        text.Children.Add(_rateCost);
-        text.Children.Add(_rateAdvice);
+        text.Children.Add(_rateSummary);
         head.Children.Add(icon);
         head.Children.Add(text); Grid.SetColumn(text, 1);
+
+        _rateDetails.Children.Add(_rateChain);
+        _rateDetails.Children.Add(_rateCost);
+        _rateDetails.Children.Add(_rateAdvice);
 
         // Switching cables is yap's own output setting; Windows formats stay the user's.
         _rateSwitch.Click += async (_, _) =>
         {
             if (RateHint?.Switch is { } other) { await RunAsync(CableAction.Use, other); }
         };
-        var sound = new HyperlinkButton { Content = "Open Windows sound settings", Padding = new(0), VerticalAlignment = VerticalAlignment.Center };
+        var sound = new Button { Content = "Windows sound settings", CornerRadius = new(8), BorderThickness = new(0), Padding = new(10, 5, 10, 5) };
         sound.Click += (_, _) => OpenLink("ms-settings:sound");
-        var hide = new Button { Content = "Hide", Style = TextStyles.Get("QuietButtonStyle"), Padding = new(10, 5, 10, 5) };
+        _rateDetailsToggle.Click += (_, _) => SetRateDetailsOpen(_rateDetails.Visibility != Visibility.Visible);
+        var hide = new Button { Content = "Hide", Style = TextStyles.Get("QuietButtonStyle"), CornerRadius = new(8), BorderThickness = new(0), Padding = new(10, 5, 10, 5) };
         AutomationProperties.SetName(hide, "Hide the sample rate hint until the rates change");
         hide.Click += (_, _) =>
         {
@@ -222,9 +233,20 @@ public sealed class CableSetupCard : UserControl
         var actions = new FlowPanel { Margin = new(28, 0, 0, 0) };
         actions.Children.Add(_rateSwitch);
         actions.Children.Add(sound);
+        actions.Children.Add(_rateDetailsToggle);
         actions.Children.Add(hide);
-        _rateHint.Children.Add(head);
-        _rateHint.Children.Add(actions);
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(head);
+        body.Children.Add(actions);
+        body.Children.Add(_rateDetails);
+        _rateHint.Child = body;
+    }
+
+    private void SetRateDetailsOpen(bool open)
+    {
+        _rateDetails.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        _rateDetailsToggle.Content = open ? "Hide details" : "Details";
+        AutomationProperties.SetName(_rateDetailsToggle, open ? "Hide sample rate details" : "Show sample rate details");
     }
 
     private void RenderRateHint()
@@ -234,6 +256,12 @@ public sealed class CableSetupCard : UserControl
         var show = RateHint is { } hint && hint.Key != DismissedRateHint;
         _rateHint.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (!show || RateHint is not { } shown) { return; }
+        if (_rateDetailsKey != shown.Key)
+        {
+            _rateDetailsKey = shown.Key;
+            SetRateDetailsOpen(false);
+        }
+        _rateSummary.Text = shown.Summary;
         _rateChain.Text = shown.Chain;
         _rateCost.Text = shown.Cost;
         _rateAdvice.Text = shown.Switch is { } other
@@ -270,7 +298,9 @@ public sealed class CableSetupCard : UserControl
         foreach (var other in Cables.Where(other => other != cable)) { _otherRows.Children.Add(OtherRow(other, usingCable)); }
         _others.Visibility = _otherRows.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        _summary.Text = Status.Summary;
+        _summary.Text = Status is { Stage: CableStage.Routed, Working: true, Cable: { } active }
+            ? $"Connected to {active.Name}. Select the microphone below in Discord or OBS."
+            : Status.Summary;
         var allOk = Status.Checks.Count > 0 && Status.Checks.All(c => c.Ok);
         _checks.Children.Clear();
         _passedChecks.Children.Clear();
@@ -403,7 +433,7 @@ public sealed class CableSetupCard : UserControl
         row.Children.Add(text); Grid.SetColumn(text, 1);
         if (check.Fix != CableAction.None)
         {
-            var fix = new Button { Content = check.FixLabel, VerticalAlignment = VerticalAlignment.Center, IsEnabled = !Busy && _connected, Style = TextStyles.Get("AccentButtonStyle") };
+            var fix = new Button { Content = check.FixLabel, VerticalAlignment = VerticalAlignment.Center, IsEnabled = !Busy && _connected, Style = TextStyles.Get("AccentButtonStyle"), CornerRadius = new(8), BorderThickness = new(0) };
             AutomationProperties.SetName(fix, $"{check.FixLabel}: {check.Text}");
             fix.Click += async (_, _) => await RunAsync(check.Fix);
             row.Children.Add(fix); Grid.SetColumn(fix, 2);
@@ -420,7 +450,7 @@ public sealed class CableSetupCard : UserControl
         text.Children.Add(TextStyles.Text(cable.Name, TextStyles.Body, wrap: true));
         text.Children.Add(TextStyles.Text(CableSetup.Describe(cable, _renderDeviceId), TextStyles.SecondaryCaption, wrap: true));
         var label = CableSetup.SwitchLabel(cable, usingAnotherCable);
-        var use = new Button { Content = label, VerticalAlignment = VerticalAlignment.Center, IsEnabled = !Busy && _connected };
+        var use = new Button { Content = label, VerticalAlignment = VerticalAlignment.Center, IsEnabled = !Busy && _connected, CornerRadius = new(8), BorderThickness = new(0) };
         AutomationProperties.SetName(use, $"{label}: {cable.Name}");
         use.Click += async (_, _) => await RunAsync(CableAction.Use, cable);
         row.Children.Add(text);

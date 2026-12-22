@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -12,6 +14,25 @@ public static class PresetDocuments
 {
     /// <summary>The engine capability that can delete presets and says when each was saved.</summary>
     public const string ManageCapability = "presets.manage.v1";
+
+    internal const string LargeCapability = "presets.large.v1";
+    private static readonly UTF8Encoding Utf8 = new(false, true);
+    // These files are standalone JSON. Keep base64 '+' characters intact when renaming.
+    private static readonly JsonSerializerOptions DocumentOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    /// <summary>A preset file's text, without a byte order mark.</summary>
+    public static async Task<string> ReadAsync(Stream stream, CancellationToken token = default)
+    {
+        using var copy = new MemoryStream();
+        await stream.CopyToAsync(copy, token).ConfigureAwait(false);
+        var (bytes, length) = (copy.GetBuffer(), (int)copy.Length);
+        var start = bytes.AsSpan(0, length).StartsWith(Encoding.UTF8.Preamble) ? Encoding.UTF8.Preamble.Length : 0;
+        return Utf8.GetString(bytes, start, length - start);
+    }
 
     /// <summary>The chain in a preset document, or null when the text is not one.</summary>
     public static ChainConfig? Chain(string json)
@@ -48,7 +69,7 @@ public static class PresetDocuments
             ["name"] = name,
             ["chain"] = JsonSerializer.SerializeToNode(chain, EngineJsonContext.Default.ChainConfig),
         };
-        return root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n";
+        return root.ToJsonString(DocumentOptions) + "\n";
     }
 
     /// <summary>
@@ -61,7 +82,7 @@ public static class PresetDocuments
         {
             if (JsonNode.Parse(json) is not JsonObject root) { return null; }
             root["name"] = name;
-            return root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n";
+            return root.ToJsonString(DocumentOptions) + "\n";
         }
         catch (JsonException) { return null; }
     }

@@ -1,0 +1,190 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod app_icons;
+mod autoeq;
+mod backdrop;
+mod cables;
+mod chain_types;
+mod controls;
+mod effects;
+mod eq_canvas;
+mod footer;
+mod guide;
+mod headphones;
+mod hotkey_page;
+mod hotkeys;
+mod icons;
+mod instance;
+mod ipc;
+mod key_detector;
+mod menu;
+mod mixer;
+mod mixes;
+mod plugin_host;
+mod plugins;
+mod preset_files;
+mod presets;
+mod rows;
+mod scale;
+mod settings;
+mod soundboard;
+mod store;
+mod strips;
+mod theme;
+mod ui;
+mod update;
+mod values;
+
+use gpui::{
+    App, Bounds, KeyBinding, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions, prelude::*, px, size,
+};
+use gpui_platform::application;
+use serde_json::json;
+
+use crate::app::{
+    CloseOverlay, Larger, Launch, MainTab, NormalSize, OpenSettings, SettingsTab, Smaller,
+    TogglePalette, YapApp,
+};
+use crate::icons::YapAssets;
+use crate::ipc::default_pipe_name;
+use crate::scale::LEAST;
+use crate::store::Prefs;
+use crate::theme::ThemeMode;
+
+/// What the command line asked for, and a window size for screenshots.
+fn parse_args() -> (Launch, Option<(f32, f32)>) {
+    let mut launch = Launch {
+        pipe: default_pipe_name(),
+        engine: None,
+        ephemeral: false,
+        theme: None,
+        tab: MainTab::Mic,
+        settings: None,
+        guide: None,
+        update: None,
+    };
+    let mut window = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--pipe" => {
+                if let Some(pipe) = args.next() {
+                    launch.pipe = if pipe.starts_with(r"\\.\pipe\") {
+                        pipe
+                    } else {
+                        format!(r"\\.\pipe\{pipe}")
+                    };
+                }
+            }
+            "--engine" => launch.engine = args.next().map(Into::into),
+            "--pretend-update" => {
+                // "1.6.0", or "1.6.0@60" for 60% downloaded.
+                launch.update = args.next().and_then(|text| {
+                    let (version, done) = text
+                        .split_once('@')
+                        .map_or((text.as_str(), None), |(v, d)| (v, Some(d)));
+                    Some((
+                        update::Version::parse(version)?,
+                        done.and_then(|d| d.parse::<f32>().ok()).map(|d| d / 100.0),
+                    ))
+                });
+            }
+            "--ephemeral" => launch.ephemeral = true,
+            "--light" => launch.theme = Some(ThemeMode::Light),
+            "--dark" => launch.theme = Some(ThemeMode::Dark),
+            "--size" => {
+                window = args.next().and_then(|text| {
+                    let (width, height) = text.split_once('x')?;
+                    Some((width.parse().ok()?, height.parse().ok()?))
+                });
+            }
+            "--guide" => launch.guide = args.next().and_then(|step| step.parse().ok()),
+            "--tab" => {
+                let name = args.next().unwrap_or_default().to_lowercase();
+                if let Some(tab) = MainTab::ALL
+                    .into_iter()
+                    .find(|t| t.label().to_lowercase() == name)
+                {
+                    launch.tab = tab;
+                }
+                launch.settings = SettingsTab::ALL
+                    .into_iter()
+                    .find(|t| t.label().to_lowercase() == name)
+                    .or((name == "settings").then_some(SettingsTab::Appearance));
+            }
+            _ => {}
+        }
+    }
+    (launch, window)
+}
+
+fn main() {
+    let (launch, window_size) = parse_args();
+    if !instance::claim(&launch.pipe) {
+        instance::show_other();
+        return;
+    }
+    application()
+        .with_assets(YapAssets)
+        .run(move |cx: &mut App| {
+            cx.bind_keys([
+                KeyBinding::new("ctrl-k", TogglePalette, None),
+                KeyBinding::new("ctrl-,", OpenSettings, None),
+                KeyBinding::new("ctrl-=", Larger, None),
+                KeyBinding::new("ctrl-+", Larger, None),
+                KeyBinding::new("ctrl--", Smaller, None),
+                KeyBinding::new("ctrl-0", NormalSize, None),
+                KeyBinding::new("escape", CloseOverlay, None),
+            ]);
+            let prefs = Prefs::load(false);
+            let saved = |key, fallback: f64| {
+                prefs
+                    .number(key)
+                    .filter(|n| *n >= 300.0)
+                    .unwrap_or(fallback) as f32
+            };
+            let (width, height) =
+                window_size.unwrap_or((saved("Width", 1240.0), saved("Height", 790.0)));
+            let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(LEAST.0), px(LEAST.1))),
+                    window_background: WindowBackgroundAppearance::MicaBackdrop,
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("yap".into()),
+                        appears_transparent: true,
+                        ..Default::default()
+                    }),
+                    focus: true,
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    let app = cx.new(|cx| YapApp::new(window, cx, launch));
+                    let closing = app.clone();
+                    window.on_window_should_close(cx, move |window, cx| {
+                        if let WindowBounds::Windowed(bounds) = window.window_bounds() {
+                            closing.update(cx, |app, _| {
+                                app.prefs
+                                    .set("Width", json!(f32::from(bounds.size.width).round()));
+                                app.prefs
+                                    .set("Height", json!(f32::from(bounds.size.height).round()));
+                            });
+                        }
+                        true
+                    });
+                    app
+                },
+            )
+            .detach_and_log_err(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            cx.activate(true);
+        });
+}

@@ -71,7 +71,7 @@ fn fast_pow10_f64(x: f64) -> f64 {
 pub const MAX_EFFECTS: usize = 16;
 
 /// Bands one parametric EQ can hold.
-pub const MAX_EQ_BANDS: usize = 8;
+pub const MAX_EQ_BANDS: usize = 16;
 
 /// Steepness a cut band or the high-pass can have, in dB/octave.
 pub const CUT_SLOPES: [f32; 6] = [6.0, 12.0, 18.0, 24.0, 36.0, 48.0];
@@ -253,6 +253,13 @@ pub struct EffectConfig {
     /// how presets saved before multi-band EQ describe it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bands: Option<Vec<EqBand>>,
+    /// Equalizer only: the level of the whole EQ, such as the preamp of a
+    /// headphone correction. Left out of the JSON at 0 dB.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub output_db: f32,
+    /// A name of its own, such as the headphones a correction is for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin: Option<PluginRef>,
 }
@@ -279,6 +286,8 @@ impl Default for EffectConfig {
             high_quality: false,
             voice_aware: false,
             bands: None,
+            output_db: 0.0,
+            label: None,
             plugin: None,
         }
     }
@@ -299,6 +308,10 @@ impl EffectConfig {
             0
         }
     }
+}
+
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
 }
 
 fn is_false(value: &bool) -> bool {
@@ -342,6 +355,9 @@ impl ChainConfig {
                     ids.push(plugin.id.as_str());
                 }
             }
+            if effect.label.as_ref().is_some_and(|label| label.len() > 256) {
+                return Err("an effect's name is too long".into());
+            }
             let bands = effect.bands.as_deref().unwrap_or_default();
             if bands.len() > MAX_EQ_BANDS {
                 return Err(format!("an EQ holds at most {MAX_EQ_BANDS} bands"));
@@ -378,6 +394,7 @@ impl ChainConfig {
                 ("mix", effect.mix, 0.0, 100.0),
                 ("rangeDb", effect.range_db, -100.0, 0.0),
                 ("holdMs", effect.hold_ms, 0.0, 2000.0),
+                ("outputDb", effect.output_db, -30.0, 30.0),
             ] {
                 if !value.is_finite() || !(min..=max).contains(&value) {
                     return Err(format!("{name} must be finite and between {min} and {max}"));
@@ -477,6 +494,7 @@ impl ChainConfig {
                         let mut eq = Equalizer {
                             bands: [Band::OFF; MAX_EQ_BANDS],
                             count: bands.len() as u8,
+                            gain: f64::from(db_to_gain(config.output_db)),
                         };
                         for (index, band) in bands.iter().enumerate() {
                             // Disabled bands stay in place as identity filters so
@@ -1180,6 +1198,8 @@ impl Dynamic {
 struct Equalizer {
     bands: [Band; MAX_EQ_BANDS],
     count: u8,
+    /// Level of the whole EQ, after its bands.
+    gain: f64,
 }
 
 /// Compact per-stage state (~104 bytes instead of ~4 KB). Large filter/EQ
@@ -1649,6 +1669,11 @@ impl PreparedChain {
                     let eq = &mut data.eqs[usize::from(*ei)];
                     for band in &mut eq.bands[..usize::from(eq.count)] {
                         band.process_block(left, right);
+                    }
+                    if eq.gain != 1.0 {
+                        for sample in left.iter_mut().chain(right.iter_mut()) {
+                            *sample *= eq.gain;
+                        }
                     }
                 }
                 Stage::Gate {
@@ -2776,6 +2801,33 @@ mod tests {
         );
         assert!(db(&cuts, 2000.0) < -30.0);
         assert!(db(&cuts, 700.0).abs() < 0.5, "{}", db(&cuts, 700.0));
+    }
+    #[test]
+    fn an_equalizer_has_a_level_and_a_name_of_its_own() {
+        let mut c = chain(EffectKind::Equalizer);
+        c.effects[0].bands = Some(vec![band(EqShape::Bell, 1000.0, 6.0, 1.0); 1]);
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(!json.contains("outputDb") && !json.contains("label"));
+        c.effects[0].output_db = -6.0;
+        c.effects[0].label = Some("HD 650".into());
+        let read: ChainConfig = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(read, c);
+        let mut processor = ChainProcessor::new(c.prepare(48_000).unwrap(), 48_000);
+        let input: Vec<f32> = (0..48_000)
+            .flat_map(|i| [(i as f32 * std::f32::consts::TAU * 1000.0 / 48_000.0).sin() * 0.2; 2])
+            .collect();
+        let mut data = input.clone();
+        for block in data.chunks_mut(256) {
+            processor.process(block);
+        }
+        let peak = |d: &[f32]| d[48_000..].iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        assert!(
+            (peak(&data) / peak(&input) - 1.0).abs() < 0.01,
+            "{}",
+            peak(&data)
+        );
+        c.effects[0].output_db = 31.0;
+        assert!(c.validate().is_err());
     }
     #[test]
     fn equalizer_band_limits_are_validated() {

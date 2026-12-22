@@ -10,6 +10,10 @@ namespace MicChain.App;
 public sealed partial class MainWindow : IMixerHost
 {
     private MixerPage _page = MixerPage.Effects;
+    private readonly Motion.TabTransition _sectionMotion = new();
+    private readonly Motion.TabTransition _mixerTabMotion = new();
+    private readonly Motion.TabTransition _settingsMotion = new();
+    private RadioButton? _settingsTab;
     private SoundboardView? _soundboardView;
     private HeadphoneView? _headphoneView;
     private ChannelsView? _channelsView;
@@ -88,17 +92,38 @@ public sealed partial class MainWindow : IMixerHost
     private void ShowPage(MixerPage page)
     {
         if (_closed || _guide.IsOpen) { return; }
-        // Title bar tabs remain reachable above the search overlay.
+        // Title bar tabs remain reachable via UI Automation while search is open.
         _palette.Close(restoreFocus: false);
         ShowMixer();
         if (page == MixerPage.Headphones && _headphoneView is null) { SetUpHeadphones(); }
         var previous = _page;
-        if (previous != page) { RestoreSection(page); }
+        var changed = previous != page;
+        var previousHost = PageHost(previous);
+        var canCrossFade = changed && RoutingPage.Visibility != Visibility.Visible && CanCrossFadeOut(previous);
+        if (changed)
+        {
+            _mixerTabMotion.Finish();
+            RestoreSection(page);
+        }
         UpdateMixerView();
         UpdateFooterHeadphones();
-        if (previous != page && RoutingPage.Visibility != Visibility.Visible && !(page == MixerPage.Effects && EffectsEditor.HasEmbeddedEditor))
+        if (changed && RoutingPage.Visibility != Visibility.Visible)
         {
-            Motion.Enter(PageHost(page), dy: 5, duration: Motion.Fast);
+            var nextHost = PageHost(page);
+            if (page == MixerPage.Effects && EffectsEditor.HasEmbeddedEditor)
+            {
+                _sectionMotion.Finish();
+                Motion.Settle(nextHost);
+            }
+            else
+            {
+                var direction = SectionOrder(page) - SectionOrder(previous);
+                Action? hideOutgoing = canCrossFade
+                    ? () => { if (_page != previous) { previousHost.Visibility = Visibility.Collapsed; } }
+                    : null;
+                if (canCrossFade) { previousHost.Visibility = Visibility.Visible; }
+                _sectionMotion.Switch(canCrossFade ? previousHost : null, nextHost, direction, hideOutgoing);
+            }
         }
         if (page == MixerPage.Soundboard && SectionSoundboard.FocusState != FocusState.Keyboard)
         {
@@ -108,6 +133,13 @@ public sealed partial class MainWindow : IMixerHost
             });
         }
     }
+
+    private bool CanCrossFadeOut(MixerPage page) => page switch
+    {
+        MixerPage.Soundboard => true,
+        MixerPage.Channels => _channelsView?.ShownEditor is null,
+        _ => false,
+    };
 
     private void SetUpHeadphones()
     {
@@ -120,10 +152,12 @@ public sealed partial class MainWindow : IMixerHost
         editor.LogicalWidth = EffectsEditor.LogicalWidth;
         editor.EditRequested += (_, _) => ShowMixerTab(EditorTab);
         editor.Message += (_, text) => ShowChainMessage(text);
-        _headphoneChain.Replaced += editor.ShowDraft;
+        _headphoneChain.Replaced += chain => { editor.ShowDraft(chain); view.SyncChain(chain); };
         editor.DraftEdited += (_, chain) => _headphoneChain.Edit(chain);
         editor.EditDebounced += (_, _) => { _headphoneChain.DebounceElapsed(); ApplyPendingChain(); };
         editor.ShowDraft(_headphoneChain.Draft);
+        editor.ShowOverview();
+        view.SyncChain(_headphoneChain.Draft);
         if (_engine is { } engine) { editor.ReadAnalysis = engine.TryReadHeadphoneAnalysis; }
         view.ShowDevices(_devices);
         view.ShowState(_state, _engine is not null);
@@ -179,38 +213,85 @@ public sealed partial class MainWindow : IMixerHost
     /// <summary>The narrow layout's Routing tab, or back from it to the chain.</summary>
     private void RevealMixerTab(bool wasRouting)
     {
-        var routing = RoutingPage.Visibility == Visibility.Visible;
-        if (routing && !wasRouting) { Reveal(RoutingPage); }
-        else if (!routing && wasRouting) { Reveal(ChainControls); }
+        var routing = _layoutMode?.Tabs == true && _page == MixerPage.Effects && RoutingTab.IsChecked == true;
+        if (routing && !wasRouting)
+        {
+            _mixerTabMotion.Switch(null, RoutingPage, direction: 1);
+        }
+        else if (!routing && wasRouting)
+        {
+            RoutingPage.Visibility = Visibility.Visible;
+            _mixerTabMotion.Switch(RoutingPage, ChainControls, direction: -1,
+                hideOutgoing: () => { if (RoutingTab.IsChecked != true) { RoutingPage.Visibility = Visibility.Collapsed; } });
+        }
     }
 
-    /// <summary>A Settings section coming in; the plugin library's rows follow one after another.</summary>
-    private void RevealSettingsSection(SelectorBarItem? tab)
+    /// <summary>A Settings section coming in, with directional cancellable transitions.</summary>
+    private void ShowSettingsSection(RadioButton? selected)
     {
-        if (SettingsSurface.Visibility != Visibility.Visible) { return; }
-        UIElement? section = tab == AppearanceTab ? SettingsScroll : tab == AudioTab ? AudioScroll
-            : tab == HotkeysTab ? HotkeysScroll : tab == PluginsTab ? PluginsScroll : tab == AboutButton ? AboutScroll : null;
-        if (section is null) { return; }
-        Reveal(section);
-        if (tab == PluginsTab) { _library.PlayEntrance(); }
+        var previous = _settingsTab;
+        _settingsTab = selected;
+        var nextScroll = SettingsSection(selected);
+        var previousScroll = SettingsSection(previous);
+        var animate = SettingsSurface.Visibility == Visibility.Visible && previous is not null && previous != selected && nextScroll is not null;
+
+        if (!animate)
+        {
+            _settingsMotion.Finish();
+            foreach (var scroll in new[] { SettingsScroll, AudioScroll, HotkeysScroll, PluginsScroll, AboutScroll })
+            {
+                scroll.Visibility = ReferenceEquals(scroll, nextScroll) ? Visibility.Visible : Visibility.Collapsed;
+            }
+            if (SettingsSurface.Visibility == Visibility.Visible && nextScroll is not null)
+            {
+                Motion.Settle(nextScroll);
+                if (selected == PluginsTab && previous != selected) { _library.PlayEntrance(); }
+            }
+            return;
+        }
+
+        foreach (var scroll in new[] { SettingsScroll, AudioScroll, HotkeysScroll, PluginsScroll, AboutScroll })
+        {
+            if (!ReferenceEquals(scroll, nextScroll) && !ReferenceEquals(scroll, previousScroll) && !_settingsMotion.IsLeaving(scroll))
+            {
+                scroll.Visibility = Visibility.Collapsed;
+            }
+        }
+        var direction = SettingsTabOrder(selected) - SettingsTabOrder(previous);
+        Action? hidePrevious = previousScroll is not null
+            ? () => { if (_settingsTab != previous) { previousScroll.Visibility = Visibility.Collapsed; } }
+            : null;
+        _settingsMotion.Switch(previousScroll, nextScroll!, direction, hidePrevious);
+        if (selected == PluginsTab) { _library.PlayEntrance(); }
     }
 
-    /// <summary>Ctrl+K: the pages, the soundboard's sounds and stopping them.</summary>
+    /// <summary>Show primary destinations in title bar order, keeping their original keyboard shortcuts.</summary>
     private void AddPageCommands(List<Command> commands)
     {
-        foreach (var page in Enum.GetValues<MixerPage>())
+        foreach (var page in new[] { MixerPage.Effects, MixerPage.Headphones, MixerPage.Channels, MixerPage.Soundboard })
         {
             var title = MixerPages.Title(page);
-            commands.Add(new(title, "Go to", MixerPages.Glyph(page), () => NavigateTo(page),
-                $"Ctrl+{(int)page + 1}", page switch
+            var description = page == MixerPage.Channels ? "Channel levels and shared apps" : MixerPages.Description(page);
+            commands.Add(new(title, description, MixerPages.Glyph(page), () => NavigateTo(page),
+                $"Ctrl+{(int)page + 1}", "go to " + (page switch
                 {
-                    MixerPage.AppAudio => "apps app audio mixer routing stream music game spotify browser",
                     MixerPage.Headphones => "headphone eq listen hear music output chain what you hear",
-                    MixerPage.Channels => "channels mixer level mute meter groups second input microphone instrument",
+                    MixerPage.Channels => "channels mixer level mute meter groups second input microphone instrument apps share",
                     MixerPage.Effects => "microphone voice effects chain",
                     _ => "page sounds pads",
-                }));
+                })));
         }
+    }
+
+    private void AddAppShareCommand(List<Command> commands)
+    {
+        commands.Add(new(MixerPages.Title(MixerPage.AppAudio), MixerPages.Description(MixerPage.AppAudio),
+            MixerPages.Glyph(MixerPage.AppAudio), () => NavigateTo(MixerPage.AppAudio),
+            $"Ctrl+{(int)MixerPage.AppAudio + 1}", "go to apps app audio mixer routing stream music game spotify browser"));
+    }
+
+    private void AddSoundCommands(List<Command> commands)
+    {
         if (_soundboardView is not { } soundboard) { return; }
         foreach (var clip in soundboard.Clips)
         {

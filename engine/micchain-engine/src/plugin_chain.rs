@@ -248,6 +248,28 @@ impl PluginManager {
         }
     }
 
+    /// Whether `previous` has a plugin instance that `next` does not.
+    pub fn loses_plugins(previous: &ChainConfig, next: &ChainConfig) -> bool {
+        plugins(previous).any(|old| !plugins(next).any(|new| new.id == old.id))
+    }
+
+    /// Keeps the plugins that leave the chain, newest last, so that putting
+    /// one back (undo) finds its settings.
+    pub fn keep_removed(kept: &mut ChainConfig, previous: &ChainConfig, next: &ChainConfig) {
+        const KEPT: usize = 8;
+        for effect in &previous.effects {
+            let Some(old) = &effect.plugin else { continue };
+            if plugins(next).any(|new| new.id == old.id) {
+                continue;
+            }
+            kept.effects
+                .retain(|e| e.plugin.as_ref().is_none_or(|p| p.id != old.id));
+            kept.effects.push(effect.clone());
+        }
+        let extra = kept.effects.len().saturating_sub(KEPT);
+        kept.effects.drain(..extra);
+    }
+
     /// The chain as clients see it: plugin state blobs stay in the engine.
     pub fn strip_states(chain: &ChainConfig) -> ChainConfig {
         let mut chain = chain.clone();
@@ -779,6 +801,24 @@ mod tests {
         PluginManager::merge_states(&mut edited, &previous);
         let states: Vec<_> = plugins(&edited).map(|p| p.state.clone()).collect();
         assert_eq!(states, [Some("state-b".to_owned()), None]);
+    }
+
+    #[test]
+    fn a_plugin_put_back_finds_its_settings() {
+        let (before, after) = (chain_with(&["a", "b"]), chain_with(&["b"]));
+        assert!(PluginManager::loses_plugins(&before, &after));
+        assert!(!PluginManager::loses_plugins(&after, &before));
+        let mut kept = ChainConfig::default();
+        PluginManager::keep_removed(&mut kept, &before, &after);
+        let mut undone = PluginManager::strip_states(&before);
+        PluginManager::merge_states(&mut undone, &after);
+        PluginManager::merge_states(&mut undone, &kept);
+        let states: Vec<_> = plugins(&undone).map(|p| p.state.clone().unwrap()).collect();
+        assert_eq!(states, ["state-a", "state-b"]);
+        for id in 0..20 {
+            PluginManager::keep_removed(&mut kept, &chain_with(&[&id.to_string()]), &after);
+        }
+        assert_eq!(kept.effects.len(), 8);
     }
 
     fn manager_after_crash(name: &str) -> (PluginManager, PathBuf) {

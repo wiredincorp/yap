@@ -13,7 +13,7 @@ except through Windows audio endpoints.
 ```
 ┌──────────────────────┐   control pipe    ┌───────────────────────────────────────────┐
 │ yap.exe              │  JSON lines, v2   │ yap-engine.exe (Rust)                     │
-│ WinUI 3 / C#         │◄─────────────────►│                                           │
+│ GPUI / Rust          │◄─────────────────►│                                           │
 │ UI only, no audio    │   meters: shared  │  mic ─► capture ─► DSP chain ─► sinks     │
 └──────────────────────┘   memory (M2)     │  (WASAPI)        EQ, VST3…     │          │
                                            └────────────────────────────────┼──────────┘
@@ -28,7 +28,7 @@ except through Windows audio endpoints.
 
 | Decision | Choice | Why |
 |---|---|---|
-| UI | WinUI 3, C#, Windows App SDK 2.x, unpackaged, SDK runtime carried in the app folder | Native Windows 11 UI. Unpackaged keeps a plain `dotnet build` runnable and lets the app start a sibling engine process. |
+| UI | GPUI, Rust, one executable | Draws on the GPU and opens about twice as fast as the WinUI app it replaced in 1.6.0-a, with no runtime to install. Shares the language and toolchain of the engine. |
 | Engine boundary | Separate **process**, not a DLL in the UI | A crashing plugin must not take the UI down, and the UI must not take the mic down. The real-time thread stays out of a garbage-collected process. The engine can keep running when the window is closed. Cost: one IPC seam, which only carries control traffic. |
 | Control IPC | Named pipe, one JSON object per line, request/response plus server events | Trivial to debug and to speak from any language. Not on the audio path, so its speed does not matter. |
 | Meter data | Lock-free shared-memory block the UI polls at display rate (M2) | Keeps high-rate data off the pipe and keeps the audio thread from ever waiting on the UI. |
@@ -74,19 +74,6 @@ argument for M6.
   shared mode cannot go below 10 ms per direction no matter what MicChain does.
   The engine already reports this per device (`sharedPeriod`), and the
   benchmarks must record it.
-
-### Windows App SDK / WinUI 3
-
-- Latest stable is **2.6.5** (2026-11-02). The 2.x line is serviced until
-  2027-04-29. 1.8 left servicing on 2026-09-24.
-  [Release channels](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/release-channels)
-- Unpackaged apps set `WindowsPackageType=None`. They either depend on the
-  installed runtime (via the bootstrapper) or carry it (`WindowsAppSDKSelfContained`).
-  Unpackaged apps also need the Visual C++ Redistributable at run time.
-  [Deploy unpackaged apps](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/deploy-unpackaged-apps)
-- **.NET 8 and 9 went out of support on 2026-11-10.** .NET 10 (LTS) and 11 are
-  supported until 2028-11-14. The app targets .NET 10; SDK 10.0.404 is installed on the development machine. `MicChainTargetNet` in `app/Directory.Build.props` controls the target.
-  [.NET support policy](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
 
 ### VST3
 
@@ -186,7 +173,8 @@ separately maintained virtual-mic driver is worth raising with them.
 Current M2 protocol and meter ABI: [M2.md](M2.md). The original M0/M1 messages remain except for pipe meter events, which moved to shared memory.
 
 Transport: named pipe `\\.\pipe\MicChain.Engine.v2.s<sessionId>`, byte mode, local clients
-only. One UTF-8 JSON object per line, at most 64 KiB.
+only. One UTF-8 JSON object per line. Presets have no size limit; a request
+line past 1 GiB only means a broken client, and closes it. Engines without `presets.large.v1` accept at most 64 KiB.
 
 ```
 request   {"id": 1, "method": "devices.list", "params": {}}
@@ -263,9 +251,7 @@ their code is copied into MicChain.
 - **Driver:** separate work in `driver/` with its own license, since Microsoft's
   driver samples are MS-PL. Never linked into the engine.
 - **Notices:** `THIRD-PARTY-NOTICES.md` lists what ships today. From M5 it is
-  generated (`cargo about` for Rust, the NuGet graph for .NET) and checked in CI.
-- **To confirm before the first binary release:** the redistribution terms for
-  carrying the Windows App SDK runtime in the app folder.
+  generated (`cargo about`) and checked in CI.
 - **VST:** include the VST 3 SDK MIT notice once the bindings are used, and
   follow Steinberg's trademark guidelines wherever the VST name or logo appears.
   Users' plugins are never redistributed.
@@ -275,8 +261,8 @@ their code is copied into MicChain.
 ```
 engine/micchain-core/      Rust library: discovery, WASAPI capture/render, gain and sample mapping
 engine/micchain-engine/    Rust binary: control protocol, audio controller, tray, settings and soak tool
-app/MicChain.EngineClient/ C# client for the control protocol, no UI dependency
-app/MicChain.App/          WinUI 3 shell
+ui-gpui/                   The app: GPUI window, engine client, updater
+app/                       The WinUI app used up to 1.5.0-a, no longer built
 driver/                    Separate WaveRT driver, shared transport tests and tooling
 docs/                      This document
 ```
@@ -284,9 +270,9 @@ docs/                      This document
 
 ## 9. M1 implementation notes
 
-- The UI is single-instance through Windows App SDK AppInstance activation
-  redirection, with a COM-aware wait before XAML startup.
-  [Microsoft single-instance guidance](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/applifecycle/applifecycle-single-instance)
+- The UI is single-instance: a named mutex per engine pipe
+  ([`instance.rs`](../ui-gpui/src/instance.rs)). A second start brings the open
+  window forward and exits.
 - Start/stop, full configuration and state requests are available as
   `audio.start`, `audio.stop`, `audio.configure`, and `audio.getState`.
   Every audio response returns `{status, error, settings, streams}`.
@@ -395,17 +381,19 @@ docs/                      This document
   retried on failure). A device carries one mix, and never the main output or
   the monitor. The main mute and output gain apply to every mix. Saved in
   `channels.json` (`mixes`). Design: [ADR 0003](adr/0003-user-mixes.md).
-- Global hotkeys live in the app, not the engine, and need no protocol
-  change: they send the same `audio.configure` (mute, monitor) and soundboard
-  requests as the buttons. `GlobalHotkeys` registers them with
-  `RegisterHotKey` (`MOD_NOREPEAT`) on a thread of its own with a message
-  loop; there is no keyboard hook. Push-to-talk needs the key's release,
-  which `WM_HOTKEY` does not report, so while that key is down the thread
-  reads `GetAsyncKeyState` every 15 ms. A press that comes during another
-  engine request is kept (`HotkeyIntent`) and sent after it, so a release is
-  not lost. Keys are stored in ui.json as `Hotkeys` text ("Ctrl+Alt+M") by
-  action; there are none until the user sets one, and they work while the
-  window is open.
+- Global hotkeys live in the engine (`hotkeys.v1`), so they work while the
+  window is closed. The app keeps them in ui.json as `Hotkeys` text
+  ("Ctrl+Alt+M", "Mouse 4") by action and hands the whole list over with
+  `hotkeys.set`; a sound's hotkey carries its file and trim. The engine
+  registers keys with `RegisterHotKey` (`MOD_NOREPEAT`) on a thread of its own;
+  there is no keyboard or mouse hook. The two side mouse buttons and the
+  release of push to talk are read with `GetAsyncKeyState` every 8 ms, only
+  while they are needed. The engine carries an action out through the same
+  paths as a request and tells the app with a `hotkeys.pressed` event.
+- One channel per app (`apps.channels.v1`): `app_strips` gives every shared
+  app a channel of its own at startup and whenever sharing changes. An app
+  that came from a group starts out with that group's levels and effects. The
+  order of the strips belongs to the app (ui.json `MixerOrder`).
 - Apps off the speakers (engines with `apps.output.v1`, roadmap F8): process
   loopback hears an app on any output, so the app also keeps playing on its
   own. With `apps.setOutput {enabled, deviceId, deviceName}` (off by default,
@@ -482,7 +470,22 @@ docs/                      This document
   3 ms but takes a buffer every 10 ms, and a Focusrite interface flagged gaps at
   3 ms in some runs. yap therefore tries 5 ms, then 10 ms, runs each for half a
   second, and uses shared mode when neither holds. `streams.*.exclusive` says
-  what is in use. The monitor is always shared.
+  what is in use. The monitor and headphone paths always stay shared.
+- Under the `Auto` engine preset, a selected main microphone output routed to a
+  dedicated Steam Streaming Microphone or VB-Audio Virtual Cable (including
+  Hi-Fi Cable) prefers exclusive render so yap bypasses the Windows shared-mode
+  mixer, which prevents Windows process loopback (such as Discord whole-screen
+  share) from picking up the virtual microphone stream. Auto skips exclusive
+  mode and falls back to shared mode with `streams.render.exclusiveFallback`
+  when rates differ, the cable is any Windows default playback role (console,
+  multimedia, communications), another playback session is active on the cable,
+  a raw-copy cable (Steam Streaming Microphone or VB-Audio Hi-Fi Cable) has
+  mismatched playback and recording device formats, or the driver refuses or
+  cannot sustain the exclusive period trial. Switching to `Custom` with
+  `exclusiveRender` off forces shared mode. Limits: this only hides the cable
+  render stream while `streams.render.exclusive` is true; it cannot exclude
+  shared-mode microphone monitoring, the headphone path, or direct capture of
+  the cable's recording side.
 - Measure a build with `bench/latency.ps1` (from outside, with device
   timestamps) and `bench/session.ps1` (memory, load times and config switches).
 - Settings use a versioned JSON file replaced through a temporary file. Invalid

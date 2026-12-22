@@ -223,7 +223,96 @@ public static class ChannelStrips
     }
 
     /// <summary>The warning beside a call app.</summary>
-    public const string CallAppWarning = "Call app — causes echo";
+    public const string CallAppWarning = "Call app · Echo risk";
+
+    /// <summary>yap's own processes never show as Windows mixer strips or shareable apps.</summary>
+    public static bool IsOwnProcess(string? exeOrPath)
+    {
+        if (string.IsNullOrWhiteSpace(exeOrPath)) { return false; }
+        var file = Path.GetFileName(exeOrPath.Trim());
+        return string.Equals(file, "yap.exe", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(file, "yap-engine.exe", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(file, "micchain-engine.exe", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Stable strip key for a Windows playback session: groups multiple streams from the
+    /// same app on the same playback device into one strip, like Windows Volume Mixer.
+    /// </summary>
+    public static string SessionKey(string deviceId, string? exeOrPath, bool isSystemSounds, string instanceId)
+    {
+        var dev = (deviceId ?? string.Empty).Trim().ToLowerInvariant();
+        if (isSystemSounds) { return $"windows:sys:{dev}"; }
+        var file = string.IsNullOrWhiteSpace(exeOrPath) ? null : Path.GetFileName(exeOrPath.Trim());
+        return !string.IsNullOrEmpty(file)
+            ? $"windows:app:{dev}:{file.ToLowerInvariant()}"
+            : $"windows:inst:{instanceId}";
+    }
+
+    /// <summary>
+    /// Every playback endpoint has a System sounds session; show the default output's
+    /// session plus any other endpoint whose system sounds are actively playing.
+    /// </summary>
+    public static bool IncludeSystemSounds(string deviceId, string? defaultDeviceId, bool active) =>
+        active || (!string.IsNullOrEmpty(defaultDeviceId) && string.Equals(deviceId, defaultDeviceId, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Friendly name for a Windows playback session, preferring version metadata over bare exe names.</summary>
+    public static string SessionDisplayName(bool isSystemSounds, string? fileDescription, string? productName, string? path, string? sessionDisplayName, uint pid)
+    {
+        if (isSystemSounds) { return "System sounds"; }
+        static string? Clean(string? value)
+        {
+            var trimmed = value?.Trim();
+            return string.IsNullOrEmpty(trimmed) || trimmed.StartsWith('@') ? null : trimmed;
+        }
+        return Clean(fileDescription)
+            ?? Clean(productName)
+            ?? Clean(string.IsNullOrWhiteSpace(path) ? null : Path.GetFileNameWithoutExtension(path))
+            ?? Clean(sessionDisplayName)
+            ?? (pid > 0 ? $"App {pid}" : "Audio session");
+    }
+
+    /// <summary>Only an enabled route with a matching executable owns a Windows session.</summary>
+    public static AppAudioInfo? SessionApp(string? exe, IReadOnlyList<AppAudioInfo> apps) =>
+        string.IsNullOrEmpty(exe) ? null : apps.FirstOrDefault(app => string.Equals(app.Exe, exe, StringComparison.OrdinalIgnoreCase));
+
+    public static string? AssignedGroup(AppAudioInfo? app) => app is { Enabled: true } ? app.Group ?? "apps" : null;
+
+    /// <summary>Executable path for an app group's strip icon, preferring running apps without flickering on activity.</summary>
+    public static string? GroupIcon(string group, IReadOnlyList<AppAudioInfo> apps) =>
+        apps.Where(app => AssignedGroup(app) == group && !string.IsNullOrEmpty(app.Path))
+            .OrderByDescending(app => app.Running)
+            .Select(app => app.Path)
+            .FirstOrDefault();
+
+    /// <summary>Apps that can join <paramref name="group"/>, playing and running ones first.</summary>
+    public static IReadOnlyList<AppAudioInfo> PickerCandidates(IReadOnlyList<AppAudioInfo> apps, string group) =>
+        apps.Where(app => AssignedGroup(app) != group && !IsOwnProcess(app.Exe))
+            .OrderByDescending(app => app.Active)
+            .ThenByDescending(app => app.Running)
+            .ThenBy(app => app.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+
+    /// <summary>Subtitle and warning flag for one row in the Add an app picker.</summary>
+    public static (string Text, bool IsWarning) PickerSubtitle(AppAudioInfo app, IReadOnlyList<ChannelInfo> groups, AppOutputState? output)
+    {
+        var where = app.Enabled
+            ? $"In {groups.FirstOrDefault(g => g.Id == (app.Group ?? "apps"))?.Name ?? "another group"}"
+            : QuietOutput.Status(app, output);
+        if (!IsCallApp(app.Exe)) { return (where, false); }
+        return app.Enabled ? ($"{where} · {CallAppWarning}", true) : (CallAppWarning, true);
+    }
+
+    /// <summary>One-line subtitle for an unassigned Windows playback strip.</summary>
+    public static string WindowsSessionSub(bool muted, bool active, string? deviceName) =>
+        muted ? "Muted" : !string.IsNullOrWhiteSpace(deviceName) ? deviceName : active ? "Playing" : "Quiet";
+
+    /// <summary>Detailed status line for an unassigned Windows playback strip.</summary>
+    public static string WindowsSessionStatus(bool muted, bool active, string? deviceName)
+    {
+        var state = muted ? "Muted" : active ? "Playing" : "Quiet";
+        return string.IsNullOrWhiteSpace(deviceName) ? state : $"{state} · {deviceName}";
+    }
 
     /// <summary>A level as the console's readout: a whole percent, or "−∞" when off.</summary>
     public static string Readout(double percent) => percent <= 0 ? "OFF" : $"{Math.Round(percent):0}";

@@ -4,7 +4,7 @@ import { flushSync } from 'react-dom';
 export type Theme = 'light' | 'dark';
 
 const KEY = 'yap-theme';
-const THEME_COLOR: Record<Theme, string> = { light: '#f7f7f2', dark: '#121211' };
+const THEME_COLOR: Record<Theme, string> = { light: '#f7f7f2', dark: '#0a0a0a' };
 
 function current(): Theme {
   return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
@@ -32,7 +32,7 @@ export function useTheme(): ThemeApi {
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     const onChange = (e: MediaQueryListEvent) => {
-      if (localStorage.getItem(KEY)) return;
+      if (document.documentElement.dataset.themeSource === 'user') return;
       const next = e.matches ? 'dark' : 'light';
       apply(next);
       setTheme(next);
@@ -43,6 +43,7 @@ export function useTheme(): ThemeApi {
 
   const toggle = useCallback((origin?: { x: number; y: number }) => {
     const next: Theme = current() === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.themeSource = 'user';
     try {
       localStorage.setItem(KEY, next);
     } catch {

@@ -26,9 +26,10 @@ use micchain_core::chain::{ChainConfig, EffectKind};
 use micchain_core::mix::{self, Bus, MixLevels, SourceHandle};
 use serde::{Deserialize, Serialize};
 
-/// App groups at most, the default one included. With the soundboard and the
-/// second input that keeps within the mix's channel limit.
-pub const MAX_GROUPS: usize = 5;
+/// App channels at most, the default one included: each shared app has one (see
+/// `app_strips`). With the soundboard and the second input that is the mix's
+/// channel limit.
+pub const MAX_GROUPS: usize = mix::MAX_CHANNELS - 2;
 /// The highest level, as a linear gain (+12 dB); the app shows 0 to 200 %.
 pub const MAX_LEVEL: f32 = 4.0;
 /// The ID of the group apps are in unless they are put in another.
@@ -594,6 +595,12 @@ pub struct Channels {
 }
 
 impl Channels {
+    /// Channels in a mix of their own, kept in memory.
+    #[cfg(test)]
+    pub fn for_test() -> Self {
+        Self::with_bus(None, Box::leak(Box::new(Bus::new())))
+    }
+
     /// Loads `path` (missing or unreadable: the defaults) and applies it to
     /// the process's mix.
     pub fn open(path: Option<PathBuf>) -> Self {
@@ -702,6 +709,21 @@ impl Channels {
         lock(&self.state).settings.mic
     }
 
+    pub fn group_ids(&self) -> Vec<String> {
+        let state = lock(&self.state);
+        state.settings.groups.iter().map(|g| g.id.clone()).collect()
+    }
+
+    pub fn rename_group(&self, id: &str, name: &str) {
+        let mut state = lock(&self.state);
+        if let Some(group) = state.settings.groups.iter_mut().find(|g| g.id == id) {
+            group.name = name.trim().chars().take(40).collect();
+            let settings = state.settings.clone();
+            drop(state);
+            self.save(&settings);
+        }
+    }
+
     /// Whether `id` names an app group.
     pub fn has_group(&self, id: &str) -> bool {
         lock(&self.state)
@@ -709,6 +731,19 @@ impl Channels {
             .groups
             .iter()
             .any(|group| group.id == id)
+    }
+
+    /// Works out the spectrum of channel `id`, or of nothing.
+    pub fn listen(&self, id: Option<&str>) -> Result<(), String> {
+        let key = match id {
+            None => None,
+            Some(SOUNDBOARD_ID) => Some(mix::SOUNDBOARD),
+            Some(INPUT_ID) => Some(mix::SECOND_INPUT),
+            Some(id) if self.has_group(id) => Some(group_key(Some(id))),
+            Some(_) => return Err("there is no such channel".to_owned()),
+        };
+        self.bus.listen(key);
+        Ok(())
     }
 
     /// The channels, each with its meter since the last look.
@@ -761,7 +796,7 @@ impl Channels {
         let mut second = plain(
             INPUT_ID,
             Kind::Input,
-            "Second input",
+            "Input 2",
             &input.strip,
             if input.enabled {
                 peak(mix::SECOND_INPUT)
@@ -934,25 +969,36 @@ impl Channels {
     }
 
     /// Adds an app group named `name`; returns its ID.
-    pub fn add_group(&self, name: &str) -> Result<String, String> {
+    /// `like` names one whose levels, mute and effects it starts with.
+    pub fn add_group(&self, name: &str, like: Option<&str>) -> Result<String, String> {
         let name: String = name.trim().chars().take(40).collect();
         if name.is_empty() {
             return Err("name the group".to_owned());
         }
         let mut state = lock(&self.state);
         if state.settings.groups.len() >= MAX_GROUPS {
-            return Err(format!("yap has room for {MAX_GROUPS} app groups"));
+            return Err(format!("yap has room for {MAX_GROUPS} app channels"));
         }
         let id = (1..)
             .map(|n| format!("group-{n}"))
             .find(|id| !state.settings.groups.iter().any(|g| &g.id == id))
             .expect("a free ID");
-        let group = AppGroup {
+        let strip = state
+            .settings
+            .groups
+            .iter()
+            .find(|g| Some(g.id.as_str()) == like)
+            .map_or_else(Strip::default, |g| g.strip.clone());
+        state.settings.groups.push(AppGroup {
             id: id.clone(),
             name,
-            strip: Strip::default(),
-        };
-        state.settings.groups.push(group.clone());
+            strip: strip.clone(),
+        });
+        for user_mix in &mut state.settings.mixes {
+            if let Some(level) = like.and_then(|like| user_mix.levels.get(like)).copied() {
+                user_mix.levels.insert(id.clone(), level);
+            }
+        }
         let settings = state.settings.clone();
         drop(state);
         if let Err(error) = self
@@ -962,6 +1008,7 @@ impl Channels {
             lock(&self.state).settings.groups.retain(|g| g.id != id);
             return Err(error);
         }
+        self.apply_strip(group_key(Some(&id)), Kind::Apps, &strip);
         self.apply_sends();
         self.save(&settings);
         Ok(id)
@@ -1697,7 +1744,7 @@ mod tests {
 
         // A group the recording hears takes its level when it joins, and
         // loses it when it goes.
-        let music = channels.add_group("Music").unwrap();
+        let music = channels.add_group("Music", None).unwrap();
         channels
             .set_mix(MixPatch {
                 id: recording.clone(),
@@ -1763,12 +1810,12 @@ mod tests {
     fn groups_come_and_go() {
         let bus = new_bus();
         let channels = Channels::with_bus(None, bus);
-        let id = channels.add_group("  Music  ").unwrap();
+        let id = channels.add_group("  Music  ", None).unwrap();
         assert_eq!(id, "group-1");
         assert!(channels.has_group(&id));
         assert!(bus.channel(group_key(Some(&id))).is_some());
         assert_eq!(channels.list()[2].name, "Music");
-        assert!(channels.add_group("   ").is_err());
+        assert!(channels.add_group("   ", None).is_err());
         channels
             .set(ChannelPatch {
                 id: id.clone(),
@@ -1777,10 +1824,10 @@ mod tests {
             })
             .unwrap();
         assert_eq!(channels.list()[2].name, "Game");
-        for n in 0..3 {
-            channels.add_group(&format!("Extra {n}")).unwrap();
+        for n in 2..MAX_GROUPS {
+            channels.add_group(&format!("Extra {n}"), None).unwrap();
         }
-        assert!(channels.add_group("One too many").is_err());
+        assert!(channels.add_group("One too many", None).is_err());
         assert!(channels.remove_group(DEFAULT_GROUP).is_err());
         channels.remove_group(&id).unwrap();
         assert!(!channels.has_group(&id));

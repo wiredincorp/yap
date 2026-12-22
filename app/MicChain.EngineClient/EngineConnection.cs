@@ -438,6 +438,13 @@ public sealed class EngineConnection : IAsyncDisposable
             }
             json.WriteEndObject();
         }
+        // Older engines close the pipe on any request over 64 KiB. Check the
+        // actual escaped line, including the envelope, before writing any of it.
+        if (method == "presets.import" && buffer.WrittenCount > 64 * 1024
+            && Info.Capabilities?.Contains(PresetDocuments.LargeCapability) != true)
+        {
+            throw new EngineException("invalid_params", "Restart yap with the updated engine to import large presets.");
+        }
         buffer.Write("\n"u8);
 
         await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);

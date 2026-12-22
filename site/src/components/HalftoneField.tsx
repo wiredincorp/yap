@@ -76,7 +76,7 @@ const hex = (h: string): Rgb => [1, 3, 5].map((i) => Number.parseInt(h.slice(i, 
 const VOLT = hex('#a6ff00');
 const VARIANTS = {
   paper: { bg: hex('#f7f7f2'), dot: hex('#0a0a0a'), dotA: 0.9, glow: VOLT, glowA: 0.9 },
-  dusk: { bg: hex('#121211'), dot: VOLT, dotA: 0.75, glow: VOLT, glowA: 0.24 },
+  dusk: { bg: hex('#0a0a0a'), dot: VOLT, dotA: 0.75, glow: VOLT, glowA: 0.24 },
   ink: { bg: hex('#0a0a0a'), dot: VOLT, dotA: 0.85, glow: VOLT, glowA: 0.18 },
 } as const;
 
@@ -257,7 +257,7 @@ export function HalftoneField({ variant = 'paper', levelRef, cell = 12, classNam
     const bg =
       variant === 'paper'
         ? 'radial-gradient(45% 40% at 50% 45%, #a6ff00, #f7f7f2 70%)'
-        : `radial-gradient(60% 50% at 50% 45%, rgba(166,255,0,0.2), ${variant === 'ink' ? '#0a0a0a' : '#121211'} 70%)`;
+        : `radial-gradient(60% 50% at 50% 45%, rgba(166,255,0,0.2), var(--color-night) 70%)`;
     return <div aria-hidden="true" className={className} style={{ ...style, background: bg }} />;
   }
   return <canvas ref={canvasRef} aria-hidden="true" className={className} style={style} />;

@@ -105,6 +105,28 @@ public sealed class PresetDiffTests
         var taken = new HashSet<string>(["stream-copy", "stream-copy-2"]);
         Assert.Equal("stream-copy-3", PresetDiff.CopyName("Stream", taken));
         Assert.Equal("voice-copy", PresetDiff.CopyName("voice", taken));
+        var longest = new string('a', PresetDiff.MaxName);
+        var first = PresetDiff.CopyName(longest, [longest]);
+        Assert.Equal(longest[..^5] + "-copy", first);
+        Assert.Equal(longest[..^7] + "-copy-2", PresetDiff.CopyName(longest, [longest, first]));
+    }
+
+    [Fact]
+    public async Task Preset_files_of_any_size_are_read_and_renaming_keeps_base64_compact()
+    {
+        var json = """{"version":1,"name":"voice","chain":{"effects":[]},"state":"STATE"}"""
+            .Replace("STATE", new string('+', 128 * 1024));
+        var renamed = PresetDocuments.WithName(json, "copy");
+        Assert.NotNull(renamed);
+        Assert.Contains(new string('+', 128 * 1024), renamed);
+
+        var bytes = System.Text.Encoding.UTF8.GetBytes("é".PadRight(5 * 1024 * 1024));
+        using var exact = new MemoryStream(bytes);
+        Assert.Equal(5 * 1024 * 1024, (await PresetDocuments.ReadAsync(exact)).Length);
+        using var bom = new MemoryStream([.. System.Text.Encoding.UTF8.Preamble, .. System.Text.Encoding.UTF8.GetBytes("{\"version\":1}")]);
+        Assert.Equal("{\"version\":1}", await PresetDocuments.ReadAsync(bom));
+        using var malformed = new MemoryStream([0xff]);
+        await Assert.ThrowsAsync<System.Text.DecoderFallbackException>(() => PresetDocuments.ReadAsync(malformed));
     }
 
     [Fact]

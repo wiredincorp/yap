@@ -4,11 +4,11 @@
 ; the defines below. See docs/DISTRIBUTION.md.
 ;
 ; Scope, on purpose:
-;   * Installs yap.exe, yap-engine.exe and the Windows App SDK files
-;     into %LOCALAPPDATA%\Programs\yap. No admin rights, no UAC prompt.
+;   * Installs yap.exe and yap-engine.exe into %LOCALAPPDATA%\Programs\yap.
+;     No admin rights, no UAC prompt.
 ;   * Does NOT install the yap Virtual Mic kernel driver (driver/), does NOT
-;     bundle or install a vendor virtual cable, and does NOT bundle the .NET or
-;     Visual C++ runtimes. It only warns when those runtimes are missing.
+;     bundle or install a vendor virtual cable, and does NOT bundle the Visual C++
+;     runtime. It only warns when that is missing.
 ;   * Is NOT signed. Signing is an open decision; see the SIGNING placeholders.
 
 #ifndef AppVersion
@@ -87,8 +87,7 @@ OutputBaseFilename=yap-setup-{#AppVersion}-x64-unsigned
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-; Staged by build-installer.ps1 from the Release build output of MicChain.App,
-; which already contains yap-engine.exe from the Release cargo build.
+; Staged by build-installer.ps1 from the Release cargo build.
 ; SIGNING PLACEHOLDER: add the "sign" flag to binaries once signing is decided.
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#RepoRoot}\LICENSE-MIT"; DestDir: "{app}\licenses"; Flags: ignoreversion
@@ -105,6 +104,7 @@ Type: files; Name: "{app}\MicChain.pri"
 Type: files; Name: "{app}\MicChain.deps.json"
 Type: files; Name: "{app}\MicChain.runtimeconfig.json"
 Type: files; Name: "{app}\micchain-engine.exe"
+#include "winui-files.iss"
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExeName}"
@@ -120,23 +120,8 @@ Filename: "{app}\{#AppExeName}"; Flags: nowait; Check: RelaunchRequested
 ; data and are left in place on uninstall.
 
 [Code]
-// The app is framework-dependent and the engine links the MSVC runtime
-// dynamically. Bundling either runtime is a distribution decision, so setup
-// only checks for them and tells the user what is missing.
-
-// Looks for the runtime's files, where yap.exe itself looks. The registry is
-// no guide: .NET records its versions in the 32-bit view, and can keep entries
-// for versions that are no longer installed. The app needs only the base
-// runtime (see yap.runtimeconfig.json), which the Desktop Runtime includes.
-function HasDotNetRuntime10(): Boolean;
-var
-  Found: TFindRec;
-begin
-  Result := FindFirst(ExpandConstant('{commonpf64}\dotnet\shared\Microsoft.NETCore.App\10.*'), Found);
-  if Result then
-    FindClose(Found);
-end;
-
+// yap links the MSVC runtime dynamically. Bundling it is a distribution
+// decision, so setup only checks for it and says when it is missing.
 function HasVCRuntime(): Boolean;
 var
   Installed: Cardinal;
@@ -146,23 +131,14 @@ begin
 end;
 
 function InitializeSetup(): Boolean;
-var
-  Missing: String;
 begin
-  Result := True;
-  Missing := '';
-  if not HasDotNetRuntime10() then
-    Missing := Missing + #13#10 + '  - .NET 10 Desktop Runtime (x64)';
-  if not HasVCRuntime() then
-    Missing := Missing + #13#10 + '  - Microsoft Visual C++ Redistributable (x64)';
-  if Missing <> '' then
-    Result := SuppressibleMsgBox(
-      '{#AppName} needs these runtimes, which this setup does not install:' + Missing + #13#10#13#10 +
-      'Install them from Microsoft before starting {#AppName}. Continue with setup anyway?',
-      mbConfirmation, MB_YESNO, IDYES) = IDYES;
+  Result := HasVCRuntime() or (SuppressibleMsgBox(
+    '{#AppName} needs the Microsoft Visual C++ Redistributable (x64), which this setup does not install.' + #13#10#13#10 +
+    'Install it from Microsoft before starting {#AppName}. Continue with setup anyway?',
+    mbConfirmation, MB_YESNO, IDYES) = IDYES);
 end;
 
-// Set by yap's updater (AppUpdate.cs) for "Restart to update".
+// Set by yap's updater (update.rs) for "Restart to update".
 function RelaunchRequested(): Boolean;
 begin
   Result := ExpandConstant('{param:relaunch|0}') = '1';
