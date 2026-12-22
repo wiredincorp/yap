@@ -147,14 +147,25 @@ If `ISCC.exe` is somewhere else, pass `-IsccPath <path>`. Without Inno Setup,
 
 - Publisher: **wired-in** (`AppPublisher`, `AppPublisherURL=https://wiredin.dev`,
   and `Company` in `app/Directory.Build.props`).
-- The first public build is **1.0.0-alpha.1**, an unsigned pre-release on
-  GitHub Releases. The site's download button points at that release's
-  installer.
+- The first public build was **1.0.0-alpha.1**, an unsigned pre-release on
+  GitHub Releases.
 - From 1.1.0-a, an alpha is `major.minor.0-a` and each release raises the
   minor number (1.1.0-a, 1.2.0-a, ...). SemVer needs the hyphen: `1.1.0a`
   doesn't parse in Cargo, .NET or the updater. 1.1.0-a ranks above
   1.0.0-alpha.4, so alpha copies update to it. A return to `0.x` would strand
   every installed copy, because the updater only moves to a higher version.
+
+## Website and user guide
+
+The website selects the newest published GitHub release with an x64 installer,
+including pre-releases. After publishing, confirm that the installer is attached
+and update `VERSION` in [content.ts](../site/src/lib/content.ts). This is the
+fallback while GitHub responds or if the release lookup fails.
+
+Edit [guide.md](../site/docs/guide.md) to update the [user guide](https://yap-wiredin.vercel.app/docs/).
+Each second-level heading creates a section link. From `site/`, run
+`bun run dev` to preview `/` and `/docs/` on port 5180. Run `bun run build` to
+type-check and generate both pages in `site/dist/`.
 
 ## Open decisions (owner)
 

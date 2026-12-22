@@ -186,7 +186,8 @@ separately maintained virtual-mic driver is worth raising with them.
 Current M2 protocol and meter ABI: [M2.md](M2.md). The original M0/M1 messages remain except for pipe meter events, which moved to shared memory.
 
 Transport: named pipe `\\.\pipe\MicChain.Engine.v2.s<sessionId>`, byte mode, local clients
-only. One UTF-8 JSON object per line, at most 64 KiB.
+only. One UTF-8 JSON object per line. Presets have no size limit; a request
+line past 1 GiB only means a broken client, and closes it. Engines without `presets.large.v1` accept at most 64 KiB.
 
 ```
 request   {"id": 1, "method": "devices.list", "params": {}}
@@ -482,7 +483,22 @@ docs/                      This document
   3 ms but takes a buffer every 10 ms, and a Focusrite interface flagged gaps at
   3 ms in some runs. yap therefore tries 5 ms, then 10 ms, runs each for half a
   second, and uses shared mode when neither holds. `streams.*.exclusive` says
-  what is in use. The monitor is always shared.
+  what is in use. The monitor and headphone paths always stay shared.
+- Under the `Auto` engine preset, a selected main microphone output routed to a
+  dedicated Steam Streaming Microphone or VB-Audio Virtual Cable (including
+  Hi-Fi Cable) prefers exclusive render so yap bypasses the Windows shared-mode
+  mixer, which prevents Windows process loopback (such as Discord whole-screen
+  share) from picking up the virtual microphone stream. Auto skips exclusive
+  mode and falls back to shared mode with `streams.render.exclusiveFallback`
+  when rates differ, the cable is any Windows default playback role (console,
+  multimedia, communications), another playback session is active on the cable,
+  a raw-copy cable (Steam Streaming Microphone or VB-Audio Hi-Fi Cable) has
+  mismatched playback and recording device formats, or the driver refuses or
+  cannot sustain the exclusive period trial. Switching to `Custom` with
+  `exclusiveRender` off forces shared mode. Limits: this only hides the cable
+  render stream while `streams.render.exclusive` is true; it cannot exclude
+  shared-mode microphone monitoring, the headphone path, or direct capture of
+  the cable's recording side.
 - Measure a build with `bench/latency.ps1` (from outside, with device
   timestamps) and `bench/session.ps1` (memory, load times and config switches).
 - Settings use a versioned JSON file replaced through a temporary file. Invalid
