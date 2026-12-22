@@ -6,6 +6,7 @@ const EASE = [0.16, 1, 0.3, 1] as const;
 
 // Little response drawings, one per effect, in a 120×48 box.
 const VIZ: Record<Effect['viz'], string> = {
+  noise: 'M4 24 L 9 15 L 14 35 L 19 10 L 24 37 L 29 14 L 34 32 L 39 18 L 44 28 L 50 24 H 58 C 64 24, 66 9, 72 9 S 80 39, 86 39 S 94 24, 100 24 H 116',
   highpass: 'M4 44 C 22 44, 30 14, 46 12 S 80 10, 116 10',
   gate: 'M4 40 H 36 V 10 H 84 V 40 H 116',
   eq: 'M4 28 C 20 28, 26 32, 38 32 S 56 26, 66 14 S 84 30, 96 26 S 110 24, 116 24',
@@ -72,7 +73,7 @@ function Module({ fx, i }: { fx: Effect; i: number }) {
       transition={{ duration: 0.9, ease: EASE, delay: (i % 3) * 0.08 }}
       className={`flex flex-col gap-5 rounded-2xl p-5 transition-colors duration-300 md:p-6 ${
         on ? 'bg-ink/5' : 'bg-ink/3'
-      }`}
+      } ${i === 0 ? 'sm:col-span-2 lg:col-span-3' : ''}`}
     >
       <div className="flex items-start justify-between gap-4">
         <div>
@@ -96,16 +97,16 @@ export function Chain() {
       <div className="mx-auto max-w-[1400px]">
         <header className="grid gap-6 md:grid-cols-2 md:items-end">
           <div>
-            <p className="label text-ink/60">02 · Effects</p>
+            <p className="label text-ink/60">03 · Effects</p>
             <h2 className="display mt-5 text-[16vw] md:text-[7vw] lg:text-[6.5rem]">
-              Six effects.
+              Seven effects.
               <br />
               <span className="text-ink/50">In order.</span>
             </h2>
           </div>
           <p className="max-w-md text-[17px] leading-snug text-ink/60 md:justify-self-end md:text-[19px]">
-            Each one has a graphical editor with sliders and exact values. Edits apply as you make them. Drag
-            to reorder, switch any of them off, or bypass the lot. Go on, flip a few.
+            Changes apply as you make them. Drag to reorder, switch any of them off, or bypass the lot. Go on,
+            flip a few.
           </p>
         </header>
 

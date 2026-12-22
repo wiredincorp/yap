@@ -8,7 +8,7 @@ export function Specs() {
     <section id="specs" className="border-t border-ink/10 bg-paper px-5 py-24 md:px-10 md:py-40">
       <div className="mx-auto grid max-w-[1400px] gap-12 md:grid-cols-[1fr_2fr]">
         <div>
-          <p className="label text-ink/60">05 · Specs</p>
+          <p className="label text-ink/60">06 · Specs</p>
           <h2 className="display mt-5 text-[16vw] md:text-[5vw] lg:text-[5rem]">
             The
             <br />

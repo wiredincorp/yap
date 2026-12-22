@@ -1,53 +1,86 @@
 ## Install and update
 
-yap runs on Windows 11 x64. Windows 11 on Arm uses the same x64 installer under emulation.
+yap runs on Windows 11 x64. Windows 11 on Arm uses the same installer under emulation.
 
-1. Install the [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0) and the [Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist).
-2. Open [GitHub Releases](https://github.com/wiredincorp/yap/releases) and download the installer ending in `x64-unsigned.exe`. You can compare its SHA-256 with `SHA256SUMS.txt` on the same release.
-3. Run the installer. It installs for your account without admin access. Windows may show a warning because the installer is unsigned.
+1. Open [GitHub Releases](https://github.com/wiredincorp/yap/releases) and download the installer ending in `x64-unsigned.exe`. You can compare its SHA-256 with `SHA256SUMS.txt` on the same release.
+2. Run it. It installs for your account, with no admin prompt. Windows may show a warning because the installer is not signed yet.
+3. If setup says the [Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) is missing, install that too. Most PCs already have it.
 
-To update, open **Settings › About › Check now**. Choose the pre-release channel for alpha builds. You can also run a newer installer over your current version. Both methods keep your settings and presets.
+yap looks for updates by itself. When one is ready, a blue button takes the place of the logo at the top left. Click it to update. You can also check in **Settings › About**. Your settings, presets and sounds stay.
+
+## Set up your mic
+
+The first time you open yap, a short guide walks you through these steps. Open it again from **Settings › About**.
+
+1. Click the mic button at the bottom left. Pick your microphone.
+2. In the same place, pick your virtual mic. This is the virtual cable that carries your voice to other apps. If you have none, install [VB-CABLE](https://vb-audio.com/Cable/), which is free.
+3. Press **Start** at the bottom right and speak. The **In** and **Out** bars should move.
+
+To hear yourself, turn on the headphones button beside the meters. Wear headphones, or your speakers will feed back into the mic.
+
+To hear how you sound to others, press `Ctrl+K` and choose **Sound check**. It records ten seconds and plays them back.
 
 ## Effects and presets
 
-1. Pick your physical mic in the setup guide. Start the check and speak normally for five seconds. Aim for the shaded part of the input meter.
-2. Try **Clean voice** and choose **Record and listen** to hear your processed voice.
-3. Press `Ctrl+1` for **Mic**. Use **+** to add an effect or a VST2 or VST3 plugin. Drag effects to change their order.
+Press `Ctrl+1` for **Mic**. Open **Presets** and pick a starting point such as **Clean voice**, **Podcast** or **Game chat**.
 
-Double-click the EQ graph to add a band, then drag it to adjust the sound. You can add up to eight bands. Press `Ctrl+S` to save your preset or `Ctrl+Shift+S` to save a new one.
+- **Add:** choose **Add effect** for a built-in effect or a VST2 or VST3 plugin.
+- **Reorder:** drag an effect up or down.
+- **Remove:** pull it sideways.
+- **Set the amount:** point at the effect's icon and scroll. With `Ctrl` held, scrolling works anywhere on the effect.
+- **Edit:** click it. In the EQ, drag the dots, and use **Band** to add up to sixteen.
+
+Choose **Save** beside the preset name to keep your changes. The preset menu can also rename, duplicate, import and export your presets.
+
+To sort your plugins, open **Settings › Plugins**. Star your favorites, and switch off the ones you never use.
 
 ## Discord and OBS
 
-1. Choose **Connect to other apps** in the setup guide. Use an existing virtual cable or follow the setup steps for Steam or [VB-CABLE](https://vb-audio.com/Cable/).
-2. Choose **Check virtual microphone** and speak. Note the recording device the guide names.
-3. Select that device in Discord under **Input Device** or in OBS as an **Audio Input Capture** source. Start yap, unmute, and check the meter in the receiving app.
+1. In Discord, open **Voice & Video** and set **Input Device** to your virtual cable. With VB-CABLE that is **CABLE Output**.
+2. In OBS, add an **Audio Input Capture** source and pick the same device.
+3. Speak, and check the meter in that app. Turn off its own noise suppression if your voice sounds hollow.
 
 ## Soundboard
 
-Press `Ctrl+2` and choose **Add sounds**. You can also drop in an audio file or import the sound from a video. Use a pad’s menu to trim the clip, change its volume or add an image. Drag pads to reorder them.
+Press `Ctrl+4` and choose **Add sounds**. You can also drop in audio files, or a video to take the sound from it. Click a sound to play it and **Stop all** to silence everything.
 
-Click a pad or use `1` through `9` for the first nine pads. Choose **Stop all** to silence them. For shortcuts that work while another app has focus, open **Settings › Hotkeys**.
+Use the **…** on a sound to trim it, set its volume, or give it a color or picture. Drag sounds to reorder them. Right-click a sound and choose **Set a hotkey** to play it from any app. Choose **Small**, **Medium**, **Large** or **List** at the top right.
 
 ## App audio
 
-1. Start the music or game you want to share. Press `Ctrl+3` in yap and select the app. Leave your call app off to avoid sending voices back into the call.
-2. Press `Ctrl+5` for **Mixer**. Adjust **OUT** for the people in your call or stream. Use **MON** for your own headphones.
-3. If Windows already plays the app through your headphones, keep its monitor level at zero to avoid hearing it twice. Check the mix in Discord or OBS.
+1. Start the music or game you want to share. Press `Ctrl+3` for **Mixer** and choose **Share an app**. Leave your call app off, or people will hear themselves.
+2. Use the **Others** slider for what your call or stream hears, and **You** for your own headphones.
+3. If you already hear the app through Windows, keep **You** at zero so you don't hear it twice.
+
+Every app you share has its own strip, with its own sliders, mute and effects. Hold a strip and drag it to change the order.
+
+- **Hide an app from your speakers:** open the **…** on its strip. Others still hear it. This needs an output you don't listen to, such as a spare virtual cable.
+- **Extra mix:** adds another mix for a recorder or a second app, with its own levels and output.
+- **Key:** under the levels, yap names the key of the music that is playing.
 
 ## Headphones
 
-Press `Ctrl+4` and choose **Set up headphone EQ**. Select a spare virtual cable and your headphones. Turn on **Play all Windows sound through it** to process music, games and calls.
+Press `Ctrl+2` and turn on **Headphone effects** to tune everything you hear. This needs a second virtual cable, one your mic doesn't use. yap picks the route and shows a button if something needs fixing.
 
-The headphone effects have their own settings. Press `Ctrl+1` to return to the mic chain. Use headphones when monitoring your mic to prevent feedback.
+**Quick** gives you five sliders. **Advanced** opens the full EQ. **AutoEq** loads a tuning made for your headphones from text or a file.
+
+## Hotkeys
+
+Set these in **Settings › Hotkeys**. Choose **Add**, then press the keys or a side mouse button. They work from any app, also while the yap window is closed.
+
+- **Voice:** mute, push to talk, hear yourself, mic effects and headphone effects.
+- **Soundboard:** stop all sounds, and one for each sound.
+
+Inside yap, `Ctrl+1` to `Ctrl+4` switch tabs, `Ctrl+K` searches everything, `Ctrl+,` or a click on the yap logo opens Settings, and `Esc` goes back. `Ctrl +` and `Ctrl -` change the size of everything, up to 150%.
 
 ## Troubleshooting
 
-- **No sound in Discord or OBS?** Check that yap is running and unmuted. Match the app’s input to the recording device in the setup guide.
-- **Too quiet or distorted?** Check the input and output meters and run **Sound check** in **Settings › Audio**.
-- **Plugin stopped?** Choose **Retry** on its card.
-- **Audio kept playing after you closed the window?** Right-click the tray icon and choose **Stop audio and exit**.
+- **No sound in Discord or OBS?** Check that yap is started and not muted. Make sure the app uses the cable you picked in yap.
+- **Crackling?** Open **Settings › Audio** and pick a safer buffer. It adds a little delay.
+- **Plugin stopped?** Choose **Try again** on it. The other effects keep playing.
+- **Sound keeps going after you close the window?** That is on purpose. Right-click the yap icon near the clock and choose **Stop audio and exit**.
 
-For a [bug report](https://github.com/wiredincorp/yap/issues), include what you clicked and the result of **Settings › About › Copy diagnostics**.
+For a [bug report](https://github.com/wiredincorp/yap/issues), say what you clicked and add the details from **Settings › About**.
 
 ## Developer reference
 
