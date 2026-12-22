@@ -160,7 +160,7 @@ fn fit(points: &[(f64, f64)]) -> Result<Profile, &'static str> {
         })
         .collect();
     let response = |band: &EqBand| -> Vec<f64> {
-        let band = [band.clone()];
+        let band = [*band];
         grid.iter().map(|hz| response_db_at(&band, *hz)).collect()
     };
     let squares = |missing: &[f64]| missing.iter().map(|m| m * m).sum::<f64>();
@@ -176,7 +176,7 @@ fn fit(points: &[(f64, f64)]) -> Result<Profile, &'static str> {
         for band in &mut bands {
             for part in 0..if round < 20 { 1 } else { 3 } {
                 let turned = |by: f64| {
-                    let mut next = band.clone();
+                    let mut next = *band;
                     match part {
                         0 => next.gain_db = (next.gain_db + by as f32).clamp(-30.0, 30.0),
                         1 => {

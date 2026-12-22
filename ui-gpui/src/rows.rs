@@ -538,9 +538,8 @@ impl YapApp {
                 Some(Drag::Row(drag)) if drag.target == *target => Some(drag),
                 _ => None,
             };
-            let drag = drag.map(|drag| {
+            let drag = drag.inspect(|drag| {
                 held = drag.sideways.map(|sideways| (drag.index, sideways));
-                drag
             });
             self.animating |= list.step(&chain.effects, selected, drag, dt);
         }

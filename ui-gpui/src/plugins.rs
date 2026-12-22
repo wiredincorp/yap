@@ -473,15 +473,15 @@ impl Library {
             Field::Category => self.category = value,
             Field::Format => self.format = value,
         }
-        self.to_top();
+        self.show_top();
     }
 
     pub fn show(&mut self, view: View) {
         self.view = view;
-        self.to_top();
+        self.show_top();
     }
 
-    pub fn to_top(&mut self) {
+    pub fn show_top(&mut self) {
         self.scroll = UniformListScrollHandle::new();
     }
 
@@ -776,7 +776,7 @@ impl YapApp {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.library.query.clear();
-                            this.library.to_top();
+                            this.library.show_top();
                             this.edit_library_search(window);
                             cx.stop_propagation();
                             cx.notify();

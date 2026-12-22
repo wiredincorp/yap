@@ -600,7 +600,7 @@ impl Meter {
 
     /// The level to print in dB, or `None` when there is no sound.
     pub fn db(&self) -> Option<f32> {
-        (self.shown > 0.01).then(|| self.shown * 60.0 - 60.0)
+        (self.shown > 0.01).then_some(self.shown * 60.0 - 60.0)
     }
 }
 

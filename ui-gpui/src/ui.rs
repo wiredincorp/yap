@@ -356,6 +356,7 @@ impl YapApp {
         self.set_value(value, default);
     }
 
+    #[allow(clippy::type_complexity)]
     /// What a right-click does on anything that sets `value`.
     pub fn resetting(
         value: &ValueId,

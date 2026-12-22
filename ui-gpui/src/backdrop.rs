@@ -122,7 +122,11 @@ fn blur(pixels: &mut [u8], width: usize, height: usize, radius: usize) {
 pub fn blurred(window: &Window) -> Option<Arc<RenderImage>> {
     let (width, height, mut pixels) = capture(window)?;
     blur(&mut pixels, width, height, RADIUS);
-    pixels.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
+    pixels
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .for_each(|pixel| pixel[3] = 255);
     let image = RgbaImage::from_raw(width as u32, height as u32, pixels)?;
     Some(Arc::new(RenderImage::new(vec![Frame::new(image)])))
 }

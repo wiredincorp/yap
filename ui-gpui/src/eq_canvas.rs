@@ -296,29 +296,29 @@ pub fn render_eq_canvas(
             }
 
             // Live FFT spectrum analyzer overlay (from yap-engine AnalysisMemory)
-            if let Some(bins) = &spectrum {
-                if bins.len() >= 2 {
-                    let bottom_y = bounds.origin.y + bounds.size.height;
-                    let mut spec_fill = PathBuilder::fill();
-                    spec_fill.move_to(point(bounds.origin.x, bottom_y));
-                    for (i, &db) in bins.iter().enumerate() {
-                        let t = i as f32 / (bins.len() - 1) as f32;
-                        let x = bounds.origin.x + bounds.size.width * t;
-                        // Map -90..0 dB onto canvas height
-                        let norm = ((db + 90.0) / 90.0).clamp(0.0, 1.0);
-                        let y = bottom_y - bounds.size.height * norm;
-                        spec_fill.line_to(point(x, y));
-                    }
-                    spec_fill.line_to(point(bounds.origin.x + bounds.size.width, bottom_y));
-                    spec_fill.line_to(point(bounds.origin.x, bottom_y));
-                    if let Ok(path) = spec_fill.build() {
-                        let col: Hsla = if light {
-                            rgba(0x3F730016).into()
-                        } else {
-                            rgba(0xA6FF0014).into()
-                        };
-                        window.paint_path(path, col);
-                    }
+            if let Some(bins) = &spectrum
+                && bins.len() >= 2
+            {
+                let bottom_y = bounds.origin.y + bounds.size.height;
+                let mut spec_fill = PathBuilder::fill();
+                spec_fill.move_to(point(bounds.origin.x, bottom_y));
+                for (i, &db) in bins.iter().enumerate() {
+                    let t = i as f32 / (bins.len() - 1) as f32;
+                    let x = bounds.origin.x + bounds.size.width * t;
+                    // Map -90..0 dB onto canvas height
+                    let norm = ((db + 90.0) / 90.0).clamp(0.0, 1.0);
+                    let y = bottom_y - bounds.size.height * norm;
+                    spec_fill.line_to(point(x, y));
+                }
+                spec_fill.line_to(point(bounds.origin.x + bounds.size.width, bottom_y));
+                spec_fill.line_to(point(bounds.origin.x, bottom_y));
+                if let Ok(path) = spec_fill.build() {
+                    let col: Hsla = if light {
+                        rgba(0x3F730016).into()
+                    } else {
+                        rgba(0xA6FF0014).into()
+                    };
+                    window.paint_path(path, col);
                 }
             }
 
@@ -326,38 +326,37 @@ pub fn render_eq_canvas(
             let zero_y = db_to_y(0.0, bounds);
 
             // Individual shaded curve for the currently selected band (FabFilter Pro-Q style)
-            if let Some(active) = bands.get(selected_band) {
-                if active.enabled {
-                    let band_hex = BAND_COLORS[selected_band % BAND_COLORS.len()];
-                    let mut band_fill = PathBuilder::fill();
-                    let mut band_pts = Vec::with_capacity(SAMPLES);
-                    band_fill.move_to(point(bounds.origin.x, zero_y));
-                    for i in 0..SAMPLES {
-                        let t = i as f64 / (SAMPLES - 1) as f64;
-                        let freq = (MIN_FREQ.ln() + t * (MAX_FREQ.ln() - MIN_FREQ.ln())).exp();
-                        let db = 10.0 * band_mag_sq(active, freq).max(1e-12).log10();
-                        let pt = point(freq_to_x(freq, bounds), db_to_y(db, bounds));
-                        band_pts.push(pt);
-                        band_fill.line_to(pt);
+            if let Some(active) = bands.get(selected_band)
+                && active.enabled
+            {
+                let band_hex = BAND_COLORS[selected_band % BAND_COLORS.len()];
+                let mut band_fill = PathBuilder::fill();
+                let mut band_pts = Vec::with_capacity(SAMPLES);
+                band_fill.move_to(point(bounds.origin.x, zero_y));
+                for i in 0..SAMPLES {
+                    let t = i as f64 / (SAMPLES - 1) as f64;
+                    let freq = (MIN_FREQ.ln() + t * (MAX_FREQ.ln() - MIN_FREQ.ln())).exp();
+                    let db = 10.0 * band_mag_sq(active, freq).max(1e-12).log10();
+                    let pt = point(freq_to_x(freq, bounds), db_to_y(db, bounds));
+                    band_pts.push(pt);
+                    band_fill.line_to(pt);
+                }
+                band_fill.line_to(point(bounds.origin.x + bounds.size.width, zero_y));
+                band_fill.line_to(point(bounds.origin.x, zero_y));
+                if let Ok(path) = band_fill.build() {
+                    let tint: Hsla = rgba((band_hex << 8) | if light { 0x24 } else { 0x28 }).into();
+                    window.paint_path(path, tint);
+                }
+                let mut band_stroke = PathBuilder::stroke(px(1.25));
+                if let Some((first, rest)) = band_pts.split_first() {
+                    band_stroke.move_to(*first);
+                    for p in rest {
+                        band_stroke.line_to(*p);
                     }
-                    band_fill.line_to(point(bounds.origin.x + bounds.size.width, zero_y));
-                    band_fill.line_to(point(bounds.origin.x, zero_y));
-                    if let Ok(path) = band_fill.build() {
-                        let tint: Hsla =
-                            rgba((band_hex << 8) | if light { 0x24 } else { 0x28 }).into();
-                        window.paint_path(path, tint);
-                    }
-                    let mut band_stroke = PathBuilder::stroke(px(1.25));
-                    if let Some((first, rest)) = band_pts.split_first() {
-                        band_stroke.move_to(*first);
-                        for p in rest {
-                            band_stroke.line_to(*p);
-                        }
-                    }
-                    if let Ok(path) = band_stroke.build() {
-                        let line_col: Hsla = rgba((band_hex << 8) | 0x88).into();
-                        window.paint_path(path, line_col);
-                    }
+                }
+                if let Ok(path) = band_stroke.build() {
+                    let line_col: Hsla = rgba((band_hex << 8) | 0x88).into();
+                    window.paint_path(path, line_col);
                 }
             }
 

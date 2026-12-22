@@ -78,9 +78,14 @@ fn read(path: &str) -> Option<Vec<u8>> {
         read.ok()?;
         let mut colour = colour?;
         // An old icon without alpha takes its shape from the mask: black is opaque.
-        if colour.chunks_exact(4).all(|pixel| pixel[3] == 0) {
+        if colour.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0) {
             let mask = mask?;
-            for (pixel, mask) in colour.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+            for (pixel, mask) in colour
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(mask.as_chunks::<4>().0)
+            {
                 pixel[3] = if mask[0] == 0 { 255 } else { 0 };
             }
         }
@@ -133,8 +138,8 @@ mod tests {
         let pixels = read(&format!("{folder}\\explorer.exe")).unwrap();
         assert_eq!(pixels.len(), (SIZE * SIZE * 4) as usize);
         assert!(
-            pixels.chunks_exact(4).any(|p| p[3] == 255)
-                && pixels.chunks_exact(4).any(|p| p[3] == 0)
+            pixels.as_chunks::<4>().0.iter().any(|p| p[3] == 255)
+                && pixels.as_chunks::<4>().0.iter().any(|p| p[3] == 0)
         );
         assert!(read(&format!("{folder}\\win.ini")).is_none());
         assert!(read(&"x".repeat(400)).is_none());

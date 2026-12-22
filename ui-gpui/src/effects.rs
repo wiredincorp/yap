@@ -96,13 +96,10 @@ pub fn effect_summary(effect: &EffectConfig) -> String {
     }
 }
 
+type Named = &'static [(Param, &'static str)];
+
 /// The controls of a built-in effect: the ones that matter most first and large.
-fn controls(
-    kind: EffectKind,
-) -> (
-    &'static [(Param, &'static str)],
-    &'static [(Param, &'static str)],
-) {
+fn controls(kind: EffectKind) -> (Named, Named) {
     match kind {
         EffectKind::Gain => (&[(Param::Gain, "Gain")], &[]),
         EffectKind::NoiseSuppression => (&[(Param::Range, "Maximum reduction")], &[]),

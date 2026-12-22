@@ -489,12 +489,12 @@ fn resolve_engine_path(explicit: Option<PathBuf>) -> Option<PathBuf> {
             return Some(p);
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let sibling = dir.join("yap-engine.exe");
-            if sibling.exists() {
-                return Some(sibling);
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join("yap-engine.exe");
+        if sibling.exists() {
+            return Some(sibling);
         }
     }
     // Optimised builds first: a debug engine is too slow for noise suppression
@@ -954,8 +954,7 @@ fn run_session(
                                         );
                                     } else if result.get("status").is_some()
                                         && result.get("settings").is_some()
-                                    {
-                                        if let Ok(state) = serde_json::from_value::<EngineAudioState>(
+                                        && let Ok(state) = serde_json::from_value::<EngineAudioState>(
                                             result.clone(),
                                         ) {
                                             push_event(
@@ -963,7 +962,6 @@ fn run_session(
                                                 EngineEvent::AudioState(state),
                                             );
                                         }
-                                    }
                                 }
                             } else if let Some(ev) = val.get("event").and_then(Value::as_str) {
                                 let data = val.get("data").cloned().unwrap_or(Value::Null);
@@ -979,8 +977,8 @@ fn run_session(
                                         }
                                     }
                                     "devices.changed" => {
-                                        if let Some(list) = data.get("devices").cloned() {
-                                            if let Ok(devices) =
+                                        if let Some(list) = data.get("devices").cloned()
+                                            && let Ok(devices) =
                                                 serde_json::from_value::<Vec<AudioDeviceInfo>>(list)
                                             {
                                                 push_event(
@@ -988,7 +986,6 @@ fn run_session(
                                                     EngineEvent::DevicesChanged(devices),
                                                 );
                                             }
-                                        }
                                     }
                                     "plugins.editorSize" => {
                                         if let (Some(id), Some(w), Some(h)) = (
@@ -1064,10 +1061,10 @@ fn run_session(
         .ok()
         .and_then(|v| serde_json::from_value::<MeterDescriptor>(v).ok())
         .map(|d| d.name);
-    if let Some(name) = &meter_name {
-        if let Ok(reader) = MeterReader::open(name) {
-            *meters.lock().unwrap() = Some(reader);
-        }
+    if let Some(name) = &meter_name
+        && let Ok(reader) = MeterReader::open(name)
+    {
+        *meters.lock().unwrap() = Some(reader);
     }
     for (method, slot) in [
         ("analysis.open", analysis),

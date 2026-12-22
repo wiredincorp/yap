@@ -1366,7 +1366,7 @@ impl YapApp {
             } else if Self::type_into(&mut edit.text, &mut edit.selected, event, cx)
                 && edit.target == EditTarget::PluginSearch
             {
-                self.library.to_top();
+                self.library.show_top();
             }
             return;
         }
@@ -1879,13 +1879,12 @@ impl YapApp {
                 let why =
                     "Plugins are paused because yap closed unexpectedly last time.".to_owned();
                 (why, Some(("Resume plugins", Action::ResumePlugins(None))))
-            } else if let Some(error) = self.audio.error.clone() {
+            } else {
+                let error = self.audio.error.clone()?;
                 (
                     error,
                     Some(("Audio settings", Action::Settings(SettingsTab::Audio))),
                 )
-            } else {
-                return None;
             };
         Some(
             div()
