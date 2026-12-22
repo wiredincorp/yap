@@ -69,7 +69,7 @@ changelog.
 
 ### Mixer
 
-![The Mixer tab with four sources](assets/screenshots/yap-mixer.png)
+![The Mixer tab with a slider pair for the mic, the soundboard and every app](assets/screenshots/yap-mixer.png)
 
 - Every sound has two sliders: **Others** for your call or stream, **You** for
   your own ears.
@@ -86,7 +86,14 @@ changelog.
 
 - Up to 96 sounds with colors and pictures, as pads or a list.
 - Add audio files, or take the sound from a video. Trim it and set its volume.
-- Give any sound its own hotkey.
+
+### Hotkeys
+
+![The Hotkeys page with the keys for muting, talking and playing sounds](assets/screenshots/yap-hotkeys.png)
+
+- Mute, push to talk, hear yourself, effects on or off, and one for every sound.
+- They work in other apps and games, also while yap is in the tray.
+- Side mouse buttons work too.
 
 ### And the rest
 
@@ -94,8 +101,6 @@ changelog.
 - **Works in other apps** through a virtual cable: VB-CABLE, Virtual Audio Cable
   or Steam's.
 - **Plugin library** with folders, favorites, search and filters.
-- **Hotkeys from any app or game:** mute, push to talk, hear yourself, effects on or
-  off, stop all sounds, and one for each sound. Side mouse buttons work too.
 - **Keeps running** in the notification area when you close the window.
 - **Lock the Windows mic level** so chat apps can't change it.
 - **Your look:** light or dark, and Solid, Mica, Mica Alt or Acrylic backgrounds,
