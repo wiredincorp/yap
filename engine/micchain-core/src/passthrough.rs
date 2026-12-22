@@ -63,6 +63,8 @@ use crate::pacing::Pacing;
 use crate::pcm::SampleFormat;
 use crate::resample::{DriftResampler, TAPS};
 
+mod cable_output;
+
 /// How long a stream thread waits on its endpoint event before re-checking the
 /// stop flag. Also bounds how long stopping a stream takes.
 const WAIT_SLICE_MS: u32 = 100;
@@ -647,7 +649,7 @@ impl Passthrough {
         on_failure: impl Fn(AudioError) + Send + Sync + 'static,
     ) -> Result<Self, AudioError> {
         let chain = config.chain.clone();
-        Self::start_internal(config, on_failure, None, move |rate| {
+        Self::start_internal(config, false, on_failure, None, move |rate| {
             chain.prepare(rate).map(Into::into)
         })
     }
@@ -660,7 +662,19 @@ impl Passthrough {
         on_failure: impl Fn(AudioError) + Send + Sync + 'static,
         initial: impl FnOnce(u32) -> Result<ChainUpdate, String>,
     ) -> Result<Self, AudioError> {
-        Self::start_internal(config, on_failure, None, initial)
+        Self::start_with_cable_preference(config, false, on_failure, initial)
+    }
+
+    /// Like [`Self::start_with`], with an optional exclusive trial for a dedicated
+    /// virtual mic output. Pass false for Custom so its shared setting wins.
+    /// Check `info().render.exclusive` for the actual mode after negotiation.
+    pub fn start_with_cable_preference(
+        config: PassthroughConfig,
+        prefer_exclusive_cable: bool,
+        on_failure: impl Fn(AudioError) + Send + Sync + 'static,
+        initial: impl FnOnce(u32) -> Result<ChainUpdate, String>,
+    ) -> Result<Self, AudioError> {
+        Self::start_internal(config, prefer_exclusive_cable, on_failure, None, initial)
     }
 
     /// Diagnostic-only variant. The caller drains the bounded queue away from
@@ -671,7 +685,7 @@ impl Passthrough {
     ) -> Result<(Self, Consumer<RenderTrace>), AudioError> {
         let (producer, consumer) = RingBuffer::new(1024);
         let chain = config.chain.clone();
-        Self::start_internal(config, on_failure, Some(producer), move |rate| {
+        Self::start_internal(config, false, on_failure, Some(producer), move |rate| {
             chain.prepare(rate).map(Into::into)
         })
         .map(|path| (path, consumer))
@@ -679,6 +693,7 @@ impl Passthrough {
 
     fn start_internal(
         config: PassthroughConfig,
+        prefer_exclusive_cable: bool,
         on_failure: impl Fn(AudioError) + Send + Sync + 'static,
         trace: Option<Producer<RenderTrace>>,
         initial: impl FnOnce(u32) -> Result<ChainUpdate, String>,
@@ -714,6 +729,7 @@ impl Passthrough {
             let mode = OpenMode {
                 low_latency: config.low_latency,
                 exclusive: config.exclusive_capture && !config.loopback,
+                prefer_exclusive_cable: false,
                 asio: config.asio && !config.loopback,
                 loopback: config.loopback,
             };
@@ -751,12 +767,7 @@ impl Passthrough {
             let on_failure = Arc::clone(&on_failure);
             let device = config.render_device.clone();
             let path_rate = capture.sample_rate;
-            let mode = OpenMode {
-                low_latency: config.low_latency,
-                exclusive: config.exclusive_render,
-                asio: false,
-                loopback: false,
-            };
+            let mode = render_open_mode(&config, prefer_exclusive_cable);
             spawn_stream_thread("micchain-render", move || {
                 render_thread(
                     device,
@@ -1202,6 +1213,7 @@ impl Passthrough {
             let mode = OpenMode {
                 low_latency: self.low_latency,
                 exclusive: false,
+                prefer_exclusive_cable: false,
                 asio: false,
                 loopback: false,
             };
@@ -1657,6 +1669,19 @@ type Exclusive = (IAudioClient, SampleFormat, u32);
 /// those have failed only now and then, which a short trial can miss.
 const EXCLUSIVE_PERIODS: [i64; 2] = [50_000, 100_000];
 
+/// Clamps [`EXCLUSIVE_PERIODS`] to the driver's minimum and drops duplicates so
+/// a 10 ms minimum does not run the same failing trial twice.
+fn exclusive_periods(minimum: i64) -> impl Iterator<Item = i64> {
+    let mut last = None;
+    EXCLUSIVE_PERIODS.into_iter().filter_map(move |period| {
+        let clamped = period.max(minimum);
+        (last != Some(clamped)).then(|| {
+            last = Some(clamped);
+            clamped
+        })
+    })
+}
+
 /// How long a period is tried before it is trusted.
 const TRIAL: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -1677,34 +1702,55 @@ unsafe fn open_exclusive(
     flow: EDataFlow,
     mix: *const WAVEFORMATEX,
     sample_rate: u32,
+    required_sample: Option<SampleFormat>,
+    event: &StreamEvent,
 ) -> Option<Exclusive> {
     // SAFETY: guaranteed by the caller; every format outlives its calls.
     unsafe {
         let probe: IAudioClient = device.Activate(CLSCTX_ALL, None).ok()?;
         let mut minimum = 0i64;
         probe.GetDevicePeriod(None, Some(&mut minimum)).ok()?;
-        let (sample, format) =
-            EXCLUSIVE_LAYOUTS
-                .into_iter()
-                .find_map(|(sample, valid_bits, float)| {
-                    let format = stream_format(mix, sample_rate, sample, valid_bits, float);
-                    probe
-                        .IsFormatSupported(
-                            AUDCLNT_SHAREMODE_EXCLUSIVE,
-                            (&raw const format).cast(),
-                            None,
-                        )
-                        .is_ok()
-                        .then_some((sample, format))
-                })?;
-        for period in EXCLUSIVE_PERIODS.map(|period| period.max(minimum)) {
-            // Each client can be initialized only once, so the trial has its own.
-            let (trial, frames) = initialize_exclusive(device, &format, sample_rate, period)?;
-            let keeps_up = keeps_its_period(&trial, flow, frames, sample_rate);
-            drop(trial);
-            if keeps_up {
-                let (client, frames) = initialize_exclusive(device, &format, sample_rate, period)?;
-                return Some((client, sample, frames));
+        for (sample, valid_bits, float) in EXCLUSIVE_LAYOUTS
+            .into_iter()
+            .filter(|(sample, _, _)| required_sample.is_none_or(|required| required == *sample))
+        {
+            let format = stream_format(mix, sample_rate, sample, valid_bits, float);
+            if probe
+                .IsFormatSupported(
+                    AUDCLNT_SHAREMODE_EXCLUSIVE,
+                    (&raw const format).cast(),
+                    None,
+                )
+                .is_err()
+            {
+                continue;
+            }
+            let mut tried_period = false;
+            for period in exclusive_periods(minimum) {
+                // Each client can be initialized only once, so the trial has its own.
+                let Some((trial, frames)) =
+                    initialize_exclusive(device, &format, sample_rate, period)
+                else {
+                    continue;
+                };
+                tried_period = true;
+                let keeps_up = keeps_its_period(&trial, flow, frames, sample_rate);
+                drop(trial);
+                if keeps_up {
+                    let Some((client, frames)) =
+                        initialize_exclusive(device, &format, sample_rate, period)
+                    else {
+                        continue;
+                    };
+                    if client.SetEventHandle(event.0).is_ok() {
+                        return Some((client, sample, frames));
+                    }
+                }
+            }
+            // If a supported layout initialized and failed every period trial,
+            // stop rather than repeating multi-second trials on other layouts.
+            if tried_period {
+                break;
             }
         }
         None
@@ -1833,18 +1879,32 @@ unsafe fn keeps_its_period(
 }
 
 /// How to open an endpoint.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OpenMode {
     /// Use the smallest shared-mode period the driver offers.
     low_latency: bool,
     /// Try to take the endpoint for this stream alone first.
     exclusive: bool,
+    /// Only the main mic route may try to bypass the shared playback mixer.
+    prefer_exclusive_cable: bool,
     /// Try the device's ASIO driver first (capture only).
     asio: bool,
     /// Capture what a playback endpoint plays (capture only). The stream is
     /// not event-driven: Windows does not signal loopback streams reliably,
     /// so a [`KeepAlive`] stream on the same endpoint paces it.
     loopback: bool,
+}
+
+fn render_open_mode(config: &PassthroughConfig, prefer_exclusive_cable: bool) -> OpenMode {
+    OpenMode {
+        low_latency: config.low_latency,
+        exclusive: config.exclusive_render && !config.loopback,
+        prefer_exclusive_cable: prefer_exclusive_cable
+            && !config.loopback
+            && config.render_device.is_some(),
+        asio: false,
+        loopback: false,
+    }
 }
 
 /// Opens an event-driven stream: exclusive when asked for and possible,
@@ -1866,6 +1926,9 @@ fn open_stream(
     let device_id = endpoint_id(&device)
         .ok_or_else(|| AudioError::new("the audio device did not report an ID"))?;
     let device_name = friendly_name(&device).unwrap_or_else(|| "Unknown device".to_owned());
+    let cable_recording = (flow == eRender)
+        .then(|| cable::find_recording_side(&device_name))
+        .flatten();
     let event = StreamEvent::new()?;
 
     // SAFETY: COM calls on the stream thread. `mix` is owned by `_mix_guard`
@@ -1880,22 +1943,18 @@ fn open_stream(
         let _mix_guard = CoTaskMem(mix);
         let mix_format = read_mix_format(mix);
 
-        let mut exclusive_fallback = None;
-        let exclusive = if !mode.exclusive {
-            None
-        } else if let Some(refusal) = exclusive_rate_refusal(required_rate, mix_format.sample_rate)
-        {
-            exclusive_fallback = Some(refusal);
-            None
-        } else {
-            let opened = open_exclusive(&device, flow, mix, mix_format.sample_rate);
-            if opened.is_none() {
-                exclusive_fallback = Some(
-                    "the device, or another app using it, did not allow exclusive use".to_owned(),
-                );
-            }
-            opened
-        };
+        let (exclusive, exclusive_fallback) = cable_output::negotiate(
+            mode,
+            &device_name,
+            cable_recording.as_deref(),
+            required_rate,
+            mix_format.sample_rate,
+            |plan| {
+                let sample = plan.check(&device, &device_id, &mix_format)?;
+                open_exclusive(&device, flow, mix, mix_format.sample_rate, sample, &event)
+                    .ok_or("the device was busy or could not sustain exclusive audio")
+            },
+        );
 
         let fits_natively = exclusive.is_none()
             && !mode.loopback
@@ -1986,7 +2045,7 @@ fn open_stream(
             }
         };
 
-        if !mode.loopback {
+        if !mode.loopback && !is_exclusive {
             client
                 .SetEventHandle(event.0)
                 .map_err(|e| AudioError::windows("failed to attach the stream event", &e))?;
@@ -2026,7 +2085,7 @@ fn open_stream(
                 asio_tried: None,
                 asio_buffer: None,
                 exclusive_fallback,
-                cable_recording: None,
+                cable_recording,
             },
         })
     }
@@ -3068,14 +3127,13 @@ fn render_thread(
             return;
         }
     };
-    let mut stream = match open_stream(eRender, device_id.as_deref(), Some(path_rate), mode) {
+    let stream = match open_stream(eRender, device_id.as_deref(), Some(path_rate), mode) {
         Ok(stream) => stream,
         Err(error) => {
             let _ = ready.send(Err(error));
             return;
         }
     };
-    stream.info.cable_recording = cable::find_recording_side(&stream.info.device_name);
     // SAFETY: COM call on the thread that owns the client.
     let service: Result<IAudioRenderClient, _> = unsafe { stream.client.GetService() };
     let service = match service {
@@ -4825,6 +4883,69 @@ mod tests {
         let all: Vec<f32> = std::iter::from_fn(|| consumer.pop().ok()).collect();
         assert_eq!(all, [3.0, 3.0, 4.0, 4.0]);
         assert_eq!(shared.dropped_frames.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn exclusive_periods_clamp_and_deduplicate() {
+        assert_eq!(
+            exclusive_periods(30_000).collect::<Vec<_>>(),
+            vec![50_000, 100_000]
+        );
+        assert_eq!(
+            exclusive_periods(50_000).collect::<Vec<_>>(),
+            vec![50_000, 100_000]
+        );
+        assert_eq!(
+            exclusive_periods(100_000).collect::<Vec<_>>(),
+            vec![100_000]
+        );
+        assert_eq!(
+            exclusive_periods(200_000).collect::<Vec<_>>(),
+            vec![200_000]
+        );
+    }
+
+    #[test]
+    fn render_open_mode_restricts_auto_cable_exclusive_to_selected_mic_outputs() {
+        let mut config = PassthroughConfig {
+            chain: ChainConfig::default(),
+            capture_device: None,
+            loopback: false,
+            render_device: Some("cable".into()),
+            input_channels: InputChannels::Stereo,
+            low_latency: true,
+            exclusive_capture: false,
+            exclusive_render: false,
+            asio: true,
+            asio_driver: None,
+            asio_long_buffer: false,
+            asio_buffer: Default::default(),
+            margin_ms: Some(1.0),
+            cable_delay: CableDelay::Estimate,
+            gain: 1.0,
+            muted: false,
+        };
+        assert_eq!(
+            render_open_mode(&config, true),
+            OpenMode {
+                low_latency: true,
+                exclusive: false,
+                prefer_exclusive_cable: true,
+                asio: false,
+                loopback: false,
+            }
+        );
+        // Custom preset keeps shared mode when exclusive_render is off.
+        assert!(!render_open_mode(&config, false).prefer_exclusive_cable);
+        // Following Windows default output never triggers auto exclusive cable.
+        config.render_device = None;
+        assert!(!render_open_mode(&config, true).prefer_exclusive_cable);
+        // Loopback (headphone path) never uses exclusive render or cable preference.
+        config.render_device = Some("headphones".into());
+        config.loopback = true;
+        config.exclusive_render = true;
+        let loopback = render_open_mode(&config, true);
+        assert!(!loopback.exclusive && !loopback.prefer_exclusive_cable);
     }
 
     #[test]

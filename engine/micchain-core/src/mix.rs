@@ -35,6 +35,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::analysis::{AnalysisFrame, AnalysisTap, Analyzer, analysis};
 use crate::chain::{self, ChainConfig, ChainProcessor, ChainUpdate};
 use crate::dsp::ENGINE_CHANNELS;
 use crate::sound_check::{CheckStatus, Phase, Take};
@@ -315,6 +316,10 @@ enum Command {
     AddChannel(Box<Channel>),
     RemoveChannel(u64),
     Chain(u64, ChainMessage),
+    /// Copy what plays into a channel to this tap, replacing any other.
+    Listen(u64, Box<AnalysisTap>),
+    /// Copy nothing any more.
+    ListenStop,
 }
 
 enum Retired {
@@ -325,6 +330,15 @@ enum Retired {
     Channel(#[allow(dead_code)] Box<Channel>),
     Processor(#[allow(dead_code)] Box<ChainProcessor>),
     Update(#[allow(dead_code)] PendingChain),
+    Tap(#[allow(dead_code)] Box<AnalysisTap>),
+}
+
+/// The channel whose spectrum is worked out, for the mixer's key display.
+struct Listening {
+    key: u64,
+    /// The rate the analyzer was made for, or 0 before there is one.
+    rate: u32,
+    analyzer: Option<Analyzer>,
 }
 
 /// A channel as the control side keeps it.
@@ -343,6 +357,7 @@ pub struct Bus {
     retired: Mutex<Consumer<Retired>>,
     player: Mutex<Option<Player>>,
     channels: Mutex<Vec<ChannelEntry>>,
+    listening: Mutex<Option<Listening>>,
     /// The microphone's level in each mix.
     mic: MixControls,
     /// The microphone's level in each mix the user defined, as `f32` bits.
@@ -495,6 +510,7 @@ impl Bus {
                 sources: Vec::with_capacity(MAX_SOURCES),
                 channels,
                 check: None,
+                tap: None,
                 rate: 0,
                 heard: vec![0.0; CHANNEL_FRAMES * ENGINE_CHANNELS].into_boxed_slice(),
                 extra: vec![0.0; MAX_MIXES * CHANNEL_FRAMES * ENGINE_CHANNELS].into_boxed_slice(),
@@ -502,6 +518,7 @@ impl Bus {
                 mic_extra: [0.0; MAX_MIXES],
             })),
             channels: Mutex::new(entries),
+            listening: Mutex::new(None),
             mic: MixControls::new(MixLevels::BOTH),
             mic_sends: std::array::from_fn(|_| AtomicU32::new(0)),
             rate: AtomicU32::new(0),
@@ -814,6 +831,44 @@ impl Bus {
         }
     }
 
+    /// Works out the spectrum of what plays into channel `key`, before its
+    /// effects, level and mute, or of nothing. Read it with [`Bus::spectrum`].
+    pub fn listen(&self, key: Option<u64>) {
+        let mut listening = lock(&self.listening);
+        if listening.as_ref().map(|l| l.key) == key {
+            return;
+        }
+        *listening = key.map(|key| Listening {
+            key,
+            rate: 0,
+            analyzer: None,
+        });
+        if key.is_none() {
+            let _ = self.send(Command::ListenStop);
+        }
+    }
+
+    /// Hands `read` the newest spectrum of the channel listened to, or `None`
+    /// while there is none. Call it at the display rate.
+    pub fn spectrum(&self, read: impl FnOnce(Option<&AnalysisFrame>)) {
+        let mut listening = lock(&self.listening);
+        let (Some(listening), Some(rate)) = (listening.as_mut(), self.rate()) else {
+            return read(None);
+        };
+        if listening.rate != rate {
+            let (tap, analyzer) = analysis(rate);
+            if self
+                .send(Command::Listen(listening.key, Box::new(tap)))
+                .is_err()
+            {
+                return read(None);
+            }
+            listening.rate = rate;
+            listening.analyzer = Some(analyzer);
+        }
+        read(listening.analyzer.as_mut().map(|a| a.update()));
+    }
+
     /// What to send for `entry`'s chain at `rate`: a new processor when it
     /// has none at this rate, an edit when it has one, nothing when it has
     /// none and needs none.
@@ -846,6 +901,8 @@ pub struct Player {
     sources: Vec<Box<Source>>,
     check: Option<Box<Take>>,
     channels: Vec<Box<Channel>>,
+    /// The channel listened to and where its sound is copied.
+    tap: Option<(u64, Box<AnalysisTap>)>,
     rate: u32,
     /// The monitor's mix of one piece, made with the player.
     heard: Box<[f32]>,
@@ -940,6 +997,16 @@ impl Player {
                     }
                 }
                 Command::Chain(key, message) => self.set_chain(key, message),
+                Command::Listen(key, tap) => {
+                    if let Some((_, old)) = self.tap.replace((key, tap)) {
+                        Self::retire(&mut self.retired, Retired::Tap(old));
+                    }
+                }
+                Command::ListenStop => {
+                    if let Some((_, old)) = self.tap.take() {
+                        Self::retire(&mut self.retired, Retired::Tap(old));
+                    }
+                }
             }
         }
     }
@@ -1201,6 +1268,11 @@ impl Player {
             if mix_source(source, &mut channel.buffer[..len]) {
                 channel.fed = true;
             }
+        }
+        if let Some((key, tap)) = &mut self.tap
+            && let Some(channel) = self.channels.iter().find(|c| c.key == *key)
+        {
+            tap.input(&channel.buffer[..len]);
         }
         let tail = (rate as usize * TAIL_MS as usize / 1000).max(1);
         for channel in &mut self.channels {
@@ -1837,6 +1909,49 @@ mod tests {
         let seat = Seat::on(bus, 44_100);
         assert_eq!(bus.rate(), Some(44_100));
         drop(seat);
+    }
+
+    #[test]
+    fn a_channel_can_be_listened_to_even_while_muted() {
+        let bus = new_bus();
+        let mut seat = Seat::on(bus, 48_000);
+        let (mut input, _) = bus.attach(3, 48_000).unwrap();
+        bus.channel(APPS).unwrap().set_muted(true);
+        let loudest = |bus: &Bus| {
+            let mut found = None;
+            bus.spectrum(|frame| {
+                found = frame.map(|f| {
+                    (0..f.input.len())
+                        .max_by(|a, b| f.input[*a].total_cmp(&f.input[*b]))
+                        .map(|i| (crate::analysis::bin_frequency(i), f.input[i]))
+                        .unwrap()
+                });
+            });
+            found
+        };
+        assert!(loudest(bus).is_none(), "nothing is listened to yet");
+        bus.listen(Some(APPS));
+        loudest(bus);
+        let tone: Vec<f32> = (0..9_600)
+            .flat_map(|i| [(i as f32 * std::f32::consts::TAU * 440.0 / 48_000.0).sin() * 0.5; 2])
+            .collect();
+        let mut peak = None;
+        for block in tone.chunks(480 * 2) {
+            input.push(block);
+            run(&mut seat, 480);
+            peak = loudest(bus);
+        }
+        let (hz, db) = peak.unwrap();
+        assert!(
+            (hz / 440.0 - 1.0).abs() < 0.04 && db > -30.0,
+            "{hz} Hz at {db} dB"
+        );
+        bus.listen(Some(SOUNDBOARD));
+        loudest(bus);
+        run(&mut seat, 480);
+        assert!(loudest(bus).unwrap().1 < -100.0, "the soundboard is silent");
+        bus.listen(None);
+        assert!(loudest(bus).is_none());
     }
 
     #[test]

@@ -97,6 +97,7 @@ impl Server {
         let meters = crate::meters::MeterMemory::create(&security)?;
         let analysis = crate::meters::AnalysisMemory::create(&security)?;
         let headphone_analysis = crate::meters::AnalysisMemory::create(&security)?;
+        let mixer_analysis = crate::meters::AnalysisMemory::create(&security)?;
         // The user's mixes are kept with the channels; the audio controller
         // opens their outputs while the microphone path runs.
         let channels = Arc::new(crate::channels::Channels::open(
@@ -111,6 +112,7 @@ impl Server {
             meters,
             analysis,
             headphone_analysis,
+            mixer_analysis,
             devices: Arc::clone(&devices),
             device_changes: audio_device_changes,
             events: events.clone(),
@@ -356,12 +358,15 @@ async fn serve_client(pipe: NamedPipeServer, shared: Arc<Shared>) {
     let mut line = Vec::new();
     let mut shutdown_requested = false;
     // A read error is how a named pipe reports that the client went away.
-    while let Ok(true) = read_line(&mut reader, &mut line).await {
+    while let Ok(true) = read_line(&mut reader, &mut line, MAX_LINE_BYTES).await {
         let text = line.trim_ascii();
         if text.is_empty() {
             continue;
         }
         let (reply, then) = dispatch(&shared, text).await;
+        if line.capacity() > 64 * 1024 {
+            line = Vec::new();
+        }
         if outbox.send(reply.to_line().into()).await.is_err() {
             break;
         }
@@ -388,7 +393,7 @@ async fn serve_client(pipe: NamedPipeServer, shared: Arc<Shared>) {
 
 /// Reads one `\n`-terminated line into `line` (without the terminator).
 /// Returns `Ok(false)` at end of stream and an error for oversized lines.
-async fn read_line<R>(reader: &mut R, line: &mut Vec<u8>) -> io::Result<bool>
+async fn read_line<R>(reader: &mut R, line: &mut Vec<u8>, limit: usize) -> io::Result<bool>
 where
     R: AsyncBufRead + Unpin,
 {
@@ -398,25 +403,41 @@ where
         if available.is_empty() {
             return Ok(false);
         }
-        if let Some(newline) = available.iter().position(|&byte| byte == b'\n') {
-            line.extend_from_slice(&available[..newline]);
-            reader.consume(newline + 1);
-        } else {
-            let taken = available.len();
-            line.extend_from_slice(available);
-            reader.consume(taken);
-            if line.len() <= MAX_LINE_BYTES {
-                continue;
-            }
-        }
-        return if line.len() > MAX_LINE_BYTES {
-            Err(io::Error::new(
+        let newline = available.iter().position(|&byte| byte == b'\n');
+        let taken = newline.unwrap_or(available.len());
+        if taken > limit - line.len() {
+            return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "request line exceeds the protocol limit",
-            ))
-        } else {
-            Ok(true)
-        };
+            ));
+        }
+        line.extend_from_slice(&available[..taken]);
+        reader.consume(taken + usize::from(newline.is_some()));
+        if newline.is_some() {
+            return Ok(true);
+        }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn request_limit_counts_bytes_before_the_newline() {
+    const LIMIT: usize = 64 * 1024;
+    let mut data = vec![b' '; LIMIT];
+    data.extend_from_slice(b"\n{}\n");
+    let mut line = Vec::new();
+    let mut reader = BufReader::new(data.as_slice());
+    assert!(read_line(&mut reader, &mut line, LIMIT).await.unwrap());
+    assert_eq!(line.len(), LIMIT);
+    assert!(read_line(&mut reader, &mut line, LIMIT).await.unwrap());
+    assert_eq!(line, b"{}");
+    data[LIMIT] = b' ';
+    for extra in [&data[..LIMIT + 1], &data[..]] {
+        let error = read_line(&mut BufReader::new(extra), &mut line, LIMIT)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(line.len() <= LIMIT);
     }
 }
 
@@ -458,7 +479,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol": PROTOCOL_VERSION,
                 "pid": std::process::id(),
-                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "presets.manage.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "chain.noiseSuppression.inline.v1", "asio.buffer.v1", "mixes.v1", "mixes.user.v1", "apps.output.v1", "chain.noiseSuppression.highQuality.v1"],
+                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "presets.manage.v1", "presets.large.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "channels.listen.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "chain.noiseSuppression.inline.v1", "asio.buffer.v1", "mixes.v1", "mixes.user.v1", "apps.output.v1", "chain.noiseSuppression.highQuality.v1"],
             }),
         ),
         method::ENGINE_SHUTDOWN => {
@@ -471,6 +492,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
         "meters.open" => Outgoing::result(id, json!(shared.audio.meters())),
         "analysis.open" => Outgoing::result(id, json!(shared.audio.analysis())),
         "headphones.analysis" => Outgoing::result(id, json!(shared.audio.headphone_analysis())),
+        "channels.analysis" => Outgoing::result(id, json!(shared.audio.mixer_analysis())),
         "chain.set" => {
             match serde_json::from_value::<micchain_core::chain::ChainConfig>(request.params) {
                 Err(error) => {
@@ -525,18 +547,14 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 .get("name")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let text = request
-                .params
-                .get("json")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            let text = request.params.get("json").and_then(Value::as_str);
             let command = match request.method.as_str() {
                 "presets.list" => Some(PresetCommand::List),
                 "presets.save" => name.map(PresetCommand::Save),
                 "presets.load" => name.map(PresetCommand::Load),
                 "presets.export" => name.map(PresetCommand::Export),
                 "presets.delete" => name.map(PresetCommand::Delete),
-                _ => text.map(PresetCommand::Import),
+                _ => text.map(|s| PresetCommand::Import(s.to_owned())),
             };
             match command {
                 None => Outgoing::error(
@@ -586,6 +604,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
         }
         "channels.list"
         | "channels.levels"
+        | "channels.listen"
         | "channels.set"
         | "channels.addGroup"
         | "channels.removeGroup"
@@ -916,6 +935,10 @@ async fn channels_request(shared: &Shared, method: &str, params: Value, id: u64)
                     .map(|channel| (channel.id, json!(channel.peak)))
                     .collect();
                 Ok(json!({ "levels": levels }))
+            }
+            "channels.listen" => {
+                channels.listen(group().as_deref())?;
+                Ok(json!({}))
             }
             "channels.set" => {
                 let patch: ChannelPatch =

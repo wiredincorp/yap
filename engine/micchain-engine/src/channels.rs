@@ -711,6 +711,19 @@ impl Channels {
             .any(|group| group.id == id)
     }
 
+    /// Works out the spectrum of channel `id`, or of nothing.
+    pub fn listen(&self, id: Option<&str>) -> Result<(), String> {
+        let key = match id {
+            None => None,
+            Some(SOUNDBOARD_ID) => Some(mix::SOUNDBOARD),
+            Some(INPUT_ID) => Some(mix::SECOND_INPUT),
+            Some(id) if self.has_group(id) => Some(group_key(Some(id))),
+            Some(_) => return Err("there is no such channel".to_owned()),
+        };
+        self.bus.listen(key);
+        Ok(())
+    }
+
     /// The channels, each with its meter since the last look.
     pub fn list(&self) -> Vec<ChannelInfo> {
         let state = lock(&self.state);

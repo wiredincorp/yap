@@ -13,8 +13,9 @@ use serde_json::Value;
 /// Bumped on any change an existing client could not ignore.
 pub const PROTOCOL_VERSION: u32 = 2;
 
-/// Requests are small control messages; anything larger is a broken or hostile client.
-pub const MAX_LINE_BYTES: usize = 64 * 1024;
+/// Far beyond any preset, plugin state included; it only stops a broken client
+/// that never ends its line from taking all memory.
+pub const MAX_LINE_BYTES: usize = 1 << 30;
 
 pub mod method {
     pub const ENGINE_HELLO: &str = "engine.hello";

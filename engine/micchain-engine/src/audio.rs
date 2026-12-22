@@ -54,7 +54,7 @@ use lifecycle::{
 use reconnect::{DeviceFallback, Resolution};
 
 /// How often levels and counters are pushed to clients while audio runs.
-const METER_INTERVAL: Duration = Duration::from_millis(50);
+const METER_INTERVAL: Duration = Duration::from_millis(25);
 /// Spectrum and stage meter updates for the effect editors: about 30 a second.
 const ANALYSIS_INTERVAL: Duration = Duration::from_millis(33);
 
@@ -181,6 +181,7 @@ pub struct AudioHandle {
     meters: MeterDescriptor,
     analysis: MeterDescriptor,
     headphone_analysis: MeterDescriptor,
+    mixer_analysis: MeterDescriptor,
     plugins: PluginHost,
     compat: crate::compat::CompatStore,
 }
@@ -194,6 +195,10 @@ impl AudioHandle {
     }
     pub fn headphone_analysis(&self) -> MeterDescriptor {
         self.headphone_analysis.clone()
+    }
+    /// The spectrum of the mixer channel listened to.
+    pub fn mixer_analysis(&self) -> MeterDescriptor {
+        self.mixer_analysis.clone()
     }
     /// The plugin host, for editor and parameter requests.
     pub fn plugins(&self) -> PluginHost {
@@ -316,6 +321,7 @@ pub struct AudioControllerConfig {
     pub meters: MeterMemory,
     pub analysis: AnalysisMemory,
     pub headphone_analysis: AnalysisMemory,
+    pub mixer_analysis: AnalysisMemory,
     pub devices: Arc<DeviceService>,
     /// Signalled whenever Windows reports an audio device change.
     pub device_changes: Arc<Notify>,
@@ -354,6 +360,7 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
     let descriptor = config.meters.descriptor();
     let analysis = config.analysis.descriptor();
     let headphone_analysis = config.headphone_analysis.descriptor();
+    let mixer_analysis = config.mixer_analysis.descriptor();
     let presets = PresetStore::open(
         config
             .settings_path
@@ -377,6 +384,7 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
         last_plugin_save: Instant::now(),
         meters: config.meters,
         analysis: config.analysis,
+        mixer_analysis: config.mixer_analysis,
         presets,
         settings,
         settings_path: config.settings_path,
@@ -392,6 +400,7 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
         failures,
         headphones: HeadphonePath::new(headphone_failures, config.headphone_analysis),
         enabled_tx,
+        removed_plugins: ChainConfig::default(),
         plugin_state_dirty: false,
         level_check: LevelCheck::default(),
         own_commands,
@@ -414,6 +423,7 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
         meters: descriptor,
         analysis,
         headphone_analysis,
+        mixer_analysis,
         plugins: host,
         compat,
     })
@@ -424,6 +434,7 @@ struct Controller {
     last_plugin_save: Instant,
     meters: MeterMemory,
     analysis: AnalysisMemory,
+    mixer_analysis: AnalysisMemory,
     presets: PresetStore,
     settings: AudioSettings,
     settings_path: Option<PathBuf>,
@@ -443,6 +454,8 @@ struct Controller {
     failures: mpsc::UnboundedSender<(u64, AudioError)>,
     headphones: HeadphonePath,
     enabled_tx: watch::Sender<bool>,
+    /// Plugins taken out lately, with their settings, for undo.
+    removed_plugins: ChainConfig,
     plugin_state_dirty: bool,
     /// "Talk for 5 seconds", fed from the meter tick.
     level_check: LevelCheck,
@@ -658,6 +671,8 @@ impl Controller {
                 _ = analysis.tick(), if self.running.is_some() || self.headphones.is_running() => {
                     let frame = self.running.as_mut().map(|running| running.analyze());
                     self.analysis.publish(frame);
+                    let mixer = &mut self.mixer_analysis;
+                    micchain_core::mix::Bus::get().spectrum(|frame| mixer.publish(frame));
                     self.headphones.publish_analysis();
                 }
                 _ = meters.tick(), if self.running.is_some() || self.headphones.is_running() || self.plugin_state_dirty || self.plugins.has_loaded() => {
@@ -716,7 +731,12 @@ impl Controller {
     async fn set_chain(&mut self, mut chain: ChainConfig) -> Result<AudioState, String> {
         chain.validate()?;
         PluginManager::assign_ids(&mut chain);
+        if PluginManager::loses_plugins(&self.settings.chain, &chain) {
+            self.plugins.refresh_states(&mut self.settings.chain).await;
+            PluginManager::keep_removed(&mut self.removed_plugins, &self.settings.chain, &chain);
+        }
         PluginManager::merge_states(&mut chain, &self.settings.chain);
+        PluginManager::merge_states(&mut chain, &self.removed_plugins);
         chain.validate()?;
         let removed = self.plugins.sync(&chain).await;
         if let Some(running) = &mut self.running {
@@ -1353,11 +1373,13 @@ impl Controller {
         let initial = self.plugins.initial(&self.settings.chain);
         let generation = self.lifecycle.begin_start();
         let failures = self.failures.clone();
+        let prefer_exclusive_cable = self.settings.preset() == settings::EnginePreset::Auto;
         // Opening endpoints blocks on COM and the audio service; the plugin
         // nodes are created there too, once the sample rate is known.
         let started = tokio::task::spawn_blocking(move || {
-            Passthrough::start_with(
+            Passthrough::start_with_cable_preference(
                 config,
+                prefer_exclusive_cable,
                 move |error| {
                     let _ = failures.send((generation, error));
                 },
@@ -1587,6 +1609,7 @@ impl Controller {
         self.lifecycle.stopped();
         self.meters.publish(None);
         self.analysis.publish(None);
+        self.mixer_analysis.publish(None);
         if let Some(running) = self.running.take() {
             // Dropping joins the stream threads, which can take a moment.
             let _ = tokio::task::spawn_blocking(move || drop(running)).await;

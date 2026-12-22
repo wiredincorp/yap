@@ -1,0 +1,2141 @@
+//! The window's state, its link to the engine and the frame around the pages.
+//! Each page, the menus and the footer are `impl YapApp` blocks of their own.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    Bounds, Context, DispatchPhase, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollHandle, SharedString, Subscription,
+    Window, WindowAppearance, WindowControlArea, actions, canvas, div, linear_color_stop,
+    linear_gradient, prelude::*, px, rgb,
+};
+use serde_json::{Value, json};
+
+use crate::cables::{self, Cable};
+use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, EqBand, EqShape};
+use crate::controls::{Meter, SLIDER_INSET, peak_to_meter};
+use crate::eq_canvas::{x_to_freq, y_to_db};
+use crate::hotkeys::{self, HotkeyEvent, Hotkeys};
+use crate::icons::icon;
+use crate::ipc::{
+    AnalysisFrame, AppInfo, AudioDeviceInfo, ChannelInfo, ChannelList, EngineAudioState,
+    EngineClient, EngineEvent, EngineInfo, MeterSnapshot, SoundPlaying, SoundboardState,
+};
+use crate::key_detector::KeyDetector;
+use crate::menu::{Action, Menu, Search};
+use crate::plugin_host::PluginHost;
+use crate::plugins::Library;
+use crate::rows::{RowDrag, Rows, index_after_move};
+use crate::store::{Prefs, Soundboard};
+use crate::theme::{BackdropKind, Palette, ThemeMode, Tint, apply_window_backdrop, take_keyboard};
+use crate::ui::{Tip, fade, quiet, text};
+use crate::update::{RELEASES, Stage, Updater};
+use crate::values::{QUICK_EQ, ValueId};
+
+actions!(yap_gpui, [TogglePalette, OpenSettings, CloseOverlay]);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainTab {
+    Mic,
+    Headphones,
+    Mixer,
+    Soundboard,
+}
+
+impl MainTab {
+    pub const ALL: [Self; 4] = [Self::Mic, Self::Headphones, Self::Mixer, Self::Soundboard];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mic => "Mic",
+            Self::Headphones => "Headphones",
+            Self::Mixer => "Mixer",
+            Self::Soundboard => "Soundboard",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Mic => "icons/mic.svg",
+            Self::Headphones => "icons/headphones.svg",
+            Self::Mixer => "icons/sliders.svg",
+            Self::Soundboard => "icons/grid.svg",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    Appearance,
+    Audio,
+    Hotkeys,
+    Plugins,
+    About,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 5] = [
+        Self::Appearance,
+        Self::Audio,
+        Self::Hotkeys,
+        Self::Plugins,
+        Self::About,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Audio => "Audio",
+            Self::Hotkeys => "Hotkeys",
+            Self::Plugins => "Plugins",
+            Self::About => "About",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Appearance => "icons/appearance.svg",
+            Self::Audio => "icons/speaker.svg",
+            Self::Hotkeys => "icons/keyboard.svg",
+            Self::Plugins => "icons/plugin.svg",
+            Self::About => "icons/info.svg",
+        }
+    }
+}
+
+/// Whose effects an editor changes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ChainTarget {
+    Mic,
+    Headphones,
+    Channel(String),
+}
+
+/// What the pressed mouse is changing.
+pub enum Drag {
+    Knob {
+        id: ValueId,
+        y: f32,
+        norm: f32,
+        moved: bool,
+        center: bool,
+    },
+    /// A slider or, when `vertical`, a fader, measured on the tracked element.
+    Slider {
+        id: ValueId,
+        anchor: String,
+        vertical: bool,
+    },
+    Band {
+        target: ChainTarget,
+        index: usize,
+        band: usize,
+    },
+    Trim {
+        clip: String,
+        end: bool,
+    },
+    Row(RowDrag),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EditTarget {
+    Value(ValueId),
+    PresetName,
+    PluginSearch,
+    ClipName(String),
+    /// A new app group, or the group with this ID.
+    GroupName(Option<String>),
+}
+
+/// Text being typed in the window.
+pub struct Edit {
+    pub target: EditTarget,
+    pub text: String,
+    /// All of it is selected: typing replaces it.
+    pub selected: bool,
+}
+
+pub type Anchors = Rc<RefCell<HashMap<String, Bounds<Pixels>>>>;
+
+/// How long the engine's answers may lag behind what is being changed here.
+const EDIT_SETTLE: Duration = Duration::from_millis(600);
+
+pub struct YapApp {
+    pub focus: FocusHandle,
+    pub engine: EngineClient,
+    pub engine_info: Option<EngineInfo>,
+    pub link: String,
+    pub devices: Vec<AudioDeviceInfo>,
+    pub audio: EngineAudioState,
+    pub meters: MeterSnapshot,
+    pub in_meter: Meter,
+    pub out_meter: Meter,
+    /// Each mixer channel's newest peak and its meter.
+    pub strip_meters: HashMap<String, (f32, Meter)>,
+    pub analysis: Option<AnalysisFrame>,
+    pub hp_analysis: Option<AnalysisFrame>,
+    pub reduction: f32,
+
+    pub tab: MainTab,
+    pub settings_open: bool,
+    pub settings_tab: SettingsTab,
+    page_at: Instant,
+    page_dir: f32,
+    /// Values on their way to a target: pills, switches.
+    glides: HashMap<String, f32>,
+    pub dt: f32,
+    pub animating: bool,
+    last_frame: Instant,
+
+    pub prefs: Prefs,
+    pub theme_choice: String,
+    pub mode: ThemeMode,
+    pub backdrop: BackdropKind,
+    pub tint: Tint,
+
+    pub mic_chain: ChainConfig,
+    pub hp_chain: ChainConfig,
+    pub channels: ChannelList,
+    pub apps: Vec<AppInfo>,
+    /// Icons by executable; `None` while one is read, or when there is none.
+    pub app_icons: HashMap<String, Option<Arc<RenderImage>>>,
+    /// The mixer channel the engine was last asked to listen to.
+    listening: Option<String>,
+    pub mixer_detector: KeyDetector,
+    mixer_sequence: u64,
+    selected: HashMap<ChainTarget, usize>,
+    /// How each effect list moves.
+    pub rows: HashMap<ChainTarget, Rows>,
+    /// The effect removed last, for as long as its message shows.
+    pub undo: Option<(ChainTarget, usize, EffectConfig)>,
+    editor_at: Instant,
+    editor_dir: f32,
+    pub selected_band: usize,
+    pub compact: bool,
+    /// In the compact layout, the editor is open over its list.
+    pub detail_open: bool,
+    /// The mixer channel whose effects are open.
+    pub mixer_fx: Option<String>,
+
+    pub drag: Option<Drag>,
+    pub anchors: Anchors,
+    /// Where each scrolling area is, for the fades at its edges.
+    pub scrolls: HashMap<&'static str, ScrollHandle>,
+    /// How much of a page is scrolled away beneath the title bar, 0 to 1.
+    pub under_title: f32,
+    pub updater: Updater,
+    pub updating: bool,
+    pub menu: Option<Menu>,
+    pub search: Option<Search>,
+    /// The window as it was when the search box opened, blurred.
+    pub blurred: Option<Arc<RenderImage>>,
+    pub edit: Option<Edit>,
+    pub capturing: Option<&'static str>,
+    pub toast: Option<(String, Instant)>,
+
+    pub plugin_host: PluginHost,
+    pub library: Library,
+    pub scan: Arc<Mutex<ScanState>>,
+    pub presets: Vec<String>,
+    pub preset: Option<String>,
+
+    pub board: Soundboard,
+    pub save_board: bool,
+    pub playing: Vec<SoundPlaying>,
+    pub selected_clip: Option<String>,
+    pub waves: HashMap<String, Vec<f32>>,
+    pub importing: usize,
+
+    pub hotkeys: Hotkeys,
+    pub hotkey_problem: Option<String>,
+    pub detector: KeyDetector,
+    detector_sequence: u64,
+
+    /// Changes waiting to be sent: method, what they change, parameters.
+    queued: Vec<(&'static str, String, Value)>,
+    changed_chains: Vec<ChainTarget>,
+    last_flush: Instant,
+    last_edit: Instant,
+    resync: bool,
+    asked_channels: Instant,
+    asked_levels: Instant,
+    asked_sounds: Instant,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// A plugin scan's progress, written by its thread.
+#[derive(Default)]
+pub struct ScanState {
+    pub running: bool,
+    pub message: String,
+    pub finished: bool,
+}
+
+/// What the command line asked for.
+pub struct Launch {
+    pub pipe: String,
+    pub engine: Option<PathBuf>,
+    pub ephemeral: bool,
+    pub theme: Option<ThemeMode>,
+    pub tab: MainTab,
+    pub settings: Option<SettingsTab>,
+    /// An update to show for a screenshot.
+    pub update: Option<(crate::update::Version, Option<f32>)>,
+}
+
+fn quick_eq_band(index: usize) -> EqBand {
+    let shape = match index {
+        0 => EqShape::LowShelf,
+        4 => EqShape::HighShelf,
+        _ => EqShape::Bell,
+    };
+    let q = if shape == EqShape::Bell { 1.0 } else { 0.707 };
+    EqBand {
+        shape,
+        frequency_hz: QUICK_EQ[index].1,
+        q,
+        ..Default::default()
+    }
+}
+
+impl YapApp {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, launch: Launch) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let prefs = Prefs::load(!launch.ephemeral);
+        let theme_choice = match launch.theme {
+            Some(ThemeMode::Light) => "Light".into(),
+            Some(ThemeMode::Dark) => "Dark".into(),
+            None => prefs.text("Theme").unwrap_or("Dark").to_owned(),
+        };
+        let tint = Tint {
+            rgb: prefs
+                .text("Tint")
+                .and_then(|hex| u32::from_str_radix(hex.trim_start_matches('#'), 16).ok())
+                .unwrap_or(crate::theme::TINTS[0].1),
+            strength: prefs.number("TintStrength").unwrap_or(40.0) as f32 / 100.0,
+        };
+        let subscriptions = vec![
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    PluginHost::allow_foreground(this.engine_info.as_ref().map(|i| i.pid));
+                }
+                cx.notify();
+            }),
+            cx.observe_window_appearance(window, |this, window, cx| {
+                this.apply_theme(window);
+                cx.notify();
+            }),
+        ];
+        // Answers, hotkeys and periodic questions; drawing runs on its own.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(25))
+                    .await;
+                if this.update(cx, |app, cx| app.poll(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let long_ago = Instant::now()
+            .checked_sub(Duration::from_secs(60))
+            .unwrap_or_else(Instant::now);
+        let preset = prefs.text("Preset").map(str::to_owned);
+        let automatic = prefs
+            .get("AutoUpdate")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+            && !launch.ephemeral;
+        let mut updater = Updater::new(prefs.text("UpdateChannel"), automatic);
+        if let Some((version, progress)) = launch.update {
+            updater.pretend(version, progress);
+        }
+        let mut app = Self {
+            scrolls: HashMap::new(),
+            under_title: 0.0,
+            updater,
+            updating: false,
+            focus,
+            engine: EngineClient::start(launch.pipe, launch.engine, launch.ephemeral),
+            engine_info: None,
+            link: "Starting the engine…".into(),
+            devices: Vec::new(),
+            audio: EngineAudioState::default(),
+            meters: MeterSnapshot::default(),
+            in_meter: Meter::default(),
+            out_meter: Meter::default(),
+            strip_meters: HashMap::new(),
+            analysis: None,
+            hp_analysis: None,
+            reduction: 0.0,
+            tab: launch.tab,
+            settings_open: launch.settings.is_some(),
+            settings_tab: launch.settings.unwrap_or(SettingsTab::Appearance),
+            page_at: long_ago,
+            page_dir: 0.0,
+            glides: HashMap::new(),
+            dt: 0.016,
+            animating: false,
+            last_frame: Instant::now(),
+            theme_choice,
+            mode: ThemeMode::Dark,
+            backdrop: BackdropKind::from_label(prefs.text("Background").unwrap_or("Mica")),
+            tint,
+            prefs,
+            mic_chain: ChainConfig::default(),
+            hp_chain: ChainConfig::default(),
+            channels: ChannelList::default(),
+            apps: Vec::new(),
+            selected: HashMap::new(),
+            rows: HashMap::new(),
+            undo: None,
+            editor_at: long_ago,
+            editor_dir: 0.0,
+            selected_band: 0,
+            compact: false,
+            detail_open: false,
+            mixer_fx: None,
+            drag: None,
+            anchors: Anchors::default(),
+            menu: None,
+            search: None,
+            blurred: None,
+            edit: None,
+            capturing: None,
+            toast: None,
+            plugin_host: PluginHost::default(),
+            library: Library::load(!launch.ephemeral),
+            scan: Arc::default(),
+            presets: Vec::new(),
+            preset,
+            board: Soundboard::load(),
+            save_board: false,
+            playing: Vec::new(),
+            selected_clip: None,
+            waves: HashMap::new(),
+            importing: 0,
+            hotkeys: Hotkeys::start(),
+            hotkey_problem: None,
+            detector: KeyDetector::default(),
+            app_icons: HashMap::new(),
+            listening: None,
+            mixer_detector: KeyDetector::default(),
+            mixer_sequence: 0,
+            detector_sequence: 0,
+            queued: Vec::new(),
+            changed_chains: Vec::new(),
+            last_flush: long_ago,
+            last_edit: long_ago,
+            resync: false,
+            asked_channels: long_ago,
+            asked_levels: long_ago,
+            asked_sounds: long_ago,
+            _subscriptions: subscriptions,
+        };
+        app.apply_theme(window);
+        // A test run must not take the user's keys.
+        if !launch.ephemeral {
+            app.register_hotkeys();
+        }
+        app
+    }
+
+    // ---- Looks ----
+
+    pub fn palette(&self) -> Palette {
+        Palette::build(self.mode, self.backdrop, self.tint)
+    }
+
+    pub fn apply_theme(&mut self, window: &Window) {
+        self.mode = match self.theme_choice.as_str() {
+            "Light" => ThemeMode::Light,
+            "System" => match window.appearance() {
+                WindowAppearance::Light | WindowAppearance::VibrantLight => ThemeMode::Light,
+                _ => ThemeMode::Dark,
+            },
+            _ => ThemeMode::Dark,
+        };
+        apply_window_backdrop(window, self.mode, self.backdrop);
+    }
+
+    /// The rows changed places: their switches show their new effect at once.
+    pub fn settle_switches(&mut self, target: &ChainTarget) {
+        let rows = format!("switch {target:?} ");
+        self.glides.retain(|key, _| !key.starts_with(&rows));
+    }
+
+    /// Eases a named value toward `target`, frame by frame.
+    pub fn glide(&mut self, key: &str, target: f32) -> f32 {
+        let step = 1.0 - (-self.dt / 0.050).exp();
+        let value = self.glides.entry(key.to_owned()).or_insert(target);
+        *value += (target - *value) * step;
+        if (target - *value).abs() < 0.003 {
+            *value = target;
+        } else {
+            self.animating = true;
+        }
+        *value
+    }
+
+    pub fn say(&mut self, message: impl Into<String>) {
+        self.toast = Some((message.into(), Instant::now()));
+        self.undo = None;
+    }
+
+    /// How far the newly selected effect's editor has come in: its opacity
+    /// and distance from its place.
+    pub fn editor_turn(&mut self) -> (f32, f32) {
+        let t = (self.editor_at.elapsed().as_secs_f32() / 0.22).clamp(0.0, 1.0);
+        self.animating |= t < 1.0;
+        let ease = 1.0 - (1.0 - t).powi(4);
+        (ease, (1.0 - ease) * 26.0 * self.editor_dir)
+    }
+
+    // ---- Navigation ----
+
+    fn turn_page(&mut self, forward: bool) {
+        self.page_at = Instant::now();
+        self.page_dir = if forward { 1.0 } else { -1.0 };
+        self.menu = None;
+        self.edit = None;
+        self.capturing = None;
+    }
+
+    pub fn show_tab(&mut self, tab: MainTab) {
+        if self.tab != tab || self.settings_open {
+            self.turn_page(self.settings_open || tab as usize > self.tab as usize);
+        }
+        self.detail_open = false;
+        self.mixer_fx = None;
+        self.tab = tab;
+        self.settings_open = false;
+        self.asked_channels -= Duration::from_secs(5);
+    }
+
+    pub fn show_settings(&mut self, tab: SettingsTab) {
+        if self.settings_tab != tab {
+            // Each page starts at its top.
+            self.scrolls.remove("settings");
+        }
+        self.turn_page(!self.settings_open || tab as usize > self.settings_tab as usize);
+        self.settings_tab = tab;
+        self.settings_open = true;
+    }
+
+    pub fn close_settings(&mut self) {
+        if self.settings_open {
+            self.turn_page(false);
+            self.settings_open = false;
+        }
+    }
+
+    pub fn open_detail(&mut self) {
+        if (self.compact || self.tab == MainTab::Headphones) && !self.detail_open {
+            self.turn_page(true);
+            self.detail_open = true;
+        }
+    }
+
+    pub fn open_channel_effects(&mut self, channel: &str) {
+        self.turn_page(true);
+        self.detail_open = false;
+        self.mixer_fx = Some(channel.to_owned());
+    }
+
+    pub fn go_back(&mut self) {
+        if self.detail_open
+            && (self.compact || self.tab == MainTab::Headphones)
+            && !self.settings_open
+        {
+            self.turn_page(false);
+            self.detail_open = false;
+        } else if self.mixer_fx.is_some() {
+            self.turn_page(false);
+            self.mixer_fx = None;
+        } else {
+            self.close_settings();
+        }
+    }
+
+    pub fn toggle_search(&mut self, window: &mut Window) {
+        self.menu = None;
+        if let Some(old) = self.blurred.take() {
+            let _ = window.drop_image(old);
+        }
+        self.search = match self.search {
+            Some(_) => None,
+            None => {
+                take_keyboard(window);
+                self.blurred = crate::backdrop::blurred(window);
+                Some(Search::new())
+            }
+        };
+    }
+
+    fn close_overlay(&mut self) {
+        // A held row springs back to where it was.
+        if matches!(self.drag, Some(Drag::Row(_))) {
+            self.drag = None;
+            return;
+        }
+        if self
+            .edit
+            .as_ref()
+            .is_some_and(|edit| edit.target == EditTarget::PluginSearch)
+        {
+            self.edit = None;
+            self.library.query.clear();
+            return;
+        }
+        if self.capturing.take().is_some()
+            || self.edit.take().is_some()
+            || self.menu.take().is_some()
+            || self.search.take().is_some()
+        {
+            return;
+        }
+        if self.selected_clip.take().is_some() {
+            return;
+        }
+        self.go_back();
+    }
+
+    // ---- Chains ----
+
+    /// Whose effects the page on screen edits.
+    pub fn target(&self) -> ChainTarget {
+        match (self.tab, &self.mixer_fx) {
+            (MainTab::Headphones, _) => ChainTarget::Headphones,
+            (MainTab::Mixer, Some(id)) => ChainTarget::Channel(id.clone()),
+            _ => ChainTarget::Mic,
+        }
+    }
+
+    pub fn channel(&self, id: &str) -> Option<&ChannelInfo> {
+        self.channels.channels.iter().find(|c| c.id == id)
+    }
+
+    pub fn chain(&self, target: &ChainTarget) -> &ChainConfig {
+        match target {
+            ChainTarget::Headphones => &self.hp_chain,
+            ChainTarget::Channel(id) => self.channel(id).map_or(&self.mic_chain, |c| &c.chain),
+            ChainTarget::Mic => &self.mic_chain,
+        }
+    }
+
+    pub fn chain_mut(&mut self, target: &ChainTarget) -> &mut ChainConfig {
+        match target {
+            ChainTarget::Headphones => &mut self.hp_chain,
+            ChainTarget::Channel(id) => {
+                match self.channels.channels.iter_mut().find(|c| c.id == *id) {
+                    Some(channel) => &mut channel.chain,
+                    None => &mut self.mic_chain,
+                }
+            }
+            ChainTarget::Mic => &mut self.mic_chain,
+        }
+    }
+
+    pub fn chain_changed(&mut self, target: &ChainTarget) {
+        if !self.changed_chains.contains(target) {
+            self.changed_chains.push(target.clone());
+        }
+        self.last_edit = Instant::now();
+    }
+
+    pub fn selected(&self, target: &ChainTarget) -> usize {
+        let last = self.chain(target).effects.len().saturating_sub(1);
+        self.selected.get(target).copied().unwrap_or(0).min(last)
+    }
+
+    /// The same effect stays selected under a new index.
+    pub fn keep_selected(&mut self, target: &ChainTarget, index: usize) {
+        self.selected.insert(target.clone(), index);
+    }
+
+    pub fn select(&mut self, target: &ChainTarget, index: usize) {
+        let before = self.selected.get(target).copied().unwrap_or(0);
+        self.editor_at = Instant::now();
+        self.editor_dir =
+            (index as f32 - before as f32).signum() * f32::from(u8::from(index != before));
+        self.selected.insert(target.clone(), index);
+        self.selected_band = 0;
+        self.edit = None;
+    }
+
+    pub fn update_effect(
+        &mut self,
+        target: &ChainTarget,
+        index: usize,
+        change: impl FnOnce(&mut EffectConfig),
+    ) {
+        if let Some(effect) = self.chain_mut(target).effects.get_mut(index) {
+            change(effect);
+            self.chain_changed(target);
+        }
+    }
+
+    /// Moves an effect so that it ends up at `to`.
+    pub fn move_effect(&mut self, target: &ChainTarget, from: usize, to: usize) {
+        let effects = &mut self.chain_mut(target).effects;
+        if from >= effects.len() || from == to {
+            return;
+        }
+        let effect = effects.remove(from);
+        let to = to.min(effects.len());
+        effects.insert(to, effect);
+        self.rows.entry(target.clone()).or_default().moved(from, to);
+        self.settle_switches(target);
+        let selected = self.selected(target);
+        self.keep_selected(target, index_after_move(selected, from, to));
+        self.chain_changed(target);
+    }
+
+    /// The headphone EQ the quick sliders change: the first whose bands start with theirs.
+    pub fn quick_eq_index(&self) -> Option<usize> {
+        self.hp_chain.effects.iter().position(|effect| {
+            effect.kind == EffectKind::Equalizer
+                && effect.bands.as_ref().is_some_and(|bands| {
+                    bands.len() >= QUICK_EQ.len()
+                        && (0..QUICK_EQ.len()).all(|i| {
+                            let flat = quick_eq_band(i);
+                            bands[i].shape == flat.shape
+                                && bands[i].frequency_hz == flat.frequency_hz
+                        })
+                })
+        })
+    }
+
+    /// The headphone EQ the Advanced view edits: an imported correction, else
+    /// the first that is not the quick one, which adds to it.
+    pub fn advanced_eq_index(&self) -> Option<usize> {
+        let quick = self.quick_eq_index();
+        let equalizers = || {
+            let effects = self.hp_chain.effects.iter().enumerate();
+            effects.filter(|(index, e)| e.kind == EffectKind::Equalizer && Some(*index) != quick)
+        };
+        equalizers()
+            .find(|(_, e)| e.label.is_some())
+            .or_else(|| equalizers().next())
+            .map(|(index, _)| index)
+    }
+
+    pub fn ensure_quick_eq(&mut self) -> usize {
+        self.quick_eq_index().unwrap_or_else(|| {
+            self.hp_chain.effects.push(EffectConfig {
+                kind: EffectKind::Equalizer,
+                frequency_hz: 1000.0,
+                bands: Some((0..QUICK_EQ.len()).map(quick_eq_band).collect()),
+                ..Default::default()
+            });
+            self.hp_chain.effects.len() - 1
+        })
+    }
+
+    // ---- Engine ----
+
+    pub fn is_running(&self) -> bool {
+        self.audio.status == "running" || self.meters.running
+    }
+
+    pub fn configure(&mut self, patch: Value) {
+        self.engine.send_fire_and_forget("audio.configure", patch);
+    }
+
+    /// Sends a change soon; a newer one to the same thing replaces it.
+    pub fn queue(&mut self, method: &'static str, key: &str, params: Value) {
+        self.last_edit = Instant::now();
+        match self
+            .queued
+            .iter_mut()
+            .find(|(m, k, _)| *m == method && k == key)
+        {
+            Some(entry) => entry.2 = params,
+            None => self.queued.push((method, key.to_owned(), params)),
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.last_flush.elapsed() < Duration::from_millis(30) {
+            return;
+        }
+        for target in std::mem::take(&mut self.changed_chains) {
+            let chain = json!(self.chain(&target));
+            let (method, params) = match &target {
+                ChainTarget::Mic => ("chain.set", chain),
+                ChainTarget::Headphones => ("headphones.setChain", chain),
+                ChainTarget::Channel(id) => ("channels.set", json!({ "id": id, "chain": chain })),
+            };
+            self.engine.send_fire_and_forget(method, params);
+            self.last_flush = Instant::now();
+            self.resync = true;
+        }
+        for (method, _, params) in std::mem::take(&mut self.queued) {
+            self.engine.send_fire_and_forget(method, params);
+            self.last_flush = Instant::now();
+            self.resync = true;
+        }
+    }
+
+    fn take_state(&mut self, mut state: EngineAudioState) {
+        if self.last_edit.elapsed() < EDIT_SETTLE {
+            // The engine answers an older change than the one on screen.
+            state.settings.gain_db = self.audio.settings.gain_db;
+            state.settings.headphones.gain_db = self.audio.settings.headphones.gain_db;
+            self.resync = true;
+        } else {
+            self.mic_chain = std::mem::take(&mut state.settings.chain);
+            self.hp_chain = std::mem::take(&mut state.settings.headphones.chain);
+        }
+        self.audio = state;
+    }
+
+    fn take_reply(&mut self, tag: &str, result: Result<Value, String>) {
+        let value = match result {
+            Ok(value) => value,
+            Err(error) => {
+                // Questions asked over and over stay quiet; the link says enough.
+                if !matches!(tag, "channels" | "levels" | "apps" | "sounds") {
+                    self.say(error);
+                }
+                return;
+            }
+        };
+        match tag {
+            "channels" | "channels.changed" => {
+                if (tag == "channels.changed" || self.last_edit.elapsed() > EDIT_SETTLE)
+                    && let Ok(list) = serde_json::from_value(value)
+                {
+                    self.channels = list;
+                }
+            }
+            "levels" => {
+                for (id, peak) in value["levels"].as_object().into_iter().flatten() {
+                    self.strip_meters.entry(id.clone()).or_default().0 =
+                        peak.as_f64().unwrap_or(0.0) as f32;
+                }
+            }
+            "apps" => {
+                if self.last_edit.elapsed() > EDIT_SETTLE
+                    && let Ok(apps) = serde_json::from_value(value["apps"].clone())
+                {
+                    self.apps = apps;
+                }
+            }
+            "sounds" => {
+                if let Ok(state) = serde_json::from_value::<SoundboardState>(value) {
+                    let before = std::mem::replace(&mut self.playing, state.playing);
+                    for sound in &mut self.playing {
+                        sound.reported = sound.progress;
+                        // Small differences are evened out in `step`; a restart jumps.
+                        if let Some(old) = before.iter().find(|old| old.id == sound.id)
+                            && (old.progress - sound.progress).abs() < 0.12
+                        {
+                            sound.progress = old.progress;
+                        }
+                    }
+                }
+            }
+            "presets" => {
+                if let Ok(names) = serde_json::from_value(value["names"].clone()) {
+                    self.presets = names;
+                }
+            }
+            "preset.load" => {
+                if let Ok(state) = serde_json::from_value(value) {
+                    self.last_edit -= EDIT_SETTLE;
+                    self.take_state(state);
+                    self.plugin_host.forget();
+                }
+            }
+            "state" => {
+                if let Ok(state) = serde_json::from_value(value) {
+                    self.take_state(state);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs many times a second, also while nothing is drawn.
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for event in self.engine.drain_events() {
+            changed = true;
+            match event {
+                EngineEvent::Connected {
+                    info,
+                    devices,
+                    state,
+                } => {
+                    self.link = format!("Engine {}", info.version);
+                    self.engine_info = Some(info);
+                    self.devices = devices;
+                    self.last_edit -= EDIT_SETTLE;
+                    self.take_state(state);
+                    self.plugin_host.forget();
+                    self.listening = None;
+                    self.engine.request("presets", "presets.list", json!({}));
+                    let volume = json!({ "volume": self.board.volume });
+                    self.engine.send_fire_and_forget("sounds.volume", volume);
+                }
+                EngineEvent::Disconnected(reason) => {
+                    self.link = reason;
+                    self.engine_info = None;
+                    self.audio.status = String::new();
+                    self.playing.clear();
+                    self.plugin_host.forget();
+                }
+                EngineEvent::AudioState(state) => self.take_state(state),
+                EngineEvent::DevicesChanged(devices) => self.devices = devices,
+                EngineEvent::PluginEditorSize { id, width, height } => {
+                    self.plugin_host.resized(&id, width, height);
+                }
+                EngineEvent::Reply { tag, result } => self.take_reply(tag, result),
+                EngineEvent::Error(error) => self.say(error),
+            }
+        }
+        while let Some(event) = self.hotkeys.poll() {
+            changed = true;
+            self.on_hotkey(event);
+        }
+        {
+            let mut scan = self.scan.lock().unwrap();
+            changed |= scan.running;
+            if std::mem::take(&mut scan.finished) {
+                self.library.rescanned();
+                changed = true;
+            }
+        }
+        changed |= self.updater.poll();
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(6))
+        {
+            self.toast = None;
+            self.undo = None;
+            changed = true;
+        }
+        if self.engine.is_connected() {
+            self.flush();
+            self.ask();
+        }
+        if self.save_board && self.drag.is_none() {
+            self.save_board = false;
+            self.board.save();
+        }
+        self.meters = self.engine.read_meters();
+        if changed || self.meters.running || self.hears_headphones() {
+            cx.notify();
+        }
+    }
+
+    fn hears_headphones(&self) -> bool {
+        self.audio.settings.headphones.enabled
+            && self.tab == MainTab::Headphones
+            && !self.settings_open
+    }
+
+    /// The strip whose key the mixer shows: the one chosen, or the apps'.
+    pub fn key_source(&self) -> String {
+        let chosen = self.prefs.text("MixerKey").unwrap_or("apps");
+        let there = chosen == "mic" || self.channel(chosen).is_some();
+        if there {
+            chosen.to_owned()
+        } else {
+            "apps".to_owned()
+        }
+    }
+
+    fn follow_mixer_key(&mut self, now: Instant) {
+        let shown = self.tab == MainTab::Mixer && !self.settings_open && self.mixer_fx.is_none();
+        let source = shown.then(|| self.key_source());
+        let wanted = source.clone().filter(|id| id != "mic");
+        if self.listening != wanted && self.engine.is_connected() {
+            self.engine
+                .send_fire_and_forget("channels.listen", json!({ "id": wanted }));
+            self.listening = wanted;
+            self.mixer_detector.clear();
+        }
+        let frame = match source.as_deref() {
+            None => None,
+            Some("mic") => self.analysis.clone(),
+            Some(_) => self.engine.read_mixer_analysis(),
+        };
+        match frame {
+            Some(frame) if frame.sequence != self.mixer_sequence => {
+                self.mixer_sequence = frame.sequence;
+                self.mixer_detector.observe(&frame.input, now);
+            }
+            None if self.mixer_detector.hears_sound => self.mixer_detector.clear(),
+            _ => {}
+        }
+    }
+
+    /// Asks for what the engine does not announce, as often as the page needs it.
+    fn ask(&mut self) {
+        if self.resync && self.last_edit.elapsed() > EDIT_SETTLE {
+            self.resync = false;
+            self.engine.request("state", "audio.getState", json!({}));
+        }
+        let due = |at: &mut Instant, every: u64| {
+            let due = at.elapsed() > Duration::from_millis(every);
+            if due {
+                *at = Instant::now();
+            }
+            due
+        };
+        let mixer = self.tab == MainTab::Mixer && !self.settings_open;
+        if due(&mut self.asked_channels, if mixer { 1500 } else { 6000 }) {
+            self.engine.request("channels", "channels.list", json!({}));
+            self.engine.request("apps", "apps.list", json!({}));
+        }
+        if mixer && due(&mut self.asked_levels, 40) {
+            self.engine.request("levels", "channels.levels", json!({}));
+        }
+        let board = self.tab == MainTab::Soundboard && !self.settings_open;
+        if due(
+            &mut self.asked_sounds,
+            if board && self.meters.running {
+                60
+            } else {
+                1000
+            },
+        ) {
+            self.engine.request("sounds", "sounds.state", json!({}));
+        }
+    }
+
+    pub fn toggle_audio(&mut self) {
+        if self.is_running() {
+            self.engine.stop_audio();
+        } else {
+            self.engine.start_audio();
+        }
+    }
+
+    pub fn set_muted(&mut self, muted: bool) {
+        self.audio.settings.muted = muted;
+        self.engine.set_muted(muted);
+    }
+
+    pub fn toggle_monitor(&mut self) {
+        let on = !self.audio.settings.monitor_enabled;
+        self.audio.settings.monitor_enabled = on;
+        self.configure(json!({ "monitorEnabled": on }));
+    }
+
+    pub fn default_device(&self, flow: &str) -> Option<&AudioDeviceInfo> {
+        self.devices.iter().find(|d| d.flow == flow && d.is_default)
+    }
+
+    pub fn device_name(&self, flow: &str, id: Option<&str>) -> String {
+        match id {
+            Some(id) => self
+                .devices
+                .iter()
+                .find(|d| d.id.eq_ignore_ascii_case(id))
+                .map_or_else(|| "Not connected".into(), |d| d.name.clone()),
+            None => self
+                .default_device(flow)
+                .map_or_else(|| "Windows default".into(), |d| d.name.clone()),
+        }
+    }
+
+    /// The cable yap plays into, which other apps hear as a microphone.
+    pub fn cable_in_use(&self) -> Option<Cable> {
+        let id = match &self.audio.settings.render_device_id {
+            Some(id) => id.clone(),
+            None => self.default_device("render")?.id.clone(),
+        };
+        cables::find(&self.devices)
+            .into_iter()
+            .find(|c| c.playback_id.eq_ignore_ascii_case(&id))
+    }
+
+    /// Feeds a cable, and keeps the output used until now for listening.
+    pub fn use_cable(&mut self, playback_id: &str) {
+        let cables = cables::find(&self.devices);
+        let is_cable = |id: &str| {
+            cables
+                .iter()
+                .any(|c| c.playback_id.eq_ignore_ascii_case(id))
+        };
+        let before = self.audio.settings.render_device_id.clone();
+        let mut patch = json!({ "renderDeviceId": playback_id, "muted": false });
+        if self.cable_in_use().is_none() {
+            self.prefs.set(
+                "OutputBeforeCable",
+                json!(before.clone().unwrap_or_default()),
+            );
+            if self
+                .audio
+                .settings
+                .monitor_device_id
+                .as_deref()
+                .is_none_or(is_cable)
+            {
+                patch["monitorDeviceId"] = json!(before);
+            }
+        }
+        self.configure(patch);
+        self.engine.start_audio();
+    }
+
+    pub fn stop_cable(&mut self) {
+        let before = self
+            .prefs
+            .text("OutputBeforeCable")
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let known = before.filter(|id| self.devices.iter().any(|d| d.id.eq_ignore_ascii_case(id)));
+        self.configure(json!({ "renderDeviceId": known }));
+    }
+
+    // ---- Hotkeys ----
+
+    pub fn hotkey(&self, action: &str) -> Option<String> {
+        self.prefs
+            .get("Hotkeys")?
+            .get(action)?
+            .as_str()
+            .map(str::to_owned)
+    }
+
+    pub fn register_hotkeys(&mut self) {
+        self.hotkey_problem = None;
+        let keys = hotkeys::ACTIONS
+            .iter()
+            .filter_map(|(action, _)| Some(((*action).to_owned(), self.hotkey(action)?)))
+            .collect();
+        self.hotkeys.set(keys);
+    }
+
+    pub fn set_hotkey(&mut self, action: &str, keys: Option<String>) {
+        let mut all = self
+            .prefs
+            .get("Hotkeys")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        // One key does one thing: the newest wins.
+        all.retain(|name, value| name != action && value.as_str() != keys.as_deref());
+        if let Some(keys) = keys {
+            all.insert(action.to_owned(), json!(keys));
+        }
+        self.prefs.set("Hotkeys", Value::Object(all));
+        self.register_hotkeys();
+    }
+
+    fn on_hotkey(&mut self, event: HotkeyEvent) {
+        match event {
+            HotkeyEvent::Pressed(action) => match action.as_str() {
+                "mute" => self.set_muted(!self.audio.settings.muted),
+                "pushToTalk" => self.set_muted(false),
+                "monitor" => self.toggle_monitor(),
+                _ => self.engine.send_fire_and_forget("sounds.stop", json!({})),
+            },
+            HotkeyEvent::Released => self.set_muted(true),
+            HotkeyEvent::Refused(keys) => {
+                self.hotkey_problem = Some(format!("Another app already uses {keys}."));
+            }
+        }
+    }
+
+    // ---- Pointer and keyboard ----
+
+    fn drag_to(&mut self, position: Point<Pixels>, fine: bool) {
+        let Some(mut drag) = self.drag.take() else {
+            return;
+        };
+        match &mut drag {
+            Drag::Knob {
+                id, y, norm, moved, ..
+            } => {
+                let delta = *y - f32::from(position.y);
+                if *moved || delta.abs() > 2.0 {
+                    *moved = true;
+                    *y = f32::from(position.y);
+                    *norm = (*norm + delta / if fine { 1400.0 } else { 220.0 }).clamp(0.0, 1.0);
+                    let value = self.spec(id).value(*norm);
+                    self.set_value(id, value);
+                }
+            }
+            Drag::Slider {
+                id,
+                anchor,
+                vertical,
+            } => {
+                self.slide_to(id, anchor, *vertical, position);
+            }
+            Drag::Band {
+                target,
+                index,
+                band,
+            } => {
+                let slot = self.anchors.borrow().get("eq").copied();
+                if let Some(bounds) = slot {
+                    let (hz, db) = (x_to_freq(position.x, bounds), y_to_db(position.y, bounds));
+                    let band = *band;
+                    self.update_effect(target, *index, |effect| {
+                        if let Some(band) = effect.bands.as_mut().and_then(|b| b.get_mut(band)) {
+                            band.frequency_hz = hz.clamp(20.0, 20_000.0);
+                            if !matches!(
+                                band.shape,
+                                EqShape::LowCut
+                                    | EqShape::HighCut
+                                    | EqShape::Notch
+                                    | EqShape::BandPass
+                            ) {
+                                band.gain_db = if db.abs() < 0.25 { 0.0 } else { db };
+                            }
+                        }
+                    });
+                }
+            }
+            Drag::Trim { clip, end } => {
+                let slot = self.anchors.borrow().get("wave").copied();
+                if let Some(bounds) = slot {
+                    let at = f32::from(position.x - bounds.origin.x)
+                        / f32::from(bounds.size.width).max(1.0);
+                    self.trim(clip, *end, f64::from(at.clamp(0.0, 1.0)));
+                }
+            }
+            Drag::Row(drag) => Self::drag_row(drag, position),
+        }
+        self.drag = Some(drag);
+    }
+
+    /// Sets a slider or fader from where the pointer is on it.
+    pub fn slide_to(
+        &mut self,
+        id: &ValueId,
+        anchor: &str,
+        vertical: bool,
+        position: Point<Pixels>,
+    ) {
+        let Some(bounds) = self.anchors.borrow().get(anchor).copied() else {
+            return;
+        };
+        let norm = if vertical {
+            let run = f32::from(bounds.size.height) - 2.0 * SLIDER_INSET;
+            (f32::from(bounds.bottom() - position.y) - SLIDER_INSET) / run.max(1.0)
+        } else {
+            let run = f32::from(bounds.size.width) - 2.0 * SLIDER_INSET;
+            (f32::from(position.x - bounds.origin.x) - SLIDER_INSET) / run.max(1.0)
+        };
+        let value = self.spec(id).value(norm);
+        self.set_value(id, value);
+    }
+
+    fn end_drag(&mut self) {
+        match self.drag.take() {
+            // A click in the middle of a large knob types its value.
+            Some(Drag::Knob {
+                id,
+                moved: false,
+                center: true,
+                ..
+            }) => self.edit_value(id),
+            Some(Drag::Row(drag)) => self.drop_row(drag),
+            _ => {}
+        }
+    }
+
+    pub fn edit_value(&mut self, id: ValueId) {
+        let text = self.spec(&id).format(self.value(&id));
+        self.edit = Some(Edit {
+            target: EditTarget::Value(id),
+            text,
+            selected: true,
+        });
+    }
+
+    fn finish_edit(&mut self) {
+        let Some(edit) = self.edit.take() else {
+            return;
+        };
+        let name = edit.text.trim().to_owned();
+        match edit.target {
+            EditTarget::Value(id) => {
+                if let Some(value) = self.spec(&id).parse(&name) {
+                    self.set_value(&id, value);
+                }
+            }
+            EditTarget::PluginSearch => self.library.query = name,
+            _ if name.is_empty() => {}
+            EditTarget::PresetName => self.save_preset(&name),
+            EditTarget::ClipName(id) => {
+                if let Some(clip) = self.board.clip_mut(&id) {
+                    clip.name = name;
+                    self.board.save();
+                }
+            }
+            EditTarget::GroupName(None) => {
+                self.engine.request(
+                    "channels.changed",
+                    "channels.addGroup",
+                    json!({ "name": name }),
+                );
+            }
+            EditTarget::GroupName(Some(id)) => {
+                self.engine.request(
+                    "channels.changed",
+                    "channels.set",
+                    json!({ "id": id, "name": name }),
+                );
+            }
+        }
+    }
+
+    pub fn save_preset(&mut self, name: &str) {
+        self.engine
+            .request("presets", "presets.save", json!({ "name": name }));
+        self.preset = Some(name.to_owned());
+        self.prefs.set("Preset", json!(name));
+        self.say(format!("Saved “{name}”"));
+    }
+
+    /// Applies a key to a line of text. Returns whether it was used.
+    fn type_into(
+        line: &mut String,
+        selected: &mut bool,
+        event: &KeyDownEvent,
+        cx: &Context<Self>,
+    ) -> bool {
+        let stroke = &event.keystroke;
+        let command = stroke.modifiers.control && !stroke.modifiers.alt;
+        let typed = match stroke.key.as_str() {
+            "backspace" => {
+                if std::mem::take(selected) || command {
+                    line.clear();
+                } else {
+                    line.pop();
+                }
+                return true;
+            }
+            "a" if command => {
+                *selected = true;
+                return true;
+            }
+            "v" if command => cx.read_from_clipboard().and_then(|item| item.text()),
+            _ if command => return false,
+            _ => stroke.key_char.clone(),
+        };
+        let Some(typed) = typed.map(|t| t.chars().filter(|c| !c.is_control()).collect::<String>())
+        else {
+            return false;
+        };
+        if typed.is_empty() {
+            return false;
+        }
+        if std::mem::take(selected) {
+            line.clear();
+        }
+        line.push_str(&typed);
+        true
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        let key = event.keystroke.key.as_str();
+        if let Some(action) = self.capturing {
+            match hotkeys::from_keystroke(&event.keystroke) {
+                Ok(Some(keys)) => {
+                    self.capturing = None;
+                    self.set_hotkey(action, Some(keys));
+                }
+                Ok(None) => {}
+                Err(problem) => self.hotkey_problem = Some(problem.into()),
+            }
+            return;
+        }
+        if let Some(edit) = &mut self.edit {
+            if key == "enter" {
+                self.finish_edit();
+            } else if Self::type_into(&mut edit.text, &mut edit.selected, event, cx)
+                && edit.target == EditTarget::PluginSearch
+            {
+                self.library.to_top();
+            }
+            return;
+        }
+        if self.search.is_some() || self.menu.is_some() {
+            self.on_menu_key(key, event, window, cx);
+            return;
+        }
+        // On the plugins page, typing searches.
+        if self.settings_open
+            && self.settings_tab == SettingsTab::Plugins
+            && !event.keystroke.modifiers.control
+        {
+            self.edit_library_search(window);
+            let edit = self.edit.as_mut().expect("just set");
+            if !Self::type_into(&mut edit.text, &mut edit.selected, event, cx) {
+                self.edit = None;
+            }
+            return;
+        }
+        if event.keystroke.modifiers.control {
+            if let Some(tab) = key
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| MainTab::ALL.get(n.wrapping_sub(1)))
+            {
+                self.show_tab(*tab);
+            }
+        } else if key == "delete" && !self.settings_open {
+            let target = self.target();
+            let index = self.selected(&target);
+            if self
+                .chain(&target)
+                .effects
+                .get(index)
+                .is_some_and(|e| e.kind == EffectKind::Equalizer)
+            {
+                self.remove_band(&target, index, self.selected_band);
+            }
+        }
+    }
+
+    /// Types into a menu's or the search box's filter.
+    pub fn type_filter(query: &mut String, event: &KeyDownEvent, cx: &Context<Self>) -> bool {
+        Self::type_into(query, &mut false, event, cx)
+    }
+
+    // ---- Drawing ----
+
+    /// Moves meters and other moving parts on by one frame.
+    fn step(&mut self) {
+        let now = Instant::now();
+        self.dt = (now - self.last_frame).as_secs_f32().clamp(0.001, 0.1);
+        self.last_frame = now;
+        let dt = self.dt;
+        self.animating = self.meters.running || self.hears_headphones();
+        let live = |peak: f32| {
+            if self.meters.running {
+                peak_to_meter(peak)
+            } else {
+                0.0
+            }
+        };
+        let (input, output) = (live(self.meters.input_peak), live(self.meters.output_peak));
+        self.in_meter.advance(input, dt);
+        self.out_meter.advance(output, dt);
+        self.animating |= !self.in_meter.is_resting() || !self.out_meter.is_resting();
+        for (peak, meter) in self.strip_meters.values_mut() {
+            meter.advance(
+                if self.meters.running {
+                    peak_to_meter(*peak)
+                } else {
+                    0.0
+                },
+                dt,
+            );
+        }
+        for sound in &mut self.playing {
+            let length = self
+                .board
+                .clip(&sound.id)
+                .map_or(0.0, |clip| clip.length_ms() as f32);
+            let moved = if length > 0.0 {
+                dt * 1000.0 / length
+            } else {
+                0.0
+            };
+            sound.reported = (sound.reported + moved).min(1.0);
+            sound.progress += moved;
+            sound.progress += (sound.reported - sound.progress) * (1.0 - (-dt / 0.2).exp());
+        }
+        if self.meters.running {
+            if let Some(frame) = self.engine.read_analysis() {
+                self.analysis = Some(frame);
+            }
+        } else {
+            self.analysis = None;
+        }
+        let headphones = self.tab == MainTab::Headphones;
+        if headphones {
+            self.hp_analysis = self.engine.read_headphone_analysis();
+            if let Some(frame) = self
+                .hp_analysis
+                .as_ref()
+                .filter(|f| f.sequence != self.detector_sequence)
+            {
+                self.detector_sequence = frame.sequence;
+                self.detector.observe(&frame.input, now);
+            }
+        }
+        self.follow_mixer_key(now);
+        let target = self.target();
+        let index = self.selected(&target);
+        let frame = if headphones {
+            &self.hp_analysis
+        } else {
+            &self.analysis
+        };
+        let wanted = match target {
+            ChainTarget::Channel(_) => 0.0,
+            _ => frame
+                .as_ref()
+                .and_then(|f| f.stage_reduction_db.get(index))
+                .map_or(0.0, |db| -db),
+        };
+        let time = if wanted > self.reduction { 0.015 } else { 0.09 };
+        self.reduction += (wanted.max(0.0) - self.reduction) * (1.0 - (-dt / time).exp());
+    }
+
+    fn sync_plugin(&mut self, window: &Window) {
+        let effect = self.mic_chain.effects.get(self.selected(&ChainTarget::Mic));
+        let on_page =
+            !self.settings_open && self.tab == MainTab::Mic && (!self.compact || self.detail_open);
+        let id = effect
+            .filter(|e| on_page && e.kind == EffectKind::Plugin)
+            .and_then(|e| e.plugin.as_ref())
+            .map(|p| p.id.clone())
+            .filter(|id| {
+                let status = self.audio.plugins.iter().find(|p| p.id == *id);
+                status.is_some_and(|s| s.loaded) && self.audio.plugins_suspended.is_none()
+            });
+        let slot = self.anchors.borrow().get("plugin").copied();
+        // The editor is a window over ours: it must make way for anything on top of it.
+        let covered = self.search.is_some()
+            || self
+                .menu
+                .as_ref()
+                .is_some_and(|menu| match (menu.bounds.get(), slot) {
+                    (Some(menu), Some(slot)) => menu.intersects(&slot),
+                    _ => true,
+                });
+        let pid = self.engine_info.as_ref().map(|i| i.pid);
+        self.plugin_host
+            .sync(&self.engine, pid, window, id.as_deref(), slot, !covered);
+        // Follows its place on the page, which is only known once drawn.
+        self.animating |= id.is_some();
+    }
+
+    fn render_tabs(
+        &mut self,
+        cx: &mut Context<Self>,
+        p: Palette,
+        width: f32,
+    ) -> impl IntoElement + use<> {
+        let settings = self.settings_open;
+        let active = if settings {
+            self.settings_tab as usize
+        } else {
+            self.tab as usize
+        };
+        let names: Vec<(&'static str, &'static str)> = if settings {
+            SettingsTab::ALL
+                .iter()
+                .map(|t| (t.label(), t.icon()))
+                .collect()
+        } else {
+            MainTab::ALL.iter().map(|t| (t.label(), t.icon())).collect()
+        };
+        let icons_only = width < 760.0;
+        let slot = if icons_only {
+            40.0
+        } else if settings {
+            98.0
+        } else {
+            108.0
+        };
+        let position = self.glide(
+            if settings { "settings-tab" } else { "main-tab" },
+            active as f32,
+        );
+        // Windows moves the window where a drag area is under the pointer, even
+        // beneath something else, so what can be clicked here blocks it.
+        let mut row = div()
+            .relative()
+            .occlude()
+            .flex()
+            .items_center()
+            .h(px(34.0))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(position * slot))
+                    .w(px(slot))
+                    .h(px(34.0))
+                    .rounded(px(9.0))
+                    .bg(p.accent),
+            );
+        for (index, (name, glyph)) in names.into_iter().enumerate() {
+            let on = index == active;
+            let ink = if on { p.on_accent } else { p.text_secondary };
+            row = row.child(
+                div()
+                    .id(name)
+                    .relative()
+                    .w(px(slot))
+                    .h(px(34.0))
+                    .rounded(px(9.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(13.5))
+                    .text_color(ink)
+                    .when(on, |el| el.font_weight(FontWeight::SEMIBOLD))
+                    .when(!on, |el| el.hover(move |s| s.bg(p.quiet_hover_bg)))
+                    .map(|el| {
+                        if icons_only {
+                            el.child(icon(glyph, px(17.0), ink))
+                        } else {
+                            el.child(name)
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if settings {
+                            this.show_settings(SettingsTab::ALL[index]);
+                        } else {
+                            this.show_tab(MainTab::ALL[index]);
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        row
+    }
+
+    fn render_title_bar(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> impl IntoElement + use<> {
+        let width = f32::from(window.viewport_size().width);
+        let running = self.is_running();
+        let light = p.mode == ThemeMode::Light;
+        let (tile, ink): (Hsla, Hsla) = match (running, light) {
+            (true, _) => (p.accent, p.on_accent),
+            (false, true) => (rgb(0x111418).into(), rgb(0xFFFFFF).into()),
+            (false, false) => (rgb(0xF4F6F8).into(), rgb(0x0E1012).into()),
+        };
+        let update = self.render_update_button(cx, p);
+        let updating = update.is_some();
+        let left = div()
+            .relative()
+            .occlude()
+            .flex()
+            .items_center()
+            .gap_1()
+            .pl_2()
+            .when(self.settings_open, |el| {
+                el.child(
+                    quiet("back", p)
+                        .w(px(34.0))
+                        .child(icon("icons/back.svg", px(15.0), p.text_primary))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.close_settings();
+                            cx.notify();
+                        })),
+                )
+            })
+            .children(update)
+            .child(
+                quiet("logo", p)
+                    .px_2()
+                    .gap_2()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.settings_open {
+                            this.close_settings();
+                        } else {
+                            this.show_settings(this.settings_tab);
+                        }
+                        cx.notify();
+                    }))
+                    .when(!updating, |el| {
+                        el.child(
+                            div()
+                                .size(px(22.0))
+                                .rounded(px(6.0))
+                                .bg(tile)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon("icons/yap-mark.svg", px(20.0), ink)),
+                        )
+                    })
+                    // With the logo giving its place to an update, the name is the way to Settings.
+                    .when(width >= 620.0 || updating, |el| {
+                        el.child(
+                            text("yap", 16.5, p.text_primary).font_weight(FontWeight::SEMIBOLD),
+                        )
+                    }),
+            )
+            .when(width >= 460.0, |el| {
+                el.child(
+                    quiet("search", p)
+                        .w(px(34.0))
+                        .child(icon("icons/search.svg", px(15.0), p.text_secondary))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_search(window);
+                            cx.notify();
+                        })),
+                )
+            });
+
+        let caption = |id: &'static str, area, glyph, hover: Hsla| {
+            div()
+                .id(id)
+                .w(px(if width < 460.0 { 38.0 } else { 46.0 }))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |s| s.bg(hover))
+                .window_control_area(area)
+                .child(icon(glyph, px(11.0), p.text_primary))
+        };
+        let size_glyph = if window.is_maximized() {
+            "icons/win-restore.svg"
+        } else {
+            "icons/win-max.svg"
+        };
+        let tabs = self.render_tabs(cx, p, width);
+        div()
+            .h(px(50.0))
+            .when(self.under_title > 0.0, |el| {
+                el.bg(fade(p.window_bg, true, 0.0, self.under_title))
+            })
+            .flex_none()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .relative()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .window_control_area(WindowControlArea::Drag),
+            )
+            // Centred in the window when there is room, else between its neighbours.
+            .map(|el| {
+                if width >= 760.0 {
+                    el.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(tabs),
+                    )
+                    .child(left)
+                } else {
+                    el.child(left).child(tabs)
+                }
+            })
+            .child(
+                div()
+                    .relative()
+                    .occlude()
+                    .h_full()
+                    .flex()
+                    .child(caption(
+                        "min",
+                        WindowControlArea::Min,
+                        "icons/win-min.svg",
+                        p.quiet_hover_bg,
+                    ))
+                    .child(caption(
+                        "max",
+                        WindowControlArea::Max,
+                        size_glyph,
+                        p.quiet_hover_bg,
+                    ))
+                    .child(caption(
+                        "close",
+                        WindowControlArea::Close,
+                        "icons/win-close.svg",
+                        rgb(0xC42B1C).into(),
+                    )),
+            )
+    }
+
+    /// In the logo's place while there is a newer yap: fills up as it
+    /// downloads, then a click restarts into it.
+    fn render_update_button(
+        &mut self,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> Option<impl IntoElement + use<>> {
+        let (tip, done, glyph) = match self.updater.stage() {
+            _ if self.updating => ("Updating…".to_owned(), 1.0, "icons/reset.svg"),
+            Stage::Downloading(version) => {
+                let done = self.updater.progress();
+                (
+                    format!("Downloading {version} · {:.0}%", done * 100.0),
+                    done,
+                    "icons/update.svg",
+                )
+            }
+            Stage::Ready(version, _) => (
+                format!("Restart to update to {version}"),
+                1.0,
+                "icons/reset.svg",
+            ),
+            Stage::Available(version) => (format!("Get yap {version}"), 1.0, "icons/update.svg"),
+            _ => return None,
+        };
+        let ready = done >= 1.0 && !self.updating;
+        let filled = self.glide("update", done);
+        let ink = if ready { p.on_accent } else { p.text_primary };
+        Some(
+            div()
+                .id("update")
+                .relative()
+                .size(px(28.0))
+                .ml_2()
+                .rounded(px(8.0))
+                .bg(linear_gradient(
+                    0.0,
+                    linear_color_stop(p.monitor.opacity(if ready { 1.0 } else { 0.5 }), filled),
+                    linear_color_stop(
+                        p.monitor.opacity(if ready { 1.0 } else { 0.2 }),
+                        filled + 0.001,
+                    ),
+                ))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .child(icon(glyph, px(16.0), ink))
+                .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into(), p)).into())
+                .when(ready, |el| {
+                    el.cursor_pointer()
+                        .hover(|s| s.opacity(0.85))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.update_now(cx);
+                            cx.notify();
+                        }))
+                }),
+        )
+    }
+
+    /// Restarts into the downloaded update, or shows where to get it.
+    pub fn update_now(&mut self, cx: &mut Context<Self>) {
+        match self.updater.stage() {
+            Stage::Available(_) => cx.open_url(RELEASES),
+            Stage::Ready(..) if !self.updating => {
+                self.updating = true;
+                self.plugin_host.close(&self.engine);
+                // The installer closes what is still running; an engine cut off
+                // while it plays can leave an audio driver stuck, so it goes first.
+                let gone = self
+                    .engine
+                    .shut_down(self.engine_info.as_ref().map(|i| i.pid));
+                let wait = cx.background_executor().spawn(async move { gone() });
+                cx.spawn(async move |this, cx| {
+                    let gone = wait.await;
+                    let _ = this.update(cx, |this, cx| {
+                        let started = if gone {
+                            this.updater.install(true)
+                        } else {
+                            Err("The audio engine did not close. Restart yap and try again.".into())
+                        };
+                        match started {
+                            Ok(()) => cx.quit(),
+                            Err(error) => {
+                                this.updating = false;
+                                this.say(error);
+                                cx.notify();
+                            }
+                        }
+                    });
+                })
+                .detach();
+            }
+            _ => {}
+        }
+    }
+
+    /// A line across the window that something needs attention.
+    fn render_banner(
+        &mut self,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> Option<impl IntoElement + use<>> {
+        let (message, action): (String, Option<(&'static str, Action)>) =
+            if !self.engine.is_connected() {
+                (format!("{} Trying again…", with_stop(&self.link)), None)
+            } else if self.audio.plugins_suspended.is_some() {
+                let why =
+                    "Plugins are paused because yap closed unexpectedly last time.".to_owned();
+                (why, Some(("Resume plugins", Action::ResumePlugins(None))))
+            } else if let Some(error) = self.audio.error.clone() {
+                (
+                    error,
+                    Some(("Audio settings", Action::Settings(SettingsTab::Audio))),
+                )
+            } else {
+                return None;
+            };
+        Some(
+            div()
+                .mx_3()
+                .mb_2()
+                .px_3()
+                .py_1()
+                .min_h(px(38.0))
+                .flex_none()
+                .rounded(px(10.0))
+                .bg(p.card_selected_bg)
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(div().size(px(7.0)).flex_none().rounded_full().bg(p.amber))
+                .child(text(message, 12.5, p.text_primary).flex_1().min_w_0())
+                .when_some(action, |el, (label, action)| {
+                    el.child(
+                        quiet("banner-action", p)
+                            .px_3()
+                            .flex_none()
+                            .child(text(label, 12.5, p.accent).font_weight(FontWeight::SEMIBOLD))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.run(action.clone(), window, cx);
+                            })),
+                    )
+                }),
+        )
+    }
+}
+
+impl YapApp {
+    /// A passing message over the page, with a way back when there is one.
+    fn render_toast(
+        &mut self,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> Option<impl IntoElement + use<>> {
+        let (message, at) = self.toast.clone()?;
+        let (age, left) = (at.elapsed().as_secs_f32(), 6.0 - at.elapsed().as_secs_f32());
+        self.animating |= age < 0.25 || left < 0.25;
+        let ease = 1.0 - (1.0 - (age.min(left) / 0.2).clamp(0.0, 1.0)).powi(3);
+        let (label, action) = if self.undo.is_some() {
+            ("Undo", Action::UndoRemove)
+        } else {
+            ("OK", Action::Dismiss)
+        };
+        Some(
+            div()
+                .absolute()
+                .left_3()
+                .bottom(px(10.0 - 12.0 * (1.0 - ease)))
+                .w(px(300.0))
+                .min_h(px(44.0))
+                .pl_4()
+                .pr_1()
+                .py_1()
+                .rounded(px(12.0))
+                .bg(p.dialog_bg)
+                .shadow_lg()
+                .opacity(ease)
+                .occlude()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(text(message, 12.5, p.text_primary).flex_1().min_w_0())
+                .child(
+                    quiet("toast-action", p)
+                        .px_3()
+                        .flex_none()
+                        .child(text(label, 12.5, p.accent).font_weight(FontWeight::SEMIBOLD))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run(action.clone(), window, cx)
+                        })),
+                ),
+        )
+    }
+}
+
+fn with_stop(text: &str) -> String {
+    let text = text.trim();
+    if text.ends_with(['.', '…', '!']) {
+        text.to_owned()
+    } else {
+        format!("{text}.")
+    }
+}
+
+impl Drop for YapApp {
+    fn drop(&mut self) {
+        self.plugin_host.close(&self.engine);
+        if self.save_board {
+            self.board.save();
+        }
+    }
+}
+
+impl Render for YapApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.step();
+        self.load_app_icons(cx);
+        let p = self.palette();
+        let viewport = window.viewport_size();
+        self.compact = f32::from(viewport.width) < 760.0;
+        self.sync_plugin(window);
+
+        let t = (self.page_at.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0);
+        let ease = 1.0 - (1.0 - t).powi(3);
+        let slide = (1.0 - ease) * 18.0 * self.page_dir;
+        self.animating |= t < 1.0 || self.drag.is_some();
+
+        self.under_title = 0.0;
+        // Page parts that are gone must not keep their place.
+        self.anchors.borrow_mut().remove("plugin");
+        let body = if self.settings_open {
+            self.render_settings(cx, p).into_any_element()
+        } else {
+            match self.tab {
+                MainTab::Mic => self.render_mic(cx, p).into_any_element(),
+                MainTab::Headphones => self.render_headphones(cx, p).into_any_element(),
+                MainTab::Mixer => self.render_mixer(cx, p).into_any_element(),
+                MainTab::Soundboard => self.render_soundboard(cx, p).into_any_element(),
+            }
+        };
+        let title_bar = self.render_title_bar(window, cx, p);
+        let banner = self.render_banner(cx, p);
+        let toast = self.render_toast(cx, p);
+        let footer = self.render_footer(cx, p, f32::from(viewport.width));
+        let menu = self.render_menu(window, cx, p);
+        let search = self.render_search(window, cx, p);
+
+        let dragging = self.drag.is_some();
+        let app = cx.entity();
+        let root =
+            div()
+                .track_focus(&self.focus)
+                .size_full()
+                .relative()
+                .bg(p.window_bg)
+                .text_color(p.text_primary)
+                .flex()
+                .flex_col()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    // Clicking elsewhere keeps what was typed.
+                    cx.listener(|this, _, _, cx| {
+                        if this.edit.is_some() {
+                            this.finish_edit();
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_action(cx.listener(|this, _: &TogglePalette, window, cx| {
+                    this.toggle_search(window);
+                    cx.notify();
+                }))
+                .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+                    this.search = None;
+                    if this.settings_open {
+                        this.close_settings();
+                    } else {
+                        this.show_settings(this.settings_tab);
+                    }
+                    cx.notify();
+                }))
+                .on_action(cx.listener(|this, _: &CloseOverlay, _, cx| {
+                    this.close_overlay();
+                    cx.notify();
+                }))
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    this.on_key(event, window, cx)
+                }))
+                // Follows a drag anywhere, also outside the window.
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, _, window, _| {
+                            if !dragging {
+                                return;
+                            }
+                            let moved = app.clone();
+                            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture {
+                                    moved.update(cx, |this, cx| {
+                                        if event.pressed_button.is_some() {
+                                            this.drag_to(event.position, event.modifiers.shift);
+                                        } else {
+                                            this.end_drag();
+                                        }
+                                        cx.notify();
+                                    });
+                                }
+                            });
+                            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture {
+                                    app.update(cx, |this, cx| {
+                                        this.end_drag();
+                                        cx.notify();
+                                    });
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+                .child(title_bar)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .relative()
+                        .child(
+                            div()
+                                .size_full()
+                                .relative()
+                                .left(px(slide))
+                                .opacity(0.2 + 0.8 * ease)
+                                .child(body),
+                        )
+                        .children(toast),
+                )
+                .children(banner)
+                .child(footer)
+                .children(menu)
+                .children(search);
+        if self.animating {
+            window.request_animation_frame();
+        }
+        root
+    }
+}
+
+/// The name of something being dragged, shown under the pointer.
+pub struct Ghost(pub SharedString, pub Palette, pub Point<Pixels>);
+
+impl Render for Ghost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = self.1;
+        div().pl(self.2.x + px(10.0)).pt(self.2.y + px(8.0)).child(
+            div()
+                .px_3()
+                .py_2()
+                .rounded(px(9.0))
+                .bg(p.dialog_bg)
+                .shadow_lg()
+                .child(
+                    text(self.0.clone(), 12.5, p.text_primary).font_weight(FontWeight::SEMIBOLD),
+                ),
+        )
+    }
+}

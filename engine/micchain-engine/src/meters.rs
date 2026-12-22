@@ -1,8 +1,9 @@
 //! Fixed x64 shared-memory meter ABI. Single control-plane writer, read-only UI
 //! views. Every payload slot is atomic; a sequence counter detects mixed snapshots.
 use crate::pipe::PipeSecurity;
+use micchain_core::analysis::REPORTED_EQ_BANDS;
 use micchain_core::analysis::{AnalysisFrame, SPECTRUM_BINS};
-use micchain_core::chain::{MAX_EFFECTS, MAX_EQ_BANDS};
+use micchain_core::chain::MAX_EFFECTS;
 use micchain_core::passthrough::PassthroughStats;
 use serde::Serialize;
 use std::{
@@ -156,7 +157,8 @@ impl Drop for MeterMemory {
 pub const ANALYSIS_MAGIC: u32 = 0x4d434132;
 /// Input spectrum, output spectrum, stage input levels, stage gain
 /// reductions, then each stage's dynamic EQ band gain changes. All f32.
-pub const ANALYSIS_VALUES: usize = 2 * SPECTRUM_BINS + 2 * MAX_EFFECTS + MAX_EFFECTS * MAX_EQ_BANDS;
+pub const ANALYSIS_VALUES: usize =
+    2 * SPECTRUM_BINS + 2 * MAX_EFFECTS + MAX_EFFECTS * REPORTED_EQ_BANDS;
 pub const ANALYSIS_BYTES: usize = 40 + 4 * ANALYSIS_VALUES;
 
 /// Shared spectrum and stage meter layout for the effect editors. Like the
@@ -198,7 +200,7 @@ impl AnalysisMemory {
                 sample_rate: AtomicU32::new(0),
                 bins: SPECTRUM_BINS as u32,
                 stages: MAX_EFFECTS as u32,
-                bands: MAX_EQ_BANDS as u32,
+                bands: REPORTED_EQ_BANDS as u32,
                 flags: AtomicU32::new(0),
                 reserved: 0,
                 values: std::array::from_fn(|_| AtomicU32::new(0)),

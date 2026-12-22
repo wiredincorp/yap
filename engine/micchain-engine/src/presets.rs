@@ -8,8 +8,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const MAX_PRESET_BYTES: usize = 24 * 1024;
-
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Preset {
@@ -34,9 +32,6 @@ pub fn valid_name(name: &str) -> Result<(), String> {
 }
 
 pub fn parse(text: &str) -> Result<Preset, String> {
-    if text.len() > MAX_PRESET_BYTES {
-        return Err("preset exceeds 24 KiB".into());
-    }
     let preset: Preset = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if preset.version != 1 {
         return Err("unsupported preset version".into());
@@ -69,16 +64,13 @@ impl PresetStore {
             && let Ok(entries) = fs::read_dir(folder)
         {
             for entry in entries.flatten() {
-                if store.documents.len() >= 128 {
-                    break;
-                }
                 if entry.path().extension().is_some_and(|e| e == "json")
-                    && fs::metadata(entry.path())
-                        .is_ok_and(|m| m.is_file() && m.len() <= MAX_PRESET_BYTES as u64)
+                    && let Ok(metadata) = fs::metadata(entry.path())
+                    && metadata.is_file()
                     && let Ok(text) = fs::read_to_string(entry.path())
                     && let Ok(preset) = parse(&text)
                 {
-                    if let Ok(time) = fs::metadata(entry.path()).and_then(|m| m.modified()) {
+                    if let Ok(time) = metadata.modified() {
                         store.modified.insert(preset.name.clone(), unix_ms(time));
                     }
                     store.documents.insert(preset.name, text);
@@ -103,9 +95,6 @@ impl PresetStore {
     }
     pub fn import(&mut self, text: String) -> Result<Preset, String> {
         let preset = parse(&text)?;
-        if self.documents.len() >= 128 && !self.documents.contains_key(&preset.name) {
-            return Err("at most 128 presets are allowed".into());
-        }
         if let Some(folder) = &self.folder {
             fs::create_dir_all(folder).map_err(|e| e.to_string())?;
             let path = folder.join(format!("preset-{}.json", preset.name));
@@ -151,6 +140,31 @@ impl PresetStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn presets_of_any_size_and_number_survive_a_reopen() {
+        let folder =
+            std::env::temp_dir().join(format!("micchain-large-preset-{}", std::process::id()));
+        let mut store = PresetStore::open(Some(folder.clone()));
+        let mut chain: ChainConfig = serde_json::from_str(r#"{"bypassed":false,"effects":[{"kind":"plugin","plugin":{"path":"test.vst3","classId":"0123456789ABCDEF0123456789ABCDEF"}}]}"#).unwrap();
+        let plugin = chain.effects[0].plugin.as_mut().unwrap();
+        plugin.state = Some("AB+/".repeat(2 * 1024 * 1024));
+        plugin.controller_state = Some("1234".repeat(32 * 1024));
+        store.save("large".into(), chain.clone()).unwrap();
+        let text = store.export("large").unwrap();
+        assert!(text.len() > 8 * 1024 * 1024);
+        assert_eq!(parse(&text).unwrap().chain, chain);
+
+        for index in 0..200 {
+            store
+                .save(format!("small-{index}"), ChainConfig::default())
+                .unwrap();
+        }
+        let reopened = PresetStore::open(Some(folder.clone()));
+        assert_eq!(reopened.list().len(), 201);
+        assert_eq!(reopened.export("large").unwrap(), text);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
     #[test]
     fn imported_bytes_survive_export_and_disk_reopen() {
         let folder = std::env::temp_dir().join(format!("micchain-presets-{}", std::process::id()));

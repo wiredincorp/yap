@@ -569,6 +569,9 @@ impl AudioSettings {
                 // path is stopped and opened again.
                 || self.asio_buffer != before.asio_buffer
                 || self.engine() != options_before
+                // Only Auto may prefer exclusive mode for a selected cable.
+                // Custom must honour the explicit choice even with identical options.
+                || (self.render_device_id.is_some() && self.preset() != before.preset())
             {
                 PatchEffect::Streams
             } else if self.monitor_enabled != before.monitor_enabled
@@ -1177,6 +1180,23 @@ mod tests {
         settings.apply(again).unwrap();
         assert_eq!(settings.engine().cable_delay, CableDelay::Measure);
         assert!(settings.apply(patch(r#"{"marginMs":60}"#)).is_err());
+    }
+
+    #[test]
+    fn selected_output_reopens_when_automatic_cable_policy_changes() {
+        let mut settings = AudioSettings {
+            render_device_id: Some("cable".into()),
+            ..AudioSettings::default()
+        };
+        settings.set_custom_options(EngineOptions::AUTO);
+        for mode in [EnginePreset::Custom, EnginePreset::Auto] {
+            let change = AudioSettingsPatch {
+                engine_preset: Some(mode),
+                ..Default::default()
+            };
+            assert_eq!(settings.apply(change).unwrap(), PatchEffect::Streams);
+            assert_eq!(settings.engine(), EngineOptions::AUTO);
+        }
     }
 
     #[test]
