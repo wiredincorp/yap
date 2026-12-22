@@ -14,7 +14,7 @@ record at the end).
 - Windows 11 x64, 23H2 or later (setup requires build 22000 or later), fully
   updated, with a **local** account that is a standard user. Use a separate
   admin account only for installing runtimes.
-- No Visual Studio, .NET SDK, Rust, Inno Setup, VST3 plugins, virtual cables or
+- No Visual Studio, Rust, Inno Setup, VST3 plugins, virtual cables or
   audio interface drivers.
 - An audio input. A Hyper-V VM in an enhanced session can pass the host's
   microphone and speakers through ("Use all my media devices" → audio settings
@@ -32,10 +32,9 @@ record at the end).
    - SmartScreen warns that the publisher is unknown while builds are unsigned.
      **More info › Run anyway** is acceptable; anything else is a failure.
    - No UAC prompt. Setup installs per user.
-   - On a VM without the runtimes, setup lists **.NET 10 Desktop Runtime (x64)**
-     and **Microsoft Visual C++ Redistributable (x64)** as missing and offers to
-     continue. Say **No** the first time and confirm setup exits cleanly.
-3. Install the two runtimes from Microsoft with the admin account, then run
+   - On a VM without it, setup lists **Microsoft Visual C++ Redistributable
+     (x64)** as missing and offers to continue. Say **No** the first time and confirm setup exits cleanly.
+3. Install it from Microsoft with the admin account, then run
    setup again. It no longer lists anything as missing.
 4. Confirm the files: `%LOCALAPPDATA%\Programs\yap\yap.exe`,
    `yap-engine.exe` and `unins000.exe`, a Start menu entry, and **yap** under

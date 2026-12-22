@@ -8,7 +8,7 @@
 It is distributed separately under the **Microsoft Public License (MS-PL)**.
 The upstream [license text](driver/kernel/LICENSE-MS-PL.txt), copyright notices
 and [modification summary](driver/kernel/UPSTREAM.md) are retained. This component
-is not linked into the Rust engine or WinUI application. The independent shared
+is not linked into the Rust engine or app. The independent shared
 transport, clock, user-mode tests and tooling use MIT OR Apache-2.0.
 
 yap uses the third-party components below. This list is maintained by hand
@@ -80,14 +80,34 @@ Regenerate the list with:
 cargo tree -p micchain-engine -e normal --target x86_64-pc-windows-msvc --prefix none --format "{p} | {l}"
 ```
 
-## Windows app (`MicChain.exe`)
+## Windows app (`yap.exe`)
 
-| Component | License |
+The app is Rust, built with [GPUI](https://www.gpui.rs) (Zed Industries,
+Apache-2.0). It links the crates below. Their license texts are in
+[LICENSES/app-crates.txt](LICENSES/app-crates.txt). After changing a dependency,
+run `python tools/app-licenses.py`, which rewrites both.
+
+<!-- app crates -->
+| Crates | License |
 |---|---|
-| Microsoft Windows App SDK (WinUI 3), including its runtime files in the app folder | Microsoft license terms shipped in the `Microsoft.WindowsAppSDK` NuGet package. Redistribution terms to be confirmed before the first binary release. |
-| .NET runtime and libraries | MIT |
+| accesskit, accesskit_consumer, accesskit_windows, anyhow, arrayvec, async-channel, async-task, backtrace, base64, bit_field, bitflags, block-buffer, cfg-if, concurrent-queue, const-oid, cpufeatures, crc32fast, crossbeam-deque, crossbeam-epoch, crossbeam-utils, crypto-common, data-url, digest, displaydoc, dyn-clone, either, enumn, equivalent, etagere, euclid, event-listener, event-listener-strategy, fdeflate, flate2, flume, font-types, form_urlencoded, futures, futures-channel, futures-core, futures-executor, futures-io, futures-macro, futures-sink, futures-task, futures-util, getrandom, gif, half, hash32, hashbrown, heapless, heck, http, hybrid-array, idna, idna_adapter, image, image-webp, indexmap, inventory, itertools, itoa, kurbo, lock_api, log, lyon_geom, lyon_path, memmap2, multiversion, multiversion-macros, num-traits, num_cpus, once_cell, parking, parking_lot, parking_lot_core, percent-encoding, pin-project, pin-project-internal, pin-project-lite, png, pollster, polycool, ppv-lite86, proc-macro2, profiling, profiling-procmacros, qoi, quick-error, quote, rand, rand_chacha, rand_core, rayon, rayon-core, read-fonts, ref-cast, ref-cast-impl, regex, regex-automata, regex-syntax, resvg, roxmltree, rustc-demangle, rustc-hash, scopeguard, serde, serde_core, serde_derive, serde_derive_internals, serde_json, serde_urlencoded, sha2, simplecss, siphasher, skrifa, smallvec, smol_str, stable_deref_trait, static_assertions, svg_fmt, svgtypes, syn, target-features, thiserror, thiserror-impl, ttf-parser, typenum, unicode-bidi, unicode-script, unicode-segmentation, unicode-vo, url, usvg, utf8_iter, utf_types, uuid, waker-fn, web-time, weezl, windows, windows-collections, windows-core, windows-future, windows-implement, windows-interface, windows-link, windows-numerics, windows-registry, windows-result, windows-strings, windows-threading | Apache-2.0 OR MIT |
+| bytes, color_quant, convert_case, derive_more, derive_more-impl, fax, float-cmp, fontdb, harfrust, http-body, imagesize, libm, pico-args, rgb, schemars, schemars_derive, seahash, simd-adler32, slab, spin, strict-num, strum, strum_macros, synstructure, taffy, tiff, which, xmlwriter, zmij | MIT |
+| icu_collections, icu_locale_core, icu_locale_fallback, icu_locale_fallback_data, icu_normalizer, icu_normalizer_data, icu_properties, icu_properties_data, icu_provider, icu_segmenter, icu_segmenter_data, litemap, potential_utf, tinystr, writeable, yoke, yoke-derive, zerofrom, zerofrom-derive, zerotrie, zerovec, zerovec-derive | Unicode-3.0 |
+| gpui, gpui-macros, gpui_derive_refineable, gpui_http_client, gpui_platform, gpui_platform_windows, gpui_refineable, gpui_renderer_d3d11, gpui_scheduler, gpui_shared_string, gpui_sum_tree, gpui_util | Apache-2.0 |
+| bytemuck, bytemuck_derive, miniz_oxide, raw-window-handle, tinyvec, zune-core, zune-inflate, zune-jpeg | Apache-2.0 OR MIT OR Zlib |
+| aho-corasick, byteorder, byteorder-lite, jiff, jiff-core, jiff-tzdb, jiff-tzdb-platform, memchr | MIT OR Unlicense |
+| exr, lebe, sha1_smol, tiny-skia, tiny-skia-path | BSD-3-Clause |
+| foldhash, slotmap | Zlib |
+| moxcms, pxfm | Apache-2.0 OR BSD-3-Clause |
+| zerocopy, zerocopy-derive | Apache-2.0 OR BSD-2-Clause OR MIT |
+| adler2 | 0BSD OR Apache-2.0 OR MIT |
+| arrayref | BSD-2-Clause |
+| dunce | Apache-2.0 OR CC0-1.0 OR MIT-0 |
+| ryu | Apache-2.0 OR BSL-1.0 |
+| unicode-ident | (MIT OR Apache-2.0) AND Unicode-3.0 |
+<!-- /app crates -->
 
-Test-only, not shipped: xunit (Apache-2.0), Microsoft.NET.Test.Sdk (MIT).
+The WinUI app in `app/` is no longer built or shipped.
 
 ## VST3 discovery and synthetic processing probe
 

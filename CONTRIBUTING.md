@@ -1,8 +1,8 @@
 # Contributing to yap
 
-Build on Windows 11 x64 with Rust/MSVC, Visual Studio C++ Build Tools and .NET 10.
-Run `./build.ps1 -Configuration Release` before submitting changes. This checkout
-has no Git remote or published release configured; no contribution URL is implied.
+Build on Windows 11 x64 with Rust/MSVC and Visual Studio C++ Build Tools. Run
+`./build.ps1 -Configuration Release` before opening a pull request. The app is in
+`ui-gpui/`; `app/` holds the earlier WinUI app, which is no longer built.
 
 Preserve existing settings and versioned preset compatibility. Wire UI controls
 to real behavior, and identify unfinished hosting/driver capabilities honestly.

@@ -13,7 +13,7 @@ except through Windows audio endpoints.
 ```
 ┌──────────────────────┐   control pipe    ┌───────────────────────────────────────────┐
 │ yap.exe              │  JSON lines, v2   │ yap-engine.exe (Rust)                     │
-│ WinUI 3 / C#         │◄─────────────────►│                                           │
+│ GPUI / Rust          │◄─────────────────►│                                           │
 │ UI only, no audio    │   meters: shared  │  mic ─► capture ─► DSP chain ─► sinks     │
 └──────────────────────┘   memory (M2)     │  (WASAPI)        EQ, VST3…     │          │
                                            └────────────────────────────────┼──────────┘
@@ -28,7 +28,7 @@ except through Windows audio endpoints.
 
 | Decision | Choice | Why |
 |---|---|---|
-| UI | WinUI 3, C#, Windows App SDK 2.x, unpackaged, SDK runtime carried in the app folder | Native Windows 11 UI. Unpackaged keeps a plain `dotnet build` runnable and lets the app start a sibling engine process. |
+| UI | GPUI, Rust, one executable | Draws on the GPU and opens about twice as fast as the WinUI app it replaced in 1.6.0-a, with no runtime to install. Shares the language and toolchain of the engine. |
 | Engine boundary | Separate **process**, not a DLL in the UI | A crashing plugin must not take the UI down, and the UI must not take the mic down. The real-time thread stays out of a garbage-collected process. The engine can keep running when the window is closed. Cost: one IPC seam, which only carries control traffic. |
 | Control IPC | Named pipe, one JSON object per line, request/response plus server events | Trivial to debug and to speak from any language. Not on the audio path, so its speed does not matter. |
 | Meter data | Lock-free shared-memory block the UI polls at display rate (M2) | Keeps high-rate data off the pipe and keeps the audio thread from ever waiting on the UI. |
@@ -74,19 +74,6 @@ argument for M6.
   shared mode cannot go below 10 ms per direction no matter what MicChain does.
   The engine already reports this per device (`sharedPeriod`), and the
   benchmarks must record it.
-
-### Windows App SDK / WinUI 3
-
-- Latest stable is **2.6.5** (2026-11-02). The 2.x line is serviced until
-  2027-04-29. 1.8 left servicing on 2026-09-24.
-  [Release channels](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/release-channels)
-- Unpackaged apps set `WindowsPackageType=None`. They either depend on the
-  installed runtime (via the bootstrapper) or carry it (`WindowsAppSDKSelfContained`).
-  Unpackaged apps also need the Visual C++ Redistributable at run time.
-  [Deploy unpackaged apps](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/deploy-unpackaged-apps)
-- **.NET 8 and 9 went out of support on 2026-11-10.** .NET 10 (LTS) and 11 are
-  supported until 2028-11-14. The app targets .NET 10; SDK 10.0.404 is installed on the development machine. `MicChainTargetNet` in `app/Directory.Build.props` controls the target.
-  [.NET support policy](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core)
 
 ### VST3
 
@@ -264,9 +251,7 @@ their code is copied into MicChain.
 - **Driver:** separate work in `driver/` with its own license, since Microsoft's
   driver samples are MS-PL. Never linked into the engine.
 - **Notices:** `THIRD-PARTY-NOTICES.md` lists what ships today. From M5 it is
-  generated (`cargo about` for Rust, the NuGet graph for .NET) and checked in CI.
-- **To confirm before the first binary release:** the redistribution terms for
-  carrying the Windows App SDK runtime in the app folder.
+  generated (`cargo about`) and checked in CI.
 - **VST:** include the VST 3 SDK MIT notice once the bindings are used, and
   follow Steinberg's trademark guidelines wherever the VST name or logo appears.
   Users' plugins are never redistributed.
@@ -276,8 +261,8 @@ their code is copied into MicChain.
 ```
 engine/micchain-core/      Rust library: discovery, WASAPI capture/render, gain and sample mapping
 engine/micchain-engine/    Rust binary: control protocol, audio controller, tray, settings and soak tool
-app/MicChain.EngineClient/ C# client for the control protocol, no UI dependency
-app/MicChain.App/          WinUI 3 shell
+ui-gpui/                   The app: GPUI window, engine client, updater
+app/                       The WinUI app used up to 1.5.0-a, no longer built
 driver/                    Separate WaveRT driver, shared transport tests and tooling
 docs/                      This document
 ```
@@ -285,9 +270,9 @@ docs/                      This document
 
 ## 9. M1 implementation notes
 
-- The UI is single-instance through Windows App SDK AppInstance activation
-  redirection, with a COM-aware wait before XAML startup.
-  [Microsoft single-instance guidance](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/applifecycle/applifecycle-single-instance)
+- The UI is single-instance: a named mutex per engine pipe
+  ([`instance.rs`](../ui-gpui/src/instance.rs)). A second start brings the open
+  window forward and exits.
 - Start/stop, full configuration and state requests are available as
   `audio.start`, `audio.stop`, `audio.configure`, and `audio.getState`.
   Every audio response returns `{status, error, settings, streams}`.

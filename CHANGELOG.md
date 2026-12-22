@@ -2,6 +2,63 @@
 
 ## Unreleased
 
+## 1.6.0-a
+
+yap has a new app. It opens about twice as fast, looks simpler and keeps your
+settings, presets and sounds.
+
+### Faster
+
+- **Opens twice as fast**: the window is up in 0.25 seconds instead of 0.57 on the same PC.
+- **Smaller install**: about 45 MB on disk instead of 223 MB.
+- **One less thing to install**: yap no longer needs .NET.
+
+### What moved
+
+- **Tabs at the top**: Mic, Headphones, Mixer and Soundboard. `Ctrl+1` to `Ctrl+4` switch between them.
+- **Mic and virtual mic**: one button at the bottom left picks both.
+- **Presets**: at the top of the effect list, with starting points like Clean voice, Podcast and Game chat.
+- **Settings**: Appearance, Audio, Hotkeys, Plugins and About are tabs now. `Ctrl+,` opens them.
+
+### Effects
+
+- **Long lists scroll**: the mouse wheel moves the list when it doesn't fit.
+- **Set the amount with the wheel**: point at an effect's icon and scroll. `Ctrl` and the wheel works anywhere on the effect.
+- **Drag to reorder**: pull an effect sideways to remove it.
+- **EQ**: up to 16 bands, with the note under each one.
+
+### Headphones
+
+- **Quick or Advanced**: five simple sliders, or the full EQ.
+- **AutoEq**: paste or open a tuning made for your headphones.
+- **Less to set up**: yap picks the way your sound travels and tells you if something is off.
+
+### Mixer
+
+- **Others and You**: every sound has one slider for your call and one for your ears.
+- **Key**: shows the musical key of what is playing.
+
+### Soundboard
+
+- **Full color**: pads and the list show each sound's color.
+- **More room**: up to 96 sounds, as small, medium or large pads or a list.
+
+### Plugins
+
+- **Side by side**: folders on the left, plugins on the right.
+- **Favorites**: star the ones you like and switch off the ones you don't.
+
+### Not in the new app yet
+
+- **Setup guide and sound check**: pick your mic at the bottom left and turn on the headphones button to hear yourself.
+- **Hotkeys for single sounds**: mute, push to talk, listen and stop all still work everywhere.
+- **Preset files**: importing, exporting and renaming presets.
+- **Extra mixes**: also hiding a shared app from your own speakers.
+- **Interface scale**: yap follows the scale set in Windows.
+
+Need one of these today? Turn off **Update automatically** in **Settings › About**
+and stay on [1.5.0-a](https://github.com/wiredincorp/yap/releases/tag/v1.5.0-a).
+
 ## 1.5.0-a
 
 This release redesigns the mixer into a compact dual-lane console with a
