@@ -28,7 +28,7 @@ export function Apps() {
     >
       <div className="mx-auto max-w-[1400px] px-5 md:px-10">
         <div className="flex items-start justify-between">
-          <p className="label text-day/65">03 — Other apps</p>
+          <p className="label text-day/65">03 · Other apps</p>
           <p className="label quoted text-volt">Virtual microphone</p>
         </div>
       </div>

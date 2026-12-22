@@ -1,0 +1,140 @@
+import { describe, expect, test } from 'bun:test';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { DOWNLOAD_URL, GITHUB_URL, SPECS, VERSION } from '../src/lib/content';
+import { pickRelease, stageOf } from '../src/lib/release';
+
+const SITE_DIR = resolve(import.meta.dir, '..');
+
+function walkFiles(dir: string): string[] {
+  const results: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) results.push(...walkFiles(full));
+    else results.push(full);
+  }
+  return results;
+}
+
+describe('release fallback and selection', () => {
+  test('fallback pins verified v1.5.0-a release asset', () => {
+    expect(VERSION).toBe('1.5.0-a');
+    expect(DOWNLOAD_URL).toBe(
+      `${GITHUB_URL}/releases/download/v1.5.0-a/yap-setup-1.5.0-a-x64-unsigned.exe`,
+    );
+    expect(SPECS.find(([k]) => k === 'Version')?.[1]).toBe('1.5.0-a');
+  });
+
+  test('pickRelease skips drafts, ignores foreign URLs, and selects newest installer', () => {
+    const picked = pickRelease([
+      {
+        draft: true,
+        tag_name: 'v1.6.0-a',
+        assets: [
+          {
+            name: 'yap-setup-1.6.0-a-x64-unsigned.exe',
+            browser_download_url: `${GITHUB_URL}/releases/download/v1.6.0-a/yap-setup-1.6.0-a-x64-unsigned.exe`,
+          },
+        ],
+      },
+      {
+        draft: false,
+        tag_name: 'v1.5.1-a',
+        assets: [
+          {
+            name: 'yap-setup-1.5.1-a-x64-unsigned.exe',
+            browser_download_url: 'https://example.com/evil.exe',
+          },
+        ],
+      },
+      {
+        draft: false,
+        tag_name: 'v1.5.0-a',
+        assets: [
+          {
+            name: 'SHA256SUMS.txt',
+            browser_download_url: `${GITHUB_URL}/releases/download/v1.5.0-a/SHA256SUMS.txt`,
+          },
+          {
+            name: 'yap-setup-1.5.0-a-x64-unsigned.exe',
+            browser_download_url: `${GITHUB_URL}/releases/download/v1.5.0-a/yap-setup-1.5.0-a-x64-unsigned.exe`,
+          },
+        ],
+      },
+    ]);
+
+    expect(picked).toEqual({
+      version: '1.5.0-a',
+      url: `${GITHUB_URL}/releases/download/v1.5.0-a/yap-setup-1.5.0-a-x64-unsigned.exe`,
+    });
+  });
+
+  test('stageOf maps alpha/beta tags and omits stable releases', () => {
+    expect(stageOf('1.5.0-a')).toBe('alpha');
+    expect(stageOf('1.0.0-alpha.4')).toBe('alpha');
+    expect(stageOf('2.0.0-b')).toBe('beta');
+    expect(stageOf('1.5.0')).toBeUndefined();
+  });
+});
+
+describe('docs, theme, and visual constraints', () => {
+  test('guide markdown produces expected section anchors linked from homepage', () => {
+    const md = readFileSync(join(SITE_DIR, 'docs/guide.md'), 'utf8');
+    const html = Bun.markdown.html(md, {
+      headings: { ids: true },
+      noHtmlBlocks: true,
+      noHtmlSpans: true,
+    });
+    const ids = Array.from(html.matchAll(/<h2 id="([^"]+)">/g), (m) => m[1]);
+    expect(ids).toContain('install-and-update');
+    expect(ids).toContain('soundboard');
+    expect(ids).toContain('app-audio');
+    expect(ids).toContain('troubleshooting');
+  });
+
+  test('no em dashes in site source or docs', () => {
+    const files = [
+      ...walkFiles(join(SITE_DIR, 'src')),
+      ...walkFiles(join(SITE_DIR, 'docs')),
+      join(SITE_DIR, 'index.html'),
+    ];
+    for (const file of files) {
+      const content = readFileSync(file, 'utf8');
+      expect(content.includes('—'), `Unexpected em dash in ${file}`).toBe(false);
+    }
+  });
+
+  test('styles use system UI font and docs styles', () => {
+    const css = readFileSync(join(SITE_DIR, 'src/styles.css'), 'utf8');
+    expect(css).not.toContain('@fontsource-variable/inter');
+    expect(css).toContain('--font-sans: system-ui');
+    expect(css).toContain('.docs-toc');
+    expect(css).toContain('.docs-content');
+  });
+
+  test('theme init script and theme hook share key and dark theme-color', () => {
+    const initJs = readFileSync(join(SITE_DIR, 'public/theme-init.js'), 'utf8');
+    const themeTs = readFileSync(join(SITE_DIR, 'src/lib/theme.ts'), 'utf8');
+    expect(initJs).toContain('yap-theme');
+    expect(initJs).toContain('#0a0a0a');
+    expect(themeTs).toContain("KEY = 'yap-theme'");
+    expect(themeTs).toContain("dark: '#0a0a0a'");
+  });
+
+  test('built dist outputs include both / and /docs/ with rendered guide content', () => {
+    const rootHtmlPath = join(SITE_DIR, 'dist/index.html');
+    const docsHtmlPath = join(SITE_DIR, 'dist/docs/index.html');
+    expect(existsSync(rootHtmlPath)).toBe(true);
+    expect(existsSync(docsHtmlPath)).toBe(true);
+
+    const rootHtml = readFileSync(rootHtmlPath, 'utf8');
+    const docsHtml = readFileSync(docsHtmlPath, 'utf8');
+    expect(rootHtml).toContain('/theme-init.js');
+    expect(docsHtml).toContain('/theme-init.js');
+    expect(docsHtml).not.toContain('<!-- contents -->');
+    expect(docsHtml).not.toContain('<!-- guide -->');
+    expect(docsHtml).toContain('id="soundboard"');
+    expect(docsHtml).toContain('id="app-audio"');
+    expect(docsHtml).toContain('href="#install-and-update"');
+  });
+});

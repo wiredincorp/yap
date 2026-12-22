@@ -65,7 +65,7 @@ export function Tour() {
   const shadow = useTransform(p, [0, 0.4], [0.15, 1]);
 
   return (
-    <section id="app" ref={ref} className="relative h-[320vh] bg-paper" aria-label="The yap window">
+    <section id="app" ref={ref} className="relative h-[320vh] bg-paper dark:bg-night" aria-label="The yap window">
       <div className="sticky top-0 flex h-[100svh] flex-col items-center justify-center overflow-hidden px-3 md:px-10">
         <m.h2
           style={{ opacity: headOpacity, scale: headScale, y: headY }}

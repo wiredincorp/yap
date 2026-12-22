@@ -2,7 +2,7 @@
 
 // Shown until GitHub says which release is newest (see release.ts), and whenever it can't.
 // It must name a published release, so its installer link works.
-export const VERSION = '1.0.0-alpha.4';
+export const VERSION = '1.5.0-a';
 
 export const WIREDIN_URL = 'https://wiredin.dev';
 
@@ -70,7 +70,7 @@ export const SPECS: [string, string][] = [
   ['Plugins', 'VST3 and VST2, sandboxed before joining the chain'],
   ['Routing', 'VB-CABLE, Virtual Audio Cable, Steam'],
   ['Presets', 'Versioned JSON: save, load, import, export'],
-  ['Appearance', 'Light, dark, system · Mica, Acrylic, tint · 100–150%'],
+  ['Appearance', 'Light, dark, system · Mica, Acrylic, Gradient · 100–150%'],
   ['Install', 'Per user, no admin prompt'],
   ['License', 'MIT OR Apache-2.0'],
 ];

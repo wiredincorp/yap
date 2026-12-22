@@ -1,19 +1,9 @@
 import { useLenis } from 'lenis/react';
 import { m, useMotionValueEvent, useScroll } from 'motion/react';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { externalProps, useDownload } from '../lib/platform';
-import { AppIcon } from './Glyph';
-import { DownloadIcon, GitHubIcon } from './Icons';
-import { ThemeToggle } from './ThemeToggle';
+import { SECTIONS, SiteHeader } from './SiteHeader';
 
-const LINKS = [
-  { href: '#app', label: 'App' },
-  { href: '#chain', label: 'Chain' },
-  { href: '#apps', label: 'Apps' },
-  { href: '#specs', label: 'Specs' },
-];
-
-export function useScrollTo() {
+function useScrollTo() {
   const lenis = useLenis();
   return (href: string) => (e: React.MouseEvent) => {
     if (!href.startsWith('#')) return;
@@ -28,7 +18,6 @@ export function useScrollTo() {
 }
 
 export function Nav() {
-  const DOWNLOAD = useDownload();
   const { scrollY } = useScroll();
   const [hidden, setHidden] = useState(false);
   const scrollTo = useScrollTo();
@@ -41,12 +30,19 @@ export function Nav() {
   const findActive = useCallback(() => {
     const probe = window.innerHeight * 0.4;
     let found = -1;
-    LINKS.forEach((l, i) => {
+    SECTIONS.forEach((l, i) => {
       const r = document.querySelector(l.href)?.getBoundingClientRect();
       if (r && r.top <= probe && r.bottom > probe) found = i;
     });
     setActive(found);
   }, []);
+
+  useLayoutEffect(() => {
+    if (!window.location.hash) return;
+    // The homepage's sections mount in React, after the initial document navigation.
+    document.getElementById(window.location.hash.slice(1))?.scrollIntoView();
+    findActive();
+  }, [findActive]);
 
   // Apple-style: tuck away while reading down, return the moment you scroll up.
   useMotionValueEvent(scrollY, 'change', (y) => {
@@ -67,61 +63,34 @@ export function Nav() {
   }, [active]);
 
   return (
-    <m.header
-      className="fixed inset-x-0 top-0 z-50 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] md:px-6"
-      animate={{ y: hidden ? '-120%' : '0%' }}
-      transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-    >
-      <nav
-        aria-label="Main"
-        className="relative mx-auto flex h-12 max-w-[1400px] items-center justify-between rounded-full border border-ink/10 bg-paper pr-1.5 pl-3.5 shadow-[0_6px_24px_-12px_rgba(0,0,0,0.25)]"
-      >
-        <a href="#top" onClick={scrollTo('#top')} className="flex items-center gap-2.5" aria-label="yap, back to top">
-          <AppIcon className="size-8" />
-          <span className="text-[21px] leading-none font-bold tracking-[-0.045em]">yap</span>
-        </a>
-        {/* Centred on the bar itself, not between the logo and the buttons. */}
-        <ul className="absolute top-1/2 left-1/2 hidden -translate-x-1/2 -translate-y-1/2 items-center gap-1 md:flex">
-          <m.li
-            aria-hidden="true"
-            className="absolute top-0 left-0 h-8 rounded-full bg-volt"
-            initial={false}
-            animate={pill ? { x: pill.x, width: pill.w, opacity: 1 } : { opacity: 0 }}
-            transition={{ type: 'spring', stiffness: 520, damping: 42 }}
-          />
-          {LINKS.map((l, i) => (
-            <li
-              key={l.href}
-              ref={(el) => {
-                linkRefs.current[i] = el;
-              }}
-              className="relative"
-            >
-              <a
-                href={l.href}
-                onClick={scrollTo(l.href)}
-                aria-current={active === i ? 'location' : undefined}
-                className={`label flex h-8 items-center px-3.5 transition-colors duration-300 ${
-                  active === i ? 'text-night' : 'text-ink/70 hover:text-ink'
-                }`}
-              >
-                {l.label}
-              </a>
-            </li>
-          ))}
-        </ul>
-        <div className="flex items-center gap-1.5">
-          <ThemeToggle />
+    <SiteHeader hidden={hidden} onHome={scrollTo('#top')}>
+      <m.li
+        aria-hidden="true"
+        className="absolute top-0 left-0 h-8 rounded-lg bg-volt"
+        initial={false}
+        animate={pill ? { x: pill.x, width: pill.w, opacity: 1 } : { opacity: 0 }}
+        transition={{ type: 'spring', stiffness: 520, damping: 42 }}
+      />
+      {SECTIONS.map((l, i) => (
+        <li
+          key={l.href}
+          ref={(el) => {
+            linkRefs.current[i] = el;
+          }}
+          className="relative"
+        >
           <a
-            href={DOWNLOAD.href}
-            {...externalProps(DOWNLOAD)}
-            className="flex h-9 items-center gap-2 rounded-full bg-ink px-4 text-[13px] font-semibold text-paper transition-transform active:scale-95 dark:bg-volt dark:text-night"
+            href={l.href}
+            onClick={scrollTo(l.href)}
+            aria-current={active === i ? 'location' : undefined}
+            className={`label flex h-8 items-center px-2 transition-colors duration-300 lg:px-3.5 ${
+              active === i ? 'text-night' : 'text-ink/70 hover:text-ink'
+            }`}
           >
-            {DOWNLOAD.supported ? 'Download' : 'GitHub'}
-            {DOWNLOAD.supported ? <DownloadIcon className="size-4" /> : <GitHubIcon className="size-4" />}
+            {l.label}
           </a>
-        </div>
-      </nav>
-    </m.header>
+        </li>
+      ))}
+    </SiteHeader>
   );
 }

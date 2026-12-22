@@ -42,7 +42,7 @@ export function Download() {
         <a
           href={DOWNLOAD.href}
           {...externalProps(DOWNLOAD)}
-          className="mt-12 flex h-14 items-center gap-3 rounded-full bg-volt px-8 text-[16px] font-bold text-night transition-transform hover:scale-[1.03] active:scale-[0.97]"
+          className="mt-12 flex h-14 max-w-full items-center gap-3 rounded-lg bg-volt px-6 text-[16px] font-bold text-night transition-transform hover:scale-[1.03] active:scale-[0.97] sm:px-8"
         >
           {DOWNLOAD.supported ? (
             <>
