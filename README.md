@@ -122,7 +122,7 @@ it will feed back.
 |---|---|
 | **Ctrl+1** to **Ctrl+4** | Mic, Headphones, Mixer, Soundboard |
 | **Ctrl+K** | Search everything |
-| **Ctrl+,** | Settings |
+| **Ctrl+,** or a click on the yap logo | Settings |
 | **Esc** | Back |
 
 **Closing the window** leaves audio running in the notification area. Right-click

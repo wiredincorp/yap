@@ -18,7 +18,7 @@ settings, presets and sounds.
 - **Tabs at the top**: Mic, Headphones, Mixer and Soundboard. `Ctrl+1` to `Ctrl+4` switch between them.
 - **Mic and virtual mic**: one button at the bottom left picks both.
 - **Presets**: at the top of the effect list, with starting points like Clean voice, Podcast and Game chat.
-- **Settings**: Appearance, Audio, Hotkeys, Plugins and About are tabs now. `Ctrl+,` opens them.
+- **Settings**: Appearance, Audio, Hotkeys, Plugins and About are tabs now. Click the yap logo or press `Ctrl+,`.
 
 ### Effects
 
