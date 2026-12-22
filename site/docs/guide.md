@@ -58,7 +58,7 @@ Press `Ctrl+2` and turn on **Headphone effects** to tune everything you hear. Th
 
 Set these in **Settings › Hotkeys**. They work from any app, and while the yap window is closed: mute, push to talk, hear yourself, and stop all sounds.
 
-Inside yap, `Ctrl+1` to `Ctrl+4` switch tabs, `Ctrl+K` searches everything, `Ctrl+,` opens Settings and `Esc` goes back.
+Inside yap, `Ctrl+1` to `Ctrl+4` switch tabs, `Ctrl+K` searches everything, `Ctrl+,` or a click on the yap logo opens Settings, and `Esc` goes back.
 
 ## Troubleshooting
 
