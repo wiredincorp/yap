@@ -73,7 +73,9 @@ changelog.
 
 - Every sound has two sliders: **Others** for your call or stream, **You** for
   your own ears.
-- Share music or a game, group apps together, or add a second mic or instrument.
+- Share music, a game or a browser. Each app gets its own strip.
+- Add a second mic or instrument.
+- Hold a strip and drag it to put them in your order.
 - **Extra mixes** send their own levels to a recorder or a second app.
 - **Hide an app from your speakers** while others still hear it.
 - **Key** names the musical key of what is playing.
@@ -92,8 +94,8 @@ changelog.
 - **Works in other apps** through a virtual cable: VB-CABLE, Virtual Audio Cable
   or Steam's.
 - **Plugin library** with folders, favorites, search and filters.
-- **Hotkeys from any app:** mute, push to talk, hear yourself, stop all sounds, and
-  one for each sound.
+- **Hotkeys from any app or game:** mute, push to talk, hear yourself, effects on or
+  off, stop all sounds, and one for each sound. Side mouse buttons work too.
 - **Keeps running** in the notification area when you close the window.
 - **Lock the Windows mic level** so chat apps can't change it.
 - **Your look:** light or dark, and Solid, Mica, Mica Alt or Acrylic backgrounds,

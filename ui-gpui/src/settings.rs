@@ -3,20 +3,19 @@
 use std::sync::LazyLock;
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, FontWeight, MouseButton, SharedString, div,
+    AnyElement, ClipboardItem, Context, Div, FontWeight, MouseButton, SharedString, Window, div,
     prelude::*, rgb,
 };
 use serde_json::{Value, json};
 
 use crate::app::{SettingsTab, YapApp};
-use crate::hotkeys::{self, ACTIONS};
 use crate::icons::icon;
 use crate::ipc::engine_path;
 use crate::menu::MenuKind;
 use crate::scale::{SCALES, px};
 use crate::store::scan_plugins;
-use crate::theme::{BackdropKind, Palette, TINTS, take_keyboard};
-use crate::ui::{button, card, icon_button, id, quiet, text, title};
+use crate::theme::{BackdropKind, Palette, TINTS};
+use crate::ui::{button, card, quiet, text, title};
 use crate::update::{Note, RELEASES, Stage, VERSION, whats_new};
 use crate::values::ValueId;
 
@@ -64,11 +63,16 @@ fn row(
 }
 
 impl YapApp {
-    pub fn render_settings(&mut self, cx: &mut Context<Self>, p: Palette) -> AnyElement {
+    pub fn render_settings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> AnyElement {
         let page = match self.settings_tab {
             SettingsTab::Appearance => self.render_appearance(cx, p),
             SettingsTab::Audio => self.render_audio_settings(cx, p),
-            SettingsTab::Hotkeys => self.render_hotkeys(cx, p),
+            SettingsTab::Hotkeys => self.render_hotkeys(window, cx, p),
             // It fills the window, and scrolls by itself.
             SettingsTab::Plugins => return self.render_library(cx, p),
             SettingsTab::About => self.render_about(cx, p),
@@ -369,89 +373,6 @@ impl YapApp {
         )
         .child(engine)
         .into_any_element()
-    }
-
-    /// A button that takes the next key press, and one to clear it.
-    fn hotkey_control(&self, action: String, cx: &mut Context<Self>, p: Palette) -> Div {
-        let keys = self.hotkey(&action);
-        let capturing = self.capturing.as_ref() == Some(&action);
-        let label = if capturing {
-            "Press keys…".into()
-        } else {
-            keys.clone().unwrap_or_else(|| "Set".into())
-        };
-        let clear = action.clone();
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(
-                button(id(format!("set {action}")), p)
-                    .min_w(px(120.0))
-                    .when(capturing, |el| {
-                        el.bg(p.accent)
-                            .text_color(p.on_accent)
-                            .hover(move |s| s.bg(p.accent))
-                    })
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        take_keyboard(window);
-                        this.hotkey_problem = None;
-                        this.capturing =
-                            (this.capturing.as_ref() != Some(&action)).then(|| action.clone());
-                        cx.notify();
-                    })),
-            )
-            .child(
-                icon_button(
-                    id(format!("clear {clear}")),
-                    "icons/close.svg",
-                    p.text_secondary,
-                    p,
-                )
-                .when(keys.is_none(), |el| el.invisible())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_hotkey(&clear, None);
-                    cx.notify();
-                })),
-            )
-    }
-
-    fn render_hotkeys(&mut self, cx: &mut Context<Self>, p: Palette) -> AnyElement {
-        let mut page =
-            section("Hotkeys", p).child(text("They work in every app.", 11.5, p.text_secondary));
-        for (action, name) in ACTIONS {
-            page = page.child(row(name, "", self.hotkey_control(action.into(), cx, p), p));
-        }
-        let page = page.children(
-            self.hotkey_problem
-                .clone()
-                .map(|problem| text(problem, 12.0, p.amber)),
-        );
-        let clips = self.board.clips.clone();
-        let mut sounds = section("Sounds", p);
-        if clips.is_empty() {
-            sounds = sounds.child(text(
-                "Add sounds to the soundboard to give each one a hotkey.",
-                12.5,
-                p.text_secondary,
-            ));
-        }
-        for clip in clips {
-            sounds = sounds.child(row(
-                clip.name,
-                "",
-                self.hotkey_control(hotkeys::pad(&clip.id), cx, p),
-                p,
-            ));
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(page)
-            .child(sounds)
-            .into_any_element()
     }
 
     pub fn scan(&mut self) {

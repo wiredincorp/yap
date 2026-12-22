@@ -43,9 +43,9 @@ use crate::sound_check::{CheckStatus, Phase, Take};
 /// Clips that can play at once; the oldest stops for a new one past this.
 pub const MAX_VOICES: usize = 16;
 /// Apps (and inputs) whose sound can be mixed in at once.
-pub const MAX_SOURCES: usize = 8;
+pub const MAX_SOURCES: usize = 16;
 /// Channels at once: the soundboard, app groups and the second input.
-pub const MAX_CHANNELS: usize = 8;
+pub const MAX_CHANNELS: usize = 16;
 /// The soundboard's channel; always there.
 pub const SOUNDBOARD: u64 = 1;
 /// The app group an app joins unless it is put in another; always there.
@@ -2075,8 +2075,8 @@ mod tests {
         bus.remove_channel(APPS);
         assert!(bus.channel(APPS).is_some());
 
-        // At most eight channels.
-        for key in 200..205 {
+        // Three are there: the soundboard, the default group and the input.
+        for key in 200..200 + MAX_CHANNELS as u64 - 3 {
             bus.add_channel(key, MixLevels::STREAM).unwrap();
         }
         assert!(bus.add_channel(300, MixLevels::STREAM).is_err());

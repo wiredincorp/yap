@@ -38,6 +38,8 @@ settings, presets and sounds. yap is still an alpha.
 ### Mixer
 
 - **Others and You**: every sound has one slider for your call and one for your ears.
+- **Every app has its own strip**: music and a game no longer share one slider. Each has its own levels, mute and effects.
+- **Put them in your order**: hold a strip and drag it where you want it.
 - **Extra mixes**: make another mix for a recorder or a second app, with its own levels.
 - **Hide an app from your speakers**: others still hear it, you don't. It needs an output you don't listen to, such as a spare virtual cable.
 - **Key**: names the key of what is playing, under the levels. It listens for a few seconds and stays put instead of jumping around.
@@ -52,6 +54,13 @@ settings, presets and sounds. yap is still an alpha.
 
 - **Side by side**: folders on the left, plugins on the right.
 - **Favorites**: star the ones you like and switch off the ones you don't.
+
+### Hotkeys
+
+- **A clearer page**: every hotkey is shown as keys, and lights up when you use it. A sound can get its hotkey right there.
+- **They keep working** when you close the window and yap sits in the tray.
+- **Side mouse buttons** can be hotkeys too, such as for push to talk.
+- **New ones**: turn your mic effects or your headphone effects on and off.
 
 ### Setup and sound check
 

@@ -517,6 +517,8 @@ pub enum EngineEvent {
     Disconnected(String),
     AudioState(EngineAudioState),
     DevicesChanged(Vec<AudioDeviceInfo>),
+    /// A global hotkey was used: its action, and why it did nothing.
+    Hotkey(String, Option<String>),
     PluginEditorSize {
         id: String,
         width: i32,
@@ -1072,6 +1074,20 @@ fn run_session(
                                                     EngineEvent::DevicesChanged(devices),
                                                 );
                                             }
+                                    }
+                                    "hotkeys.pressed" => {
+                                        if let Some(action) =
+                                            data.get("action").and_then(Value::as_str)
+                                        {
+                                            let error = data
+                                                .get("error")
+                                                .and_then(Value::as_str)
+                                                .map(str::to_owned);
+                                            push_event(
+                                                &events_reader,
+                                                EngineEvent::Hotkey(action.to_owned(), error),
+                                            );
+                                        }
                                     }
                                     "plugins.editorSize" => {
                                         if let (Some(id), Some(w), Some(h)) = (

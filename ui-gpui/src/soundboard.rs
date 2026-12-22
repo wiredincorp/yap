@@ -8,7 +8,7 @@ use gpui::{
     PathPromptOptions, Pixels, Point, Window, canvas, div, fill, img, linear_color_stop,
     linear_gradient, point, prelude::*, rgb, size,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::app::{Drag, EditTarget, Ghost, YapApp};
 use crate::hotkeys;
@@ -47,15 +47,21 @@ impl YapApp {
             return;
         }
         if let Some(clip) = self.board.clip(clip) {
-            let mut params = json!({
-                "id": clip.id, "path": self.board.path_of(clip),
-                "startMs": clip.start_ms, "gain": clip.volume,
-            });
-            if clip.end_ms.is_some() {
-                params["endMs"] = json!(clip.end());
-            }
+            let params = self.sound_params(clip);
             self.engine.request("sounds", "sounds.play", params);
         }
+    }
+
+    /// What the engine needs to play a sound.
+    pub fn sound_params(&self, clip: &SoundClip) -> Value {
+        let mut params = json!({
+            "id": clip.id, "path": self.board.path_of(clip),
+            "startMs": clip.start_ms, "gain": clip.volume,
+        });
+        if clip.end_ms.is_some() {
+            params["endMs"] = json!(clip.end());
+        }
+        params
     }
 
     pub fn edit_sound(&mut self, clip: &str) {

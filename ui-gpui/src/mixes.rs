@@ -13,6 +13,7 @@ use crate::icons::icon;
 use crate::ipc::{AudioDeviceInfo, MixInfo};
 use crate::menu::{Action, Item, MenuKind, item};
 use crate::scale::px;
+use crate::strips::keep_strip;
 use crate::theme::Palette;
 use crate::ui::{button, card, icon_button, id, text, title};
 use crate::values::ValueId;
@@ -163,9 +164,7 @@ impl YapApp {
         const SECTION: &str = "Hide from your speakers";
         let output = &self.app_output;
         let mut items: Vec<Item> = self
-            .apps
-            .iter()
-            .filter(|a| a.enabled && a.group.as_deref().unwrap_or("apps") == channel)
+            .apps_in(channel)
             .map(|app| {
                 let hidden = app.off_speakers && output.enabled;
                 let detail = match (hidden, app.speakers_off) {
@@ -245,13 +244,7 @@ impl YapApp {
         let outputs = format!("mix outputs {}", mix.id);
         let muted = mix.muted;
         let names: Vec<(String, String)> = std::iter::once(("mic".to_owned(), "Mic".to_owned()))
-            .chain(
-                self.channels
-                    .channels
-                    .iter()
-                    .filter(|c| c.id != "input2" || c.enabled == Some(true))
-                    .map(|c| (c.id.clone(), c.name.clone())),
-            )
+            .chain(self.shown_channels().into_iter().map(|c| (c.id, c.name)))
             .collect();
         let mut levels = div()
             .id(id(format!("{anchor} levels")))
@@ -305,6 +298,8 @@ impl YapApp {
         let mute = Action::Mix(json!({ "id": mix.id, "muted": !muted }));
         card(p)
             .id(id(anchor.clone()))
+            .cursor_grab()
+            .on_mouse_down(MouseButton::Left, Self::strip_grip(mix.id.clone(), cx))
             .w(px(190.0))
             .flex_none()
             .h_full()
@@ -343,6 +338,7 @@ impl YapApp {
                         .relative()
                         .size(px(26.0))
                         .child(self.track(anchor))
+                        .on_mouse_down(MouseButton::Left, keep_strip)
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.open_menu(
@@ -362,6 +358,7 @@ impl YapApp {
                     .px_2()
                     .justify_between()
                     .child(self.track(outputs))
+                    .on_mouse_down(MouseButton::Left, keep_strip)
                     .child(icon("icons/cable.svg", px(13.0), p.text_secondary))
                     .child(
                         text(place, 12.0, p.text_primary)
@@ -382,6 +379,7 @@ impl YapApp {
             .child(levels)
             .child(
                 button(id(format!("mute mix {}", mix.id)), p)
+                    .on_mouse_down(MouseButton::Left, keep_strip)
                     .h(px(30.0))
                     .when(muted, |el| {
                         el.bg(p.warm)

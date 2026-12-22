@@ -381,17 +381,19 @@ docs/                      This document
   retried on failure). A device carries one mix, and never the main output or
   the monitor. The main mute and output gain apply to every mix. Saved in
   `channels.json` (`mixes`). Design: [ADR 0003](adr/0003-user-mixes.md).
-- Global hotkeys live in the app, not the engine, and need no protocol
-  change: they send the same `audio.configure` (mute, monitor) and soundboard
-  requests as the buttons. `GlobalHotkeys` registers them with
-  `RegisterHotKey` (`MOD_NOREPEAT`) on a thread of its own with a message
-  loop; there is no keyboard hook. Push-to-talk needs the key's release,
-  which `WM_HOTKEY` does not report, so while that key is down the thread
-  reads `GetAsyncKeyState` every 15 ms. A press that comes during another
-  engine request is kept (`HotkeyIntent`) and sent after it, so a release is
-  not lost. Keys are stored in ui.json as `Hotkeys` text ("Ctrl+Alt+M") by
-  action; there are none until the user sets one, and they work while the
-  window is open.
+- Global hotkeys live in the engine (`hotkeys.v1`), so they work while the
+  window is closed. The app keeps them in ui.json as `Hotkeys` text
+  ("Ctrl+Alt+M", "Mouse 4") by action and hands the whole list over with
+  `hotkeys.set`; a sound's hotkey carries its file and trim. The engine
+  registers keys with `RegisterHotKey` (`MOD_NOREPEAT`) on a thread of its own;
+  there is no keyboard or mouse hook. The two side mouse buttons and the
+  release of push to talk are read with `GetAsyncKeyState` every 8 ms, only
+  while they are needed. The engine carries an action out through the same
+  paths as a request and tells the app with a `hotkeys.pressed` event.
+- One channel per app (`apps.channels.v1`): `app_strips` gives every shared
+  app a channel of its own at startup and whenever sharing changes. An app
+  that came from a group starts out with that group's levels and effects. The
+  order of the strips belongs to the app (ui.json `MixerOrder`).
 - Apps off the speakers (engines with `apps.output.v1`, roadmap F8): process
   loopback hears an app on any output, so the app also keeps playing on its
   own. With `apps.setOutput {enabled, deviceId, deviceName}` (off by default,

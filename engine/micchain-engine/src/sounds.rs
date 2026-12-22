@@ -507,6 +507,11 @@ impl AppAudio {
         lock(&self.state).routes.iter().any(|r| r.enabled)
     }
 
+    /// Every app the user ever shared, in that order.
+    pub fn routes(&self) -> Vec<AppRoute> {
+        lock(&self.state).routes.clone()
+    }
+
     fn save(&self, routes: &[AppRoute]) {
         if let Some(path) = &self.path
             && let Ok(text) = serde_json::to_vec_pretty(routes)

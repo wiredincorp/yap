@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, Context, DispatchPhase, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollHandle, SharedString, Subscription,
-    Window, WindowAppearance, WindowControlArea, actions, canvas, div, linear_color_stop,
-    linear_gradient, prelude::*, rgb,
+    Bounds, Context, DispatchPhase, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollHandle, SharedString,
+    Subscription, Window, WindowAppearance, WindowControlArea, actions, canvas, div,
+    linear_color_stop, linear_gradient, prelude::*, rgb,
 };
 use serde_json::{Value, json};
 
@@ -21,7 +21,7 @@ use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, EqBand, EqShape}
 use crate::controls::{Meter, SLIDER_INSET, peak_to_meter};
 use crate::eq_canvas::{x_to_freq, y_to_db};
 use crate::guide::Guide;
-use crate::hotkeys::{self, HotkeyEvent, Hotkeys};
+use crate::hotkeys;
 use crate::icons::icon;
 use crate::ipc::{
     AnalysisFrame, AppInfo, AppOutput, AudioDeviceInfo, ChannelInfo, ChannelList, EngineAudioState,
@@ -35,6 +35,7 @@ use crate::plugins::Library;
 use crate::rows::{RowDrag, Rows, index_after_move};
 use crate::scale::{dp, px};
 use crate::store::{Prefs, Soundboard};
+use crate::strips::{StripDrag, Strips};
 use crate::theme::{BackdropKind, Palette, ThemeMode, Tint, apply_window_backdrop, take_keyboard};
 use crate::ui::{Tip, fade, quiet, text};
 use crate::update::{RELEASES, Stage, Updater};
@@ -154,6 +155,7 @@ pub enum Drag {
         end: bool,
     },
     Row(RowDrag),
+    Strip(StripDrag),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -165,7 +167,7 @@ pub enum EditTarget {
     PluginSearch,
     ClipName(String),
     /// A new app group, or the group with this ID.
-    GroupName(Option<String>),
+    ChannelName(String),
     /// A new mix, or the mix with this ID.
     MixName(Option<String>),
 }
@@ -274,8 +276,8 @@ pub struct YapApp {
     pub waves: HashMap<String, Vec<f32>>,
     pub importing: usize,
 
-    pub hotkeys: Hotkeys,
-    pub hotkey_problem: Option<String>,
+    pub hotkeys: hotkeys::Hotkeys,
+    pub strips: Strips,
     pub guide: Option<Guide>,
     pub sound_check: SoundCheck,
     pub level_check: LevelReading,
@@ -452,8 +454,9 @@ impl YapApp {
             selected_clip: None,
             waves: HashMap::new(),
             importing: 0,
-            hotkeys: Hotkeys::start(),
-            hotkey_problem: None,
+            // A test run must not take the user's keys.
+            hotkeys: hotkeys::Hotkeys::new(!launch.ephemeral),
+            strips: Strips::default(),
             guide: None,
             sound_check: SoundCheck::default(),
             level_check: LevelReading::default(),
@@ -476,10 +479,6 @@ impl YapApp {
             _subscriptions: subscriptions,
         };
         app.apply_theme(window);
-        // A test run must not take the user's keys.
-        if !launch.ephemeral {
-            app.register_hotkeys();
-        }
         let first_run = !launch.ephemeral
             && app.prefs.get("SetupGuideSeen").and_then(Value::as_bool) == Some(false);
         if let Some(step) = launch.guide.or(first_run.then_some(0)) {
@@ -632,7 +631,7 @@ impl YapApp {
 
     fn close_overlay(&mut self) {
         // A held row springs back to where it was.
-        if matches!(self.drag, Some(Drag::Row(_))) {
+        if matches!(self.drag, Some(Drag::Row(_) | Drag::Strip(_))) {
             self.drag = None;
             return;
         }
@@ -856,7 +855,10 @@ impl YapApp {
             Ok(value) => value,
             Err(error) => {
                 // Questions asked over and over stay quiet; the link says enough.
-                if !matches!(tag, "channels" | "levels" | "apps" | "sounds") {
+                if tag == "hotkeys" {
+                    // An engine from before it took them over.
+                    self.hotkeys.refused.clear();
+                } else if !matches!(tag, "channels" | "levels" | "apps" | "sounds") {
                     self.say(error);
                 }
                 return;
@@ -905,6 +907,10 @@ impl YapApp {
                     self.presets = names;
                 }
             }
+            "hotkeys" => {
+                self.hotkeys.refused =
+                    serde_json::from_value(value["refused"].clone()).unwrap_or_default();
+            }
             "soundCheck" => {
                 if let Ok(check) = serde_json::from_value(value) {
                     self.sound_check = check;
@@ -949,6 +955,7 @@ impl YapApp {
                     self.take_state(state);
                     self.plugin_host.forget();
                     self.listening = None;
+                    self.hotkeys.forget();
                     self.engine.request("presets", "presets.list", json!({}));
                     let volume = json!({ "volume": self.board.volume });
                     self.engine.send_fire_and_forget("sounds.volume", volume);
@@ -965,13 +972,10 @@ impl YapApp {
                 EngineEvent::PluginEditorSize { id, width, height } => {
                     self.plugin_host.resized(&id, width, height);
                 }
+                EngineEvent::Hotkey(action, error) => self.hotkey_used(action, error),
                 EngineEvent::Reply { tag, result } => self.take_reply(tag, result),
                 EngineEvent::Error(error) => self.say(error),
             }
-        }
-        while let Some(event) = self.hotkeys.poll() {
-            changed = true;
-            self.on_hotkey(event);
         }
         {
             let mut scan = self.scan.lock().unwrap();
@@ -1000,7 +1004,7 @@ impl YapApp {
             self.board.save();
         }
         self.meters = self.engine.read_meters();
-        if changed || self.meters.running || self.hears_headphones() {
+        if changed || self.capturing.is_some() || self.meters.running || self.hears_headphones() {
             cx.notify();
         }
     }
@@ -1013,13 +1017,16 @@ impl YapApp {
 
     /// The strip whose key the mixer shows: the one chosen, or the apps'.
     pub fn key_source(&self) -> String {
-        let chosen = self.prefs.text("MixerKey").unwrap_or("apps");
-        let there = chosen == "mic" || self.channel(chosen).is_some();
-        if there {
-            chosen.to_owned()
-        } else {
-            "apps".to_owned()
+        let chosen = self.prefs.text("MixerKey").unwrap_or_default();
+        let shown = self.shown_channels();
+        if chosen == "mic" || shown.iter().any(|c| c.id == chosen) {
+            return chosen.to_owned();
         }
+        // The first app, or what else there is.
+        shown
+            .iter()
+            .find(|c| !matches!(c.id.as_str(), "soundboard" | "input2"))
+            .map_or_else(|| "mic".to_owned(), |c| c.id.clone())
     }
 
     fn follow_mixer_key(&mut self, now: Instant) {
@@ -1055,6 +1062,7 @@ impl YapApp {
 
     /// Asks for what the engine does not announce, as often as the page needs it.
     fn ask(&mut self) {
+        self.hand_over_hotkeys();
         if self.resync && self.last_edit.elapsed() > EDIT_SETTLE {
             self.resync = false;
             self.engine.request("state", "audio.getState", json!({}));
@@ -1184,63 +1192,6 @@ impl YapApp {
         self.configure(json!({ "renderDeviceId": known }));
     }
 
-    // ---- Hotkeys ----
-
-    pub fn hotkey(&self, action: &str) -> Option<String> {
-        self.prefs
-            .get("Hotkeys")?
-            .get(action)?
-            .as_str()
-            .map(str::to_owned)
-    }
-
-    pub fn register_hotkeys(&mut self) {
-        self.hotkey_problem = None;
-        let keys = hotkeys::ACTIONS
-            .iter()
-            .map(|(action, _)| (*action).to_owned())
-            .chain(self.board.clips.iter().map(|clip| hotkeys::pad(&clip.id)))
-            .filter_map(|action| Some((action.clone(), self.hotkey(&action)?)))
-            .collect();
-        self.hotkeys.set(keys);
-    }
-
-    pub fn set_hotkey(&mut self, action: &str, keys: Option<String>) {
-        let mut all = self
-            .prefs
-            .get("Hotkeys")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        // One key does one thing: the newest wins.
-        all.retain(|name, value| name != action && value.as_str() != keys.as_deref());
-        if let Some(keys) = keys {
-            all.insert(action.to_owned(), json!(keys));
-        }
-        self.prefs.set("Hotkeys", Value::Object(all));
-        self.register_hotkeys();
-    }
-
-    fn on_hotkey(&mut self, event: HotkeyEvent) {
-        match event {
-            HotkeyEvent::Pressed(action) => match action.as_str() {
-                "mute" => self.set_muted(!self.audio.settings.muted),
-                "pushToTalk" => self.set_muted(false),
-                "monitor" => self.toggle_monitor(),
-                "stopSounds" => self.engine.send_fire_and_forget("sounds.stop", json!({})),
-                pad => {
-                    if let Some(clip) = hotkeys::pad_id(pad).map(str::to_owned) {
-                        self.play_sound(&clip);
-                    }
-                }
-            },
-            HotkeyEvent::Released => self.set_muted(true),
-            HotkeyEvent::Refused(keys) => {
-                self.hotkey_problem = Some(format!("Another app already uses {keys}."));
-            }
-        }
-    }
-
     // ---- Pointer and keyboard ----
 
     fn drag_to(&mut self, position: Point<Pixels>, fine: bool) {
@@ -1300,6 +1251,7 @@ impl YapApp {
                 }
             }
             Drag::Row(drag) => Self::drag_row(drag, position),
+            Drag::Strip(drag) => drag.follow(position),
         }
         self.drag = Some(drag);
     }
@@ -1336,6 +1288,7 @@ impl YapApp {
                 ..
             }) => self.edit_value(id),
             Some(Drag::Row(drag)) => self.drop_row(drag),
+            Some(Drag::Strip(drag)) => self.drop_strip(drag),
             _ => {}
         }
     }
@@ -1370,14 +1323,7 @@ impl YapApp {
                     self.board.save();
                 }
             }
-            EditTarget::GroupName(None) => {
-                self.engine.request(
-                    "channels.changed",
-                    "channels.addGroup",
-                    json!({ "name": name }),
-                );
-            }
-            EditTarget::GroupName(Some(id)) => {
+            EditTarget::ChannelName(id) => {
                 self.engine.request(
                     "channels.changed",
                     "channels.set",
@@ -1439,12 +1385,8 @@ impl YapApp {
         let key = event.keystroke.key.as_str();
         if let Some(action) = self.capturing.clone() {
             match hotkeys::from_keystroke(&event.keystroke) {
-                Ok(Some(keys)) => {
-                    self.capturing = None;
-                    self.set_hotkey(&action, Some(keys));
-                }
+                Ok(Some(keys)) => self.capture(&action, keys),
                 Ok(None) => {}
-                Err(problem) if self.settings_open => self.hotkey_problem = Some(problem.into()),
                 Err(problem) => self.say(problem),
             }
             return;
@@ -2097,7 +2039,7 @@ impl Render for YapApp {
         // Page parts that are gone must not keep their place.
         self.anchors.borrow_mut().remove("plugin");
         let body = if self.settings_open {
-            self.render_settings(cx, p).into_any_element()
+            self.render_settings(window, cx, p).into_any_element()
         } else {
             match self.tab {
                 MainTab::Mic => self.render_mic(cx, p).into_any_element(),
@@ -2135,6 +2077,16 @@ impl Render for YapApp {
                         }
                     }),
                 )
+                // Buttons 4 and 5 of a mouse can be hotkeys.
+                .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if let Some(action) = this.capturing.clone()
+                        && let Some(keys) = hotkeys::from_mouse(event.button, event.modifiers)
+                    {
+                        this.capture(&action, keys);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
                 .on_action(cx.listener(|this, _: &TogglePalette, window, cx| {
                     if this.guide.is_none() {
                         this.toggle_search(window);

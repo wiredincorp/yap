@@ -37,6 +37,8 @@ pub mod event {
     pub const PLUGIN_EDITOR: &str = "plugins.editor";
     /// An embedded plugin editor resized itself: `{id, width, height}` in physical pixels.
     pub const PLUGIN_EDITOR_SIZE: &str = "plugins.editorSize";
+    /// A global hotkey was used: `{action}`.
+    pub const HOTKEY: &str = "hotkeys.pressed";
 }
 
 pub mod error_code {

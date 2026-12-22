@@ -1,5 +1,5 @@
-//! The Mixer page: a strip for the microphone, the soundboard, each group of
-//! apps and a second input, with their levels in the stream (what other apps
+//! The Mixer page: a strip for the microphone, the soundboard, each shared app
+//! and a second input, with their levels in the stream (what other apps
 //! hear) and in the monitor (what you hear).
 
 use std::sync::Arc;
@@ -10,11 +10,12 @@ use serde_json::json;
 use crate::app::{ChainTarget, EditTarget, MainTab, YapApp};
 use crate::controls::render_master_meter;
 use crate::icons::icon;
-use crate::ipc::ChannelInfo;
+use crate::ipc::AppInfo;
 use crate::key_detector::Key;
 use crate::menu::{Action, MenuKind};
 use crate::mixes::MAX_MIXES;
 use crate::scale::px;
+use crate::strips::{Placed, keep_strip};
 use crate::theme::Palette;
 use crate::ui::{button, card, icon_button, id, quiet, text, title};
 use crate::values::ValueId;
@@ -29,6 +30,25 @@ pub fn strip_icon(id: &str) -> &'static str {
 
 /// App icons side by side in a strip; more are a number.
 const SHOWN_APPS: usize = 4;
+const STRIP_WIDTH: f32 = 138.0;
+const MIX_WIDTH: f32 = 190.0;
+
+/// What a strip says about its app.
+fn app_status(app: &AppInfo) -> String {
+    if let Some(error) = &app.error {
+        return error.clone();
+    }
+    let status = match (app.running, app.active) {
+        (false, _) => "Not open",
+        (_, true) => "Playing",
+        _ => "Quiet",
+    };
+    if app.speakers_off {
+        "Only others hear it".into()
+    } else {
+        status.into()
+    }
+}
 
 /// What a strip shows besides its faders.
 struct Strip {
@@ -64,14 +84,7 @@ impl YapApp {
         if let Some(channel) = self.mixer_fx.clone() {
             return self.render_channel_effects(&channel, cx, p);
         }
-        let mut row = div()
-            .id("strips")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_x_scroll()
-            .flex()
-            .gap_2();
+        let mut strips = Vec::new();
         let mic = Strip {
             id: "mic".into(),
             name: "Mic".into(),
@@ -86,13 +99,8 @@ impl YapApp {
             },
             signal: self.out_meter.level,
         };
-        row = row.child(self.render_strip(mic, cx, p));
-        let channels: Vec<ChannelInfo> = self.channels.channels.clone();
-        for channel in channels {
-            // A second input that is off is offered below instead.
-            if channel.id == "input2" && channel.enabled != Some(true) {
-                continue;
-            }
+        strips.push(self.place(mic, cx, p));
+        for channel in self.shown_channels() {
             let mut icons = Vec::new();
             let glyph = strip_icon(&channel.id);
             let detail = match channel.id.as_str() {
@@ -106,19 +114,14 @@ impl YapApp {
                     .or(channel.device_name.clone())
                     .unwrap_or_default(),
                 _ => {
-                    let apps: Vec<_> = self
-                        .apps
-                        .iter()
-                        .filter(|a| a.enabled && a.group.as_deref().unwrap_or("apps") == channel.id)
-                        .collect();
+                    let apps: Vec<_> = self.apps_in(&channel.id).collect();
                     icons = apps
                         .iter()
                         .take(SHOWN_APPS)
                         .map(|a| self.app_icon(a.path.as_deref()))
                         .collect();
                     match apps[..] {
-                        [] => "No apps yet".into(),
-                        [app] => app.name.clone(),
+                        [app] => app_status(app),
                         _ if apps.len() > SHOWN_APPS => format!("+{}", apps.len() - SHOWN_APPS),
                         _ => String::new(),
                     }
@@ -129,29 +132,31 @@ impl YapApp {
                 .get(&channel.id)
                 .map_or(0.0, |(_, meter)| meter.level);
             let effects = &channel.chain;
-            row = row.child(self.render_strip(
-                Strip {
-                    effects: if effects.bypassed {
-                        0
-                    } else {
-                        effects.effects.iter().filter(|e| e.enabled).count()
-                    },
-                    id: channel.id,
-                    name: channel.name,
-                    detail,
-                    apps: icons,
-                    icon: glyph,
-                    muted: channel.muted,
-                    signal: if channel.muted { 0.0 } else { signal },
+            let strip = Strip {
+                effects: if effects.bypassed {
+                    0
+                } else {
+                    effects.effects.iter().filter(|e| e.enabled).count()
                 },
-                cx,
-                p,
-            ));
+                id: channel.id,
+                name: channel.name,
+                detail,
+                apps: icons,
+                icon: glyph,
+                muted: channel.muted,
+                signal: if channel.muted { 0.0 } else { signal },
+            };
+            strips.push(self.place(strip, cx, p));
         }
         for mix in self.channels.mixes.clone() {
-            row = row.child(self.render_mix(&mix, cx, p));
+            strips.push(Placed {
+                id: mix.id.clone(),
+                width: MIX_WIDTH,
+                element: self.render_mix(&mix, cx, p).into_any_element(),
+            });
         }
-        row = row.child(self.render_additions(cx, p));
+        let end = self.render_additions(cx, p).into_any_element();
+        let row = self.render_strips(strips, end);
         div()
             .size_full()
             .px_3()
@@ -163,6 +168,14 @@ impl YapApp {
             .into_any_element()
     }
 
+    fn place(&mut self, strip: Strip, cx: &mut Context<Self>, p: Palette) -> Placed {
+        Placed {
+            id: strip.id.clone(),
+            width: STRIP_WIDTH,
+            element: self.render_strip(strip, cx, p).into_any_element(),
+        }
+    }
+
     fn render_strip(
         &mut self,
         strip: Strip,
@@ -171,7 +184,7 @@ impl YapApp {
     ) -> impl IntoElement + use<> {
         let mic = strip.id == "mic";
         let anchor = format!("strip {}", strip.id);
-        let typing = self.typing(&EditTarget::GroupName(Some(strip.id.clone())));
+        let typing = self.typing(&EditTarget::ChannelName(strip.id.clone()));
         let has_menu = !mic && strip.id != "soundboard";
         let lane = |app: &Self,
                     monitor: bool,
@@ -208,11 +221,18 @@ impl YapApp {
             anchor.clone(),
         );
         let muted = strip.muted;
+        // An app alone in its strip shows its own icon there.
+        let mut apps = strip.apps;
+        let face = if apps.len() == 1 {
+            apps.pop().flatten()
+        } else {
+            None
+        };
         card(p)
             .id(id(anchor.clone()))
-            .w(px(138.0))
-            .flex_none()
-            .h_full()
+            .cursor_grab()
+            .on_mouse_down(MouseButton::Left, Self::strip_grip(strip.id.clone(), cx))
+            .size_full()
             .p_3()
             .flex()
             .flex_col()
@@ -226,11 +246,19 @@ impl YapApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(icon(
-                        strip.icon,
-                        px(16.0),
-                        if muted { p.text_tertiary } else { p.accent },
-                    ))
+                    .child(match face {
+                        Some(face) => img(face)
+                            .size(px(18.0))
+                            .flex_none()
+                            .when(muted, |el| el.opacity(0.5))
+                            .into_any_element(),
+                        None => icon(
+                            strip.icon,
+                            px(16.0),
+                            if muted { p.text_tertiary } else { p.accent },
+                        )
+                        .into_any_element(),
+                    })
                     .child(match typing {
                         Some(line) => Self::typed_line(line, 13.0, p)
                             .flex_1()
@@ -248,6 +276,7 @@ impl YapApp {
                             .relative()
                             .size(px(26.0))
                             .child(self.track(anchor))
+                            .on_mouse_down(MouseButton::Left, keep_strip)
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
                                     this.open_menu(
@@ -269,7 +298,7 @@ impl YapApp {
                     .flex()
                     .items_center()
                     .gap(px(5.0))
-                    .children(strip.apps.into_iter().map(|image| match image {
+                    .children(apps.into_iter().map(|image| match image {
                         Some(image) => img(image).size(px(18.0)).flex_none().into_any_element(),
                         None => icon("icons/app.svg", px(16.0), p.text_tertiary).into_any_element(),
                     }))
@@ -295,6 +324,7 @@ impl YapApp {
                     .flex_none()
                     .flex()
                     .gap_1()
+                    .on_mouse_down(MouseButton::Left, keep_strip)
                     .child(
                         button(id(format!("mute {}", strip.id)), p)
                             .flex_1()
@@ -350,7 +380,6 @@ impl YapApp {
         let second = self
             .channel("input2")
             .is_some_and(|c| c.enabled != Some(true));
-        let naming = self.typing(&EditTarget::GroupName(None));
         let add = |app: &Self,
                    key: &'static str,
                    label: &'static str,
@@ -389,26 +418,7 @@ impl YapApp {
             .gap_1()
             .child(add(self, "add-app", "Share an app", MenuKind::AddApp, cx))
             .when(second, |el| {
-                el.child(add(
-                    self,
-                    "add-input",
-                    "Second input",
-                    MenuKind::SecondInput,
-                    cx,
-                ))
-            })
-            .child(match naming {
-                Some(line) => name_line(line).into_any_element(),
-                None => quiet("add-group", p)
-                    .px_2()
-                    .gap_2()
-                    .justify_start()
-                    .child(icon("icons/plus.svg", px(13.0), p.accent))
-                    .child(text("App group", 12.5, p.text_primary))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.run(Action::NewGroup, window, cx)),
-                    )
-                    .into_any_element(),
+                el.child(add(self, "add-input", "Input 2", MenuKind::SecondInput, cx))
             })
             .when(self.channels.mixes.len() < MAX_MIXES, |el| {
                 el.child(match self.typing(&EditTarget::MixName(None)) {

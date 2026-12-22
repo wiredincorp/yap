@@ -17,12 +17,13 @@ use tokio::net::windows::named_pipe::NamedPipeServer;
 use tokio::sync::{Notify, broadcast, mpsc};
 
 use crate::audio::{self, AudioControllerConfig, AudioHandle, SoundCheckRequest};
+use crate::hotkeys::{self, Hotkey, HotkeyEvent, Hotkeys};
 use crate::info;
 use crate::pipe::PipeSecurity;
 use crate::protocol::{
     MAX_LINE_BYTES, Outgoing, PROTOCOL_VERSION, Request, error_code, event, method,
 };
-use crate::settings::AudioSettingsPatch;
+use crate::settings::{AudioSettingsPatch, HeadphoneSettingsPatch};
 
 /// Windows reports one logical device change as a burst of callbacks; wait for
 /// the burst to settle before re-listing.
@@ -58,6 +59,7 @@ struct Shared {
     sounds: Arc<crate::sounds::Sounds>,
     apps: Arc<crate::sounds::AppAudio>,
     channels: Arc<crate::channels::Channels>,
+    hotkeys: Arc<Hotkeys>,
 }
 
 pub struct Server {
@@ -120,6 +122,7 @@ impl Server {
             plugin_probe: config.plugin_probe.clone(),
         })?;
 
+        let (hotkey_used, mut hotkeys_used) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
             devices,
             audio,
@@ -148,7 +151,24 @@ impl Server {
                 ),
             )),
             channels,
+            hotkeys: Arc::new(Hotkeys::start(move |used| {
+                let _ = hotkey_used.send(used);
+            })),
         });
+        {
+            // One after another, so push to talk ends after it began. Weak, so
+            // the hotkeys end with the server.
+            let shared = Arc::downgrade(&shared);
+            tokio::spawn(async move {
+                while let Some(used) = hotkeys_used.recv().await {
+                    let Some(shared) = shared.upgrade() else {
+                        break;
+                    };
+                    use_hotkey(&shared, used).await;
+                }
+            });
+        }
+        crate::app_strips::separate(&shared.channels, &shared.apps, true);
         // Routed apps and the second input follow the microphone path: their
         // captures start once audio runs (at its rate) and once the app or
         // device is there, and stop with them. Channel chains follow its rate.
@@ -286,6 +306,93 @@ async fn accept_loop(
             () = &mut shutdown => return Ok(()),
         }
     }
+}
+
+/// Does what a hotkey is for, the way the app would, so clients see the result
+/// through the usual events.
+async fn use_hotkey(shared: &Arc<Shared>, used: HotkeyEvent) {
+    let audio = &shared.audio;
+    let configure = |patch: AudioSettingsPatch| async move {
+        audio
+            .configure(patch)
+            .await
+            .map_or(Ok(()), |done| done.map(|_| ()))
+    };
+    let mute = |muted: bool| {
+        configure(AudioSettingsPatch {
+            muted: Some(muted),
+            ..Default::default()
+        })
+    };
+    let hotkey = match used {
+        HotkeyEvent::Released => {
+            if let Err(error) = mute(true).await {
+                crate::warn!("hotkey: {error}");
+            }
+            return;
+        }
+        HotkeyEvent::Pressed(hotkey) => hotkey,
+    };
+    let Some(state) = audio.state().await else {
+        return;
+    };
+    let settings = state.settings;
+    let result = match hotkey.action.as_str() {
+        hotkeys::PUSH_TO_TALK => mute(false).await,
+        "mute" => mute(!settings.muted).await,
+        "monitor" => {
+            configure(AudioSettingsPatch {
+                monitor_enabled: Some(!settings.monitor_enabled),
+                ..Default::default()
+            })
+            .await
+        }
+        "bypass" => {
+            let mut chain = settings.chain;
+            chain.bypassed = !chain.bypassed;
+            audio
+                .set_chain(chain)
+                .await
+                .map_or(Ok(()), |done| done.map(|_| ()))
+        }
+        "headphones" => audio
+            .configure_headphones(HeadphoneSettingsPatch {
+                enabled: Some(!settings.headphones.enabled),
+                ..Default::default()
+            })
+            .await
+            .map_or(Ok(()), |done| done.map(|_| ())),
+        "stopSounds" => shared.sounds.stop(None),
+        _ => match hotkey.sound {
+            Some(sound) => {
+                let sounds = Arc::clone(&shared.sounds);
+                // Reading a long file takes a moment.
+                tokio::task::spawn_blocking(move || {
+                    if sounds
+                        .playing()
+                        .iter()
+                        .any(|playing| playing.id == sound.id)
+                    {
+                        return sounds.stop(Some(&sound.id));
+                    }
+                    let path = std::path::Path::new(&sound.path);
+                    sounds.play(&sound.id, path, sound.start_ms, sound.end_ms, sound.gain)
+                })
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()))
+            }
+            None => Err(format!("nothing to do for \"{}\"", hotkey.action)),
+        },
+    };
+    if let Err(error) = &result {
+        crate::warn!("hotkey: {error}");
+    }
+    let line = Outgoing::event(
+        event::HOTKEY,
+        json!({ "action": hotkey.action, "error": result.err() }),
+    )
+    .to_line();
+    let _ = shared.events.send(line.into());
 }
 
 /// Pushes a fresh device list to every client whenever Windows reports a change.
@@ -479,7 +586,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol": PROTOCOL_VERSION,
                 "pid": std::process::id(),
-                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "presets.manage.v1", "presets.large.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "channels.listen.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "chain.noiseSuppression.inline.v1", "asio.buffer.v1", "mixes.v1", "mixes.user.v1", "apps.output.v1", "chain.noiseSuppression.highQuality.v1"],
+                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "presets.manage.v1", "presets.large.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "channels.listen.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "chain.noiseSuppression.inline.v1", "asio.buffer.v1", "mixes.v1", "mixes.user.v1", "apps.output.v1", "chain.noiseSuppression.highQuality.v1", "hotkeys.v1", "apps.channels.v1"],
             }),
         ),
         method::ENGINE_SHUTDOWN => {
@@ -574,6 +681,19 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
         "sounds.play" | "sounds.stop" | "sounds.state" | "sounds.volume" | "apps.list"
         | "apps.set" | "apps.setOutput" => {
             mixer_request(shared, request.method.as_str(), request.params, id).await
+        }
+        "hotkeys.set" => {
+            let keys = request.params.get("hotkeys").cloned().unwrap_or_default();
+            match serde_json::from_value::<Vec<Hotkey>>(keys) {
+                Ok(keys) => {
+                    let hotkeys = Arc::clone(&shared.hotkeys);
+                    let refused = tokio::task::spawn_blocking(move || hotkeys.set(keys)).await;
+                    Outgoing::result(id, json!({ "refused": refused.unwrap_or_default() }))
+                }
+                Err(error) => {
+                    Outgoing::error(Some(id), error_code::INVALID_PARAMS, error.to_string())
+                }
+            }
         }
         "soundCheck.start" | "soundCheck.stop" | "soundCheck.state" => {
             let request = match request.method.as_str() {
@@ -877,6 +997,7 @@ async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) ->
                     group,
                     off_speakers,
                 )?;
+                crate::app_strips::separate(&channels, &apps, false);
                 Ok(json!({ "apps": apps.list(), "output": apps.output().state() }))
             }
             "apps.setOutput" => {
@@ -949,7 +1070,7 @@ async fn channels_request(shared: &Shared, method: &str, params: Value, id: u64)
             }
             "channels.addGroup" => {
                 let name = name().ok_or("expected \"name\"")?;
-                let id = channels.add_group(&name)?;
+                let id = channels.add_group(&name, None)?;
                 let mut result = list(&channels);
                 result["id"] = json!(id);
                 Ok(result)

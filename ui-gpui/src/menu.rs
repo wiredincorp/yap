@@ -50,6 +50,8 @@ pub enum MenuKind {
     MixOutputs(String),
     /// Where apps go that leave the speakers.
     QuietOutput,
+    /// A sound to give a hotkey.
+    HotkeySound,
 }
 
 pub struct Menu {
@@ -134,9 +136,7 @@ pub enum Action {
     PasteEq,
     OpenEq,
     AdvancedEq,
-    NewGroup,
-    RenameGroup(String),
-    RemoveGroup(String),
+    RenameChannel(String),
     NewMix,
     RenameMix(String),
     RemoveMix(String),
@@ -570,18 +570,14 @@ impl YapApp {
             MenuKind::KeySource => {
                 let current = self.key_source();
                 let mic = ("mic".to_owned(), "Mic".to_owned(), "icons/mic.svg");
-                let channels = self
-                    .channels
-                    .channels
-                    .iter()
-                    .filter(|c| c.id != "input2" || c.enabled == Some(true))
-                    .map(|c| {
-                        (
-                            c.id.clone(),
-                            c.name.clone(),
-                            crate::mixer::strip_icon(&c.id),
-                        )
-                    });
+                let shown = self.shown_channels();
+                let channels = shown.iter().map(|c| {
+                    (
+                        c.id.clone(),
+                        c.name.clone(),
+                        crate::mixer::strip_icon(&c.id),
+                    )
+                });
                 std::iter::once(mic)
                     .chain(channels)
                     .map(|(id, name, glyph)| {
@@ -728,6 +724,16 @@ impl YapApp {
                     .danger(),
             ],
             MenuKind::MixOutputs(mix) => self.mix_output_items(mix),
+            MenuKind::HotkeySound => self
+                .board
+                .clips
+                .iter()
+                .filter(|clip| self.hotkey(&hotkeys::pad(&clip.id)).is_none())
+                .map(|clip| {
+                    item("", clip.name.clone(), Action::SoundHotkey(clip.id.clone()))
+                        .icon("icons/grid.svg")
+                })
+                .collect(),
             MenuKind::QuietOutput => self.quiet_output_items(),
             MenuKind::Clip(clip) => {
                 let color = self.board.clip(clip).and_then(|c| c.color.clone());
@@ -830,51 +836,29 @@ impl YapApp {
     fn channel_items(&self, channel: &str) -> Vec<Item> {
         let mut items = Vec::new();
         if channel != "soundboard" && channel != "input2" {
-            for app in self
-                .apps
-                .iter()
-                .filter(|a| a.enabled && a.group.as_deref().unwrap_or("apps") == channel)
-            {
-                items.push(
-                    item(
-                        "Apps here",
-                        app.name.clone(),
-                        Action::App(json!({ "exe": app.exe, "enabled": false })),
-                    )
-                    .detail("Click to stop sharing")
-                    .icon("icons/app.svg")
-                    .image(self.app_icon(app.path.as_deref()))
-                    .checked(true),
-                );
-            }
-            for app in self
-                .apps
-                .iter()
-                .filter(|a| !a.enabled || a.group.as_deref().unwrap_or("apps") != channel)
-            {
-                let patch =
-                    json!({ "exe": app.exe, "name": app.name, "enabled": true, "group": channel });
-                items.push(
-                    item("Add an app", app.name.clone(), Action::App(patch))
-                        .detail(match (app.enabled, app.active) {
-                            (true, _) => "Moves here from its group",
-                            (_, true) => "Playing sound now",
-                            _ => "Not playing",
-                        })
-                        .icon("icons/app.svg")
-                        .image(self.app_icon(app.path.as_deref())),
-                );
-            }
             items.extend(self.speaker_items(channel));
-            if channel != "apps" {
+            // Only the channel for apps there is no room for has more than one.
+            let alone = channel != "apps";
+            if alone {
                 items.push(
-                    item("Group", "Rename", Action::RenameGroup(channel.into()))
+                    item("App", "Rename", Action::RenameChannel(channel.into()))
                         .icon("icons/edit.svg"),
                 );
+            }
+            for app in self.apps_in(channel) {
+                let name = if alone {
+                    "Stop sharing".to_owned()
+                } else {
+                    format!("Stop sharing {}", app.name)
+                };
                 items.push(
-                    item("Group", "Remove", Action::RemoveGroup(channel.into()))
-                        .icon("icons/trash.svg")
-                        .danger(),
+                    item(
+                        "App",
+                        name,
+                        Action::App(json!({ "exe": app.exe, "enabled": false })),
+                    )
+                    .icon("icons/close.svg")
+                    .danger(),
                 );
             }
         }
@@ -1272,22 +1256,12 @@ impl YapApp {
             Action::PasteEq => self.paste_eq(cx),
             Action::OpenEq => self.choose_eq(cx),
             Action::AdvancedEq => self.start_advanced_eq(),
-            Action::NewGroup => {
-                self.begin_edit(EditTarget::GroupName(None), "New group".into(), window)
-            }
-            Action::RenameGroup(id) => {
+            Action::RenameChannel(id) => {
                 let name = self
                     .channel(&id)
                     .map(|c| c.name.clone())
                     .unwrap_or_default();
-                self.begin_edit(EditTarget::GroupName(Some(id)), name, window);
-            }
-            Action::RemoveGroup(id) => {
-                self.engine.request(
-                    "channels.changed",
-                    "channels.removeGroup",
-                    json!({ "id": id }),
-                );
+                self.begin_edit(EditTarget::ChannelName(id), name, window);
             }
             Action::NewMix => {
                 let number = self.channels.mixes.len() + 1;

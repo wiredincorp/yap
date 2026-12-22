@@ -1,26 +1,38 @@
-//! Global hotkeys: they work while another app has the keyboard. Stored in
-//! ui.json as "Ctrl+Alt+M", as the WinUI app writes them.
+//! Global hotkeys: they work while another app has the keyboard. Kept in
+//! ui.json as "Ctrl+Alt+M" and handed to the engine, which registers and
+//! carries them out, so they also work while this window is closed.
 
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread;
-use std::time::Duration;
+use std::time::Instant;
 
-use gpui::Keystroke;
-use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_APP, WM_HOTKEY,
-};
+use gpui::{Keystroke, Modifiers, MouseButton, NavigationDirection};
+use serde_json::{Value, json};
 
-/// The actions Settings lists: the ui.json key and its title.
-pub const ACTIONS: [(&str, &str); 4] = [
-    ("mute", "Mute or unmute"),
-    ("pushToTalk", "Push to talk"),
-    ("monitor", "Listen to yourself on or off"),
-    ("stopSounds", "Stop all sounds"),
+use crate::app::YapApp;
+
+/// The actions Settings lists: the ui.json key, its title and what it does.
+pub const ACTIONS: [(&str, &str, &str); 6] = [
+    ("mute", "Mute", "Press to mute, press again to talk."),
+    (
+        "pushToTalk",
+        "Push to talk",
+        "Hold to talk. Letting go mutes you.",
+    ),
+    (
+        "monitor",
+        "Hear yourself",
+        "Turns listening to your own mic on or off.",
+    ),
+    (
+        "bypass",
+        "Mic effects",
+        "Turns all your mic effects off or back on.",
+    ),
+    (
+        "headphones",
+        "Headphone effects",
+        "Turns the effects on what you hear on or off.",
+    ),
+    ("stopSounds", "Stop all sounds", ""),
 ];
 
 /// The action that plays one sound; the WinUI app's name for it too.
@@ -30,15 +42,6 @@ pub fn pad(sound: &str) -> String {
 
 pub fn pad_id(action: &str) -> Option<&str> {
     action.strip_prefix("pad:")
-}
-
-#[derive(Debug, Clone)]
-pub enum HotkeyEvent {
-    Pressed(String),
-    /// Push to talk was let go.
-    Released,
-    /// Windows refused a key, usually because another app has it.
-    Refused(String),
 }
 
 const NAMED: [(&str, u32); 28] = [
@@ -91,23 +94,6 @@ fn virtual_key(name: &str) -> Option<u32> {
     (1..=24).contains(&number).then_some(0x6F + number)
 }
 
-/// Reads "Ctrl+Alt+M" into RegisterHotKey's modifier flags and virtual key.
-fn parse(text: &str) -> Option<(u32, u32)> {
-    let mut parts: Vec<&str> = text.split('+').map(str::trim).collect();
-    let key = virtual_key(parts.pop()?)?;
-    let mut modifiers = 0;
-    for part in parts {
-        modifiers |= match part.to_ascii_lowercase().as_str() {
-            "alt" => 1,
-            "ctrl" | "control" => 2,
-            "shift" => 4,
-            "win" | "windows" => 8,
-            _ => return None,
-        };
-    }
-    Some((modifiers, key))
-}
-
 /// The hotkey a key press means, or why it cannot be one. `Ok(None)` while
 /// only modifiers are down.
 pub fn from_keystroke(stroke: &Keystroke) -> Result<Option<String>, &'static str> {
@@ -144,120 +130,150 @@ pub fn from_keystroke(stroke: &Keystroke) -> Result<Option<String>, &'static str
     if !(held.control || held.alt || held.platform || alone) {
         return Err("Add Ctrl, Alt or Win, or that key would stop typing in every app.");
     }
-    let mut parts = Vec::new();
-    for (down, label) in [
+    let mut parts = modifier_names(*held);
+    parts.push(&name);
+    Ok(Some(parts.join("+")))
+}
+
+/// The hotkey a mouse button means: only the two at the side can be one.
+pub fn from_mouse(button: MouseButton, held: Modifiers) -> Option<String> {
+    let name = match button {
+        MouseButton::Navigate(NavigationDirection::Back) => "Mouse 4",
+        MouseButton::Navigate(NavigationDirection::Forward) => "Mouse 5",
+        _ => return None,
+    };
+    let mut parts = modifier_names(held);
+    parts.push(name);
+    Some(parts.join("+"))
+}
+
+/// The modifiers in the order hotkeys are written.
+pub fn modifier_names(held: Modifiers) -> Vec<&'static str> {
+    [
         (held.control, "Ctrl"),
         (held.alt, "Alt"),
         (held.shift, "Shift"),
         (held.platform, "Win"),
-    ] {
-        if down {
-            parts.push(label.to_owned());
-        }
-    }
-    parts.push(name);
-    Ok(Some(parts.join("+")))
+    ]
+    .into_iter()
+    .filter_map(|(down, name)| down.then_some(name))
+    .collect()
 }
 
-const APPLY: u32 = WM_APP + 1;
-
-/// The thread that owns the registrations.
+/// The hotkeys as the engine has them.
 pub struct Hotkeys {
-    thread: u32,
-    updates: Sender<Vec<(String, String)>>,
-    events: Receiver<HotkeyEvent>,
+    enabled: bool,
+    /// What it was last given.
+    given: Option<Value>,
+    /// The actions whose keys another app has.
+    pub refused: Vec<String>,
+    /// The one used last, to light it up.
+    pub used: Option<(String, Instant)>,
 }
 
 impl Hotkeys {
-    pub fn start() -> Self {
-        let (updates, incoming) = channel::<Vec<(String, String)>>();
-        let (outgoing, events) = channel();
-        let (ready, started) = channel();
-        thread::Builder::new()
-            .name("yap-gpui-hotkeys".into())
-            .spawn(move || run(&incoming, &outgoing, &ready))
-            .expect("spawn hotkey thread");
+    pub fn new(enabled: bool) -> Self {
         Self {
-            thread: started.recv().unwrap_or_default(),
-            updates,
-            events,
+            enabled,
+            given: None,
+            refused: Vec::new(),
+            used: None,
         }
     }
 
-    /// Replaces every registration with `keys`: action and "Ctrl+Alt+M".
-    pub fn set(&self, keys: Vec<(String, String)>) {
-        if self.updates.send(keys).is_ok() {
-            // SAFETY: posts a plain message to our own thread's queue.
-            unsafe {
-                let _ = PostThreadMessageW(self.thread, APPLY, WPARAM(0), LPARAM(0));
-            }
-        }
-    }
-
-    pub fn poll(&self) -> Option<HotkeyEvent> {
-        self.events.try_recv().ok()
+    /// Another engine: it has none yet.
+    pub fn forget(&mut self) {
+        self.given = None;
+        self.refused.clear();
     }
 }
 
-fn run(
-    incoming: &Receiver<Vec<(String, String)>>,
-    events: &Sender<HotkeyEvent>,
-    ready: &Sender<u32>,
-) {
-    let mut active: Vec<(String, u32)> = Vec::new();
-    // SAFETY: a message loop on this thread; hotkeys are registered and
-    // removed on the thread that receives them, as Windows requires.
-    unsafe {
-        let mut message = MSG::default();
-        // Creates the queue before anyone posts to it.
-        let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
-        let _ = ready.send(GetCurrentThreadId());
-        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-            match message.message {
-                APPLY => {
-                    let Ok(keys) = incoming.try_recv() else {
-                        continue;
-                    };
-                    for id in 0..active.len() {
-                        let _ = UnregisterHotKey(None, id as i32 + 1);
-                    }
-                    active.clear();
-                    for (action, text) in keys {
-                        let id = active.len() as i32 + 1;
-                        let registered = parse(&text).filter(|(modifiers, key)| {
-                            RegisterHotKey(
-                                None,
-                                id,
-                                HOT_KEY_MODIFIERS(*modifiers) | MOD_NOREPEAT,
-                                *key,
-                            )
-                            .is_ok()
-                        });
-                        match registered {
-                            Some((_, key)) => active.push((action, key)),
-                            None => {
-                                let _ = events.send(HotkeyEvent::Refused(text));
-                            }
-                        }
-                    }
-                }
-                WM_HOTKEY => {
-                    let Some((action, key)) = active.get(message.wParam.0.wrapping_sub(1)).cloned()
-                    else {
-                        continue;
-                    };
-                    let _ = events.send(HotkeyEvent::Pressed(action.clone()));
-                    if action == "pushToTalk" {
-                        // Hotkeys only report presses; watch for the release.
-                        while GetAsyncKeyState(key as i32) < 0 {
-                            thread::sleep(Duration::from_millis(8));
-                        }
-                        let _ = events.send(HotkeyEvent::Released);
-                    }
-                }
-                _ => {}
-            }
+impl YapApp {
+    pub fn hotkey(&self, action: &str) -> Option<String> {
+        self.prefs
+            .get("Hotkeys")?
+            .get(action)?
+            .as_str()
+            .map(str::to_owned)
+    }
+
+    /// What has a hotkey now: the title of an action or the name of a sound.
+    fn hotkey_title(&self, action: &str) -> Option<String> {
+        if let Some(id) = pad_id(action) {
+            return self.board.clip(id).map(|clip| clip.name.clone());
         }
+        let known = ACTIONS.iter().find(|(name, ..)| *name == action)?;
+        Some(known.1.to_owned())
+    }
+
+    /// Gives an action the keys just pressed for it.
+    pub fn capture(&mut self, action: &str, keys: String) {
+        self.capturing = None;
+        let had = self
+            .prefs
+            .get("Hotkeys")
+            .and_then(Value::as_object)
+            .and_then(|all| {
+                all.iter()
+                    .find(|(name, value)| *name != action && value.as_str() == Some(&keys))
+            })
+            .and_then(|(name, _)| self.hotkey_title(name));
+        if let Some(had) = had {
+            self.say(format!("{keys} was on {had}. It moved here."));
+        }
+        self.set_hotkey(action, Some(keys));
+    }
+
+    pub fn set_hotkey(&mut self, action: &str, keys: Option<String>) {
+        let mut all = self
+            .prefs
+            .get("Hotkeys")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        // One key does one thing: the newest wins.
+        all.retain(|name, value| name != action && value.as_str() != keys.as_deref());
+        if let Some(keys) = keys {
+            all.insert(action.to_owned(), json!(keys));
+        }
+        self.prefs.set("Hotkeys", Value::Object(all));
+    }
+
+    /// Keeps the engine's hotkeys the same as ours. It uses them itself, so
+    /// they also work while this window is closed. None while a new one is
+    /// being pressed, or an old one would act instead.
+    pub fn hand_over_hotkeys(&mut self) {
+        if !self.hotkeys.enabled {
+            return;
+        }
+        let actions = ACTIONS.iter().filter_map(|(action, ..)| {
+            Some(json!({ "action": action, "keys": self.hotkey(action)? }))
+        });
+        let sounds = self.board.clips.iter().filter_map(|clip| {
+            let action = pad(&clip.id);
+            Some(json!({
+                "action": action, "keys": self.hotkey(&action)?,
+                "sound": self.sound_params(clip),
+            }))
+        });
+        let wanted = if self.capturing.is_some() {
+            json!([])
+        } else {
+            Value::Array(actions.chain(sounds).collect())
+        };
+        if self.hotkeys.given.as_ref() != Some(&wanted) {
+            self.engine
+                .request("hotkeys", "hotkeys.set", json!({ "hotkeys": wanted }));
+            self.hotkeys.given = Some(wanted);
+        }
+    }
+
+    pub fn hotkey_used(&mut self, action: String, error: Option<String>) {
+        if let Some(error) = error {
+            self.say(error);
+        }
+        self.engine.request("sounds", "sounds.state", json!({}));
+        self.hotkeys.used = Some((action, Instant::now()));
     }
 }
 
@@ -266,12 +282,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_the_keys_the_winui_app_writes() {
-        assert_eq!(parse("Ctrl+Alt+M"), Some((3, 0x4D)));
-        assert_eq!(parse("Num 5"), Some((0, 0x65)));
-        assert_eq!(parse("Shift+F13"), Some((4, 0x7C)));
-        assert_eq!(parse("Ctrl+"), None);
-        assert_eq!(parse("Hyper+M"), None);
+    fn side_buttons_of_a_mouse_can_be_hotkeys() {
+        let back = MouseButton::Navigate(NavigationDirection::Back);
+        assert_eq!(from_mouse(back, Modifiers::default()).unwrap(), "Mouse 4");
+        assert_eq!(
+            from_mouse(back, Modifiers::control()).unwrap(),
+            "Ctrl+Mouse 4"
+        );
+        assert_eq!(from_mouse(MouseButton::Left, Modifiers::default()), None);
     }
 
     #[test]
