@@ -27,8 +27,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  DOTNET_NOLOGO: "true"
-  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
   # Pinned Inno Setup used to compile installer/yap.iss.
   INNO_SETUP_URL: https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe
   INNO_SETUP_SHA256: 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0
@@ -55,18 +53,12 @@ jobs:
         with:
           cache-on-failure: true
 
-      - name: Install .NET 10 SDK
-        uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 10.0.x
-
       - name: Install cargo-deny
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
 
-      # Engine build, rustfmt, clippy -D warnings, cargo test, cargo-deny,
-      # then app build and dotnet test.
+      # Build, rustfmt, clippy -D warnings, cargo test and cargo-deny.
       - name: Build and test
         run: ./build.ps1 -Configuration Release -Deny
 
@@ -84,6 +76,12 @@ jobs:
 
       - name: Build unsigned installer
         run: ./installer/build-installer.ps1 -SkipBuild -IsccPath $env:ISCC_PATH
+
+      # Installs a published yap, then this one over it as its updater does.
+      - name: Test the update from an installed yap
+        run: ./installer/test-update.ps1 -Installer (Get-Item dist/yap-setup-*-x64-unsigned.exe).FullName
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Upload unsigned installer
         uses: actions/upload-artifact@v4
