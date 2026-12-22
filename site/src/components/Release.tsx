@@ -8,7 +8,7 @@ const POINTS = [
   { value: '4 tabs', label: 'Easier to find things', note: 'Mic, Headphones, Mixer, Soundboard' },
 ];
 
-/** What the newest version changed: the short film and three facts. */
+/** What the newest version changed: the short film, three facts and why. */
 export function Release() {
   return (
     <section id="new" className="bg-paper px-5 py-24 md:px-10 md:py-40">
@@ -26,10 +26,9 @@ export function Release() {
           width={1920}
           height={1080}
           controls
-          muted
           playsInline
           preload="none"
-          aria-label="A 43-second tour of the new yap app. It has no sound; captions are in the picture."
+          aria-label="A 50-second tour of the new yap app, set to music. Captions are in the picture."
           initial={{ opacity: 0, y: 40 }}
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true, amount: 0.2 }}
@@ -46,6 +45,11 @@ export function Release() {
             </div>
           ))}
         </dl>
+
+        <p className="mt-10 max-w-2xl text-[17px] leading-snug text-ink/70 md:text-[20px]">
+          We ditched WinUI, the toolkit behind the old window, for GPUI. It draws yap straight on your graphics card.
+          yap is still an alpha, so expect rough edges and changes between builds.
+        </p>
       </div>
     </section>
   );

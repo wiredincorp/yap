@@ -36,14 +36,14 @@ function Key({ children }: { children: React.ReactNode }) {
 function Narrow() {
   const ref = useRef<HTMLDivElement>(null);
   const { scrollYProgress } = useScroll({ target: ref, offset: ['start end', 'end start'] });
-  const a = useTransform(scrollYProgress, [0, 1], ['12%', '-12%']);
-  const b = useTransform(scrollYProgress, [0, 1], ['-4%', '4%']);
+  const a = useTransform(scrollYProgress, [0, 1], ['10%', '0%']);
+  const b = useTransform(scrollYProgress, [0, 1], ['0%', '10%']);
   const shots = [
     { src: '/shots/yap-narrow-effects.png', alt: 'Effects in a narrow window', y: a },
     { src: '/shots/yap-narrow-editor.png', alt: 'The equalizer in a narrow window', y: b },
   ];
   return (
-    <div ref={ref} className="mt-8 grid grid-cols-2 gap-2 md:gap-4">
+    <div ref={ref} className="mt-8 grid grid-cols-2 gap-2 pb-[16%] md:gap-4">
       {shots.map((s) => (
         <m.img
           key={s.src}
@@ -183,9 +183,9 @@ export function Features() {
           <Shot
             label="Mixer"
             title="One slider for them. One for you."
-            body="Share music or a game with your call, and set how loud it is for others and for yourself."
+            body="Every app you share gets its own strip. Hold one and drag it to put them in your order."
             src="/shots/yap-mixer.png"
-            alt="The Mixer tab with sliders for a mic, a soundboard, app audio and a second input"
+            alt="The Mixer tab with a strip each for a mic, a soundboard, a second input, a music app and a game"
             delay={0.08}
           />
 
@@ -221,6 +221,26 @@ export function Features() {
             >
               Plugin guide
             </a>
+          </Card>
+
+          <Card className="grid items-center gap-x-10 bg-ink/5 md:col-span-6 md:grid-cols-[1fr_1.4fr]">
+            <div>
+              <p className="label text-ink/60">Hotkeys</p>
+              <p className="mt-6 text-[24px] leading-[1.1] font-bold tracking-[-0.035em] md:text-[30px]">
+                Mute from anywhere, even in a game.
+              </p>
+              <p className="mt-4 text-[15px] leading-snug text-ink/70">
+                Mute, push to talk, switch your effects or play a sound. Keys and side mouse buttons keep working while
+                yap is in the tray.
+              </p>
+              <a
+                href="/docs/#hotkeys"
+                className="mt-6 inline-flex h-10 items-center rounded-lg bg-ink px-4 text-[14px] font-semibold text-paper transition-transform active:scale-95 dark:bg-volt dark:text-night"
+              >
+                Hotkey guide
+              </a>
+            </div>
+            <Window src="/shots/yap-hotkeys.png" alt="The Hotkeys page with keys set for mute, push to talk, stopping sounds and an air horn" />
           </Card>
 
           <Card className="bg-ink/5 md:col-span-2">

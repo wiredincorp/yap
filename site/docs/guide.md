@@ -10,11 +10,15 @@ yap looks for updates by itself. When one is ready, a blue button takes the plac
 
 ## Set up your mic
 
+The first time you open yap, a short guide walks you through these steps. Open it again from **Settings › About**.
+
 1. Click the mic button at the bottom left. Pick your microphone.
 2. In the same place, pick your virtual mic. This is the virtual cable that carries your voice to other apps. If you have none, install [VB-CABLE](https://vb-audio.com/Cable/), which is free.
 3. Press **Start** at the bottom right and speak. The **In** and **Out** bars should move.
 
 To hear yourself, turn on the headphones button beside the meters. Wear headphones, or your speakers will feed back into the mic.
+
+To hear how you sound to others, press `Ctrl+K` and choose **Sound check**. It records ten seconds and plays them back.
 
 ## Effects and presets
 
@@ -26,7 +30,7 @@ Press `Ctrl+1` for **Mic**. Open **Presets** and pick a starting point such as *
 - **Set the amount:** point at the effect's icon and scroll. With `Ctrl` held, scrolling works anywhere on the effect.
 - **Edit:** click it. In the EQ, drag the dots, and use **Band** to add up to sixteen.
 
-Choose **Save** beside the preset name to keep your changes.
+Choose **Save** beside the preset name to keep your changes. The preset menu can also rename, duplicate, import and export your presets.
 
 To sort your plugins, open **Settings › Plugins**. Star your favorites, and switch off the ones you never use.
 
@@ -40,13 +44,19 @@ To sort your plugins, open **Settings › Plugins**. Star your favorites, and sw
 
 Press `Ctrl+4` and choose **Add sounds**. You can also drop in audio files, or a video to take the sound from it. Click a sound to play it and **Stop all** to silence everything.
 
-Use the **…** on a sound to trim it, set its volume, or give it a color or picture. Drag sounds to reorder them. Choose **Small**, **Medium**, **Large** or **List** at the top right.
+Use the **…** on a sound to trim it, set its volume, or give it a color or picture. Drag sounds to reorder them. Right-click a sound and choose **Set a hotkey** to play it from any app. Choose **Small**, **Medium**, **Large** or **List** at the top right.
 
 ## App audio
 
 1. Start the music or game you want to share. Press `Ctrl+3` for **Mixer** and choose **Share an app**. Leave your call app off, or people will hear themselves.
 2. Use the **Others** slider for what your call or stream hears, and **You** for your own headphones.
 3. If you already hear the app through Windows, keep **You** at zero so you don't hear it twice.
+
+Every app you share has its own strip, with its own sliders, mute and effects. Hold a strip and drag it to change the order.
+
+- **Hide an app from your speakers:** open the **…** on its strip. Others still hear it. This needs an output you don't listen to, such as a spare virtual cable.
+- **Extra mix:** adds another mix for a recorder or a second app, with its own levels and output.
+- **Key:** under the levels, yap names the key of the music that is playing.
 
 ## Headphones
 
@@ -56,9 +66,12 @@ Press `Ctrl+2` and turn on **Headphone effects** to tune everything you hear. Th
 
 ## Hotkeys
 
-Set these in **Settings › Hotkeys**. They work from any app, and while the yap window is closed: mute, push to talk, hear yourself, and stop all sounds.
+Set these in **Settings › Hotkeys**. Choose **Add**, then press the keys or a side mouse button. They work from any app, also while the yap window is closed.
 
-Inside yap, `Ctrl+1` to `Ctrl+4` switch tabs, `Ctrl+K` searches everything, `Ctrl+,` or a click on the yap logo opens Settings, and `Esc` goes back.
+- **Voice:** mute, push to talk, hear yourself, mic effects and headphone effects.
+- **Soundboard:** stop all sounds, and one for each sound.
+
+Inside yap, `Ctrl+1` to `Ctrl+4` switch tabs, `Ctrl+K` searches everything, `Ctrl+,` or a click on the yap logo opens Settings, and `Esc` goes back. `Ctrl +` and `Ctrl -` change the size of everything, up to 150%.
 
 ## Troubleshooting
 

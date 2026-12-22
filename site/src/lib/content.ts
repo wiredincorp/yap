@@ -77,6 +77,8 @@ export const SPECS: [string, string][] = [
   ['Presets', 'Five starting points, plus your own'],
   ['Appearance', 'Light, dark, system · Solid, Mica, Mica Alt, Acrylic'],
   ['Soundboard', 'Up to 96 sounds'],
+  ['Hotkeys', 'From any app, with side mouse buttons'],
+  ['Status', 'Alpha'],
   ['Install', 'About 45 MB, per user, no admin prompt'],
   ['License', 'MIT OR Apache-2.0'],
 ];
