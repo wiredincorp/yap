@@ -6,13 +6,15 @@ use std::path::PathBuf;
 use gpui::{
     AnyElement, ClickEvent, Context, ExternalPaths, Hsla, MouseButton, ObjectFit,
     PathPromptOptions, Pixels, Point, Window, canvas, div, fill, img, linear_color_stop,
-    linear_gradient, point, prelude::*, px, rgb, size,
+    linear_gradient, point, prelude::*, rgb, size,
 };
 use serde_json::json;
 
 use crate::app::{Drag, EditTarget, Ghost, YapApp};
+use crate::hotkeys;
 use crate::icons::icon;
 use crate::menu::{Action, MenuKind};
+use crate::scale::{dp, px};
 use crate::store::{MAX_SOUNDS, PAD_COLORS, SOUND_EXTENSIONS, SoundClip, import_sound, wave_peaks};
 use crate::theme::Palette;
 use crate::ui::{button, card, icon_button, id, text, title};
@@ -287,7 +289,7 @@ impl YapApp {
             .anchors
             .borrow()
             .get("board")
-            .map_or(least, |b| f32::from(b.size.width) - 24.0);
+            .map_or(least, |b| dp(b.size.width) - 24.0);
         // Longer rows than four across only leave space between name and length.
         let most = if list { 4.0 } else { f32::MAX };
         let columns = ((across + 8.0) / (least + 8.0)).floor().clamp(1.0, most);
@@ -329,6 +331,13 @@ impl YapApp {
             anchor.clone(),
         );
         let ghost = clip.name.clone();
+        let action = hotkeys::pad(&clip.id);
+        let capturing = self.capturing.as_ref() == Some(&action);
+        let hotkey = if capturing {
+            Some("Press keys…".to_owned())
+        } else {
+            self.hotkey(&action)
+        };
         let group = format!("pad-group-{index}");
         let open = self.menu.as_ref().is_some_and(|m| m.anchor == anchor);
         let name = match typing {
@@ -445,7 +454,10 @@ impl YapApp {
                             .when(progress.is_some(), |el| {
                                 el.child(icon("icons/stop.svg", px(11.0), ink))
                             })
-                            .child(text(seconds(clip.length_ms()), 11.0, faint)),
+                            .children(hotkey.map(|keys| text(keys, 11.0, faint)))
+                            .when(!capturing, |el| {
+                                el.child(text(seconds(clip.length_ms()), 11.0, faint))
+                            }),
                     ),
             )
             .child(
@@ -510,8 +522,8 @@ impl YapApp {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, _| {
-                        let width = f32::from(bounds.size.width);
-                        let height = f32::from(bounds.size.height);
+                        let width = dp(bounds.size.width);
+                        let height = dp(bounds.size.height);
                         let step = width / peaks.len().max(1) as f32;
                         for (i, peak) in peaks.iter().enumerate() {
                             let at = i as f32 / peaks.len() as f32;
@@ -554,8 +566,8 @@ impl YapApp {
                     let Some(bounds) = this.anchors.borrow().get("wave").copied() else {
                         return;
                     };
-                    let at = f32::from(event.position.x - bounds.origin.x)
-                        / f32::from(bounds.size.width).max(1.0);
+                    let at =
+                        dp(event.position.x - bounds.origin.x) / dp(bounds.size.width).max(1.0);
                     // The nearer end follows the pointer.
                     let last = (at - end).abs() < (at - start).abs();
                     this.trim(&press, last, f64::from(at.clamp(0.0, 1.0)));

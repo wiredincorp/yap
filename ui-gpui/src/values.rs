@@ -45,6 +45,8 @@ pub enum ValueId {
     BoardVolume,
     ClipVolume(String),
     TintStrength,
+    /// How loud a channel (or "mic") is in one of the user's own mixes.
+    MixLevel(String, String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -250,7 +252,7 @@ impl YapApp {
             ValueId::Band(_, _, _, BandParam::Q) => log(0.1, 40.0, 1.0, Unit::Plain),
             ValueId::QuickEq(_) => bipolar(12.0),
             ValueId::InputGain | ValueId::HeadphoneGain => bipolar(24.0),
-            ValueId::Fader(..) => linear(0.0, 1.0, 1.0, Unit::Fraction),
+            ValueId::Fader(..) | ValueId::MixLevel(..) => linear(0.0, 1.0, 1.0, Unit::Fraction),
             ValueId::ClipVolume(_) | ValueId::BoardVolume => linear(0.0, 2.0, 1.0, Unit::Fraction),
             ValueId::TintStrength => linear(0.0, 1.0, 0.5, Unit::Fraction),
         }
@@ -291,6 +293,13 @@ impl YapApp {
             ValueId::BoardVolume => self.board.volume,
             ValueId::ClipVolume(id) => self.board.clip(id).map_or(1.0, |c| c.volume as f32),
             ValueId::TintStrength => self.tint.strength,
+            ValueId::MixLevel(mix, channel) => self.mix(mix).map_or(0.0, |mix| {
+                if channel == "mic" {
+                    mix.mic
+                } else {
+                    mix.levels.get(channel).copied().unwrap_or(0.0)
+                }
+            }),
         }
     }
 
@@ -372,6 +381,21 @@ impl YapApp {
                     clip.volume = f64::from(value);
                 }
                 self.save_board = true;
+            }
+            ValueId::MixLevel(mix, channel) => {
+                if let Some(mix) = self.channels.mixes.iter_mut().find(|m| m.id == *mix) {
+                    if channel == "mic" {
+                        mix.mic = value;
+                    } else {
+                        mix.levels.insert(channel.clone(), value);
+                    }
+                }
+                let patch = if channel == "mic" {
+                    json!({ "id": mix, "mic": value })
+                } else {
+                    json!({ "id": mix, "levels": { channel.as_str(): value } })
+                };
+                self.queue("mixes.set", &format!("{mix} {channel}"), patch);
             }
             ValueId::TintStrength => {
                 self.tint.strength = value;

@@ -5,9 +5,10 @@
 
 use gpui::{
     Bounds, Hsla, LineCap, LineJoin, PathBuilder, PathStyle, Pixels, StrokeOptions, Window, canvas,
-    fill, point, prelude::*, px, rgba, size,
+    fill, point, prelude::*, rgba, size,
 };
 
+use crate::scale::{dp, px};
 use crate::theme::{Palette, ThemeMode};
 
 /// Draws a 270-degree GPU rotary knob (from 135° to 405°), lit between `from`
@@ -22,14 +23,14 @@ pub fn render_rotary_knob(
     canvas(
         |bounds, _, _| bounds,
         move |bounds, _, window: &mut Window, _| {
-            let w = f32::from(bounds.size.width);
-            let h = f32::from(bounds.size.height);
+            let w = dp(bounds.size.width);
+            let h = dp(bounds.size.height);
             let diameter = w.min(h);
             if diameter < 12.0 {
                 return;
             }
-            let cx = f32::from(bounds.origin.x) + w * 0.5;
-            let cy = f32::from(bounds.origin.y) + h * 0.5;
+            let cx = dp(bounds.origin.x) + w * 0.5;
+            let cy = dp(bounds.origin.y) + h * 0.5;
             let arc_r = diameter * 0.44;
             // A large knob shows its value in the middle, so its needle is
             // only a mark at the edge.
@@ -125,8 +126,8 @@ pub fn render_mix_ring(amount: f32, shown: f32, color: Hsla, palette: Palette) -
         |bounds, _, _| bounds,
         move |bounds, _, window: &mut Window, _| {
             let center = bounds.center();
-            let (cx, cy) = (f32::from(center.x), f32::from(center.y));
-            let r = f32::from(bounds.size.width) * 0.5 - 2.0 - 7.0 * (1.0 - shown);
+            let (cx, cy) = (dp(center.x), dp(center.y));
+            let r = dp(bounds.size.width) * 0.5 - 2.0 - 7.0 * (1.0 - shown);
             paint_arc(
                 window,
                 cx,
@@ -203,8 +204,8 @@ pub fn render_studio_meter(level: f32, peak_hold: f32, palette: Palette) -> impl
     canvas(
         |bounds, _, _| bounds,
         move |bounds, _, window: &mut Window, _| {
-            let w = f32::from(bounds.size.width);
-            let h = f32::from(bounds.size.height);
+            let w = dp(bounds.size.width);
+            let h = dp(bounds.size.height);
             if w < 8.0 || h < 4.0 {
                 return;
             }
@@ -294,14 +295,14 @@ pub fn render_vertical_fader(
             bounds
         },
         move |bounds, _, window: &mut Window, _| {
-            let w = f32::from(bounds.size.width);
-            let h = f32::from(bounds.size.height);
+            let w = dp(bounds.size.width);
+            let h = dp(bounds.size.height);
             if w < 14.0 || h < 28.0 {
                 return;
             }
-            let cx = f32::from(bounds.origin.x) + w * 0.5;
-            let top = f32::from(bounds.origin.y) + 9.0;
-            let bottom = f32::from(bounds.origin.y) + h - 9.0;
+            let cx = dp(bounds.origin.x) + w * 0.5;
+            let top = dp(bounds.origin.y) + 9.0;
+            let bottom = dp(bounds.origin.y) + h - 9.0;
             let rail_h = (bottom - top).max(1.0);
             let thumb_y = bottom - rail_h * level;
 
@@ -429,15 +430,15 @@ pub fn render_master_meter(
     canvas(
         |bounds, _, _| bounds,
         move |bounds, _, window: &mut Window, _| {
-            let w = f32::from(bounds.size.width);
-            let h = f32::from(bounds.size.height);
+            let w = dp(bounds.size.width);
+            let h = dp(bounds.size.height);
             if w < 6.0 || h < 16.0 {
                 return;
             }
             let r = px(w * 0.42);
             window.paint_quad(fill(bounds, palette.rail).corner_radii(r));
 
-            let bottom = f32::from(bounds.origin.y) + h;
+            let bottom = dp(bounds.origin.y) + h;
             if level > 0.008 {
                 let fh = (h * level).max(3.0);
                 window.paint_quad(
@@ -452,7 +453,7 @@ pub fn render_master_meter(
                 );
             }
             if peak_hold > 0.015 {
-                let py = (bottom - h * peak_hold).max(f32::from(bounds.origin.y));
+                let py = (bottom - h * peak_hold).max(dp(bounds.origin.y));
                 window.paint_quad(
                     fill(
                         Bounds::new(
@@ -488,9 +489,9 @@ pub fn render_slider(norm: f32, from: f32, color: Hsla, palette: Palette) -> imp
     canvas(
         |_, _, _| (),
         move |bounds, _, window: &mut Window, _| {
-            let left = f32::from(bounds.origin.x) + SLIDER_INSET;
-            let run = (f32::from(bounds.size.width) - 2.0 * SLIDER_INSET).max(1.0);
-            let middle = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let left = dp(bounds.origin.x) + SLIDER_INSET;
+            let run = (dp(bounds.size.width) - 2.0 * SLIDER_INSET).max(1.0);
+            let middle = dp(bounds.origin.y) + dp(bounds.size.height) * 0.5;
             let mut bar = |from: f32, to: f32, height: f32, color: Hsla| {
                 window.paint_quad(
                     fill(

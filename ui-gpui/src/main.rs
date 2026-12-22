@@ -10,6 +10,7 @@ mod controls;
 mod effects;
 mod eq_canvas;
 mod footer;
+mod guide;
 mod headphones;
 mod hotkeys;
 mod icons;
@@ -18,10 +19,13 @@ mod ipc;
 mod key_detector;
 mod menu;
 mod mixer;
+mod mixes;
 mod plugin_host;
 mod plugins;
+mod preset_files;
 mod presets;
 mod rows;
+mod scale;
 mod settings;
 mod soundboard;
 mod store;
@@ -37,9 +41,13 @@ use gpui::{
 use gpui_platform::application;
 use serde_json::json;
 
-use crate::app::{CloseOverlay, Launch, MainTab, OpenSettings, SettingsTab, TogglePalette, YapApp};
+use crate::app::{
+    CloseOverlay, Larger, Launch, MainTab, NormalSize, OpenSettings, SettingsTab, Smaller,
+    TogglePalette, YapApp,
+};
 use crate::icons::YapAssets;
 use crate::ipc::default_pipe_name;
+use crate::scale::LEAST;
 use crate::store::Prefs;
 use crate::theme::ThemeMode;
 
@@ -52,6 +60,7 @@ fn parse_args() -> (Launch, Option<(f32, f32)>) {
         theme: None,
         tab: MainTab::Mic,
         settings: None,
+        guide: None,
         update: None,
     };
     let mut window = None;
@@ -89,6 +98,7 @@ fn parse_args() -> (Launch, Option<(f32, f32)>) {
                     Some((width.parse().ok()?, height.parse().ok()?))
                 });
             }
+            "--guide" => launch.guide = args.next().and_then(|step| step.parse().ok()),
             "--tab" => {
                 let name = args.next().unwrap_or_default().to_lowercase();
                 if let Some(tab) = MainTab::ALL
@@ -120,6 +130,10 @@ fn main() {
             cx.bind_keys([
                 KeyBinding::new("ctrl-k", TogglePalette, None),
                 KeyBinding::new("ctrl-,", OpenSettings, None),
+                KeyBinding::new("ctrl-=", Larger, None),
+                KeyBinding::new("ctrl-+", Larger, None),
+                KeyBinding::new("ctrl--", Smaller, None),
+                KeyBinding::new("ctrl-0", NormalSize, None),
                 KeyBinding::new("escape", CloseOverlay, None),
             ]);
             let prefs = Prefs::load(false);
@@ -135,7 +149,7 @@ fn main() {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(380.0), px(520.0))),
+                    window_min_size: Some(size(px(LEAST.0), px(LEAST.1))),
                     window_background: WindowBackgroundAppearance::MicaBackdrop,
                     titlebar: Some(TitlebarOptions {
                         title: Some("yap".into()),

@@ -5,7 +5,7 @@
 ## 1.6.0-a
 
 yap has a new app. It opens about twice as fast, looks simpler and keeps your
-settings, presets and sounds.
+settings, presets and sounds. yap is still an alpha.
 
 ### Faster
 
@@ -18,6 +18,7 @@ settings, presets and sounds.
 - **Tabs at the top**: Mic, Headphones, Mixer and Soundboard. `Ctrl+1` to `Ctrl+4` switch between them.
 - **Mic and virtual mic**: one button at the bottom left picks both.
 - **Presets**: at the top of the effect list, with starting points like Clean voice, Podcast and Game chat.
+- **Interface size**: 100% to 150% in **Settings › Appearance**, or `Ctrl +` and `Ctrl -`.
 - **Settings**: Appearance, Audio, Hotkeys, Plugins and About are tabs now. Click the yap logo or press `Ctrl+,`.
 
 ### Effects
@@ -25,7 +26,8 @@ settings, presets and sounds.
 - **Long lists scroll**: the mouse wheel moves the list when it doesn't fit.
 - **Set the amount with the wheel**: point at an effect's icon and scroll. `Ctrl` and the wheel works anywhere on the effect.
 - **Drag to reorder**: pull an effect sideways to remove it.
-- **EQ**: up to 16 bands, with the note under each one.
+- **EQ**: up to 16 bands, with the note under each one, smoother curves and clean edges.
+- **Your presets**: rename, duplicate, import and export them from the preset menu. Names can have capitals and spaces.
 
 ### Headphones
 
@@ -36,11 +38,14 @@ settings, presets and sounds.
 ### Mixer
 
 - **Others and You**: every sound has one slider for your call and one for your ears.
-- **Key**: shows the musical key of what is playing.
+- **Extra mixes**: make another mix for a recorder or a second app, with its own levels.
+- **Hide an app from your speakers**: others still hear it, you don't. It needs an output you don't listen to, such as a spare virtual cable.
+- **Key**: names the key of what is playing, under the levels. It listens for a few seconds and stays put instead of jumping around.
 
 ### Soundboard
 
 - **Full color**: pads and the list show each sound's color.
+- **Hotkeys for single sounds**: right-click a sound and choose **Set a hotkey**.
 - **More room**: up to 96 sounds, as small, medium or large pads or a list.
 
 ### Plugins
@@ -48,16 +53,16 @@ settings, presets and sounds.
 - **Side by side**: folders on the left, plugins on the right.
 - **Favorites**: star the ones you like and switch off the ones you don't.
 
-### Not in the new app yet
+### Setup and sound check
 
-- **Setup guide and sound check**: pick your mic at the bottom left and turn on the headphones button to hear yourself.
-- **Hotkeys for single sounds**: mute, push to talk, listen and stop all still work everywhere.
-- **Preset files**: importing, exporting and renaming presets.
-- **Extra mixes**: also hiding a shared app from your own speakers.
-- **Interface scale**: yap follows the scale set in Windows.
+- **Setup guide**: five short steps from picking your mic to being heard in Discord. Open it again from **Settings › About**.
+- **Mic level**: talk for five seconds and yap says if your mic is too quiet, too loud or just right.
+- **Sound check**: record ten seconds and hear how you sound to others.
 
-Need one of these today? Turn off **Update automatically** in **Settings › About**
-and stay on [1.5.0-a](https://github.com/wiredincorp/yap/releases/tag/v1.5.0-a).
+### Why a new app
+
+- **We dropped WinUI for GPUI**: the old window was built with Microsoft's WinUI. The new one uses GPUI, which draws straight on your graphics card. That is why it opens faster and takes less space.
+- **Still an alpha**: yap works day to day, but expect rough edges and changes between builds.
 
 ## 1.5.0-a
 

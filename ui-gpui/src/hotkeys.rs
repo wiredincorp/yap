@@ -23,6 +23,15 @@ pub const ACTIONS: [(&str, &str); 4] = [
     ("stopSounds", "Stop all sounds"),
 ];
 
+/// The action that plays one sound; the WinUI app's name for it too.
+pub fn pad(sound: &str) -> String {
+    format!("pad:{sound}")
+}
+
+pub fn pad_id(action: &str) -> Option<&str> {
+    action.strip_prefix("pad:")
+}
+
 #[derive(Debug, Clone)]
 pub enum HotkeyEvent {
     Pressed(String),

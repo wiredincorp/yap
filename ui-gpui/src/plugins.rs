@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, PathPromptOptions,
-    Stateful, UniformListScrollHandle, div, prelude::*, px, uniform_list,
+    Stateful, UniformListScrollHandle, div, prelude::*, uniform_list,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -16,6 +16,7 @@ use serde_json::json;
 use crate::app::{Edit, EditTarget, YapApp};
 use crate::icons::icon;
 use crate::menu::{Action, MenuKind};
+use crate::scale::{dp, px};
 use crate::store::{PluginEntry, plugin_folders, read_data, write_data};
 use crate::theme::{Palette, take_keyboard};
 use crate::ui::{Tip, button, card, icon_button, id, quiet, scroll_fades, text};
@@ -800,7 +801,7 @@ impl YapApp {
             .anchors
             .borrow()
             .get("library")
-            .map_or(1000.0, |b| f32::from(b.size.width));
+            .map_or(1000.0, |b| dp(b.size.width));
         let two = width >= TWO_PANES;
         let (scanning, message) = {
             let scan = self.scan.lock().unwrap();

@@ -3,15 +3,17 @@
 use std::sync::LazyLock;
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, FontWeight, MouseButton, div, prelude::*, px, rgb,
+    AnyElement, ClipboardItem, Context, Div, FontWeight, MouseButton, SharedString, div,
+    prelude::*, rgb,
 };
 use serde_json::{Value, json};
 
 use crate::app::{SettingsTab, YapApp};
-use crate::hotkeys::ACTIONS;
+use crate::hotkeys::{self, ACTIONS};
 use crate::icons::icon;
 use crate::ipc::engine_path;
 use crate::menu::MenuKind;
+use crate::scale::{SCALES, px};
 use crate::store::scan_plugins;
 use crate::theme::{BackdropKind, Palette, TINTS, take_keyboard};
 use crate::ui::{button, card, icon_button, id, quiet, text, title};
@@ -35,7 +37,12 @@ fn section(name: &'static str, p: Palette) -> Div {
 }
 
 /// A setting: its name and what it does on the left, its control on the right.
-fn row(name: &'static str, detail: &'static str, control: impl IntoElement, p: Palette) -> Div {
+fn row(
+    name: impl Into<SharedString>,
+    detail: &'static str,
+    control: impl IntoElement,
+    p: Palette,
+) -> Div {
     div()
         .min_h(px(48.0))
         .py_1()
@@ -87,6 +94,11 @@ impl YapApp {
             this.theme_choice = THEMES[choice].into();
             this.prefs.set("Theme", json!(THEMES[choice]));
         });
+        let size = SCALES.iter().position(|s| *s == self.scale_choice());
+        let labels = SCALES.map(|percent| format!("{percent}%"));
+        let sizes = self.choices("size", &labels, size, cx, p, |this, choice| {
+            this.set_scale(SCALES[choice]);
+        });
         let kinds = BackdropKind::ALL.map(BackdropKind::label);
         let kind = BackdropKind::ALL.iter().position(|k| *k == self.backdrop);
         let backgrounds = self.choices("background", &kinds, kind, cx, p, |this, choice| {
@@ -135,6 +147,12 @@ impl YapApp {
                 }),
             )
             .child(row("Theme", "", themes, p))
+            .child(row(
+                "Interface size",
+                "Ctrl + and Ctrl − change it too.",
+                sizes,
+                p,
+            ))
             .child(row(
                 "Background",
                 "Acrylic blurs what is behind yap. Mica takes on your wallpaper.",
@@ -294,7 +312,15 @@ impl YapApp {
                     )),
             );
         }
+        let level_check = self.render_level_check(cx, p);
+        let sound_check = self.render_sound_check(cx, p);
         page.child(
+            section("Check your sound", p)
+                .gap_3()
+                .child(level_check)
+                .child(sound_check),
+        )
+        .child(
             section("Microphone", p)
                 .child(row(
                     "Input",
@@ -345,58 +371,87 @@ impl YapApp {
         .into_any_element()
     }
 
+    /// A button that takes the next key press, and one to clear it.
+    fn hotkey_control(&self, action: String, cx: &mut Context<Self>, p: Palette) -> Div {
+        let keys = self.hotkey(&action);
+        let capturing = self.capturing.as_ref() == Some(&action);
+        let label = if capturing {
+            "Press keys…".into()
+        } else {
+            keys.clone().unwrap_or_else(|| "Set".into())
+        };
+        let clear = action.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                button(id(format!("set {action}")), p)
+                    .min_w(px(120.0))
+                    .when(capturing, |el| {
+                        el.bg(p.accent)
+                            .text_color(p.on_accent)
+                            .hover(move |s| s.bg(p.accent))
+                    })
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        take_keyboard(window);
+                        this.hotkey_problem = None;
+                        this.capturing =
+                            (this.capturing.as_ref() != Some(&action)).then(|| action.clone());
+                        cx.notify();
+                    })),
+            )
+            .child(
+                icon_button(
+                    id(format!("clear {clear}")),
+                    "icons/close.svg",
+                    p.text_secondary,
+                    p,
+                )
+                .when(keys.is_none(), |el| el.invisible())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_hotkey(&clear, None);
+                    cx.notify();
+                })),
+            )
+    }
+
     fn render_hotkeys(&mut self, cx: &mut Context<Self>, p: Palette) -> AnyElement {
         let mut page =
             section("Hotkeys", p).child(text("They work in every app.", 11.5, p.text_secondary));
         for (action, name) in ACTIONS {
-            let keys = self.hotkey(action);
-            let capturing = self.capturing == Some(action);
-            let label = if capturing {
-                "Press keys…".into()
-            } else {
-                keys.clone().unwrap_or_else(|| "Set".into())
-            };
-            let control = div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(
-                    button(id(format!("set {action}")), p)
-                        .min_w(px(120.0))
-                        .when(capturing, |el| {
-                            el.bg(p.accent)
-                                .text_color(p.on_accent)
-                                .hover(move |s| s.bg(p.accent))
-                        })
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            take_keyboard(window);
-                            this.hotkey_problem = None;
-                            this.capturing = (this.capturing != Some(action)).then_some(action);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    icon_button(
-                        id(format!("clear {action}")),
-                        "icons/close.svg",
-                        p.text_secondary,
-                        p,
-                    )
-                    .when(keys.is_none(), |el| el.invisible())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_hotkey(action, None);
-                        cx.notify();
-                    })),
-                );
-            page = page.child(row(name, "", control, p));
+            page = page.child(row(name, "", self.hotkey_control(action.into(), cx, p), p));
         }
-        page.children(
+        let page = page.children(
             self.hotkey_problem
                 .clone()
                 .map(|problem| text(problem, 12.0, p.amber)),
-        )
-        .into_any_element()
+        );
+        let clips = self.board.clips.clone();
+        let mut sounds = section("Sounds", p);
+        if clips.is_empty() {
+            sounds = sounds.child(text(
+                "Add sounds to the soundboard to give each one a hotkey.",
+                12.5,
+                p.text_secondary,
+            ));
+        }
+        for clip in clips {
+            sounds = sounds.child(row(
+                clip.name,
+                "",
+                self.hotkey_control(hotkeys::pad(&clip.id), cx, p),
+                p,
+            ));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(page)
+            .child(sounds)
+            .into_any_element()
     }
 
     pub fn scan(&mut self) {
@@ -653,6 +708,14 @@ impl YapApp {
                         link("report", "icons/popout.svg", "Report a problem").on_click(
                             |_, _, cx| cx.open_url("https://github.com/wiredincorp/yap/issues"),
                         ),
+                    )
+                    .child(
+                        link("guide", "icons/sparkle.svg", "Setup guide").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.open_guide(0);
+                                cx.notify();
+                            },
+                        )),
                     )
                     .child(
                         link("diagnostics", "icons/copy.svg", "Copy diagnostics")

@@ -357,11 +357,37 @@ impl Default for MicMix {
     }
 }
 
+/// Where one of the user's mixes plays.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MixOutput {
+    pub device_id: String,
+    pub device_name: Option<String>,
+    pub running: bool,
+    pub error: Option<String>,
+    /// For a virtual cable: the recording side other apps pick.
+    pub recording_id: Option<String>,
+}
+
+/// A mix of the user's own: how loud the mic and each channel are in it.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MixInfo {
+    pub id: String,
+    pub name: String,
+    pub muted: bool,
+    pub mic: f32,
+    /// By channel; one that is missing is not in the mix.
+    pub levels: HashMap<String, f32>,
+    pub outputs: Vec<MixOutput>,
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ChannelList {
     pub channels: Vec<ChannelInfo>,
     pub mic: MicMix,
+    pub mixes: Vec<MixInfo>,
     pub running: bool,
     pub id: Option<String>,
 }
@@ -380,6 +406,66 @@ pub struct AppInfo {
     pub group: Option<String>,
     /// Its executable, for its icon.
     pub path: Option<String>,
+    /// Asked to leave the speakers while it is shared.
+    pub off_speakers: bool,
+    /// It has left them.
+    pub speakers_off: bool,
+    pub output_error: Option<String>,
+}
+
+/// Where shared apps go when they leave the speakers.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppOutput {
+    pub enabled: bool,
+    pub device_id: Option<String>,
+    pub device_name: Option<String>,
+    /// Whether Windows still lets yap move apps.
+    pub available: bool,
+    pub problem: Option<String>,
+}
+
+impl Default for AppOutput {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            device_id: None,
+            device_name: None,
+            available: true,
+            problem: None,
+        }
+    }
+}
+
+/// Recording a few seconds of the finished mic, then playing them back.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SoundCheck {
+    /// "recording", "waiting", "playing", "done" or "stopped".
+    pub phase: String,
+    pub seconds: f32,
+    pub position: f32,
+    pub peak_db: Option<f32>,
+    pub output: Option<String>,
+    pub error: Option<String>,
+}
+
+impl SoundCheck {
+    pub fn is_active(&self) -> bool {
+        matches!(self.phase.as_str(), "recording" | "waiting" | "playing")
+    }
+}
+
+/// How loud the microphone was over five seconds of talking.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LevelReading {
+    pub measuring: bool,
+    pub progress: f32,
+    pub speech_peak_db: Option<f32>,
+    pub loudest_db: Option<f32>,
+    pub floor_db: Option<f32>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]

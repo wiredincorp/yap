@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{Context, ExternalPaths, FontWeight, PathPromptOptions, div, prelude::*, px};
+use gpui::{Context, ExternalPaths, FontWeight, PathPromptOptions, div, prelude::*};
 use serde_json::{Value, json};
 
 use crate::app::{ChainTarget, YapApp};
@@ -12,47 +12,14 @@ use crate::cables::{self, Route};
 use crate::chain_types::{EffectConfig, EffectKind, EqBand, EqShape};
 use crate::icons::icon;
 use crate::ipc::AudioDeviceInfo;
-use crate::key_detector::{KeyDetector, NOTES};
 use crate::menu::{Action, MenuKind};
+use crate::scale::px;
 use crate::theme::Palette;
 use crate::ui::{button, card, id, quiet, text, title};
 use crate::values::{QUICK_EQ, ValueId};
 
 /// Larger than any setup: a file above this is something else.
 const MAX_SETUP_BYTES: u64 = 256 * 1024;
-
-/// How much of each note is heard: twelve bars of `width`.
-pub fn render_notes(detector: &KeyDetector, width: f32, gap: f32, p: Palette) -> gpui::Div {
-    let mut notes = div().flex().items_end().gap(px(gap));
-    for (note, level) in NOTES.iter().zip(detector.levels()) {
-        let level = if detector.hears_sound { level } else { 0.0 };
-        notes = notes.child(
-            div()
-                .w(px(width))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_1()
-                .child(
-                    div()
-                        .h(px(40.0))
-                        .w_full()
-                        .rounded(px(4.0))
-                        .bg(p.rail)
-                        .flex()
-                        .items_end()
-                        .overflow_hidden()
-                        .child(div().w_full().h(px(40.0 * level)).bg(p.accent)),
-                )
-                .child(text(
-                    *note,
-                    if width < 14.0 { 9.0 } else { 10.5 },
-                    p.text_tertiary,
-                )),
-        );
-    }
-    notes
-}
 
 impl YapApp {
     pub fn paste_eq(&mut self, cx: &mut Context<Self>) {
@@ -550,13 +517,12 @@ impl YapApp {
 
     fn render_key(&self, p: Palette) -> impl IntoElement + use<> {
         let on = self.audio.settings.headphones.enabled;
-        let (headline, hint) = match (&self.detector.estimate, self.detector.hears_sound) {
-            (Some(key), _) => (key.clone(), "Key of what is playing"),
+        let (headline, hint) = match (self.detector.key(), self.detector.hears_sound()) {
+            (Some(key), _) => (key.to_string(), "Key of what is playing"),
             _ if !on => ("—".into(), "Turn on headphone effects to detect the key"),
             (_, true) => ("Listening…".into(), "Needs a few seconds of music"),
             _ => ("—".into(), "Play some music to detect its key"),
         };
-        let notes = render_notes(&self.detector, 14.0, 5.0, p);
         card(p)
             .flex_none()
             .p_4()
@@ -580,6 +546,5 @@ impl YapApp {
                             .child(text(hint, 11.5, p.text_secondary)),
                     ),
             )
-            .child(notes)
     }
 }

@@ -8,17 +8,19 @@ use std::time::Instant;
 
 use gpui::{
     Bounds, Context, FontWeight, KeyDownEvent, MouseButton, Pixels, RenderImage, ScrollHandle,
-    Window, canvas, div, img, prelude::*, px,
+    Window, canvas, div, img, prelude::*,
 };
 use serde_json::{Value, json};
 
 use crate::app::{ChainTarget, Edit, EditTarget, MainTab, SettingsTab, YapApp};
 use crate::cables;
 use crate::chain_types::{EffectConfig, EffectKind, PluginRef};
+use crate::hotkeys;
 use crate::icons::icon;
 use crate::ipc::AudioDeviceInfo;
 use crate::plugins::{Field, PluginGroup, View};
 use crate::presets::{STARTERS, new_effect, starter};
+use crate::scale::{dp, px};
 use crate::store::{PAD_COLORS, PluginEntry, new_id};
 use crate::theme::{Palette, take_keyboard};
 use crate::ui::{id, scroll_fades, text};
@@ -43,6 +45,11 @@ pub enum MenuKind {
     LibraryFilter(Field),
     /// A plugin in the library.
     Plugin(String),
+    /// One of the user's own mixes.
+    Mix(String),
+    MixOutputs(String),
+    /// Where apps go that leave the speakers.
+    QuietOutput,
 }
 
 pub struct Menu {
@@ -88,6 +95,10 @@ pub enum Action {
     LoadPreset(String),
     LoadStarter(usize),
     NamePreset,
+    RenamePreset(String),
+    DuplicatePreset(String),
+    ImportPreset,
+    ExportPreset(String),
     DeletePreset(String),
     AddEffect(EffectKind),
     AddPlugin(Arc<PluginEntry>),
@@ -126,6 +137,21 @@ pub enum Action {
     NewGroup,
     RenameGroup(String),
     RemoveGroup(String),
+    NewMix,
+    RenameMix(String),
+    RemoveMix(String),
+    Mix(Value),
+    /// Takes a shared app off the speakers, or puts it back.
+    HideApp(String, bool),
+    QuietOutput(String, String),
+    /// Opens another menu in this one's place.
+    Open(MenuKind),
+    SoundHotkey(String),
+    ClearSoundHotkey(String),
+    SetupGuide,
+    SoundCheck,
+    LevelCheck,
+    Scale(u32),
     OpenUrl(&'static str),
     Dismiss,
 }
@@ -139,12 +165,14 @@ pub struct Item {
     /// An app's own icon, in place of `icon`.
     image: Option<Arc<RenderImage>>,
     pub danger: bool,
+    /// Shown, but it cannot be picked; its detail says why.
+    taken: bool,
     /// A colour shown as a swatch; the inner `None` is no colour.
     swatch: Option<Option<u32>>,
     pub action: Action,
 }
 
-fn item(section: &'static str, title: impl Into<String>, action: Action) -> Item {
+pub fn item(section: &'static str, title: impl Into<String>, action: Action) -> Item {
     Item {
         section,
         title: title.into(),
@@ -153,6 +181,7 @@ fn item(section: &'static str, title: impl Into<String>, action: Action) -> Item
         icon: None,
         image: None,
         danger: false,
+        taken: false,
         swatch: None,
         action,
     }
@@ -163,27 +192,32 @@ impl Item {
         if self.detail.is_empty() { LINE } else { ROW }
     }
 
-    fn detail(mut self, detail: impl Into<String>) -> Self {
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = detail.into();
         self
     }
 
-    fn checked(mut self, checked: bool) -> Self {
+    pub fn checked(mut self, checked: bool) -> Self {
         self.checked = checked;
         self
     }
 
-    fn icon(mut self, icon: &'static str) -> Self {
+    pub fn icon(mut self, icon: &'static str) -> Self {
         self.icon = Some(icon);
         self
     }
 
-    fn image(mut self, image: Option<Arc<RenderImage>>) -> Self {
+    pub fn image(mut self, image: Option<Arc<RenderImage>>) -> Self {
         self.image = image;
         self
     }
 
-    fn danger(mut self) -> Self {
+    pub fn taken(mut self, taken: bool) -> Self {
+        self.taken = taken;
+        self
+    }
+
+    pub fn danger(mut self) -> Self {
         self.danger = true;
         self
     }
@@ -454,24 +488,32 @@ impl YapApp {
                         .checked(self.preset.as_ref() == Some(name))
                     })
                     .collect();
+                let saved = self
+                    .preset
+                    .as_ref()
+                    .filter(|name| self.presets.contains(name));
+                if let Some(name) = saved {
+                    items.extend([
+                        item("Manage", "Rename", Action::RenamePreset(name.clone()))
+                            .icon("icons/edit.svg"),
+                        item("Manage", "Duplicate", Action::DuplicatePreset(name.clone()))
+                            .icon("icons/copy.svg"),
+                        item("Manage", "Export…", Action::ExportPreset(name.clone()))
+                            .icon("icons/popout.svg"),
+                    ]);
+                }
+                items
+                    .push(item("Manage", "Import…", Action::ImportPreset).icon("icons/folder.svg"));
+                if let Some(name) = saved {
+                    items.push(
+                        item("Manage", "Delete", Action::DeletePreset(name.clone()))
+                            .icon("icons/trash.svg")
+                            .danger(),
+                    );
+                }
                 items.extend(STARTERS.iter().enumerate().map(|(index, (name, detail))| {
                     item("Comes with yap", *name, Action::LoadStarter(index)).detail(*detail)
                 }));
-                if let Some(name) = self
-                    .preset
-                    .as_ref()
-                    .filter(|name| self.presets.contains(name))
-                {
-                    items.push(
-                        item(
-                            "Manage",
-                            format!("Delete “{name}”"),
-                            Action::DeletePreset(name.clone()),
-                        )
-                        .icon("icons/trash.svg")
-                        .danger(),
-                    );
-                }
                 items
             }
             MenuKind::AddEffect => {
@@ -679,6 +721,14 @@ impl YapApp {
                 items
             }
             MenuKind::Channel(channel) => self.channel_items(channel),
+            MenuKind::Mix(mix) => vec![
+                item("", "Rename", Action::RenameMix(mix.clone())).icon("icons/edit.svg"),
+                item("", "Remove", Action::RemoveMix(mix.clone()))
+                    .icon("icons/trash.svg")
+                    .danger(),
+            ],
+            MenuKind::MixOutputs(mix) => self.mix_output_items(mix),
+            MenuKind::QuietOutput => self.quiet_output_items(),
             MenuKind::Clip(clip) => {
                 let color = self.board.clip(clip).and_then(|c| c.color.clone());
                 let mut none = item("", "No colour", Action::ColorSound(clip.clone(), None))
@@ -694,9 +744,27 @@ impl YapApp {
                     item.swatch = Some(Some(*swatch));
                     item
                 }));
-                items.extend([
+                items.push(
                     item("", "Volume and trim", Action::EditSound(clip.clone()))
                         .icon("icons/wave.svg"),
+                );
+                match self.hotkey(&hotkeys::pad(clip)) {
+                    Some(keys) => items.extend([
+                        item(
+                            "",
+                            format!("Change hotkey ({keys})"),
+                            Action::SoundHotkey(clip.clone()),
+                        )
+                        .icon("icons/keyboard.svg"),
+                        item("", "Remove hotkey", Action::ClearSoundHotkey(clip.clone()))
+                            .icon("icons/close.svg"),
+                    ]),
+                    None => items.push(
+                        item("", "Set a hotkey", Action::SoundHotkey(clip.clone()))
+                            .icon("icons/keyboard.svg"),
+                    ),
+                }
+                items.extend([
                     item("", "Rename", Action::RenameSound(clip.clone())).icon("icons/edit.svg"),
                     item("", "Delete", Action::DeleteSound(clip.clone()))
                         .icon("icons/trash.svg")
@@ -797,6 +865,7 @@ impl YapApp {
                         .image(self.app_icon(app.path.as_deref())),
                 );
             }
+            items.extend(self.speaker_items(channel));
             if channel != "apps" {
                 items.push(
                     item("Group", "Rename", Action::RenameGroup(channel.into()))
@@ -878,6 +947,12 @@ impl YapApp {
             )
             .icon("icons/wave.svg"),
             item("Do", "Stop all sounds", Action::StopSounds).icon("icons/stop.svg"),
+            item("Do", "Sound check", Action::SoundCheck)
+                .detail("Record ten seconds and hear them back")
+                .icon("icons/play.svg"),
+            item("Do", "Check my mic level", Action::LevelCheck).icon("icons/gain.svg"),
+            item("Do", "Setup guide", Action::SetupGuide).icon("icons/sparkle.svg"),
+            item("Do", "Import a preset…", Action::ImportPreset).icon("icons/folder.svg"),
             item("Do", "Save preset as…", Action::NamePreset).icon("icons/star.svg"),
         ];
         items.extend(
@@ -892,6 +967,15 @@ impl YapApp {
             .icon("icons/settings.svg")
         }));
         if !query.is_empty() {
+            items.extend(crate::scale::SCALES.map(|percent| {
+                item(
+                    "Interface size",
+                    format!("{percent}%"),
+                    Action::Scale(percent),
+                )
+                .checked(self.scale_choice() == percent)
+                .icon("icons/appearance.svg")
+            }));
             items.extend(self.presets.iter().map(|name| {
                 item("Presets", name.clone(), Action::LoadPreset(name.clone()))
                     .icon("icons/star.svg")
@@ -951,7 +1035,7 @@ impl YapApp {
                     search.scroll.scroll_to_item(search.index);
                 }
                 "enter" => {
-                    if let Some(item) = items.get(search.index) {
+                    if let Some(item) = items.get(search.index).filter(|item| !item.taken) {
                         let action = item.action.clone();
                         self.run(action, window, cx);
                         return;
@@ -977,10 +1061,9 @@ impl YapApp {
                 }
                 "enter" => {
                     let index = menu.index.unwrap_or(0);
-                    if let Some(item) = items
-                        .get(index)
-                        .filter(|_| menu.index.is_some() || !menu.query.is_empty())
-                    {
+                    if let Some(item) = items.get(index).filter(|item| {
+                        !item.taken && (menu.index.is_some() || !menu.query.is_empty())
+                    }) {
                         let action = item.action.clone();
                         self.run(action, window, cx);
                         return;
@@ -1024,7 +1107,7 @@ impl YapApp {
     }
 
     pub fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
+        let anchor = self.menu.take().map(|menu| menu.anchor);
         self.search = None;
         let target = self.target();
         match action {
@@ -1062,6 +1145,12 @@ impl YapApp {
                 let name = self.preset.clone().unwrap_or_else(|| "My voice".into());
                 self.begin_edit(EditTarget::PresetName, name, window);
             }
+            Action::RenamePreset(name) => {
+                self.begin_edit(EditTarget::PresetRename(name.clone()), name, window);
+            }
+            Action::DuplicatePreset(name) => self.duplicate_preset(&name, cx),
+            Action::ImportPreset => self.import_preset(cx),
+            Action::ExportPreset(name) => self.export_preset(&name, cx),
             Action::DeletePreset(name) => {
                 self.engine
                     .request("presets", "presets.delete", json!({ "name": name }));
@@ -1174,6 +1263,7 @@ impl YapApp {
                 self.engine
                     .request("sounds", "sounds.stop", json!({ "id": id }));
                 self.board.remove(&id);
+                self.set_hotkey(&hotkeys::pad(&id), None);
                 if self.selected_clip.as_ref() == Some(&id) {
                     self.selected_clip = None;
                 }
@@ -1199,6 +1289,46 @@ impl YapApp {
                     json!({ "id": id }),
                 );
             }
+            Action::NewMix => {
+                let number = self.channels.mixes.len() + 1;
+                self.begin_edit(EditTarget::MixName(None), format!("Mix {number}"), window);
+            }
+            Action::RenameMix(id) => {
+                let name = self.mix(&id).map(|m| m.name.clone()).unwrap_or_default();
+                self.begin_edit(EditTarget::MixName(Some(id)), name, window);
+            }
+            Action::RemoveMix(id) => {
+                let params = json!({ "id": id });
+                self.engine
+                    .request("channels.changed", "mixes.remove", params);
+            }
+            Action::Mix(patch) => self.engine.request("channels.changed", "mixes.set", patch),
+            Action::HideApp(exe, on) => self.hide_app(&exe, on),
+            Action::QuietOutput(id, name) => self.engine.request(
+                "apps",
+                "apps.setOutput",
+                json!({ "enabled": true, "deviceId": id, "deviceName": name }),
+            ),
+            Action::Open(kind) => {
+                if let Some(anchor) = anchor {
+                    self.open_menu(kind, &anchor, window);
+                }
+            }
+            Action::SoundHotkey(id) => {
+                take_keyboard(window);
+                self.capturing = Some(hotkeys::pad(&id));
+            }
+            Action::ClearSoundHotkey(id) => self.set_hotkey(&hotkeys::pad(&id), None),
+            Action::SetupGuide => self.open_guide(0),
+            Action::SoundCheck => {
+                self.show_settings(SettingsTab::Audio);
+                self.toggle_sound_check();
+            }
+            Action::LevelCheck => {
+                self.show_settings(SettingsTab::Audio);
+                self.check_level();
+            }
+            Action::Scale(percent) => self.set_scale(percent),
             Action::KeySource(id) => {
                 self.prefs.set("MixerKey", json!(id));
                 self.mixer_detector.clear();
@@ -1231,7 +1361,13 @@ impl YapApp {
             .gap_2()
             .cursor_pointer()
             .when(highlighted, |el| el.bg(p.quiet_hover_bg))
-            .hover(move |s| s.bg(p.quiet_hover_bg))
+            .map(|el| {
+                if item.taken {
+                    el.opacity(0.5).cursor_default()
+                } else {
+                    el.hover(move |s| s.bg(p.quiet_hover_bg))
+                }
+            })
             .map(|el| match (&item.image, item.icon) {
                 (Some(image), _) => el.child(img(image.clone()).size(px(20.0)).flex_none()),
                 // In the place of the icons above and below it.
@@ -1272,7 +1408,11 @@ impl YapApp {
             .when(item.checked, |el| {
                 el.child(icon("icons/check.svg", px(14.0), p.accent))
             })
-            .on_click(cx.listener(move |this, _, window, cx| this.run(action.clone(), window, cx)))
+            .when(!item.taken, |el| {
+                el.on_click(
+                    cx.listener(move |this, _, window, cx| this.run(action.clone(), window, cx)),
+                )
+            })
     }
 
     /// The colours, side by side; they need no names.
@@ -1335,9 +1475,9 @@ impl YapApp {
         let (Some(button), viewport) = (anchor, window.viewport_size()) else {
             return None;
         };
-        let (window_width, window_height) = (f32::from(viewport.width), f32::from(viewport.height));
-        let (left, top) = (f32::from(button.left()), f32::from(button.top()));
-        let (right, bottom) = (f32::from(button.right()), f32::from(button.bottom()));
+        let (window_width, window_height) = (dp(viewport.width), dp(viewport.height));
+        let (left, top) = (dp(button.left()), dp(button.top()));
+        let (right, bottom) = (dp(button.right()), dp(button.bottom()));
 
         let sections = {
             let mut names: Vec<&str> = items.iter().map(|i| i.section).collect();
@@ -1440,6 +1580,7 @@ impl YapApp {
             let empty = match menu.kind {
                 MenuKind::AddApp => "No apps are playing sound",
                 MenuKind::SecondInput => "No other inputs",
+                MenuKind::QuietOutput => "No spare output. A virtual cable gives you one",
                 _ => "Nothing found",
             };
             list = list.child(
@@ -1531,8 +1672,8 @@ impl YapApp {
         let search = self.search.take()?;
         let items = self.search_items(&search.query);
         let viewport = window.viewport_size();
-        let width = (f32::from(viewport.width) - 24.0).min(560.0);
-        let height = (f32::from(viewport.height) - 90.0).min(460.0);
+        let width = (dp(viewport.width) - 24.0).min(560.0);
+        let height = (dp(viewport.height) - 90.0).min(460.0);
         let t = (search.opened.elapsed().as_secs_f32() / 0.14).min(1.0);
         self.animating |= t < 1.0;
         let ease = 1.0 - (1.0 - t).powi(3);

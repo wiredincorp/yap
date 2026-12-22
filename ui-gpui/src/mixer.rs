@@ -4,17 +4,17 @@
 
 use std::sync::Arc;
 
-use gpui::{
-    AnyElement, Context, FontWeight, Hsla, MouseButton, RenderImage, div, img, prelude::*, px,
-};
+use gpui::{AnyElement, Context, FontWeight, Hsla, MouseButton, RenderImage, div, img, prelude::*};
 use serde_json::json;
 
 use crate::app::{ChainTarget, EditTarget, MainTab, YapApp};
 use crate::controls::render_master_meter;
-use crate::headphones::render_notes;
 use crate::icons::icon;
 use crate::ipc::ChannelInfo;
+use crate::key_detector::Key;
 use crate::menu::{Action, MenuKind};
+use crate::mixes::MAX_MIXES;
+use crate::scale::px;
 use crate::theme::Palette;
 use crate::ui::{button, card, icon_button, id, quiet, text, title};
 use crate::values::ValueId;
@@ -41,6 +41,22 @@ struct Strip {
     muted: bool,
     effects: usize,
     signal: f32,
+}
+
+/// "A" over "minor", or a dash while none is known.
+fn render_key_name(key: Option<Key>, p: Palette) -> impl IntoElement {
+    let (note, mode) = key.map_or(("—", " "), |key| (key.note(), key.mode()));
+    div()
+        .py_1()
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(
+            text(note, 30.0, p.text_primary)
+                .line_height(px(36.0))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(text(mode, 12.5, p.text_secondary))
 }
 
 impl YapApp {
@@ -132,6 +148,9 @@ impl YapApp {
                 p,
             ));
         }
+        for mix in self.channels.mixes.clone() {
+            row = row.child(self.render_mix(&mix, cx, p));
+        }
         row = row.child(self.render_additions(cx, p));
         div()
             .size_full()
@@ -140,7 +159,7 @@ impl YapApp {
             .flex()
             .gap_2()
             .child(row)
-            .when(!self.compact, |el| el.child(self.render_master(p)))
+            .when(!self.compact, |el| el.child(self.render_master(cx, p)))
             .into_any_element()
     }
 
@@ -350,8 +369,19 @@ impl YapApp {
                     cx.notify();
                 }))
         };
+        let name_line = |line| {
+            div()
+                .h(px(34.0))
+                .px_3()
+                .rounded(px(8.0))
+                .bg(p.button_hover_bg)
+                .flex()
+                .items_center()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(Self::typed_line(line, 12.5, p))
+        };
         div()
-            .w(px(196.0))
+            .w(px(150.0))
             .flex_none()
             .h_full()
             .flex()
@@ -368,16 +398,7 @@ impl YapApp {
                 ))
             })
             .child(match naming {
-                Some(line) => div()
-                    .h(px(34.0))
-                    .px_3()
-                    .rounded(px(8.0))
-                    .bg(p.button_hover_bg)
-                    .flex()
-                    .items_center()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(Self::typed_line(line, 12.5, p))
-                    .into_any_element(),
+                Some(line) => name_line(line).into_any_element(),
                 None => quiet("add-group", p)
                     .px_2()
                     .gap_2()
@@ -389,11 +410,27 @@ impl YapApp {
                     )
                     .into_any_element(),
             })
-            .child(div().flex_1())
-            .child(self.render_mixer_key(cx, p))
+            .when(self.channels.mixes.len() < MAX_MIXES, |el| {
+                el.child(match self.typing(&EditTarget::MixName(None)) {
+                    Some(line) => name_line(line).into_any_element(),
+                    None => quiet("add-mix", p)
+                        .px_2()
+                        .gap_2()
+                        .justify_start()
+                        .child(icon("icons/plus.svg", px(13.0), p.accent))
+                        .child(text("Extra mix", 12.5, p.text_primary))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.run(Action::NewMix, window, cx)),
+                        )
+                        .into_any_element(),
+                })
+            })
+            .when(self.compact, |el| {
+                el.child(div().flex_1()).child(self.render_mixer_key(cx, p))
+            })
     }
 
-    /// The key of what plays into one of the strips.
+    /// The key of what plays into one of the strips. A click picks which.
     fn render_mixer_key(&mut self, cx: &mut Context<Self>, p: Palette) -> impl IntoElement + use<> {
         let source = self.key_source();
         let name = if source == "mic" {
@@ -403,41 +440,38 @@ impl YapApp {
                 .map(|c| c.name.clone())
                 .unwrap_or_default()
         };
-        let detector = &self.mixer_detector;
-        let (headline, hint) = match (&detector.estimate, detector.hears_sound) {
-            (Some(key), _) => (key.clone(), ""),
-            _ if !self.meters.running => ("—".into(), "Start yap to hear it"),
-            (_, true) => ("Listening…".into(), "Needs a few seconds of music"),
-            _ if source == "apps" && !self.apps.iter().any(|a| a.enabled) => {
-                ("—".into(), "Share an app to hear it")
-            }
-            _ => ("—".into(), "Play some music in it"),
-        };
+        let open = self.menu.as_ref().is_some_and(|m| m.anchor == "key-source");
         card(p)
+            .id("key-source")
+            .relative()
+            .w_full()
             .flex_none()
             .p_3()
             .flex()
             .flex_col()
-            .gap_2()
+            .items_center()
+            .cursor_pointer()
+            .when(open, |el| el.bg(p.button_hover_bg))
+            .hover(move |s| s.bg(p.button_hover_bg))
+            .child(self.track("key-source"))
             .child(title("Key", 13.5, p))
-            .child(self.picker(
-                "key-source",
-                MenuKind::KeySource,
-                Some(strip_icon(&source)),
-                name,
-                cx,
-                p,
-            ))
+            .child(render_key_name(self.mixer_detector.key(), p))
             .child(
                 div()
-                    .h(px(46.0))
-                    .child(text(headline, 20.0, p.text_primary).font_weight(FontWeight::SEMIBOLD))
-                    .child(text(hint, 11.0, p.text_secondary)),
+                    .max_w_full()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(text(name, 11.0, p.text_tertiary).min_w_0().truncate())
+                    .child(icon("icons/chevron-down.svg", px(10.0), p.text_tertiary)),
             )
-            .child(render_notes(&self.mixer_detector, 11.0, 3.5, p))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_menu(MenuKind::KeySource, "key-source", window);
+                cx.notify();
+            }))
     }
 
-    fn render_master(&self, p: Palette) -> impl IntoElement + use<> {
+    fn render_master(&mut self, cx: &mut Context<Self>, p: Palette) -> impl IntoElement + use<> {
         let db = |db: Option<f32>| db.map_or("−∞".into(), |db| format!("{db:.0}"));
         let lane = |label: &'static str, meter: crate::controls::Meter, color: Hsla| {
             div()
@@ -456,10 +490,10 @@ impl YapApp {
                 )
                 .child(title(db(meter.db()), 11.5, p).w(px(40.0)).text_center())
         };
-        card(p)
-            .w(px(120.0))
-            .flex_none()
-            .h_full()
+        let levels = card(p)
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .p_3()
             .flex()
             .flex_col()
@@ -476,7 +510,16 @@ impl YapApp {
                     .child(lane("In", self.in_meter, p.monitor))
                     .child(lane("Out", self.out_meter, p.accent)),
             )
-            .child(text("dB", 11.0, p.text_tertiary))
+            .child(text("dB", 11.0, p.text_tertiary));
+        div()
+            .w(px(120.0))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(levels)
+            .child(self.render_mixer_key(cx, p))
     }
 
     fn render_channel_effects(

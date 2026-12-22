@@ -3,18 +3,20 @@
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Hsla, MouseButton, MouseDownEvent, ScrollEvent, div,
-    prelude::*, px, rgba,
+    prelude::*, relative, rgba,
 };
 
 use crate::app::{ChainTarget, Drag, EditTarget, YapApp};
 use crate::chain_types::{EffectConfig, EffectKind, EqBand, EqShape};
 use crate::controls::render_reduction;
 use crate::eq_canvas::{
-    BAND_COLORS, format_freq, hit_test_band, render_eq_canvas, x_to_freq, y_to_db,
+    BAND_COLORS, CORNER, GRID_DB, GRID_HZ, MARGIN, MAX_FREQ, MIN_FREQ, format_freq, hit_test_band,
+    render_eq_canvas, x_to_freq, y_to_db,
 };
 use crate::icons::icon;
 use crate::menu::{Action, BUILT_INS, MenuKind};
 use crate::presets::{STYLES, apply_style, auto_makeup, style_of};
+use crate::scale::{dp, px};
 use crate::theme::Palette;
 use crate::ui::{button, card, icon_button, id, quiet, text, title};
 use crate::values::{BandParam, Param, ValueId, effect_spec};
@@ -30,6 +32,8 @@ const SHAPES: [(EqShape, &str); 8] = [
     (EqShape::HighCut, "High cut"),
 ];
 const SLOPES: [f32; 6] = [6.0, 12.0, 18.0, 24.0, 36.0, 48.0];
+/// The height of a label in the graph.
+const LABEL: f32 = 14.0;
 pub const MAX_BANDS: usize = 16;
 
 /// The noise suppression modes: name and what each costs.
@@ -176,7 +180,11 @@ impl YapApp {
     }
 
     fn render_presets(&mut self, cx: &mut Context<Self>, p: Palette) -> impl IntoElement + use<> {
-        if let Some(line) = self.typing(&EditTarget::PresetName) {
+        let renaming = self
+            .preset
+            .clone()
+            .and_then(|name| self.typing(&EditTarget::PresetRename(name)));
+        if let Some(line) = renaming.or_else(|| self.typing(&EditTarget::PresetName)) {
             return div()
                 .flex_none()
                 .h(px(34.0))
@@ -511,17 +519,11 @@ impl YapApp {
         };
         let (press, wheel, remove) = (target.clone(), target.clone(), target.clone());
         let anchors = self.anchors.clone();
-        let axis = |labels: &[&'static str]| -> Vec<Div> {
-            labels
-                .iter()
-                .map(|label| text(*label, 10.0, p.text_tertiary))
-                .collect()
-        };
         let graph = div()
             .id("eq-graph")
             .flex_1()
             .min_h(px(if compact { 170.0 } else { 120.0 }))
-            .rounded(px(12.0))
+            .rounded(px(CORNER))
             .bg(p.track_bg)
             .relative()
             .overflow_hidden()
@@ -587,7 +589,7 @@ impl YapApp {
             .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
                 cx.stop_propagation();
                 let q = ValueId::Band(wheel.clone(), index, this.selected_band, BandParam::Q);
-                let up = f32::from(event.delta.pixel_delta(px(1.0)).y) > 0.0;
+                let up = dp(event.delta.pixel_delta(px(1.0)).y) > 0.0;
                 let next = this.value(&q) * if up { 1.12 } else { 1.0 / 1.12 };
                 this.set_value(&q, next);
                 cx.notify();
@@ -602,26 +604,25 @@ impl YapApp {
                 },
             ))
             .child(
+                // The same area as the canvas uses for its levels.
                 div()
                     .absolute()
-                    .top_1()
-                    .bottom_1()
+                    .top(px(MARGIN))
+                    .bottom(px(MARGIN))
                     .left_2()
-                    .flex()
-                    .flex_col()
-                    .justify_between()
-                    .children(axis(&["+18", "+9", "0", "−9", "−18"])),
+                    .children(GRID_DB.map(|(db, label)| {
+                        axis_label(label, p)
+                            .top(relative(((18.0 - db) / 36.0) as f32))
+                            .mt(px(-LABEL / 2.0))
+                    })),
             )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(34.0))
-                    .right_2()
-                    .bottom_1()
-                    .flex()
-                    .justify_between()
-                    .children(axis(&["50", "100", "200", "500", "1k", "2k", "5k", "10k"])),
-            );
+            .children(GRID_HZ.map(|(hz, label)| {
+                let share = (hz / MIN_FREQ).ln() / (MAX_FREQ / MIN_FREQ).ln();
+                axis_label(label, p)
+                    .left(relative(share as f32))
+                    .ml(px(4.0))
+                    .bottom(px(3.0))
+            }));
 
         let mut chips = div().flex().flex_none().flex_wrap().items_center().gap_1();
         for (i, band) in bands.iter().enumerate() {
@@ -894,4 +895,12 @@ impl YapApp {
                     }),
             )
     }
+}
+
+fn axis_label(label: &'static str, p: Palette) -> Div {
+    text(label, 10.0, p.text_tertiary)
+        .absolute()
+        .h(px(LABEL))
+        .line_height(px(LABEL))
+        .whitespace_nowrap()
 }

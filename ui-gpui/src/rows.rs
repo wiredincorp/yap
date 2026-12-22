@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, Bounds, Context, FontWeight, MouseButton, MouseDownEvent, Pixels, Point,
-    ScrollEvent, ScrollHandle, div, prelude::*, px,
+    ScrollEvent, ScrollHandle, div, prelude::*,
 };
 
 use crate::app::{ChainTarget, Drag, YapApp};
@@ -18,6 +18,7 @@ use crate::controls::render_mix_ring;
 use crate::effects::{effect_icon, effect_name, effect_summary};
 use crate::icons::icon;
 use crate::menu::MenuKind;
+use crate::scale::{dp, px};
 use crate::theme::Palette;
 use crate::ui::{icon_button, id, quiet, scroll_fades, text};
 use crate::values::{Param, ValueId};
@@ -203,16 +204,16 @@ impl Rows {
 
     /// Whether there is more of the list than fits.
     fn overflows(&self) -> bool {
-        f32::from(self.scroll.max_offset().y).abs() > 1.0
+        dp(self.scroll.max_offset().y).abs() > 1.0
     }
 
     /// Scrolls by a wheel or touchpad step. Returns `false` at the list's end.
     fn scroll_by(&mut self, event: &ScrollEvent) -> bool {
-        let room = f32::from(self.scroll.max_offset().y).abs();
+        let room = dp(self.scroll.max_offset().y).abs();
         let mut offset = self.scroll.offset();
-        let now = f32::from(offset.y);
+        let now = dp(offset.y);
         let from = self.gliding.map_or(now, |(to, _)| to);
-        let to = (from + f32::from(event.delta.pixel_delta(px(LINE)).y)).clamp(-room, 0.0);
+        let to = (from + dp(event.delta.pixel_delta(px(LINE)).y)).clamp(-room, 0.0);
         if to == from {
             return false;
         }
@@ -256,7 +257,7 @@ impl Rows {
         }
         if let Some((to, spring)) = &mut self.gliding {
             // The list may have become shorter meanwhile.
-            let to = to.max(-f32::from(self.scroll.max_offset().y).abs());
+            let to = to.max(-dp(self.scroll.max_offset().y).abs());
             let more = spring.advance(to, 22.0, dt);
             let mut offset = self.scroll.offset();
             offset.y = px(spring.at);
@@ -267,25 +268,25 @@ impl Rows {
             }
         }
         let view = self.scroll.bounds();
-        let width = f32::from(view.size.width).max(1.0);
+        let width = dp(view.size.width).max(1.0);
         let mut held = None;
         if let Some(drag) = drag.filter(|drag| drag.index < effects.len()) {
             moving = true;
             match drag.sideways {
                 Some(false) => {
-                    let pointer = f32::from(drag.at.y - view.origin.y);
+                    let pointer = dp(drag.at.y - view.origin.y);
                     // Near an edge the list scrolls along.
-                    let height = f32::from(view.size.height);
-                    let room = f32::from(self.scroll.max_offset().y).abs();
+                    let height = dp(view.size.height);
+                    let room = dp(self.scroll.max_offset().y).abs();
                     let push = if pointer < 28.0 {
                         28.0 - pointer
                     } else {
                         (height - 28.0 - pointer).min(0.0)
                     };
                     let mut offset = self.scroll.offset();
-                    let next = (f32::from(offset.y) + push.clamp(-60.0, 60.0) * 9.0 * dt)
-                        .clamp(-room, 0.0);
-                    if next != f32::from(offset.y) {
+                    let next =
+                        (dp(offset.y) + push.clamp(-60.0, 60.0) * 9.0 * dt).clamp(-room, 0.0);
+                    if next != dp(offset.y) {
                         offset.y = px(next);
                         self.scroll.set_offset(offset);
                     }
@@ -295,7 +296,7 @@ impl Rows {
                     held = Some((drag.index, 0.0, y, drag.to));
                 }
                 Some(true) => {
-                    let x = f32::from(drag.at.x - drag.start.x);
+                    let x = dp(drag.at.x - drag.start.x);
                     held = Some((
                         drag.index,
                         x - x.signum() * SLOP.min(x.abs()),
@@ -365,8 +366,8 @@ impl YapApp {
         drag.at = position;
         if drag.sideways.is_none() {
             let (dx, dy) = (
-                f32::from(position.x - drag.start.x).abs(),
-                f32::from(position.y - drag.start.y).abs(),
+                dp(position.x - drag.start.x).abs(),
+                dp(position.y - drag.start.y).abs(),
             );
             if dx.max(dy) > SLOP {
                 drag.sideways = Some(dx > dy);
@@ -397,7 +398,7 @@ impl YapApp {
                 let Some(row) = list.rows.get(index) else {
                     return;
                 };
-                let width = f32::from(list.scroll.bounds().size.width).max(1.0);
+                let width = dp(list.scroll.bounds().size.width).max(1.0);
                 let (x, speed) = (row.x.at, row.x.speed);
                 let flicked = speed.abs() > FLICK && speed * x > 0.0 && x.abs() > 24.0;
                 if x.abs() > PULL * width || flicked {
@@ -480,9 +481,9 @@ impl YapApp {
     fn on_row_wheel(&mut self, target: &ChainTarget, index: usize, event: &ScrollEvent) {
         let list = self.rows.entry(target.clone()).or_default();
         let notches = if event.delta.precise() {
-            f32::from(event.delta.pixel_delta(px(1.0)).y) / 40.0
+            dp(event.delta.pixel_delta(px(1.0)).y) / 40.0
         } else {
-            f32::from(event.delta.pixel_delta(px(1.0)).y) / 3.0
+            dp(event.delta.pixel_delta(px(1.0)).y) / 3.0
         };
         if list.adjusted.is_none_or(|(row, _)| row != index) {
             list.wheel = 0.0;
@@ -543,7 +544,7 @@ impl YapApp {
             });
             self.animating |= list.step(&chain.effects, selected, drag, dt);
         }
-        let width = f32::from(list.scroll.bounds().size.width).max(1.0);
+        let width = dp(list.scroll.bounds().size.width).max(1.0);
         let height = (chain.effects.len() as f32 * PITCH - (PITCH - ROW)).max(0.0);
         let mut content = div().relative().flex_none().w_full().h(px(height));
 
@@ -590,8 +591,8 @@ impl YapApp {
             order.push(index);
         }
         let (top, view) = (
-            -f32::from(list.scroll.offset().y),
-            f32::from(list.scroll.bounds().size.height),
+            -dp(list.scroll.offset().y),
+            dp(list.scroll.bounds().size.height),
         );
         for index in order {
             // Rows out of sight are not drawn, so a long chain costs no more.
@@ -872,7 +873,7 @@ impl YapApp {
                         index,
                         start: event.position,
                         at: event.position,
-                        grip: f32::from(event.position.y - top) - y,
+                        grip: dp(event.position.y - top) - y,
                         sideways: None,
                         to: index,
                     }));
@@ -929,7 +930,7 @@ impl YapApp {
                                 this.drag = Some(Drag::Knob {
                                     norm: this.value(&amount) / 100.0,
                                     id: amount.clone(),
-                                    y: f32::from(event.position.y),
+                                    y: dp(event.position.y),
                                     moved: false,
                                     center: false,
                                 });

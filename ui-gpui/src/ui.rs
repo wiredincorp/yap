@@ -4,13 +4,14 @@
 use gpui::{
     AnyElement, Background, Context, Div, ElementId, FontWeight, Hsla, MouseButton, MouseDownEvent,
     ScrollEvent, ScrollHandle, SharedString, Stateful, canvas, div, linear_color_stop,
-    linear_gradient, prelude::*, px,
+    linear_gradient, prelude::*,
 };
 
 use crate::app::{Drag, EditTarget, YapApp};
 use crate::controls::{render_rotary_knob, render_slider, render_vertical_fader};
 use crate::icons::icon;
 use crate::menu::MenuKind;
+use crate::scale::{dp, px};
 use crate::theme::Palette;
 use crate::values::ValueId;
 
@@ -108,8 +109,8 @@ pub fn fade(behind: Hsla, top_down: bool, from: f32, to: f32) -> Background {
 
 /// How much is scrolled away above and below, 0 to 1 over the first pixels.
 fn hidden(handle: &ScrollHandle) -> (f32, f32) {
-    let above = -f32::from(handle.offset().y);
-    let below = f32::from(handle.max_offset().y) - above;
+    let above = -dp(handle.offset().y);
+    let below = dp(handle.max_offset().y) - above;
     (
         (above / FADE).clamp(0.0, 1.0),
         (below / FADE).clamp(0.0, 1.0),
@@ -371,7 +372,7 @@ impl YapApp {
     }
 
     fn on_value_wheel(&mut self, value: &ValueId, event: &ScrollEvent) {
-        let lines = f32::from(event.delta.pixel_delta(px(1.0)).y);
+        let lines = dp(event.delta.pixel_delta(px(1.0)).y);
         let lines = if event.delta.precise() {
             lines / 40.0
         } else {
@@ -417,7 +418,7 @@ impl YapApp {
                         this.drag = Some(Drag::Knob {
                             norm: this.spec(&pressed).norm(this.value(&pressed)),
                             id: pressed.clone(),
-                            y: f32::from(event.position.y),
+                            y: dp(event.position.y),
                             moved: false,
                             center: large,
                         });

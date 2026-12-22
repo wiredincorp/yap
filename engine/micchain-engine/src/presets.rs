@@ -16,16 +16,16 @@ pub struct Preset {
     pub chain: ChainConfig,
 }
 
+/// A name is also part of a file name, so it leaves out what Windows does.
 pub fn valid_name(name: &str) -> Result<(), String> {
     if name.is_empty()
-        || name.len() > 64
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        || name.trim() != name
+        || name.chars().count() > 64
+        || name
+            .chars()
+            .any(|c| c.is_control() || r#"\/:*?"<>|"#.contains(c))
     {
-        return Err(
-            "preset name must use 1-64 lowercase letters, digits, hyphens or underscores".into(),
-        );
+        return Err("a preset name has 1 to 64 characters, without \\ / : * ? \" < > or |".into());
     }
     // Prefixing the filename also avoids Windows reserved device names.
     Ok(())
@@ -102,6 +102,11 @@ impl PresetStore {
             fs::write(&temp, text.as_bytes()).map_err(|e| e.to_string())?;
             fs::rename(temp, path).map_err(|e| e.to_string())?;
         }
+        // Windows keeps "Voice" and "voice" in one file, so the newer replaces the older.
+        let lower = preset.name.to_lowercase();
+        self.documents
+            .retain(|name, _| name.to_lowercase() != lower);
+        self.modified.retain(|name, _| name.to_lowercase() != lower);
         self.modified
             .insert(preset.name.clone(), unix_ms(SystemTime::now()));
         self.documents.insert(preset.name.clone(), text);
@@ -180,6 +185,24 @@ mod tests {
         fs::remove_dir_all(folder).unwrap();
     }
     #[test]
+    fn names_are_what_people_type_and_differ_by_more_than_case() {
+        for name in ["My voice", "Café 2", "late-night_1"] {
+            assert!(valid_name(name).is_ok(), "{name}");
+        }
+        for name in ["", " x", "a/b", "a\\b", "what?", "a\nb", &"x".repeat(65)] {
+            assert!(valid_name(name).is_err(), "{name}");
+        }
+        let folder =
+            std::env::temp_dir().join(format!("micchain-presets-case-{}", std::process::id()));
+        let mut store = PresetStore::open(Some(folder.clone()));
+        store.save("voice".into(), ChainConfig::default()).unwrap();
+        store.save("Voice".into(), ChainConfig::default()).unwrap();
+        assert_eq!(store.list(), ["Voice"]);
+        assert_eq!(PresetStore::open(Some(folder.clone())).list(), ["Voice"]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn deleting_removes_the_document_and_its_file() {
         let folder =
             std::env::temp_dir().join(format!("micchain-presets-delete-{}", std::process::id()));
@@ -198,7 +221,6 @@ mod tests {
     #[test]
     fn invalid_names_versions_and_parameters_are_rejected() {
         assert!(valid_name("../escape").is_err());
-        assert!(valid_name("UPPER").is_err());
         assert!(
             parse(r#"{"version":2,"name":"voice","chain":{"bypassed":false,"effects":[]}}"#)
                 .is_err()

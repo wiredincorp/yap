@@ -10,7 +10,7 @@
   <a href="CHANGELOG.md">What's new</a>
 </p>
 
-[![Watch the 43-second tour of yap 1.6](assets/screenshots/yap-video.jpg)](https://yap.rip/yap-1.6.mp4)
+[![Watch the 50-second tour of yap 1.6](assets/screenshots/yap-video.jpg)](https://yap.rip/yap-1.6.mp4)
 
 yap cleans up your mic before anyone hears it. Pick your mic, add effects or
 your own plugins, and Discord, OBS and your games hear the result. It is free,
@@ -30,8 +30,15 @@ for Windows 11.
 - **Tabs at the top** for Mic, Headphones, Mixer and Soundboard.
 - **Long effect lists scroll**, and the wheel over an effect's icon sets its amount.
 
-A few things from 1.5 aren't in the new app yet, such as the setup guide, sound
-check and preset files. The [full list](CHANGELOG.md#160-a) is in the changelog.
+- **A setup guide** with a mic level check and a sound check.
+
+### Why a new app?
+
+The old window was built with Microsoft's WinUI. We replaced it with
+[GPUI](https://www.gpui.rs), which draws straight on your graphics card. That is
+where the faster start and the smaller install come from. The audio engine is the
+same one as before. [Everything that changed](CHANGELOG.md#160-a) is in the
+changelog.
 
 ## What it does
 
@@ -47,7 +54,7 @@ check and preset files. The [full list](CHANGELOG.md#160-a) is in the changelog.
 - **Quick changes:** drag to reorder, pull sideways to remove, and scroll over an
   effect's icon to set how much of it you hear.
 - **Presets:** start from Clean voice, Broadcast, Podcast, Noisy room or Game
-  chat, then save your own.
+  chat, then save your own. Rename, copy, import and export them.
 - **Noise suppression** has three settings, from no added delay to the most
   removal. See [how it works](docs/NOISE-SUPPRESSION.md).
 
@@ -67,7 +74,9 @@ check and preset files. The [full list](CHANGELOG.md#160-a) is in the changelog.
 - Every sound has two sliders: **Others** for your call or stream, **You** for
   your own ears.
 - Share music or a game, group apps together, or add a second mic or instrument.
-- **Key** shows the musical key of what is playing.
+- **Extra mixes** send their own levels to a recorder or a second app.
+- **Hide an app from your speakers** while others still hear it.
+- **Key** names the musical key of what is playing.
 
 ### Soundboard
 
@@ -75,16 +84,20 @@ check and preset files. The [full list](CHANGELOG.md#160-a) is in the changelog.
 
 - Up to 96 sounds with colors and pictures, as pads or a list.
 - Add audio files, or take the sound from a video. Trim it and set its volume.
+- Give any sound its own hotkey.
 
 ### And the rest
 
+- **Setup guide** for the first start, and a **sound check** to hear how you sound.
 - **Works in other apps** through a virtual cable: VB-CABLE, Virtual Audio Cable
   or Steam's.
 - **Plugin library** with folders, favorites, search and filters.
-- **Hotkeys from any app:** mute, push to talk, hear yourself and stop all sounds.
+- **Hotkeys from any app:** mute, push to talk, hear yourself, stop all sounds, and
+  one for each sound.
 - **Keeps running** in the notification area when you close the window.
 - **Lock the Windows mic level** so chat apps can't change it.
-- **Your look:** light or dark, and Solid, Mica, Mica Alt or Acrylic backgrounds.
+- **Your look:** light or dark, and Solid, Mica, Mica Alt or Acrylic backgrounds,
+  at 100% to 150% size.
 
 <p>
   <img src="assets/screenshots/yap-narrow-effects.png" width="210" alt="Effects in a narrow window">
@@ -110,6 +123,8 @@ sounds stay.
 
 ## Use
 
+The setup guide walks you through this the first time. By hand:
+
 1. Click the mic button at the bottom left. Pick your mic, then your virtual mic.
 2. On the **Mic** tab, open **Presets** and choose **Clean voice**.
 3. Press **Start** at the bottom right.
@@ -123,6 +138,7 @@ it will feed back.
 | **Ctrl+1** to **Ctrl+4** | Mic, Headphones, Mixer, Soundboard |
 | **Ctrl+K** | Search everything |
 | **Ctrl+,** or a click on the yap logo | Settings |
+| **Ctrl +**, **Ctrl -**, **Ctrl+0** | Interface size |
 | **Esc** | Back |
 
 **Closing the window** leaves audio running in the notification area. Right-click

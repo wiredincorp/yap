@@ -12,7 +12,7 @@ use gpui::{
     Bounds, Context, DispatchPhase, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollHandle, SharedString, Subscription,
     Window, WindowAppearance, WindowControlArea, actions, canvas, div, linear_color_stop,
-    linear_gradient, prelude::*, px, rgb,
+    linear_gradient, prelude::*, rgb,
 };
 use serde_json::{Value, json};
 
@@ -20,24 +20,37 @@ use crate::cables::{self, Cable};
 use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, EqBand, EqShape};
 use crate::controls::{Meter, SLIDER_INSET, peak_to_meter};
 use crate::eq_canvas::{x_to_freq, y_to_db};
+use crate::guide::Guide;
 use crate::hotkeys::{self, HotkeyEvent, Hotkeys};
 use crate::icons::icon;
 use crate::ipc::{
-    AnalysisFrame, AppInfo, AudioDeviceInfo, ChannelInfo, ChannelList, EngineAudioState,
-    EngineClient, EngineEvent, EngineInfo, MeterSnapshot, SoundPlaying, SoundboardState,
+    AnalysisFrame, AppInfo, AppOutput, AudioDeviceInfo, ChannelInfo, ChannelList, EngineAudioState,
+    EngineClient, EngineEvent, EngineInfo, LevelReading, MeterSnapshot, SoundCheck, SoundPlaying,
+    SoundboardState,
 };
 use crate::key_detector::KeyDetector;
 use crate::menu::{Action, Menu, Search};
 use crate::plugin_host::PluginHost;
 use crate::plugins::Library;
 use crate::rows::{RowDrag, Rows, index_after_move};
+use crate::scale::{dp, px};
 use crate::store::{Prefs, Soundboard};
 use crate::theme::{BackdropKind, Palette, ThemeMode, Tint, apply_window_backdrop, take_keyboard};
 use crate::ui::{Tip, fade, quiet, text};
 use crate::update::{RELEASES, Stage, Updater};
 use crate::values::{QUICK_EQ, ValueId};
 
-actions!(yap_gpui, [TogglePalette, OpenSettings, CloseOverlay]);
+actions!(
+    yap_gpui,
+    [
+        TogglePalette,
+        OpenSettings,
+        CloseOverlay,
+        Larger,
+        Smaller,
+        NormalSize
+    ]
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MainTab {
@@ -147,10 +160,14 @@ pub enum Drag {
 pub enum EditTarget {
     Value(ValueId),
     PresetName,
+    /// The preset with this name gets a new one.
+    PresetRename(String),
     PluginSearch,
     ClipName(String),
     /// A new app group, or the group with this ID.
     GroupName(Option<String>),
+    /// A new mix, or the mix with this ID.
+    MixName(Option<String>),
 }
 
 /// Text being typed in the window.
@@ -203,11 +220,15 @@ pub struct YapApp {
     pub hp_chain: ChainConfig,
     pub channels: ChannelList,
     pub apps: Vec<AppInfo>,
+    /// Where shared apps go that leave the speakers.
+    pub app_output: AppOutput,
     /// Icons by executable; `None` while one is read, or when there is none.
     pub app_icons: HashMap<String, Option<Arc<RenderImage>>>,
     /// The mixer channel the engine was last asked to listen to.
     listening: Option<String>,
     pub mixer_detector: KeyDetector,
+    /// The strip `mixer_detector` listened to last.
+    key_heard: String,
     mixer_sequence: u64,
     selected: HashMap<ChainTarget, usize>,
     /// How each effect list moves.
@@ -236,7 +257,8 @@ pub struct YapApp {
     /// The window as it was when the search box opened, blurred.
     pub blurred: Option<Arc<RenderImage>>,
     pub edit: Option<Edit>,
-    pub capturing: Option<&'static str>,
+    /// The action whose hotkey is being pressed.
+    pub capturing: Option<String>,
     pub toast: Option<(String, Instant)>,
 
     pub plugin_host: PluginHost,
@@ -254,6 +276,10 @@ pub struct YapApp {
 
     pub hotkeys: Hotkeys,
     pub hotkey_problem: Option<String>,
+    pub guide: Option<Guide>,
+    pub sound_check: SoundCheck,
+    pub level_check: LevelReading,
+    asked_checks: Instant,
     pub detector: KeyDetector,
     detector_sequence: u64,
 
@@ -285,6 +311,8 @@ pub struct Launch {
     pub theme: Option<ThemeMode>,
     pub tab: MainTab,
     pub settings: Option<SettingsTab>,
+    /// Opens the setup guide at this step.
+    pub guide: Option<usize>,
     /// An update to show for a screenshot.
     pub update: Option<(crate::update::Version, Option<f32>)>,
 }
@@ -395,6 +423,7 @@ impl YapApp {
             hp_chain: ChainConfig::default(),
             channels: ChannelList::default(),
             apps: Vec::new(),
+            app_output: AppOutput::default(),
             selected: HashMap::new(),
             rows: HashMap::new(),
             undo: None,
@@ -425,10 +454,15 @@ impl YapApp {
             importing: 0,
             hotkeys: Hotkeys::start(),
             hotkey_problem: None,
+            guide: None,
+            sound_check: SoundCheck::default(),
+            level_check: LevelReading::default(),
+            asked_checks: long_ago,
             detector: KeyDetector::default(),
             app_icons: HashMap::new(),
             listening: None,
             mixer_detector: KeyDetector::default(),
+            key_heard: String::new(),
             mixer_sequence: 0,
             detector_sequence: 0,
             queued: Vec::new(),
@@ -445,6 +479,11 @@ impl YapApp {
         // A test run must not take the user's keys.
         if !launch.ephemeral {
             app.register_hotkeys();
+        }
+        let first_run = !launch.ephemeral
+            && app.prefs.get("SetupGuideSeen").and_then(Value::as_bool) == Some(false);
+        if let Some(step) = launch.guide.or(first_run.then_some(0)) {
+            app.open_guide(step);
         }
         app
     }
@@ -501,6 +540,16 @@ impl YapApp {
     }
 
     // ---- Navigation ----
+
+    pub fn set_scale(&mut self, percent: u32) {
+        self.menu = None;
+        self.prefs.set("Scale", json!(percent));
+    }
+
+    pub fn scale_choice(&self) -> u32 {
+        // The WinUI app wrote 0 for 100 %.
+        (self.prefs.number("Scale").unwrap_or(0.0) as u32).clamp(100, 150)
+    }
 
     fn turn_page(&mut self, forward: bool) {
         self.page_at = Instant::now();
@@ -602,6 +651,9 @@ impl YapApp {
             || self.search.take().is_some()
         {
             return;
+        }
+        if self.guide.is_some() {
+            return self.close_guide();
         }
         if self.selected_clip.take().is_some() {
             return;
@@ -825,6 +877,9 @@ impl YapApp {
                 }
             }
             "apps" => {
+                if let Ok(output) = serde_json::from_value(value["output"].clone()) {
+                    self.app_output = output;
+                }
                 if self.last_edit.elapsed() > EDIT_SETTLE
                     && let Ok(apps) = serde_json::from_value(value["apps"].clone())
                 {
@@ -848,6 +903,16 @@ impl YapApp {
             "presets" => {
                 if let Ok(names) = serde_json::from_value(value["names"].clone()) {
                     self.presets = names;
+                }
+            }
+            "soundCheck" => {
+                if let Ok(check) = serde_json::from_value(value) {
+                    self.sound_check = check;
+                }
+            }
+            "levelCheck" => {
+                if let Ok(reading) = serde_json::from_value(value) {
+                    self.level_check = reading;
                 }
             }
             "preset.load" => {
@@ -965,6 +1030,12 @@ impl YapApp {
             self.engine
                 .send_fire_and_forget("channels.listen", json!({ "id": wanted }));
             self.listening = wanted;
+        }
+        // The same music plays on while another page is open.
+        if let Some(source) = &source
+            && *source != self.key_heard
+        {
+            self.key_heard = source.clone();
             self.mixer_detector.clear();
         }
         let frame = match source.as_deref() {
@@ -977,7 +1048,7 @@ impl YapApp {
                 self.mixer_sequence = frame.sequence;
                 self.mixer_detector.observe(&frame.input, now);
             }
-            None if self.mixer_detector.hears_sound => self.mixer_detector.clear(),
+            None => self.mixer_detector.rest(now),
             _ => {}
         }
     }
@@ -1002,6 +1073,17 @@ impl YapApp {
         }
         if mixer && due(&mut self.asked_levels, 40) {
             self.engine.request("levels", "channels.levels", json!({}));
+        }
+        if (self.sound_check.is_active() || self.level_check.measuring)
+            && due(&mut self.asked_checks, 60)
+        {
+            if self.sound_check.is_active() {
+                self.engine
+                    .request("soundCheck", "soundCheck.state", json!({}));
+            }
+            if self.level_check.measuring {
+                self.engine.request("levelCheck", "level.check", json!({}));
+            }
         }
         let board = self.tab == MainTab::Soundboard && !self.settings_open;
         if due(
@@ -1116,7 +1198,9 @@ impl YapApp {
         self.hotkey_problem = None;
         let keys = hotkeys::ACTIONS
             .iter()
-            .filter_map(|(action, _)| Some(((*action).to_owned(), self.hotkey(action)?)))
+            .map(|(action, _)| (*action).to_owned())
+            .chain(self.board.clips.iter().map(|clip| hotkeys::pad(&clip.id)))
+            .filter_map(|action| Some((action.clone(), self.hotkey(&action)?)))
             .collect();
         self.hotkeys.set(keys);
     }
@@ -1143,7 +1227,12 @@ impl YapApp {
                 "mute" => self.set_muted(!self.audio.settings.muted),
                 "pushToTalk" => self.set_muted(false),
                 "monitor" => self.toggle_monitor(),
-                _ => self.engine.send_fire_and_forget("sounds.stop", json!({})),
+                "stopSounds" => self.engine.send_fire_and_forget("sounds.stop", json!({})),
+                pad => {
+                    if let Some(clip) = hotkeys::pad_id(pad).map(str::to_owned) {
+                        self.play_sound(&clip);
+                    }
+                }
             },
             HotkeyEvent::Released => self.set_muted(true),
             HotkeyEvent::Refused(keys) => {
@@ -1162,10 +1251,10 @@ impl YapApp {
             Drag::Knob {
                 id, y, norm, moved, ..
             } => {
-                let delta = *y - f32::from(position.y);
+                let delta = *y - dp(position.y);
                 if *moved || delta.abs() > 2.0 {
                     *moved = true;
-                    *y = f32::from(position.y);
+                    *y = dp(position.y);
                     *norm = (*norm + delta / if fine { 1400.0 } else { 220.0 }).clamp(0.0, 1.0);
                     let value = self.spec(id).value(*norm);
                     self.set_value(id, value);
@@ -1206,8 +1295,7 @@ impl YapApp {
             Drag::Trim { clip, end } => {
                 let slot = self.anchors.borrow().get("wave").copied();
                 if let Some(bounds) = slot {
-                    let at = f32::from(position.x - bounds.origin.x)
-                        / f32::from(bounds.size.width).max(1.0);
+                    let at = dp(position.x - bounds.origin.x) / dp(bounds.size.width).max(1.0);
                     self.trim(clip, *end, f64::from(at.clamp(0.0, 1.0)));
                 }
             }
@@ -1228,11 +1316,11 @@ impl YapApp {
             return;
         };
         let norm = if vertical {
-            let run = f32::from(bounds.size.height) - 2.0 * SLIDER_INSET;
-            (f32::from(bounds.bottom() - position.y) - SLIDER_INSET) / run.max(1.0)
+            let run = dp(bounds.size.height) - 2.0 * SLIDER_INSET;
+            (dp(bounds.bottom() - position.y) - SLIDER_INSET) / run.max(1.0)
         } else {
-            let run = f32::from(bounds.size.width) - 2.0 * SLIDER_INSET;
-            (f32::from(position.x - bounds.origin.x) - SLIDER_INSET) / run.max(1.0)
+            let run = dp(bounds.size.width) - 2.0 * SLIDER_INSET;
+            (dp(position.x - bounds.origin.x) - SLIDER_INSET) / run.max(1.0)
         };
         let value = self.spec(id).value(norm);
         self.set_value(id, value);
@@ -1261,7 +1349,7 @@ impl YapApp {
         });
     }
 
-    fn finish_edit(&mut self) {
+    fn finish_edit(&mut self, cx: &mut Context<Self>) {
         let Some(edit) = self.edit.take() else {
             return;
         };
@@ -1274,7 +1362,8 @@ impl YapApp {
             }
             EditTarget::PluginSearch => self.library.query = name,
             _ if name.is_empty() => {}
-            EditTarget::PresetName => self.save_preset(&name),
+            EditTarget::PresetName => self.save_preset(&name, cx),
+            EditTarget::PresetRename(from) => self.rename_preset(&from, &name, cx),
             EditTarget::ClipName(id) => {
                 if let Some(clip) = self.board.clip_mut(&id) {
                     clip.name = name;
@@ -1295,15 +1384,14 @@ impl YapApp {
                     json!({ "id": id, "name": name }),
                 );
             }
+            EditTarget::MixName(None) => {
+                self.add_mix(&name, cx);
+            }
+            EditTarget::MixName(Some(id)) => {
+                let patch = json!({ "id": id, "name": name });
+                self.engine.request("channels.changed", "mixes.set", patch);
+            }
         }
-    }
-
-    pub fn save_preset(&mut self, name: &str) {
-        self.engine
-            .request("presets", "presets.save", json!({ "name": name }));
-        self.preset = Some(name.to_owned());
-        self.prefs.set("Preset", json!(name));
-        self.say(format!("Saved “{name}”"));
     }
 
     /// Applies a key to a line of text. Returns whether it was used.
@@ -1349,20 +1437,21 @@ impl YapApp {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         let key = event.keystroke.key.as_str();
-        if let Some(action) = self.capturing {
+        if let Some(action) = self.capturing.clone() {
             match hotkeys::from_keystroke(&event.keystroke) {
                 Ok(Some(keys)) => {
                     self.capturing = None;
-                    self.set_hotkey(action, Some(keys));
+                    self.set_hotkey(&action, Some(keys));
                 }
                 Ok(None) => {}
-                Err(problem) => self.hotkey_problem = Some(problem.into()),
+                Err(problem) if self.settings_open => self.hotkey_problem = Some(problem.into()),
+                Err(problem) => self.say(problem),
             }
             return;
         }
         if let Some(edit) = &mut self.edit {
             if key == "enter" {
-                self.finish_edit();
+                self.finish_edit(cx);
             } else if Self::type_into(&mut edit.text, &mut edit.selected, event, cx)
                 && edit.target == EditTarget::PluginSearch
             {
@@ -1372,6 +1461,12 @@ impl YapApp {
         }
         if self.search.is_some() || self.menu.is_some() {
             self.on_menu_key(key, event, window, cx);
+            return;
+        }
+        if self.guide.is_some() {
+            if key == "enter" {
+                self.guide_next();
+            }
             return;
         }
         // On the plugins page, typing searches.
@@ -1510,6 +1605,7 @@ impl YapApp {
         let slot = self.anchors.borrow().get("plugin").copied();
         // The editor is a window over ours: it must make way for anything on top of it.
         let covered = self.search.is_some()
+            || self.guide.is_some()
             || self
                 .menu
                 .as_ref()
@@ -1618,7 +1714,7 @@ impl YapApp {
         cx: &mut Context<Self>,
         p: Palette,
     ) -> impl IntoElement + use<> {
-        let width = f32::from(window.viewport_size().width);
+        let width = dp(window.viewport_size().width);
         let running = self.is_running();
         let light = p.mode == ThemeMode::Light;
         let (tile, ink): (Hsla, Hsla) = match (running, light) {
@@ -1987,8 +2083,9 @@ impl Render for YapApp {
         self.step();
         self.load_app_icons(cx);
         let p = self.palette();
+        crate::scale::apply(self.scale_choice(), window);
         let viewport = window.viewport_size();
-        self.compact = f32::from(viewport.width) < 760.0;
+        self.compact = dp(viewport.width) < 760.0;
         self.sync_plugin(window);
 
         let t = (self.page_at.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0);
@@ -2012,7 +2109,8 @@ impl Render for YapApp {
         let title_bar = self.render_title_bar(window, cx, p);
         let banner = self.render_banner(cx, p);
         let toast = self.render_toast(cx, p);
-        let footer = self.render_footer(cx, p, f32::from(viewport.width));
+        let footer = self.render_footer(cx, p, dp(viewport.width));
+        let guide = self.render_guide(window, cx, p);
         let menu = self.render_menu(window, cx, p);
         let search = self.render_search(window, cx, p);
 
@@ -2032,22 +2130,39 @@ impl Render for YapApp {
                     // Clicking elsewhere keeps what was typed.
                     cx.listener(|this, _, _, cx| {
                         if this.edit.is_some() {
-                            this.finish_edit();
+                            this.finish_edit(cx);
                             cx.notify();
                         }
                     }),
                 )
                 .on_action(cx.listener(|this, _: &TogglePalette, window, cx| {
-                    this.toggle_search(window);
+                    if this.guide.is_none() {
+                        this.toggle_search(window);
+                    }
                     cx.notify();
                 }))
                 .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                     this.search = None;
+                    if this.guide.is_some() {
+                        return;
+                    }
                     if this.settings_open {
                         this.close_settings();
                     } else {
                         this.show_settings(this.settings_tab);
                     }
+                    cx.notify();
+                }))
+                .on_action(cx.listener(|this, _: &Larger, _, cx| {
+                    this.set_scale(crate::scale::step(this.scale_choice(), true));
+                    cx.notify();
+                }))
+                .on_action(cx.listener(|this, _: &Smaller, _, cx| {
+                    this.set_scale(crate::scale::step(this.scale_choice(), false));
+                    cx.notify();
+                }))
+                .on_action(cx.listener(|this, _: &NormalSize, _, cx| {
+                    this.set_scale(100);
                     cx.notify();
                 }))
                 .on_action(cx.listener(|this, _: &CloseOverlay, _, cx| {
@@ -2110,6 +2225,7 @@ impl Render for YapApp {
                 )
                 .children(banner)
                 .child(footer)
+                .children(guide)
                 .children(menu)
                 .children(search);
         if self.animating {

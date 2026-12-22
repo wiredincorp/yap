@@ -65,10 +65,16 @@ impl Prefs {
     }
 
     pub fn load(persist: bool) -> Self {
-        let values = fs::read_to_string(Self::path())
+        let text = fs::read_to_string(Self::path());
+        // Every yap leaves a ui.json, so none means this is the first run.
+        let first_run = matches!(&text, Err(error) if error.kind() == io::ErrorKind::NotFound);
+        let mut values: Map<String, Value> = text
             .ok()
             .and_then(|text| serde_json::from_str(text.trim_start_matches('\u{feff}')).ok())
             .unwrap_or_default();
+        if first_run {
+            values.insert("SetupGuideSeen".into(), json!(false));
+        }
         Self { values, persist }
     }
 

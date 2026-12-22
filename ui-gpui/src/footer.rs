@@ -2,13 +2,14 @@
 //! the left, both levels across the middle, and on the right what is used
 //! most: mute, listening to yourself, and audio on or off.
 
-use gpui::{Context, FontWeight, Hsla, div, prelude::*, px};
+use gpui::{Context, FontWeight, Hsla, div, prelude::*};
 
 use crate::app::YapApp;
 use crate::cables;
 use crate::controls::{Meter, render_studio_meter};
 use crate::icons::icon;
 use crate::menu::MenuKind;
+use crate::scale::px;
 use crate::theme::Palette;
 use crate::ui::{id, quiet, text};
 
