@@ -27,7 +27,7 @@ public sealed class EffectBrowser : UserControl
     [
         (EffectKind.Gain, "\uE995", "Make the sound louder or quieter."),
         (EffectKind.HighPass, "\uE9D9", "Reduce low rumble and desk vibrations."),
-        (EffectKind.Equalizer, "\uE9E9", "Adjust bass, clarity and brightness with up to eight bands."),
+        (EffectKind.Equalizer, "\uE9E9", "Adjust bass, clarity and brightness with up to 16 bands."),
         (EffectKind.Gate, "\uE71C", "Reduce background noise between words."),
         (EffectKind.Compressor, "\uE9D2", "Keep loud and quiet sounds more consistent."),
         (EffectKind.Limiter, "\uEC4A", "Keep sudden peaks under control."),

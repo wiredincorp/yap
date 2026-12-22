@@ -64,7 +64,7 @@ public sealed record PadGrid(int Columns, double ItemWidth, double ItemHeight, d
         // each size keeps about as many columns as it has at 1080p.
         var (minimum, gap, rowGap) = mode switch
         {
-            SoundboardViewMode.Small => (Math.Max(108.0, width / 18), 8.0, 8.0),
+            SoundboardViewMode.Small => (Math.Max(116.0, width / 18), 8.0, 8.0),
             SoundboardViewMode.Large => (Math.Max(232.0, width / 8), 14.0, 14.0),
             SoundboardViewMode.List => (420.0, 12.0, 4.0),
             _ => (Math.Max(160.0, width / 12), 10.0, 10.0),
@@ -72,12 +72,13 @@ public sealed record PadGrid(int Columns, double ItemWidth, double ItemHeight, d
         var columns = Math.Max(1, (int)Math.Floor((width + gap) / (minimum + gap)));
         if (mode == SoundboardViewMode.List) { columns = Math.Min(columns, 3); }
         var itemWidth = Math.Max(1, (width - gap * (columns - 1)) / columns);
+        // Leave three full title lines above the footer containing the menu and playback controls.
         var itemHeight = mode switch
         {
-            SoundboardViewMode.Small => Math.Clamp(itemWidth * 0.74, 72, 112),
+            SoundboardViewMode.Small => Math.Clamp(itemWidth * 0.74, 96, 112),
             SoundboardViewMode.Large => Math.Clamp(itemWidth * 0.68, 150, 280),
             SoundboardViewMode.List => 52,
-            _ => Math.Clamp(itemWidth * 0.66, 96, 168),
+            _ => Math.Clamp(itemWidth * 0.66, 112, 168),
         };
         return new PadGrid(columns, itemWidth, Math.Round(itemHeight), gap, rowGap);
     }

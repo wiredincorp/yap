@@ -28,6 +28,6 @@ internal static class TextStyles
         TextTrimming = wrap ? TextTrimming.None : TextTrimming.CharacterEllipsis,
     };
 
-    /// <summary>A Windows 11 card border (8 px corners, 16 px padding).</summary>
+    /// <summary>A translucent card using the same theme resources as XAML views.</summary>
     public static Border Card(UIElement? child = null) => new() { Style = Get("CardStyle"), Child = child };
 }

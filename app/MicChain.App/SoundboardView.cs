@@ -36,6 +36,7 @@ internal sealed class SoundboardView : UserControl
     private readonly StackPanel _volumeGroup;
     private readonly Border _views;
     private readonly Dictionary<SoundboardViewMode, RadioButton> _viewButtons = [];
+    private readonly Button _sortByColor = new() { Height = 32, CornerRadius = new(8), Visibility = Visibility.Collapsed };
     private readonly Button _stopAll = new() { Height = 32, CornerRadius = new(8) };
     private readonly Button _add = new() { Height = 32, CornerRadius = new(8), Style = TextStyles.Get("AccentButtonStyle") };
     private readonly DispatcherTimer _poll = new() { Interval = TimeSpan.FromMilliseconds(80) };
@@ -48,6 +49,7 @@ internal sealed class SoundboardView : UserControl
     private int _importing;
     private string? _importStatus;
     private bool _settingView;
+    private int _toolbarBand = -1;
     private DateTime _lastWheelStep;
     private string? _dropTarget;
     private DropKind _dropKind;
@@ -62,6 +64,11 @@ internal sealed class SoundboardView : UserControl
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
 
+        _sortByColor.Content = MixerPages.Label("\uE8CB", "Sort by color");
+        AutomationProperties.SetAutomationId(_sortByColor, "SortByColor");
+        AutomationProperties.SetName(_sortByColor, "Sort by color");
+        ToolTipService.SetToolTip(_sortByColor, "Group matching colors together, with uncolored pads last");
+        _sortByColor.Click += (_, _) => SortByColor();
         _stopAll.Content = MixerPages.Label("\uE71A", "Stop all");
         ToolTipService.SetToolTip(_stopAll, "Stop every sound (Esc)");
         _stopAll.Click += async (_, _) => await StopAsync(null);
@@ -91,29 +98,28 @@ internal sealed class SoundboardView : UserControl
         _volume.VerticalAlignment = _volumeText.VerticalAlignment = VerticalAlignment.Center;
         _views = BuildViewSwitch();
         _count.VerticalAlignment = VerticalAlignment.Center;
+        _count.Margin = new(4, 0, 0, 0);
+        var leftTools = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center,
+            Children = { _views, _sortByColor, _count },
+        };
+        var rightTools = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Children = { _volumeGroup, _stopAll, _add },
+        };
+        _toolbar.ColumnSpacing = 12;
+        _toolbar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         _toolbar.ColumnDefinitions.Add(new());
-        for (var i = 0; i < 4; i++) { _toolbar.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); }
-        _toolbar.Children.Add(_count);
-        _toolbar.Children.Add(_views); Grid.SetColumn(_views, 1);
-        _toolbar.Children.Add(_volumeGroup); Grid.SetColumn(_volumeGroup, 2);
-        _toolbar.Children.Add(_stopAll); Grid.SetColumn(_stopAll, 3);
-        _toolbar.Children.Add(_add); Grid.SetColumn(_add, 4);
-        _toolbar.Children.Add(_importProgress); Grid.SetColumnSpan(_importProgress, 5);
+        _toolbar.Children.Add(leftTools);
+        _toolbar.Children.Add(rightTools); Grid.SetColumn(rightTools, 1);
+        _toolbar.Children.Add(_importProgress); Grid.SetColumnSpan(_importProgress, 2);
         AutomationProperties.SetName(_add, "Add sounds");
         AutomationProperties.SetName(_stopAll, "Stop all sounds");
         AutomationProperties.SetName(_importProgress, "Adding sounds");
-        int last = -1;
-        SizeChanged += (_, e) =>
-        {
-            var band = e.NewSize.Width < 380 ? 0 : e.NewSize.Width < 600 ? 1 : 2;
-            if (band == last) { return; }
-            last = band;
-            _volume.Width = band == 0 ? 72 : band == 1 ? 88 : 120;
-            _volumeText.Visibility = _count.Visibility = band == 0 ? Visibility.Collapsed : Visibility.Visible;
-            _volumeGroup.Visibility = band == 0 ? Visibility.Collapsed : Visibility.Visible;
-            _stopAll.Content = band < 2 ? new FontIcon { Glyph = "\uE71A", FontSize = 14 } : MixerPages.Label("\uE71A", "Stop all");
-            _add.Content = band < 2 ? new FontIcon { Glyph = "\uE710", FontSize = 14 } : MixerPages.Label("\uE710", "Add sounds");
-        };
+        SizeChanged += (_, e) => ApplyToolbarBand(BandFor(e.NewSize.Width));
 
         _padScroll = new ScrollViewer { Content = _pads, HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new(0, 0, 4, 0) };
         _pads.Mode = _mode;
@@ -314,6 +320,7 @@ internal sealed class SoundboardView : UserControl
         var clips = _store.Clips;
         ShowCount();
         _toolbar.Visibility = clips.Count > 0 || _importing > 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateSortButton();
         _pads.Children.Clear();
         if (clips.Count == 0)
         {
@@ -365,7 +372,10 @@ internal sealed class SoundboardView : UserControl
             return;
         }
         _pads.Mode = _mode;
-        for (var i = 0; i < clips.Count; i++) { _pads.Add(BuildPad(clips[i], i, clips.Count)); }
+        var highContrast = false;
+        try { highContrast = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast; }
+        catch (System.Runtime.InteropServices.COMException) { }
+        for (var i = 0; i < clips.Count; i++) { _pads.Add(BuildPad(clips[i], i, clips.Count, highContrast)); }
         _card.Child = _padScroll;
         ApplyPlaying();
         if (focusedId is not null && _padById.TryGetValue(focusedId, out var again))
@@ -374,20 +384,60 @@ internal sealed class SoundboardView : UserControl
         }
     }
 
+    private static int BandFor(double width) => width < 380 ? 0 : width < 480 ? 1 : width < 600 ? 2 : width < 760 ? 3 : 4;
+
+    private bool CanSortByColor => _store.Clips.Count > 1 && _store.Clips.Any(c => c.Color is not null);
+
+    private void ApplyToolbarBand(int band)
+    {
+        if (band == _toolbarBand) { return; }
+        _toolbarBand = band;
+        _volume.Width = band == 0 ? 72 : band < 3 ? 84 : band == 3 ? 96 : 120;
+        _volumeText.Visibility = band == 0 ? Visibility.Collapsed : Visibility.Visible;
+        _count.Visibility = band <= 1 ? Visibility.Collapsed : Visibility.Visible;
+        _volumeGroup.Visibility = band == 0 ? Visibility.Collapsed : Visibility.Visible;
+        _sortByColor.Content = band < 4 ? new FontIcon { Glyph = "\uE8CB", FontSize = 14 } : MixerPages.Label("\uE8CB", "Sort by color");
+        _stopAll.Content = band < 3 ? new FontIcon { Glyph = "\uE71A", FontSize = 14 } : MixerPages.Label("\uE71A", "Stop all");
+        _add.Content = band < 3 ? new FontIcon { Glyph = "\uE710", FontSize = 14 } : MixerPages.Label("\uE710", "Add sounds");
+        UpdateSortButton();
+    }
+
+    private void UpdateSortButton()
+    {
+        var band = _toolbarBand >= 0 ? _toolbarBand : (ActualWidth > 0 ? BandFor(ActualWidth) : 4);
+        _sortByColor.Visibility = CanSortByColor && band >= 2 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void SortByColor()
+    {
+        if (!_store.SortByColor())
+        {
+            _host.ShowMessage("Pads are already grouped by color.");
+            return;
+        }
+        Render(keepFocus: true);
+        _host.ShowMessage("Sorted pads by color. Keys 1 to 9 follow the new order.");
+    }
+
     private void ShowCount()
     {
         var clips = _store.Clips.Count;
         var text = clips == 1 ? "1 sound" : $"{clips} sounds";
         var pictures = _store.Clips.Count(c => c.Image is not null);
+        var colored = _store.Clips.Count(c => c.Color is not null);
         if (_importStatus is not null) { text = _importStatus; }
         else if (clips >= SoundboardStore.MaxSounds) { text += " (full)"; }
         _count.Text = text;
-        ToolTipService.SetToolTip(_count, _importStatus is null && clips > 0 ? $"{clips} of {SoundboardStore.MaxSounds} sounds, {pictures} with a picture" : null);
+        if (_importStatus is not null || clips == 0) { ToolTipService.SetToolTip(_count, null); return; }
+        var details = new List<string> { $"{clips} of {SoundboardStore.MaxSounds} sounds" };
+        if (pictures > 0) { details.Add($"{pictures} with a picture"); }
+        if (colored > 0) { details.Add($"{colored} colored"); }
+        ToolTipService.SetToolTip(_count, string.Join(", ", details));
     }
 
-    private SoundPad BuildPad(SoundClip clip, int index, int count)
+    private SoundPad BuildPad(SoundClip clip, int index, int count, bool highContrast)
     {
-        var pad = new SoundPad(clip, index, _mode, HotkeyFor?.Invoke(clip.Id), ActualTheme);
+        var pad = new SoundPad(clip, index, _mode, HotkeyFor?.Invoke(clip.Id), ActualTheme, highContrast);
         pad.SetCount(count);
         pad.Main.Click += async (_, _) => await PlayAsync(pad.Sound);
         // Built when it opens, so its items match the pad's place now.
@@ -470,15 +520,57 @@ internal sealed class SoundboardView : UserControl
         menu.Items.Add(trim);
         menu.Items.Add(hotkey);
         menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(ColorMenu(clip));
         menu.Items.Add(picture);
         if (clip.Image is not null) { menu.Items.Add(noPicture); }
         menu.Items.Add(new MenuFlyoutSeparator());
+        var sort = new MenuFlyoutItem
+        {
+            Text = "Sort all by color", Icon = new FontIcon { Glyph = "\uE8CB" },
+            IsEnabled = CanSortByColor,
+        };
+        ToolTipService.SetToolTip(sort, "Group matching pads, with uncolored pads last. Keys 1 to 9 follow the new order.");
+        sort.Click += (_, _) => SortByColor();
+        menu.Items.Add(sort);
         menu.Items.Add(MoveItem("Move to start", "\uE892", 0, null));
         menu.Items.Add(MoveItem(list ? "Move up" : "Move left", list ? "\uE70E" : "\uE76B", Math.Max(0, index - 1), list ? "Ctrl+Shift+Up" : "Ctrl+Shift+Left"));
         menu.Items.Add(MoveItem(list ? "Move down" : "Move right", list ? "\uE70D" : "\uE76C", Math.Min(count - 1, index + 1), list ? "Ctrl+Shift+Down" : "Ctrl+Shift+Right"));
         menu.Items.Add(MoveItem("Move to end", "\uE893", count - 1, null));
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(remove);
+    }
+
+    private MenuFlyoutSubItem ColorMenu(SoundClip clip)
+    {
+        var menu = new MenuFlyoutSubItem { Text = "Pad color", Icon = new FontIcon { Glyph = "\uE790" } };
+        var group = $"PadColor{clip.Id}";
+        var uiFont = (FontFamily)Application.Current.Resources["ContentControlThemeFontFamily"];
+        var light = ActualTheme == ElementTheme.Light;
+        foreach (var color in PadColor.Palette)
+        {
+            var item = new RadioMenuFlyoutItem
+            {
+                Text = color.Name, GroupName = group, IsChecked = clip.Color == color.Name,
+                Icon = new FontIcon { FontFamily = uiFont, Glyph = "\u25CF", Foreground = new SolidColorBrush(SoundPad.Rgb(light ? color.Fill : color.Swatch)) },
+            };
+            item.Click += (_, _) =>
+            {
+                if (_store.SetColor(clip.Id, color.Name) is not null && clip.Color != color.Name) { Render(keepFocus: true); }
+            };
+            menu.Items.Add(item);
+        }
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var clear = new MenuFlyoutItem
+        {
+            Text = "Clear color", Icon = new FontIcon { Glyph = "\uE711" },
+            IsEnabled = clip.Color is not null,
+        };
+        clear.Click += (_, _) =>
+        {
+            if (_store.SetColor(clip.Id, null) is not null && clip.Color is not null) { Render(keepFocus: true); }
+        };
+        menu.Items.Add(clear);
+        return menu;
     }
 
     private int IndexOf(SoundPad pad) => _pads.Children.IndexOf(pad);

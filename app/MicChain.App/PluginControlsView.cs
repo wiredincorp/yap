@@ -3,9 +3,11 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
+using Windows.System;
 
 namespace MicChain.App;
 
@@ -28,23 +30,25 @@ public interface IPluginBridge
 /// <summary>
 /// yap's own controls for a hosted plugin. Each parameter gets the control
 /// that suits it (see <see cref="PluginParameterKinds"/>): a switch for on/off,
-/// a dropdown listing every named choice (key, scale, mode), and a slider for
-/// anything continuous. Parameters are grouped under the plugin's units when
-/// it describes them, and the search matches names, groups and choices.
-/// Values follow edits made in the plugin's own window, and edits here show up
-/// there. A dot marks a parameter that is not at its default; double-click a
-/// row, or use its menu, to reset it, and "Changed" lists only those.
+/// a dropdown listing every named choice (key, scale, mode), and a slider with
+/// click-to-type precision entry for anything continuous. Parameters are grouped
+/// under the plugin's units (or repeated module prefixes when a plugin reports
+/// no units), filterable by group, search, or changed state. Values follow edits
+/// made in the plugin's own window, and edits here show up there.
 /// </summary>
 public sealed class PluginControlsView : UserControl
 {
-    /// <summary>Parameters shown at once; the search finds the rest.</summary>
+    /// <summary>Parameters shown at once; group filters and search find the rest.</summary>
     private const int MaxShown = 96;
     /// <summary>Two columns of rows from this width.</summary>
-    private const double TwoColumnWidth = 760;
+    private const double TwoColumnWidth = 780;
+    /// <summary>Stack label/value above control below this width so controls never clip.</summary>
+    private const double StackedWidth = 380;
 
     private readonly PluginRef _plugin;
     private readonly IPluginBridge? _bridge;
-    private readonly Grid _list = new() { ColumnSpacing = 12, RowSpacing = 2 };
+    private readonly StackPanel _list = new() { Spacing = 10 };
+    private readonly FlowPanel _groupBar = new() { Spacing = 4, LineSpacing = 4, Visibility = Visibility.Collapsed };
     private readonly TextBlock _status = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
     private readonly TextBlock _count = TextStyles.Text("", TextStyles.TertiaryCaption);
     private readonly AutoSuggestBox _search = new()
@@ -58,17 +62,23 @@ public sealed class PluginControlsView : UserControl
     private readonly ToggleMenuFlyoutItem _showAll = new() { Text = "Show editor-only and MIDI parameters" };
     private readonly MenuFlyoutItem _resetAll = new() { Text = "Reset changed to defaults", Icon = new FontIcon { Glyph = "\uE777" } };
     private readonly MenuFlyoutItem _window = new() { Icon = new FontIcon { Glyph = "\uE8A7" } };
+    private readonly Dictionary<uint, PluginParameter> _byId = [];
     private readonly Dictionary<uint, Row> _rows = [];
-    /// <summary>The rows shown, by group; a single group has no heading.</summary>
+    /// <summary>The rows shown, by group.</summary>
     private List<(string Unit, List<Row> Rows)> _groups = [];
     private readonly Dictionary<uint, double> _values = [];
+    private readonly Dictionary<uint, string> _texts = [];
     private readonly Dictionary<uint, double> _pending = [];
     private readonly DispatcherTimer _send = new() { Interval = TimeSpan.FromMilliseconds(40) };
     private IReadOnlyList<PluginParameter> _parameters = [];
+    private List<string> _groupBarNames = [];
+    private string? _selectedGroup;
     private bool _updating;
+    private bool _updatingGroups;
     private bool _editorOpen;
     private string? _error;
     private int _columns = 1;
+    private bool _stacked;
 
     /// <summary>One parameter's controls; at most one of Slider, Toggle and Choice is set.</summary>
     private sealed class Row
@@ -80,6 +90,10 @@ public sealed class PluginControlsView : UserControl
         public Slider? Slider { get; init; }
         public ToggleSwitch? Toggle { get; init; }
         public ComboBox? Choice { get; init; }
+        public Button? ValueButton { get; init; }
+        public TextBox? Editor { get; init; }
+        public MenuFlyoutItem? ResetItem { get; init; }
+        public bool Editing { get; set; }
     }
 
     public PluginControlsView(PluginRef plugin, IPluginBridge? bridge, bool editorOpen, string? error)
@@ -93,25 +107,24 @@ public sealed class PluginControlsView : UserControl
         _search.TextChanged += (_, e) => { if (e.Reason == AutoSuggestionBoxTextChangeReason.UserInput) { Render(); } };
         AutomationProperties.SetName(_search, "Find a parameter");
 
-        // "All | Changed": a small segmented control.
+        // "All | Changed": shared segmented control styles.
         var group = $"PluginFilter{GetHashCode()}";
         _allFilter.GroupName = _changedFilter.GroupName = group;
+        var filterGrid = new Grid { ColumnSpacing = 2 };
+        filterGrid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        filterGrid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        filterGrid.Children.Add(_allFilter);
+        filterGrid.Children.Add(_changedFilter);
+        Grid.SetColumn(_changedFilter, 1);
         _filters = new Border
         {
-            Padding = new(2), CornerRadius = new(8), Background = (Brush)Application.Current.Resources["SegmentTrackBrush"],
-            Child = new Grid
-            {
-                ColumnSpacing = 2,
-                ColumnDefinitions = { new() { Width = GridLength.Auto }, new() { Width = GridLength.Auto } },
-                Children = { _allFilter, _changedFilter },
-            },
+            Style = TextStyles.Get("SegmentTrackStyle"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = filterGrid,
         };
-        Grid.SetColumn(_changedFilter, 1);
         foreach (var segment in new[] { _allFilter, _changedFilter })
         {
-            segment.Style = TextStyles.Get("SegmentStyle");
-            segment.Padding = new(10, 3, 10, 4);
-            segment.FontSize = 12;
+            segment.Style = TextStyles.Get("CompactSegmentStyle");
             segment.Checked += (_, _) => Render();
         }
         AutomationProperties.SetName(_filters, "Show parameters");
@@ -131,7 +144,7 @@ public sealed class PluginControlsView : UserControl
         var title = TextStyles.Text("Parameters", TextStyles.BodyStrong);
         var heading = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Children = { title, _count } };
         _count.VerticalAlignment = VerticalAlignment.Center;
-        _count.Margin = new(0, 2, 0, 0);
+        _count.Margin = new(0, 1, 0, 0);
         var toolbar = new Grid { ColumnSpacing = 8 };
         toolbar.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         toolbar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
@@ -140,16 +153,31 @@ public sealed class PluginControlsView : UserControl
         toolbar.Children.Add(_filters); Grid.SetColumn(_filters, 1);
         toolbar.Children.Add(more); Grid.SetColumn(more, 2);
 
+        AutomationProperties.SetName(_groupBar, "Parameter groups");
+
         var root = new StackPanel { Spacing = 10 };
         root.Children.Add(toolbar);
         root.Children.Add(_search);
+        root.Children.Add(_groupBar);
         root.Children.Add(_status);
         root.Children.Add(_list);
         Content = root;
         SizeChanged += (_, e) =>
         {
-            var columns = e.NewSize.Width >= TwoColumnWidth ? 2 : 1;
-            if (columns != _columns) { _columns = columns; Arrange(); }
+            var width = e.NewSize.Width;
+            var columns = width >= TwoColumnWidth ? 2 : 1;
+            var stacked = width > 0 && width < StackedWidth;
+            if (stacked != _stacked)
+            {
+                _stacked = stacked;
+                _columns = columns;
+                Render();
+            }
+            else if (columns != _columns)
+            {
+                _columns = columns;
+                Arrange();
+            }
         };
         UpdateWindowItem();
         Loaded += async (_, _) => await ReloadAsync();
@@ -178,7 +206,11 @@ public sealed class PluginControlsView : UserControl
         {
             if (_pending.ContainsKey(value.ParamId)) { continue; } // our own edit wins
             _values[value.ParamId] = value.Value;
-            if (_rows.TryGetValue(value.ParamId, out var row)) { Show(row, value.Value, value.Text); }
+            var display = _byId.TryGetValue(value.ParamId, out var param)
+                ? PluginParameterKinds.Display(param, value.Value, value.Text)
+                : value.Text;
+            if (!string.IsNullOrWhiteSpace(display)) { _texts[value.ParamId] = display; }
+            if (_rows.TryGetValue(value.ParamId, out var row)) { Show(row, value.Value, display); }
         }
         UpdateCount();
     }
@@ -211,13 +243,20 @@ public sealed class PluginControlsView : UserControl
     private async Task ReloadAsync()
     {
         if (_bridge is null) { ShowStatus("Connect to the audio engine to edit this plugin."); return; }
-        if (_error is not null) { ShowStatus(_error); _list.Children.Clear(); _rows.Clear(); return; }
+        if (_error is not null) { ShowStatus(_error); _list.Children.Clear(); _rows.Clear(); _groupBar.Visibility = Visibility.Collapsed; return; }
         ShowStatus("Loading parameters…");
         try
         {
             _parameters = await _bridge.ParametersAsync(_plugin.Id);
+            _byId.Clear();
             _values.Clear();
-            foreach (var parameter in _parameters) { _values[parameter.Id] = parameter.Value; }
+            _texts.Clear();
+            foreach (var parameter in _parameters)
+            {
+                _byId[parameter.Id] = parameter;
+                _values[parameter.Id] = parameter.Value;
+                _texts[parameter.Id] = PluginParameterKinds.Display(parameter, parameter.Value, parameter.Text);
+            }
             Render();
         }
         catch (EngineException error) { ShowStatus(error.Message); }
@@ -225,6 +264,11 @@ public sealed class PluginControlsView : UserControl
     }
 
     private double ValueOf(PluginParameter parameter) => _values.TryGetValue(parameter.Id, out var value) ? value : parameter.Value;
+
+    private string TextOf(PluginParameter parameter) =>
+        _texts.TryGetValue(parameter.Id, out var text)
+            ? text
+            : PluginParameterKinds.Display(parameter, ValueOf(parameter), parameter.Text);
 
     private static bool IsChanged(PluginParameter parameter, double value) =>
         !parameter.ReadOnly && Math.Abs(value - parameter.DefaultValue) > (parameter.StepCount > 0 ? 0.5 / parameter.StepCount : 1e-4);
@@ -238,68 +282,164 @@ public sealed class PluginControlsView : UserControl
         return _showAll.IsChecked || sound.Count == 0 ? usable : sound;
     }
 
+    private void SyncGroupBar(IReadOnlyList<(string Unit, IReadOnlyList<PluginParameter> Parameters)> allGroups)
+    {
+        if (allGroups.Count <= 1)
+        {
+            _selectedGroup = null;
+            _groupBarNames = [];
+            _groupBar.Children.Clear();
+            _groupBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var names = allGroups.Select(g => g.Unit).ToList();
+        if (_selectedGroup is not null && !names.Contains(_selectedGroup, StringComparer.OrdinalIgnoreCase))
+        {
+            _selectedGroup = null;
+        }
+        if (names.SequenceEqual(_groupBarNames))
+        {
+            _groupBar.Visibility = Visibility.Visible;
+            return;
+        }
+
+        _groupBarNames = names;
+        _updatingGroups = true;
+        try
+        {
+            _groupBar.Children.Clear();
+            var radioGroup = $"PluginParamGroups{GetHashCode()}";
+            RadioButton Pill(string label, string? target, string tip)
+            {
+                var button = new RadioButton
+                {
+                    Content = label,
+                    GroupName = radioGroup,
+                    Style = TextStyles.Get("CompactSegmentStyle"),
+                    Padding = new(9, 4, 9, 4),
+                    IsChecked = string.Equals(_selectedGroup, target, StringComparison.OrdinalIgnoreCase),
+                };
+                AutomationProperties.SetName(button, target is null ? "All parameter groups" : $"{label} group");
+                ToolTipService.SetToolTip(button, tip);
+                button.Checked += (_, _) =>
+                {
+                    if (_updatingGroups || string.Equals(_selectedGroup, target, StringComparison.OrdinalIgnoreCase)) { return; }
+                    _selectedGroup = target;
+                    Render();
+                };
+                return button;
+            }
+
+            _groupBar.Children.Add(Pill("All", null, $"All {allGroups.Sum(g => g.Parameters.Count)} parameters"));
+            foreach (var (unit, parameters) in allGroups)
+            {
+                var noun = parameters.Count == 1 ? "parameter" : "parameters";
+                _groupBar.Children.Add(Pill(unit, unit, $"{unit} ({parameters.Count} {noun})"));
+            }
+            _groupBar.Visibility = Visibility.Visible;
+        }
+        finally { _updatingGroups = false; }
+    }
+
     private void Render()
     {
-        _list.Children.Clear(); _rows.Clear();
+        _list.Children.Clear();
+        _rows.Clear();
         var visible = Visible();
+        var allGroups = PluginParameterKinds.Groups(visible);
+        var hasMultipleGroups = allGroups.Count > 1;
+        SyncGroupBar(allGroups);
+
         _search.Visibility = visible.Count > 8 ? Visibility.Visible : Visibility.Collapsed;
         _search.PlaceholderText = $"Search {visible.Count} parameters";
         var query = _search.Text.Trim();
         var changedOnly = _changedFilter.IsChecked == true;
-        var matching = visible
-            .Where(p => PluginParameterKinds.Matches(p, query))
-            .Where(p => !changedOnly || IsChanged(p, ValueOf(p)))
-            .ToList();
-        _groups = [];
-        foreach (var (unit, parameters) in PluginParameterKinds.Groups(matching.Take(MaxShown)))
+
+        var filteredGroups = new List<(string Unit, List<PluginParameter> Parameters)>();
+        var totalMatching = 0;
+        var shownCount = 0;
+        foreach (var (unit, parameters) in allGroups)
         {
-            var rows = parameters.Select(p => _rows[p.Id] = BuildRow(p)).ToList();
+            if (_selectedGroup is not null && !string.Equals(unit, _selectedGroup, StringComparison.OrdinalIgnoreCase)) { continue; }
+            var matches = parameters
+                .Where(p => PluginParameterKinds.Matches(p, query))
+                .Where(p => !changedOnly || IsChanged(p, ValueOf(p)))
+                .ToList();
+            if (matches.Count == 0) { continue; }
+            totalMatching += matches.Count;
+            if (shownCount >= MaxShown) { continue; }
+            var slice = matches.Take(MaxShown - shownCount).ToList();
+            shownCount += slice.Count;
+            filteredGroups.Add((unit, slice));
+        }
+
+        _groups = [];
+        foreach (var (unit, parameters) in filteredGroups)
+        {
+            var shorten = hasMultipleGroups && !string.Equals(unit, PluginParameterKinds.General, StringComparison.OrdinalIgnoreCase);
+            var rows = parameters.Select(p => _rows[p.Id] = BuildRow(p, unit, shorten)).ToList();
             _groups.Add((unit, rows));
         }
-        Arrange();
+
+        Arrange(showGroupHeaders: hasMultipleGroups);
         ShowStatus(visible.Count == 0
             ? "This plugin has no adjustable parameters here; use its own window."
-            : matching.Count == 0
-                ? changedOnly && query.Length == 0 ? "Every parameter is at its default." : $"No parameter matches “{query}”."
-                : matching.Count > MaxShown
-                    ? $"Showing {MaxShown} of {matching.Count}. Search to find the others."
+            : totalMatching == 0
+                ? changedOnly && query.Length == 0
+                    ? _selectedGroup is null ? "Every parameter is at its default." : $"Every parameter in {_selectedGroup} is at its default."
+                    : $"No parameter matches “{query}”."
+                : totalMatching > MaxShown
+                    ? $"Showing {MaxShown} of {totalMatching}. Choose a group or search to find the others."
                     : string.Empty);
         UpdateCount();
     }
 
+    private bool _showGroupHeaders;
+
     /// <summary>
-    /// Lays the rows out in one or two columns, filled down each column in order.
-    /// With several groups, each starts with its name across the columns.
+    /// Lays each group into a translucent card with one or two columns of aligned rows.
     /// </summary>
-    private void Arrange()
+    private void Arrange(bool? showGroupHeaders = null)
     {
+        if (showGroupHeaders is { } flag) { _showGroupHeaders = flag; }
         _list.Children.Clear();
-        _list.ColumnDefinitions.Clear(); _list.RowDefinitions.Clear();
-        for (var c = 0; c < _columns; c++) { _list.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); }
-        var top = 0;
+        var columns = _stacked ? 1 : _columns;
         foreach (var (unit, rows) in _groups)
         {
-            if (_groups.Count > 1)
-            {
-                var heading = TextStyles.Text(unit, TextStyles.BodyStrong);
-                heading.Margin = new(8, top == 0 ? 0 : 12, 0, 2);
-                AutomationProperties.SetHeadingLevel(heading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level3);
-                _list.RowDefinitions.Add(new() { Height = GridLength.Auto });
-                Grid.SetRow(heading, top); Grid.SetColumnSpan(heading, _columns);
-                _list.Children.Add(heading);
-                top++;
-            }
-            var perColumn = (rows.Count + _columns - 1) / Math.Max(1, _columns);
-            for (var r = 0; r < perColumn; r++) { _list.RowDefinitions.Add(new() { Height = GridLength.Auto }); }
+            var grid = new Grid { ColumnSpacing = 24, RowSpacing = 2 };
+            for (var c = 0; c < columns; c++) { grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); }
+            var perColumn = (rows.Count + columns - 1) / Math.Max(1, columns);
+            for (var r = 0; r < perColumn; r++) { grid.RowDefinitions.Add(new() { Height = GridLength.Auto }); }
             for (var i = 0; i < rows.Count; i++)
             {
                 var element = rows[i].Root;
+                if (element.Parent is Panel oldParent) { oldParent.Children.Remove(element); }
                 Grid.SetColumn(element, perColumn == 0 ? 0 : i / perColumn);
-                Grid.SetRow(element, top + (perColumn == 0 ? 0 : i % perColumn));
+                Grid.SetRow(element, perColumn == 0 ? 0 : i % perColumn);
                 Grid.SetColumnSpan(element, 1);
-                _list.Children.Add(element);
+                grid.Children.Add(element);
             }
-            top += perColumn;
+
+            var cardBody = new StackPanel { Spacing = 6 };
+            if (_showGroupHeaders)
+            {
+                var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new(8, 0, 8, 2) };
+                var title = TextStyles.Text(unit, "SettingsSectionStyle");
+                title.Margin = new(0);
+                AutomationProperties.SetHeadingLevel(title, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level3);
+                var count = TextStyles.Text(rows.Count.ToString(System.Globalization.CultureInfo.CurrentCulture), TextStyles.TertiaryCaption);
+                count.VerticalAlignment = VerticalAlignment.Center;
+                header.Children.Add(title);
+                header.Children.Add(count);
+                cardBody.Children.Add(header);
+            }
+            cardBody.Children.Add(grid);
+
+            var card = TextStyles.Card(cardBody);
+            card.CornerRadius = new(12);
+            card.Padding = new(10, 10, 10, 10);
+            _list.Children.Add(card);
         }
     }
 
@@ -312,65 +452,103 @@ public sealed class PluginControlsView : UserControl
         _filters.Visibility = visible.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private Row BuildRow(PluginParameter parameter)
+    private Row BuildRow(PluginParameter parameter, string group, bool shortenTitle)
     {
         var value = ValueOf(parameter);
-        var title = string.IsNullOrEmpty(parameter.Units) ? parameter.Title : $"{parameter.Title} ({parameter.Units})";
+        var currentText = TextOf(parameter);
+        var labelText = shortenTitle ? PluginParameterKinds.ShortTitle(parameter, group) : parameter.Title;
+        if (!string.IsNullOrEmpty(parameter.Units) && !labelText.Contains(parameter.Units, StringComparison.OrdinalIgnoreCase))
+        {
+            labelText = $"{labelText} ({parameter.Units})";
+        }
+        var fullTitle = string.IsNullOrEmpty(parameter.Units) ? parameter.Title : $"{parameter.Title} ({parameter.Units})";
         var kind = PluginParameterKinds.Kind(parameter);
-        var grid = new Grid { ColumnSpacing = 10, MinHeight = 32 };
-        grid.ColumnDefinitions.Add(new() { Width = new(6) });
-        grid.ColumnDefinitions.Add(new() { Width = new(0.8, GridUnitType.Star), MinWidth = 90 });
-        grid.ColumnDefinitions.Add(new() { Width = new(1.2, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new() { Width = new(84) });
 
-        // Not at its default: a small accent dot before the name.
+        var grid = new Grid { ColumnSpacing = 10, RowSpacing = _stacked ? 4 : 0, MinHeight = 34 };
+        if (_stacked)
+        {
+            grid.ColumnDefinitions.Add(new() { Width = new(8) });
+            grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        }
+        else
+        {
+            grid.ColumnDefinitions.Add(new() { Width = new(8) });
+            grid.ColumnDefinitions.Add(new() { Width = new(0.85, GridUnitType.Star), MinWidth = 96 });
+            grid.ColumnDefinitions.Add(new() { Width = new(1.15, GridUnitType.Star), MinWidth = 110 });
+            grid.ColumnDefinitions.Add(new() { Width = new(88) });
+        }
+
+        // Not at its default: a small lime accent dot before the name.
         var dot = new Ellipse
         {
-            Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center,
+            Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
             Fill = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"], Opacity = 0,
         };
-        ToolTipService.SetToolTip(dot, "Changed from its default");
+        ToolTipService.SetToolTip(dot, "Changed from default");
         grid.Children.Add(dot);
 
-        var name = TextStyles.Text(title, TextStyles.Body);
+        var name = TextStyles.Text(labelText, TextStyles.Body);
         name.VerticalAlignment = VerticalAlignment.Center;
-        ToolTipService.SetToolTip(name, $"{title}\nDouble-click to reset to its default");
+        ToolTipService.SetToolTip(name, parameter.ReadOnly
+            ? fullTitle
+            : $"{fullTitle}\nDouble-click to reset to default");
         grid.Children.Add(name); Grid.SetColumn(name, 1);
 
-        // The value in body text, not a faint caption, so it reads at a glance.
-        var text = TextStyles.Text(parameter.Text, TextStyles.Body);
+        // Clear current value in system UI font with tabular numerals.
+        var text = TextStyles.Text(currentText, TextStyles.BodyStrong);
+        text.FontSize = 12.5;
         text.VerticalAlignment = VerticalAlignment.Center;
         text.TextAlignment = TextAlignment.Right;
         text.HorizontalAlignment = HorizontalAlignment.Stretch;
+        Typography.SetNumeralAlignment(text, FontNumeralAlignment.Tabular);
 
         Slider? slider = null;
         ToggleSwitch? toggle = null;
         ComboBox? choice = null;
+        Button? valueButton = null;
+        TextBox? editor = null;
+        Row? row = null;
+
         if (kind == ParameterControlKind.Text)
         {
-            grid.Children.Add(text); Grid.SetColumn(text, 2); Grid.SetColumnSpan(text, 2);
-            text.TextAlignment = TextAlignment.Left;
+            text.Style = TextStyles.Get(TextStyles.SecondaryBody);
+            text.FontSize = 12.5;
+            grid.Children.Add(text);
+            if (_stacked) { Grid.SetColumn(text, 2); }
+            else { Grid.SetColumn(text, 2); Grid.SetColumnSpan(text, 2); }
         }
         else if (kind == ParameterControlKind.Toggle)
         {
-            // On/off: a switch, with the plugin's own word for the state beside it.
+            // On/off: shared RowToggleStyle keeps switches flush and evenly aligned.
             toggle = new ToggleSwitch
             {
-                IsOn = value >= 0.5, OnContent = null, OffContent = null, MinWidth = 0, Margin = new(0, 0, -12, 0),
-                VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right,
+                IsOn = value >= 0.5,
+                Style = TextStyles.Get("RowToggleStyle"),
             };
             AutomationProperties.SetName(toggle, $"{parameter.Title} parameter");
             toggle.Toggled += (_, _) => { if (!_updating) { Edit(parameter, toggle.IsOn ? 1 : 0); } };
-            grid.Children.Add(toggle); Grid.SetColumn(toggle, 2);
-            grid.Children.Add(text); Grid.SetColumn(text, 3);
+            if (_stacked)
+            {
+                var rightSlot = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+                rightSlot.Children.Add(text);
+                rightSlot.Children.Add(toggle);
+                grid.Children.Add(rightSlot); Grid.SetColumn(rightSlot, 2);
+            }
+            else
+            {
+                grid.Children.Add(toggle); Grid.SetColumn(toggle, 2);
+                grid.Children.Add(text); Grid.SetColumn(text, 3);
+            }
         }
         else if (kind == ParameterControlKind.Choice)
         {
-            // Named choices: a dropdown with every one, as the plugin names them.
             choice = new ComboBox
             {
                 ItemsSource = parameter.Steps, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center,
-                MinWidth = 0, MinHeight = 30, Padding = new(10, 3, 6, 4), FontSize = 13,
+                MinWidth = 0, MinHeight = 30, Padding = new(10, 4, 8, 4), FontSize = 13, CornerRadius = new(8),
                 SelectedIndex = PluginParameterKinds.StepIndex(value, parameter.StepCount),
             };
             AutomationProperties.SetName(choice, $"{parameter.Title} parameter");
@@ -379,11 +557,12 @@ public sealed class PluginControlsView : UserControl
             {
                 if (!_updating && choice.SelectedIndex >= 0) { Edit(parameter, PluginParameterKinds.StepValue(choice.SelectedIndex, steps)); }
             };
-            grid.Children.Add(choice); Grid.SetColumn(choice, 2); Grid.SetColumnSpan(choice, 2);
+            grid.Children.Add(choice);
+            if (_stacked) { Grid.SetRow(choice, 1); Grid.SetColumn(choice, 1); Grid.SetColumnSpan(choice, 2); }
+            else { Grid.SetColumn(choice, 2); Grid.SetColumnSpan(choice, 2); }
         }
         else if (kind == ParameterControlKind.Stepper)
         {
-            // A short list the plugin did not name for us: step through it, showing its text.
             var steps = parameter.StepCount;
             Button Step(string glyph, int direction, string label)
             {
@@ -414,51 +593,178 @@ public sealed class PluginControlsView : UserControl
                 StepBy(parameter, e.GetCurrentPoint(pill).Properties.MouseWheelDelta > 0 ? 1 : -1);
                 e.Handled = true;
             };
-            grid.Children.Add(pill); Grid.SetColumn(pill, 2); Grid.SetColumnSpan(pill, 2);
+            grid.Children.Add(pill);
+            if (_stacked) { Grid.SetRow(pill, 1); Grid.SetColumn(pill, 1); Grid.SetColumnSpan(pill, 2); }
+            else { Grid.SetColumn(pill, 2); Grid.SetColumnSpan(pill, 2); }
         }
         else
         {
+            var discrete = parameter.StepCount > 0;
+            var step = discrete ? 1.0 / parameter.StepCount : 0.0005;
             slider = new Slider
             {
                 Minimum = 0, Maximum = 1, Value = value,
-                StepFrequency = parameter.StepCount > 0 ? 1.0 / parameter.StepCount : 0.001,
-                SmallChange = parameter.StepCount > 0 ? 1.0 / parameter.StepCount : 0.01,
-                LargeChange = parameter.StepCount > 0 ? Math.Max(1.0 / parameter.StepCount, 0.1) : 0.1,
+                StepFrequency = step,
+                SmallChange = discrete ? step : 0.005,
+                LargeChange = discrete ? Math.Max(step, 0.05) : 0.05,
                 IsThumbToolTipEnabled = false, VerticalAlignment = VerticalAlignment.Center,
             };
             AutomationProperties.SetName(slider, $"{parameter.Title} parameter");
             slider.ValueChanged += (_, e) => { if (!_updating && Math.Abs(e.NewValue - e.OldValue) >= 1e-9) { Edit(parameter, e.NewValue); } };
-            grid.Children.Add(slider); Grid.SetColumn(slider, 2);
-            grid.Children.Add(text); Grid.SetColumn(text, 3);
+            slider.PointerWheelChanged += (_, e) =>
+            {
+                var mods = e.KeyModifiers;
+                var hasMod = mods.HasFlag(VirtualKeyModifiers.Shift) || mods.HasFlag(VirtualKeyModifiers.Control);
+                if (slider.FocusState == FocusState.Unfocused && !hasMod) { return; }
+                var delta = e.GetCurrentPoint(slider).Properties.MouseWheelDelta;
+                if (delta == 0) { return; }
+                var increment = discrete
+                    ? 1.0 / parameter.StepCount
+                    : mods.HasFlag(VirtualKeyModifiers.Shift) ? 0.001 : 0.01;
+                Edit(parameter, ValueOf(parameter) + Math.Sign(delta) * increment);
+                e.Handled = true;
+            };
+
+            // Click-to-type precision percentage entry beside the slider.
+            valueButton = new Button
+            {
+                Content = text,
+                Style = TextStyles.Get("QuietButtonStyle"),
+                Padding = new(8, 3, 8, 3),
+                MinWidth = 0,
+                MinHeight = 26,
+                CornerRadius = new(8),
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Right,
+            };
+            AutomationProperties.SetName(valueButton, $"Edit {parameter.Title} value");
+            ToolTipService.SetToolTip(valueButton, "Click to type a percentage (0 to 100%)");
+
+            editor = new TextBox
+            {
+                Width = 84,
+                MinWidth = 72,
+                Height = 28,
+                MinHeight = 28,
+                Padding = new(6, 2, 6, 2),
+                FontSize = 12,
+                CornerRadius = new(8),
+                TextAlignment = TextAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Visibility = Visibility.Collapsed,
+            };
+            AutomationProperties.SetName(editor, $"{parameter.Title} percentage");
+            Typography.SetNumeralAlignment(editor, FontNumeralAlignment.Tabular);
+
+            valueButton.Click += (_, _) => { if (row is not null) { BeginInlineEdit(row); } };
+            editor.KeyDown += (_, e) =>
+            {
+                if (row is null) { return; }
+                if (e.Key == VirtualKey.Enter) { CommitInlineEdit(row); e.Handled = true; }
+                else if (e.Key == VirtualKey.Escape) { CancelInlineEdit(row); e.Handled = true; }
+            };
+            editor.LostFocus += (_, _) => { if (row is not null) { CommitInlineEdit(row); } };
+
+            var valueSlot = new Grid { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            valueSlot.Children.Add(valueButton);
+            valueSlot.Children.Add(editor);
+
+            grid.Children.Add(slider);
+            grid.Children.Add(valueSlot);
+            if (_stacked)
+            {
+                Grid.SetColumn(valueSlot, 2);
+                Grid.SetRow(slider, 1); Grid.SetColumn(slider, 1); Grid.SetColumnSpan(slider, 2);
+            }
+            else
+            {
+                Grid.SetColumn(slider, 2);
+                Grid.SetColumn(valueSlot, 3);
+            }
         }
 
-        var root = new Border { Child = grid, Padding = new(2, 1, 10, 1), CornerRadius = new(6), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        var root = new Border { Child = grid, Padding = new(4, 2, 6, 2), CornerRadius = new(8), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         var hover = (Brush)Application.Current.Resources["SegmentTrackBrush"];
         var idle = root.Background;
         root.PointerEntered += (_, _) => root.Background = hover;
         root.PointerExited += (_, _) => root.Background = idle;
+
+        MenuFlyoutItem? resetItem = null;
         if (!parameter.ReadOnly)
         {
             root.DoubleTapped += (_, e) =>
             {
-                // Double-clicking a stepper's arrows steps twice, and a dropdown opens; neither is a reset.
-                if (FromButton(e.OriginalSource as DependencyObject, root)) { return; }
+                // Double-clicking a button, dropdown, switch or text box uses that control; it is not a reset.
+                if (FromInteractiveControl(e.OriginalSource as DependencyObject, root)) { return; }
                 Reset(parameter); e.Handled = true;
             };
-            var reset = new MenuFlyoutItem { Text = "Reset to default", Icon = new FontIcon { Glyph = "\uE777" } };
-            reset.Click += (_, _) => Reset(parameter);
-            root.ContextFlyout = new MenuFlyout { Items = { reset } };
+            var menu = new MenuFlyout();
+            if (valueButton is not null)
+            {
+                var editItem = new MenuFlyoutItem { Text = "Edit value…", Icon = new FontIcon { Glyph = "\uE70F" } };
+                editItem.Click += (_, _) => { if (row is not null) { BeginInlineEdit(row); } };
+                menu.Items.Add(editItem);
+            }
+            resetItem = new MenuFlyoutItem { Text = "Reset to default", Icon = new FontIcon { Glyph = "\uE777" } };
+            resetItem.Click += (_, _) => Reset(parameter);
+            menu.Items.Add(resetItem);
+            root.ContextFlyout = menu;
         }
-        var row = new Row { Parameter = parameter, Root = root, Value = text, Changed = dot, Slider = slider, Toggle = toggle, Choice = choice };
-        Show(row, value, parameter.Text);
+
+        row = new Row
+        {
+            Parameter = parameter,
+            Root = root,
+            Value = text,
+            Changed = dot,
+            Slider = slider,
+            Toggle = toggle,
+            Choice = choice,
+            ValueButton = valueButton,
+            Editor = editor,
+            ResetItem = resetItem,
+        };
+        Show(row, value, currentText);
         return row;
     }
 
-    private static bool FromButton(DependencyObject? element, DependencyObject stop)
+    private void BeginInlineEdit(Row row)
+    {
+        if (row.Editing || row.ValueButton is null || row.Editor is null) { return; }
+        row.Editing = true;
+        row.Editor.Text = PluginParameterKinds.FormatPercent(ValueOf(row.Parameter));
+        row.ValueButton.Visibility = Visibility.Collapsed;
+        row.Editor.Visibility = Visibility.Visible;
+        row.Editor.Focus(FocusState.Programmatic);
+        row.Editor.SelectAll();
+    }
+
+    private void CommitInlineEdit(Row row)
+    {
+        if (!row.Editing || row.Editor is null) { return; }
+        var input = row.Editor.Text;
+        CancelInlineEdit(row);
+        if (PluginParameterKinds.TryParsePercent(input, row.Parameter.StepCount, out var parsed))
+        {
+            Edit(row.Parameter, parsed);
+        }
+    }
+
+    private void CancelInlineEdit(Row row)
+    {
+        if (!row.Editing || row.ValueButton is null || row.Editor is null) { return; }
+        row.Editing = false;
+        row.Editor.Visibility = Visibility.Collapsed;
+        row.ValueButton.Visibility = Visibility.Visible;
+        row.Value.Text = TextOf(row.Parameter);
+    }
+
+    private static bool FromInteractiveControl(DependencyObject? element, DependencyObject stop)
     {
         for (; element is not null && element != stop; element = VisualTreeHelper.GetParent(element))
         {
-            if (element is ButtonBase or ComboBox) { return true; }
+            if (element is ButtonBase or ComboBox or TextBox or ToggleSwitch) { return true; }
         }
         return false;
     }
@@ -476,8 +782,10 @@ public sealed class PluginControlsView : UserControl
                 var index = PluginParameterKinds.StepIndex(value, row.Parameter.StepCount);
                 if (choice.SelectedIndex != index) { choice.SelectedIndex = index; }
             }
-            if (text is not null && row.Value.Text != text) { row.Value.Text = text; }
-            row.Changed.Opacity = IsChanged(row.Parameter, value) ? 1 : 0;
+            if (!row.Editing && text is not null && row.Value.Text != text) { row.Value.Text = text; }
+            var changed = IsChanged(row.Parameter, value);
+            row.Changed.Opacity = changed ? 1 : 0;
+            if (row.ResetItem is { } reset) { reset.IsEnabled = changed; }
         }
         finally { _updating = false; }
     }
@@ -502,7 +810,13 @@ public sealed class PluginControlsView : UserControl
         value = Math.Clamp(value, 0, 1);
         _values[parameter.Id] = value;
         _pending[parameter.Id] = value;
-        if (_rows.TryGetValue(parameter.Id, out var row)) { Show(row, value, null); }
+        string? immediate = null;
+        if (parameter.StepCount == 1 || PluginParameterKinds.HasNamedSteps(parameter) || !_texts.ContainsKey(parameter.Id))
+        {
+            immediate = PluginParameterKinds.Display(parameter, value, null);
+            _texts[parameter.Id] = immediate;
+        }
+        if (_rows.TryGetValue(parameter.Id, out var row)) { Show(row, value, immediate); }
         UpdateCount();
         if (!_send.IsEnabled) { _send.Start(); }
     }
@@ -516,7 +830,14 @@ public sealed class PluginControlsView : UserControl
             try
             {
                 var text = await _bridge.SetParameterAsync(_plugin.Id, id, value);
-                if (_rows.TryGetValue(id, out var row) && _values.TryGetValue(id, out var current)) { Show(row, current, text); }
+                if (_values.TryGetValue(id, out var current))
+                {
+                    var display = _byId.TryGetValue(id, out var parameter)
+                        ? PluginParameterKinds.Display(parameter, current, text)
+                        : text;
+                    if (!string.IsNullOrWhiteSpace(display)) { _texts[id] = display; }
+                    if (_rows.TryGetValue(id, out var row)) { Show(row, current, display); }
+                }
             }
             catch (EngineException error) { ShowStatus(error.Message); }
             catch (IOException) { }

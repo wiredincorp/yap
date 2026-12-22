@@ -3,205 +3,289 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.System;
 
 namespace MicChain.App;
 
-/// <summary>
-/// Ctrl+K: one search box over everything yap can do. Type, move with the
-/// arrow keys, press Enter; Esc or a click outside closes it.
-/// </summary>
+/// <summary>The result template keeps shortcuts, subtitles and category tags visually distinct.</summary>
+public sealed record PaletteResult(Command Action)
+{
+    public string Shortcut => IsShortcut(Action.Detail) ? Action.Detail : "";
+    public string Subtitle => Shortcut.Length > 0 ? Action.Section : Action.Detail;
+    public string Category => Shortcut.Length > 0 ? "" : Action.Section;
+    public Visibility SubtitleVisibility => Subtitle.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ShortcutVisibility => Shortcut.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility CategoryVisibility => Category.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public string AccessibleName => string.Join(", ",
+        new[] { Action.Title, Subtitle, Category, Shortcut }.Where(part => part.Length > 0));
+
+    public static bool IsShortcut(string detail) =>
+        detail.StartsWith("Ctrl+", StringComparison.Ordinal)
+        || detail.StartsWith("Alt+", StringComparison.Ordinal)
+        || detail.StartsWith("Shift+", StringComparison.Ordinal);
+}
+
+/// <summary>Ctrl+K searches yap without moving focus out of the search box as the selection moves.</summary>
 public sealed class CommandPalette : Grid
 {
+    private const int MaxRows = 7;
     private readonly TextBox _search = new()
     {
-        PlaceholderText = "Search effects, plugins, presets, devices and settings",
-        Height = 40, VerticalContentAlignment = VerticalAlignment.Center,
+        PlaceholderText = "Search yap",
+        MinHeight = 40, CornerRadius = new(8), Padding = new(36, 6, 8, 6),
+        VerticalContentAlignment = VerticalAlignment.Center,
     };
     private readonly ListView _results = new()
     {
-        SelectionMode = ListViewSelectionMode.Single, IsItemClickEnabled = true,
-        MaxHeight = ResultsHeight, Padding = new(0, 4, 0, 4),
+        SelectionMode = ListViewSelectionMode.Single, IsItemClickEnabled = true, IsSwipeEnabled = false,
+        Padding = new(0), ItemContainerTransitions = new Microsoft.UI.Xaml.Media.Animation.TransitionCollection(),
     };
-    /// <summary>
-    /// About six and a half rows: a short list, with the half row showing that
-    /// it scrolls.
-    /// </summary>
-    private const double ResultsHeight = 312;
-    /// <summary>A result row with a title and a detail line.</summary>
-    private const double RowHeight = 47;
-    /// <summary>Two rows, the least the results shrink to.</summary>
-    private const double MinResultsHeight = 96;
-    /// <summary>The card's search box, hint, padding and spacing around the results.</summary>
-    private const double CardChrome = 96;
-    /// <summary>The share of the window the whole card may take, so it never nearly fills a short window.</summary>
-    private const double MaxCardShare = 0.6;
-    private readonly TextBlock _empty = TextStyles.Text("", TextStyles.SecondaryBody, wrap: true);
+    private readonly TextBlock _hint = TextStyles.Text("↑↓ Move  ·  Enter Run  ·  Esc Close", TextStyles.SecondaryCaption);
+    private readonly TextBlock _empty = TextStyles.Text("No matches. Try another search.", TextStyles.SecondaryBody, wrap: true);
     private readonly Border _card;
-    private readonly Border _scrim = new() { Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x7A, 0, 0, 0)) };
+    private readonly Border _scrim = new() { Background = new SolidColorBrush(Windows.UI.Color.FromArgb(148, 0, 0, 0)) };
     private IReadOnlyList<Command> _commands = [];
-    private IReadOnlyList<Command> _shown = [];
+    private PaletteResult[] _shown = [];
     private string? _renderedQuery;
     private FrameworkElement? _restoreFocus;
-    private bool _open;
-    /// <summary>Whether <see cref="OpenChanged"/> last said open: it says closed only once the card has faded out.</summary>
+    private int _revision;
+    private int _pageRows = 1;
+    private double _rowHeight;
     private bool _covering;
 
     public CommandPalette()
     {
         Visibility = Visibility.Collapsed;
-        _scrim.Tapped += (_, _) => Close();
+        TabFocusNavigation = KeyboardNavigationMode.Cycle;
+        _scrim.Tapped += (_, e) => { e.Handled = true; Close(); };
         Children.Add(_scrim);
 
         AutomationProperties.SetName(_search, "Search yap");
+        AutomationProperties.SetAutomationId(_search, "PaletteSearch");
         _search.TextChanged += (_, _) => Render();
-        _search.KeyDown += OnSearchKey;
-        _results.ItemClick += (_, e) => Run(_shown.ElementAtOrDefault(_results.Items.IndexOf(e.ClickedItem)));
+        _search.PreviewKeyDown += OnSearchKey;
+        _results.ItemClick += (_, e) => Run(e.ClickedItem as PaletteResult);
+        _results.PreviewKeyDown += OnResultsKey;
         AutomationProperties.SetName(_results, "Results");
-        // Results follow typing at once; an animation per keystroke would only lag behind it.
-        _results.ItemContainerTransitions = new Microsoft.UI.Xaml.Media.Animation.TransitionCollection();
-        _empty.Margin = new(12, 12, 12, 12);
+        AutomationProperties.SetAutomationId(_results, "PaletteResults");
+        AutomationProperties.SetLiveSetting(_empty, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        _empty.Margin = new(8, 12, 8, 12);
+        _hint.Margin = new(4, 0, 4, 0);
 
-        var hint = TextStyles.Text("↑↓ to move · Enter to run · Esc to close", TextStyles.TertiaryCaption);
-        hint.Margin = new(4, 0, 4, 0);
-        var body = new StackPanel { Spacing = 8 };
-        body.Children.Add(_search);
-        body.Children.Add(_results);
-        body.Children.Add(_empty);
-        body.Children.Add(hint);
+        var searchBar = new Grid();
+        searchBar.Children.Add(_search);
+        searchBar.Children.Add(new FontIcon
+        {
+            Glyph = "\uE721", FontSize = 16, IsHitTestVisible = false,
+            Style = TextStyles.Get("TertiaryIconStyle"),
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new(12, 0, 0, 0),
+        });
+        var body = new Grid { RowSpacing = 8 };
+        body.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        body.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
+        body.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        body.Children.Add(searchBar);
+        body.Children.Add(_results); SetRow(_results, 1);
+        body.Children.Add(_empty); SetRow(_empty, 1);
+        body.Children.Add(_hint); SetRow(_hint, 2);
         _card = new Border
         {
-            Child = body, Padding = new(12), CornerRadius = new(14), BorderThickness = new(1),
+            Child = body, Padding = new(12), CornerRadius = new(14), BorderThickness = new(0),
             BorderBrush = (Brush)Application.Current.Resources["GlassStrokeBrush"],
-            MaxWidth = 600, Margin = new(16, 72, 16, 16),
-            HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top,
+            MaxWidth = 600, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top,
+            TabFocusNavigation = KeyboardNavigationMode.Cycle,
+        };
+        AutomationProperties.SetName(_card, "Command palette");
+        _card.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == VirtualKey.Escape) { e.Handled = true; Close(); }
         };
         Children.Add(_card);
         SizeChanged += (_, e) => FitResults(e.NewSize.Height);
-        // The card grows from its top edge, where it hangs from.
-        _card.SizeChanged += (_, e) => _card.CenterPoint = new((float)(e.NewSize.Width / 2), 0, 0);
+        _search.SizeChanged += (_, _) => FitResults(ActualHeight);
+        _hint.SizeChanged += (_, _) => FitResults(ActualHeight);
     }
 
-    /// <summary>Caps the results at <see cref="ResultsHeight"/> or less on a short window; they scroll beyond that.</summary>
+    // Reserve the header and keyboard hints before allocating whole result rows.
+    // Measure both text styles so large Windows text also fits the item container.
     private void FitResults(double height)
     {
-        var room = height * MaxCardShare - CardChrome;
-        _results.MaxHeight = Math.Clamp(room, MinResultsHeight, ResultsHeight);
+        if (height <= 0) { return; }
+        if (_rowHeight <= 0) { SizeRows(); }
+        var chrome = Math.Max(40, _search.ActualHeight) + Math.Max(16, _hint.ActualHeight) + 24 + 16;
+        var maxTop = Math.Max(12, height - chrome - _rowHeight - 12);
+        var top = Math.Min(Math.Clamp(height * 0.14, 56, 116), maxTop);
+        _card.Margin = new(12, top, 12, 12);
+        var room = Math.Max(0, height - top - 12 - chrome);
+        _pageRows = Math.Clamp((int)Math.Floor(room / _rowHeight), 1, MaxRows);
+        _results.MaxHeight = _pageRows * _rowHeight;
     }
 
-    public bool IsOpen => _open;
+    private void SizeRows()
+    {
+        static double Line(string style)
+        {
+            var sample = TextStyles.Text("Ag", style);
+            sample.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+            return sample.DesiredSize.Height;
+        }
+        var height = Math.Max(52, Math.Ceiling(Line(TextStyles.BodyStrong) + Line(TextStyles.SecondaryCaption)) + 12);
+        if (height == _rowHeight) { return; }
+        _rowHeight = height;
+        var style = new Style(typeof(ListViewItem))
+        {
+            Setters =
+            {
+                new Setter(MinHeightProperty, height),
+                new Setter(HeightProperty, height),
+                new Setter(MarginProperty, new Thickness(0)),
+                new Setter(Control.PaddingProperty, new Thickness(12, 0, 12, 0)),
+                new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch),
+                new Setter(Control.VerticalContentAlignmentProperty, VerticalAlignment.Center),
+            },
+        };
+        if (Application.Current.Resources.TryGetValue("DefaultListViewItemStyle", out var baseStyle) && baseStyle is Style defaultStyle)
+        {
+            style.BasedOn = defaultStyle;
+        }
+        _results.ItemContainerStyle = style;
+    }
 
-    /// <summary>The dialog card's fill, kept the same as yap's other dialogs.</summary>
+    public bool IsOpen { get; private set; }
+    /// <summary>True while open or fading out, so title bar passthrough stays blocked until hidden.</summary>
+    public bool IsCovering => IsOpen || Visibility == Visibility.Visible;
+    internal Control? FocusFallback { get; set; }
+    internal DataTemplate ResultTemplate { set => _results.ItemTemplate = value; }
     public Brush? CardBackground { get => _card.Background; set => _card.Background = value; }
-
-    /// <summary>The dimming behind the card, the same as behind yap's other dialogs.</summary>
+    public Thickness CardBorderThickness { get => _card.BorderThickness; set => _card.BorderThickness = value; }
     public Brush? ScrimBackground { get => _scrim.Background; set => _scrim.Background = value; }
-
     public event EventHandler<bool>? OpenChanged;
 
     public void Open(IReadOnlyList<Command> commands)
     {
+        if (IsOpen) { return; }
+        var revision = ++_revision;
         _commands = commands;
-        _restoreFocus ??= FocusManager.GetFocusedElement(XamlRoot) as FrameworkElement;
+        var focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as FrameworkElement : null;
+        if (focused is not null && !IsDescendant(focused, this)) { _restoreFocus = focused; }
+        SizeRows();
+        if (Parent is FrameworkElement host) { FitResults(host.ActualHeight); }
         _search.Text = string.Empty;
+        IsOpen = true;
+        Visibility = Visibility.Visible;
+        if (!_covering) { _covering = true; OpenChanged?.Invoke(this, true); }
         Render();
-        if (!_open)
+        Motion.Enter(_scrim, dy: 0, duration: Motion.Fast);
+        Motion.Enter(_card, dy: -6, duration: Motion.Fast);
+        if (!_search.Focus(FocusState.Programmatic))
         {
-            _open = true;
-            Visibility = Visibility.Visible;
-            IsHitTestVisible = true;
-            Motion.Enter(_scrim, dy: 0, duration: Motion.Fast);
-            Motion.Enter(_card, dy: -Motion.Rise, fromScale: 0.98f);
-            if (!_covering) { _covering = true; OpenChanged?.Invoke(this, true); }
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (IsOpen && revision == _revision) { _search.Focus(FocusState.Programmatic); }
+            });
         }
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-        {
-            if (IsOpen) { _search.Focus(FocusState.Programmatic); }
-        });
     }
 
     public void Close(bool restoreFocus = true)
     {
-        if (!_open) { return; }
-        _open = false;
-        _commands = _shown = [];
-        // Clicks reach the window straight away; the card fades on top of it.
-        IsHitTestVisible = false;
+        if (!IsOpen) { return; }
+        var revision = ++_revision;
+        IsOpen = false;
+        _commands = [];
+        _shown = [];
+        _renderedQuery = null;
+        if (restoreFocus && !(_restoreFocus is { IsLoaded: true } target && target.Focus(FocusState.Programmatic)))
+        {
+            FocusFallback?.Focus(FocusState.Programmatic);
+        }
+        _restoreFocus = null;
+        // Keep the scrim hit-testable through the fade. An old exit must never
+        // collapse a newer opening or resume a plugin underneath it.
         Motion.Exit(_scrim, null);
         Motion.Exit(_card, () =>
         {
-            if (_open) { return; }
+            if (revision != _revision) { return; }
             Visibility = Visibility.Collapsed;
-            _results.Items.Clear();
-            if (_covering) { _covering = false; OpenChanged?.Invoke(this, false); }
-        }, dy: -Motion.Rise / 2);
-        if (restoreFocus) { _restoreFocus?.Focus(FocusState.Programmatic); }
-        _restoreFocus = null;
+            _results.ItemsSource = null;
+            _covering = false;
+            OpenChanged?.Invoke(this, false);
+        }, dy: -4);
     }
 
     private void Render()
     {
+        if (!IsOpen || _renderedQuery == _search.Text) { return; }
         _renderedQuery = _search.Text;
-        _shown = CommandSearch.Find(_commands, _search.Text);
-        _results.Items.Clear();
-        foreach (var command in _shown) { _results.Items.Add(Row(command)); }
-        _results.SelectedIndex = _shown.Count > 0 ? 0 : -1;
-        _results.Visibility = _shown.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        _empty.Text = $"Nothing matches “{_search.Text.Trim()}”. Try “mic”, “presets” or “settings”.";
-        _empty.Visibility = _shown.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+        _shown = CommandSearch.Find(_commands, _renderedQuery).Select(command => new PaletteResult(command)).ToArray();
+        _results.ItemsSource = _shown;
+        _results.Visibility = _shown.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _empty.Visibility = _shown.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (_shown.Length == 0) { return; }
+        _results.SelectedIndex = 0;
+        _results.ScrollIntoView(_shown[0], ScrollIntoViewAlignment.Leading);
     }
 
-    private static Grid Row(Command command)
-    {
-        var row = new Grid { ColumnSpacing = 12, Padding = new(4, 6, 4, 6) };
-        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        var icon = new FontIcon { Glyph = command.Glyph, FontSize = 16, Width = 20, VerticalAlignment = VerticalAlignment.Center };
-        row.Children.Add(icon);
-        var text = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(TextStyles.Text(command.Title, TextStyles.Body));
-        if (command.Detail.Length > 0) { text.Children.Add(TextStyles.Text(command.Detail, TextStyles.SecondaryCaption)); }
-        row.Children.Add(text); SetColumn(text, 1);
-        var section = TextStyles.Text(command.Section, TextStyles.TertiaryCaption);
-        section.VerticalAlignment = VerticalAlignment.Center;
-        row.Children.Add(section); SetColumn(section, 2);
-        AutomationProperties.SetName(row, $"{command.Title}, {command.Section}");
-        return row;
-    }
+    private PaletteResult? SelectedResult =>
+        _results.SelectedIndex is >= 0 and var index && index < _shown.Length
+            ? _shown[index]
+            : _results.SelectedItem as PaletteResult;
 
     private void OnSearchKey(object sender, KeyRoutedEventArgs e)
     {
         switch (e.Key)
         {
-            case Windows.System.VirtualKey.Down: Move(1); e.Handled = true; break;
-            case Windows.System.VirtualKey.Up: Move(-1); e.Handled = true; break;
-            case Windows.System.VirtualKey.PageDown: Move(PageRows); e.Handled = true; break;
-            case Windows.System.VirtualKey.PageUp: Move(-PageRows); e.Handled = true; break;
-            case Windows.System.VirtualKey.Enter:
-                // TextChanged comes after the key: a quick "comp⏎" must not run the old first row.
-                if (_renderedQuery != _search.Text) { Render(); }
-                Run(_shown.ElementAtOrDefault(_results.SelectedIndex)); e.Handled = true; break;
-            case Windows.System.VirtualKey.Escape: Close(); e.Handled = true; break;
+            case VirtualKey.Down: Move(1); break;
+            case VirtualKey.Up: Move(-1); break;
+            case VirtualKey.PageDown: Move(Math.Max(1, _pageRows)); break;
+            case VirtualKey.PageUp: Move(-Math.Max(1, _pageRows)); break;
+            case VirtualKey.Enter:
+                // TextChanged can trail a fast Enter.
+                Render();
+                Run(SelectedResult);
+                break;
+            default: return;
+        }
+        e.Handled = true;
+    }
+
+    private void OnResultsKey(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            Run(SelectedResult);
+            e.Handled = true;
+        }
+        else if (e.Key == VirtualKey.Back)
+        {
+            _search.Focus(FocusState.Keyboard);
+            e.Handled = true;
         }
     }
 
-    /// <summary>Page Up and Page Down move by about the rows that are visible.</summary>
-    private int PageRows => Math.Max(1, (int)(_results.MaxHeight / RowHeight) - 1);
-
     private void Move(int step)
     {
-        if (_renderedQuery != _search.Text) { Render(); }
-        if (_shown.Count == 0) { return; }
-        var index = Math.Clamp(_results.SelectedIndex + step, 0, _shown.Count - 1);
+        Render();
+        if (_shown.Length == 0) { return; }
+        var current = _results.SelectedIndex < 0 ? 0 : _results.SelectedIndex;
+        var index = Math.Clamp(current + step, 0, _shown.Length - 1);
         _results.SelectedIndex = index;
-        _results.ScrollIntoView(_results.Items[index]);
+        _results.ScrollIntoView(_shown[index]);
     }
 
-    private void Run(Command? command)
+    private void Run(PaletteResult? result)
     {
-        if (command is null) { return; }
-        // Closed first, focus back where it was; what the command opens takes it from there.
+        if (!IsOpen || result is null) { return; }
         Close();
-        DispatcherQueue.TryEnqueue(() => command.Run());
+        DispatcherQueue.TryEnqueue(() => result.Action.Run());
+    }
+
+    private static bool IsDescendant(DependencyObject element, DependencyObject ancestor)
+    {
+        for (var current = element; current is not null; current = VisualTreeHelper.GetParent(current))
+        {
+            if (ReferenceEquals(current, ancestor)) { return true; }
+        }
+        return false;
     }
 }

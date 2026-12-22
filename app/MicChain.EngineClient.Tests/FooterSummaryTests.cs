@@ -99,4 +99,57 @@ public sealed class FooterSummaryTests
         var setUp = FooterSummary.Headphones(Guidance(HeadphoneStage.NotSetUp, HeadphoneTone.Neutral, route: null));
         Assert.Equal(("Set up headphones", "Spare cable needed"), (setUp.Title, setUp.Details));
     }
+
+    [Fact]
+    public void The_mic_pill_bundles_virtual_mic_status_and_tone()
+    {
+        var on = FooterSummary.Microphone(true, "Line 1/2 (2- Audient EVO8)", new(InputChannels.Mono, 0, "Mono · Input 1"), Routed(working: true));
+        Assert.Equal(("Audient EVO8", "Virtual mic on · Input 1", FooterTone.Good), (on.Title, on.Details, on.Tone));
+
+        var onNoChannels = FooterSummary.Microphone(true, "Line 1/2 (2- Audient EVO8)", null, Routed(working: true));
+        Assert.Equal(("Audient EVO8", "Virtual mic on · Line 1/2", FooterTone.Good), (onNoChannels.Title, onNoChannels.Details, onNoChannels.Tone));
+
+        var attention = FooterSummary.Microphone(true, "Line 1/2 (2- Audient EVO8)", new(InputChannels.Mono, 0, "Mono · Input 1"), Routed(working: false));
+        Assert.Equal(("Audient EVO8", "Check virtual mic", FooterTone.Caution), (attention.Title, attention.Details, attention.Tone));
+
+        var off = FooterSummary.Microphone(true, "Line 1/2 (2- Audient EVO8)", new(InputChannels.Mono, 0, "Mono · Input 1"), new CableStatus(CableStage.Ready, Steam, "", []));
+        Assert.Equal(("Audient EVO8", "Line 1/2 · Input 1", FooterTone.Off), (off.Title, off.Details, off.Tone));
+
+        var noCable = FooterSummary.Microphone(true, "Yeti", null, new CableStatus(CableStage.NoCable, null, "", []));
+        Assert.Equal(("Yeti", "No virtual mic", FooterTone.Off), (noCable.Title, noCable.Details, noCable.Tone));
+
+        var disconnected = FooterSummary.Microphone(false, "Line 1/2 (2- Audient EVO8)", null, Routed(working: true));
+        Assert.Equal(("Audient EVO8", "Engine disconnected", FooterTone.Off), (disconnected.Title, disconnected.Details, disconnected.Tone));
+    }
+
+    [Fact]
+    public void The_listening_pill_shows_monitor_state_level_and_direct_output()
+    {
+        var monitoring = FooterSummary.Listening(true, "Main Output 1/2 (Audient EVO8)", monitoring: true, cableOutput: true, monitorLevel: 0.75f);
+        Assert.Equal(("Main Output 1/2", "Monitor on · 75%", FooterTone.Good), (monitoring.Title, monitoring.Details, monitoring.Tone));
+
+        var monitoringNoMix = FooterSummary.Listening(true, "Main Output 1/2 (Audient EVO8)", monitoring: true, cableOutput: true, monitorLevel: null);
+        Assert.Equal(("Main Output 1/2", "Monitor on", FooterTone.Good), (monitoringNoMix.Title, monitoringNoMix.Details, monitoringNoMix.Tone));
+
+        var monitorOff = FooterSummary.Listening(true, "Main Output 1/2 (Audient EVO8)", monitoring: false, cableOutput: true, monitorLevel: 1f);
+        Assert.Equal(("Main Output 1/2", "Monitor off", FooterTone.Off), (monitorOff.Title, monitorOff.Details, monitorOff.Tone));
+
+        var direct = FooterSummary.Listening(true, "Speakers (Realtek Audio)", monitoring: false, cableOutput: false, monitorLevel: 1f);
+        Assert.Equal(("Speakers", "Direct output", FooterTone.Off), (direct.Title, direct.Details, direct.Tone));
+
+        var disconnected = FooterSummary.Listening(false, "Speakers", monitoring: true, cableOutput: true, monitorLevel: 0.5f);
+        Assert.Equal(("Speakers", "Engine disconnected", FooterTone.Off), (disconnected.Title, disconnected.Details, disconnected.Tone));
+    }
+
+    [Fact]
+    public void The_latency_indicator_stays_plain_and_concise()
+    {
+        Assert.Equal(("14 ms", "Latency", FooterTone.Good), Tuple(FooterSummary.Latency(true, AudioStatus.Running, 48000, 14)));
+        Assert.Equal(("48 kHz", "Latency", FooterTone.Good), Tuple(FooterSummary.Latency(true, AudioStatus.Running, 48000, null)));
+        Assert.Equal(("Reconnecting", "Latency", FooterTone.Caution), Tuple(FooterSummary.Latency(true, AudioStatus.Recovering, null, null)));
+        Assert.Equal(("Idle", "Latency", FooterTone.Off), Tuple(FooterSummary.Latency(true, AudioStatus.Stopped, null, null)));
+        Assert.Equal(("Offline", "Latency", FooterTone.Off), Tuple(FooterSummary.Latency(false, AudioStatus.Running, 48000, 14)));
+
+        static (string, string, FooterTone) Tuple(FooterLine line) => (line.Title, line.Details, line.Tone);
+    }
 }

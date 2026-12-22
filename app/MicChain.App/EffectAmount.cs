@@ -11,6 +11,10 @@ public static class EffectAmount
 {
     public const float CoarseStep = 5, FineStep = 1;
 
+    // Keep sub-step travel between events, including when Shift changes mid-drag.
+    public static double Drag(double amount, double pixelsUp, bool fine) =>
+        Math.Clamp(amount + pixelsUp / (fine ? 6 : 1.5), 0, 100);
+
     /// <summary>One step up or down, landing on the step grid: 37% goes up to 40%, not 42%.</summary>
     public static float Next(float mix, int direction, bool fine)
     {

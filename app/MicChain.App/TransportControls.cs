@@ -30,8 +30,6 @@ internal static class TransportColors
     public static ResourceDictionary Live() => Make(0xA6FF00, 0x3F7300);
     /// <summary>Output muted: a warm red.</summary>
     public static ResourceDictionary Muted() => Make(0xFF7B72, 0xC42B1C);
-    /// <summary>Monitor on: a cool blue, apart from both.</summary>
-    public static ResourceDictionary Monitor() => Make(0x7CC4FF, 0x0F6CBD);
 
     private static ResourceDictionary Make(int dark, int light) =>
         (ResourceDictionary)XamlReader.Load($$"""

@@ -194,9 +194,12 @@ public static class PresetDiff
     public static string CopyName(string name, IReadOnlyCollection<string> taken)
     {
         var stem = SaveName(name) ?? "preset";
-        var candidate = SaveName($"{stem}-copy")!;
-        for (var i = 2; taken.Contains(candidate); i++) { candidate = SaveName($"{stem}-copy-{i}")!; }
-        return candidate;
+        for (var i = 1; ; i++)
+        {
+            var suffix = i == 1 ? "-copy" : $"-copy-{i}";
+            var candidate = stem[..Math.Min(stem.Length, MaxName - suffix.Length)].TrimEnd('-') + suffix;
+            if (!taken.Contains(candidate)) { return candidate; }
+        }
     }
 
     /// <summary>How long ago a preset was saved, in a few words: "just now", "5 min ago", "2 days ago".</summary>

@@ -5,13 +5,13 @@ namespace MicChain.App;
 
 /// <summary>
 /// The console's look: one accent for what others hear (OUT), ice blue for your own ears (MON),
-/// warm orange for mute and unsaved changes, monospace micro-labels, slim lane faders. Loaded
+/// warm orange for mute and unsaved changes, system captions, slim lane faders. Loaded
 /// per view into its own resources so <c>{ThemeResource}</c> follows the window's light, dark
 /// and high-contrast themes without touching App.xaml.
 /// </summary>
 internal static class MixerTheme
 {
-    public const string Mono = "Cascadia Mono, Consolas, Courier New";
+    public static string Mono => ((Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["ContentControlThemeFontFamily"]).Source;
 
     public static ResourceDictionary Create() => (ResourceDictionary)XamlReader.Load(Xaml);
 
@@ -29,12 +29,13 @@ internal static class MixerTheme
            <SolidColorBrush x:Key="MixMonTextBrush" Color="#7DD3FC"/>
            <SolidColorBrush x:Key="WarmBrush" Color="#FF8A3D"/>
            <SolidColorBrush x:Key="WarmTextBrush" Color="#FF8A3D"/>
-           <SolidColorBrush x:Key="StripFillBrush" Color="#08FFFFFF"/>
-           <SolidColorBrush x:Key="StripStrokeBrush" Color="#14FFFFFF"/>
+           <SolidColorBrush x:Key="StripFillBrush" Color="#0AFFFFFF"/>
+           <SolidColorBrush x:Key="SelectedStripFillBrush" Color="#1EFFFFFF"/>
+           <SolidColorBrush x:Key="StripStrokeBrush" Color="#00000000"/>
            <SolidColorBrush x:Key="MeterTrackBrush" Color="#1AFFFFFF"/>
            <SolidColorBrush x:Key="FaderCapBrush" Color="#2B2E2C"/>
            <SolidColorBrush x:Key="FaderCapStrokeBrush" Color="#4DFFFFFF"/>
-           <SolidColorBrush x:Key="SelectedStrokeBrush" Color="#A6FF00"/>
+           <SolidColorBrush x:Key="SelectedStrokeBrush" Color="#00000000"/>
            <SolidColorBrush x:Key="OnWarmBrush" Color="#101210"/>
           </ResourceDictionary>
           <ResourceDictionary x:Key="Light">
@@ -44,12 +45,13 @@ internal static class MixerTheme
            <SolidColorBrush x:Key="MixMonTextBrush" Color="#0B6E99"/>
            <SolidColorBrush x:Key="WarmBrush" Color="#FF8A3D"/>
            <SolidColorBrush x:Key="WarmTextBrush" Color="#B4500A"/>
-           <SolidColorBrush x:Key="StripFillBrush" Color="#99FFFFFF"/>
-           <SolidColorBrush x:Key="StripStrokeBrush" Color="#16000000"/>
+           <SolidColorBrush x:Key="StripFillBrush" Color="#66FFFFFF"/>
+           <SolidColorBrush x:Key="SelectedStripFillBrush" Color="#E6FFFFFF"/>
+           <SolidColorBrush x:Key="StripStrokeBrush" Color="#00000000"/>
            <SolidColorBrush x:Key="MeterTrackBrush" Color="#14000000"/>
            <SolidColorBrush x:Key="FaderCapBrush" Color="#FFFFFF"/>
            <SolidColorBrush x:Key="FaderCapStrokeBrush" Color="#59000000"/>
-           <SolidColorBrush x:Key="SelectedStrokeBrush" Color="#3F7300"/>
+           <SolidColorBrush x:Key="SelectedStrokeBrush" Color="#00000000"/>
            <SolidColorBrush x:Key="OnWarmBrush" Color="#101210"/>
           </ResourceDictionary>
           <ResourceDictionary x:Key="HighContrast">
@@ -60,6 +62,7 @@ internal static class MixerTheme
            <SolidColorBrush x:Key="WarmBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
            <SolidColorBrush x:Key="WarmTextBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
            <SolidColorBrush x:Key="StripFillBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+           <SolidColorBrush x:Key="SelectedStripFillBrush" Color="{ThemeResource SystemColorWindowColor}"/>
            <SolidColorBrush x:Key="StripStrokeBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
            <SolidColorBrush x:Key="MeterTrackBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
            <SolidColorBrush x:Key="FaderCapBrush" Color="{ThemeResource SystemColorButtonFaceColor}"/>
@@ -69,11 +72,8 @@ internal static class MixerTheme
           </ResourceDictionary>
          </ResourceDictionary.ThemeDictionaries>
 
-         <!-- Monospace micro-labels: OUT, MON, MIC, PRESET. -->
-         <Style x:Key="MicroLabelStyle" TargetType="TextBlock">
-          <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Courier New"/>
-          <Setter Property="FontSize" Value="10"/>
-          <Setter Property="CharacterSpacing" Value="60"/>
+         <!-- Compact mixer captions and preset labels. -->
+         <Style x:Key="MicroLabelStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
           <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
           <Setter Property="TextLineBounds" Value="Tight"/>
           <Setter Property="VerticalAlignment" Value="Center"/>
@@ -118,7 +118,7 @@ internal static class MixerTheme
           <Setter Property="Width" Value="7"/><Setter Property="Height" Value="7"/><Setter Property="CornerRadius" Value="3.5"/>
           <Setter Property="Background" Value="{ThemeResource WarmBrush}"/>
          </Style>
-         <!-- A console strip: a faint panel; the selected one has an accent outline. -->
+         <!-- A console strip: borderless card fill; selection lifts the card background (High Contrast keeps borders). -->
          <Style x:Key="StripStyle" TargetType="Border">
           <Setter Property="CornerRadius" Value="10"/>
           <Setter Property="BorderThickness" Value="1"/>
@@ -126,6 +126,7 @@ internal static class MixerTheme
           <Setter Property="BorderBrush" Value="{ThemeResource StripStrokeBrush}"/>
          </Style>
          <Style x:Key="SelectedStripStyle" TargetType="Border" BasedOn="{StaticResource StripStyle}">
+          <Setter Property="Background" Value="{ThemeResource SelectedStripFillBrush}"/>
           <Setter Property="BorderBrush" Value="{ThemeResource SelectedStrokeBrush}"/>
          </Style>
          <Style x:Key="TagStyle" TargetType="Border">
@@ -137,17 +138,13 @@ internal static class MixerTheme
          <Style x:Key="TagTextStyle" TargetType="TextBlock" BasedOn="{StaticResource MicroLabelStyle}">
           <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}"/>
           <Setter Property="HorizontalAlignment" Value="Center"/>
-          <Setter Property="CharacterSpacing" Value="20"/>
          </Style>
-         <Style x:Key="ReadoutTextStyle" TargetType="TextBlock">
-          <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Courier New"/>
-          <Setter Property="FontSize" Value="12"/>
+         <Style x:Key="ReadoutTextStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
           <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}"/>
          </Style>
 
-         <!-- A level you can click and type: plain mono digits until focused. -->
+         <!-- Editable level readout. -->
          <Style x:Key="ReadoutBoxStyle" TargetType="TextBox" BasedOn="{StaticResource DefaultTextBoxStyle}">
-          <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Courier New"/>
           <Setter Property="FontSize" Value="12"/>
           <Setter Property="MinWidth" Value="0"/>
           <Setter Property="MinHeight" Value="0"/>
@@ -164,11 +161,7 @@ internal static class MixerTheme
           <Setter Property="MinWidth" Value="0"/>
           <Setter Property="Height" Value="26"/>
           <Setter Property="Padding" Value="0"/>
-          <Setter Property="CornerRadius" Value="5"/>
-          <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Courier New"/>
-          <Setter Property="FontSize" Value="11"/>
-          <Setter Property="Background" Value="{ThemeResource StripFillBrush}"/>
-          <Setter Property="BorderBrush" Value="{ThemeResource StripStrokeBrush}"/>
+          <Setter Property="FontSize" Value="12"/>
           <Setter Property="HorizontalAlignment" Value="Stretch"/>
          </Style>
          <Style x:Key="StripAccentButtonStyle" TargetType="Button" BasedOn="{StaticResource StripButtonStyle}">
@@ -178,11 +171,7 @@ internal static class MixerTheme
           <Setter Property="MinWidth" Value="0"/>
           <Setter Property="Height" Value="26"/>
           <Setter Property="Padding" Value="0"/>
-          <Setter Property="CornerRadius" Value="5"/>
-          <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Courier New"/>
-          <Setter Property="FontSize" Value="11"/>
-          <Setter Property="Background" Value="{ThemeResource StripFillBrush}"/>
-          <Setter Property="BorderBrush" Value="{ThemeResource StripStrokeBrush}"/>
+          <Setter Property="FontSize" Value="12"/>
           <Setter Property="HorizontalAlignment" Value="Stretch"/>
          </Style>
 
@@ -241,9 +230,6 @@ internal static class MixerTheme
            <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#101210"/>
            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#101210"/>
            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#101210"/>
-           <SolidColorBrush x:Key="ToggleButtonBorderBrushChecked" Color="#FF8A3D"/>
-           <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="#FFA266"/>
-           <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPressed" Color="#E07530"/>
           </ResourceDictionary>
           <ResourceDictionary x:Key="Light">
            <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#FF8A3D"/>
@@ -252,9 +238,6 @@ internal static class MixerTheme
            <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#101210"/>
            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#101210"/>
            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#101210"/>
-           <SolidColorBrush x:Key="ToggleButtonBorderBrushChecked" Color="#E07530"/>
-           <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="#E07530"/>
-           <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPressed" Color="#C2570C"/>
           </ResourceDictionary>
           <ResourceDictionary x:Key="HighContrast">
            <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="{ThemeResource SystemColorHighlightColor}"/>
@@ -263,9 +246,6 @@ internal static class MixerTheme
            <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="{ThemeResource SystemColorHighlightTextColor}"/>
            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="{ThemeResource SystemColorHighlightTextColor}"/>
            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="{ThemeResource SystemColorHighlightTextColor}"/>
-           <SolidColorBrush x:Key="ToggleButtonBorderBrushChecked" Color="{ThemeResource SystemColorHighlightTextColor}"/>
-           <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="{ThemeResource SystemColorHighlightTextColor}"/>
-           <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPressed" Color="{ThemeResource SystemColorHighlightTextColor}"/>
           </ResourceDictionary>
          </ResourceDictionary.ThemeDictionaries>
         </ResourceDictionary>

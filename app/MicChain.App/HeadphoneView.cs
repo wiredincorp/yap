@@ -20,14 +20,15 @@ internal sealed class HeadphoneView : UserControl
     private readonly TextBlock _route = TextStyles.Text("", TextStyles.SecondaryCaption);
     private readonly Ellipse _dot = new() { Width = 8, Height = 8, Margin = new(0, 6, 0, 0), VerticalAlignment = VerticalAlignment.Top };
     private readonly TextBlock _message = TextStyles.Text("", TextStyles.Caption, wrap: true);
-    private readonly Button _action = new();
-    private readonly Button _devices = new();
+    private readonly Button _action = new() { CornerRadius = new(8), BorderThickness = new(0) };
+    private readonly Button _devices = new() { CornerRadius = new(8), BorderThickness = new(0) };
     private readonly Grid _heading = new() { ColumnSpacing = 8 };
     private readonly Action<HeadphoneConfiguration> _configure;
     private readonly Action<HeadphoneAction> _act;
     private static readonly Windows.UI.Color ProblemColor = Windows.UI.Color.FromArgb(255, 232, 72, 85);
     private HeadphoneSettings? _settings;
     private AudioState? _state;
+    private ChainConfig? _chain;
     private bool _connected;
     private readonly PlaybackOverview _playback = new();
     private HeadphoneGuidance? _guidance;
@@ -42,15 +43,28 @@ internal sealed class HeadphoneView : UserControl
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
         Editor.SidebarPresets.Children.Add(BuildCard());
-        var overview = new Button { Content = "Overview" };
+        Editor.SetPlaybackHint();
+        var overview = new Button { Content = "Overview", CornerRadius = new(8), BorderThickness = new(0) };
         AutomationProperties.SetName(overview, "Playback overview");
         Editor.SetOverviewButton(overview);
         Editor.Overview = _playback;
         Editor.OverviewSignal = _playback.ShowSignal;
+        Editor.DraftEdited += (_, chain) =>
+        {
+            _chain = chain;
+            _playback.UpdateChain(chain);
+        };
         _playback.Devices.Click += (_, _) =>
         {
             if (_devices.Flyout is Flyout flyout) { flyout.ShowAt(_playback.Devices); }
         };
+        _playback.FixAction.Click += (_, _) =>
+        {
+            if (_guidance?.Action is { } action and not HeadphoneAction.None and not HeadphoneAction.SetUp) { _act(action); }
+        };
+        _playback.BandChanged += (band, gainDb) => Editor.AdjustPlaybackEq(band, gainDb);
+        _playback.ResetEqClicked += () => Editor.AdjustPlaybackEq(null, 0);
+        _playback.OpenDetailedEqClicked += () => Editor.OpenPlaybackEq();
         Editor.ShowOverview();
         Content = Editor;
     }
@@ -103,6 +117,12 @@ internal sealed class HeadphoneView : UserControl
     }
 
     public void ShowDevices(DeviceList devices) { _devicesList = devices; Render(); }
+
+    public void SyncChain(ChainConfig chain)
+    {
+        _chain = chain;
+        _playback.UpdateChain(chain);
+    }
 
     /// <summary>Opens the device form, as its Devices button does; for the footer's headphone EQ menu.</summary>
     public void OpenDevices()
@@ -165,7 +185,8 @@ internal sealed class HeadphoneView : UserControl
         if (_devices.Style != style) { _devices.Style = style; }
         _devices.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
         _devices.IsEnabled = _allowed;
-        _playback.Update(guide, _settings, _allowed && ready);
+        var activeChain = _chain ?? new ChainConfig(Editor.ChainBypassed, Editor.Effects);
+        _playback.Update(guide, _settings, activeChain, _allowed && ready);
         Editor.IsEnabled = _allowed && _settings is not null;
     }
 
@@ -215,7 +236,14 @@ internal sealed class HeadphoneView : UserControl
         var problem = TextStyles.Text("", TextStyles.Caption, wrap: true);
         problem.Foreground = new SolidColorBrush(ProblemColor);
         body.Children.Add(problem);
-        var apply = new Button { Content = settings.Enabled ? "Save" : "Turn on", HorizontalAlignment = HorizontalAlignment.Right, Style = TextStyles.Get("AccentButtonStyle") };
+        var apply = new Button
+        {
+            Content = settings.Enabled ? "Save" : "Turn on",
+            HorizontalAlignment = HorizontalAlignment.Right,
+            CornerRadius = new(8),
+            BorderThickness = new(0),
+            Style = TextStyles.Get("AccentButtonStyle"),
+        };
         AutomationProperties.SetAutomationId(apply, "ApplyHeadphoneRouting");
         body.Children.Add(apply);
 

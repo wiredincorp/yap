@@ -16,6 +16,7 @@ public sealed record UiPreferences
     public int TintStrength { get; set; } = 20;
     public int Scale { get; set; } // 0 = system default; Windows DPI is always respected.
     public string Editor { get; set; } = "Inline";
+    public bool ConfirmEffectRemoval { get; set; } = true;
     public string PluginPaths { get; set; } = string.Empty;
     public double Width { get; set; } = 1180;
     public double Height { get; set; } = 760;

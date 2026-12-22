@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
@@ -17,12 +18,17 @@ namespace MicChain.App;
 /// Translation and Scale, never through layout, so nothing reflows or clips
 /// while it plays. An element's XAML values stay at rest (opacity 1, no
 /// translation); an entrance starts from its hidden values each time, so an
-/// earlier exit never leaves anything faded.
+/// earlier exit never leaves anything faded. Pending exit callbacks are tracked
+/// per element and cancelled whenever a newer motion starts on that element.
 /// </remarks>
 internal static class Motion
 {
     /// <summary>Small moves: a control fading in or out, an exit.</summary>
     public static readonly TimeSpan Fast = TimeSpan.FromMilliseconds(150);
+    /// <summary>Tab switches: snappy enough to feel direct, smooth enough to cancel mid-flight.</summary>
+    public static readonly TimeSpan Tab = TimeSpan.FromMilliseconds(180);
+    /// <summary>Outgoing tab fade: clears quickly so the incoming view leads.</summary>
+    public static readonly TimeSpan TabExit = TimeSpan.FromMilliseconds(110);
     /// <summary>Larger moves: a panel, dialog or page coming in.</summary>
     public static readonly TimeSpan Medium = TimeSpan.FromMilliseconds(250);
     /// <summary>Between rows of a staggered list entrance.</summary>
@@ -31,6 +37,8 @@ internal static class Motion
     public const int StaggerLimit = 10;
     /// <summary>How far things travel as they come in: short, so it reads as settling into place.</summary>
     public const float Rise = 8;
+    /// <summary>Horizontal glide for directional tab switches; stays inside the 16 px window gutter.</summary>
+    public const float TabSlide = 14;
 
     // Fluent's curves: decelerate for things arriving, accelerate for things
     // leaving, standard for something changing in place.
@@ -41,6 +49,13 @@ internal static class Motion
     private static UISettings? _settings;
     private static Compositor? _compositor;
     private static CompositionEasingFunction? _decelerate, _accelerate, _standard;
+    private static readonly ConditionalWeakTable<UIElement, PendingExit> PendingExits = new();
+
+    private sealed class PendingExit(Microsoft.UI.Dispatching.DispatcherQueueTimer timer)
+    {
+        public Microsoft.UI.Dispatching.DispatcherQueueTimer Timer { get; } = timer;
+        public bool Cancelled { get; set; }
+    }
 
     /// <summary>Windows' "Animation effects" setting, read each time so a change applies at once.</summary>
     public static bool Enabled
@@ -59,6 +74,19 @@ internal static class Motion
     private static CompositionEasingFunction Standard => _standard ??= Compositor.CreateCubicBezierEasingFunction(StandardCurve.A, StandardCurve.B);
 
     /// <summary>
+    /// Cancels any pending exit callback for <paramref name="element"/>.
+    /// Returns true when an exit was in flight and interrupted.
+    /// </summary>
+    public static bool Cancel(UIElement element)
+    {
+        if (!PendingExits.TryGetValue(element, out var pending)) { return false; }
+        PendingExits.Remove(element);
+        pending.Cancelled = true;
+        pending.Timer.Stop();
+        return true;
+    }
+
+    /// <summary>
     /// Brings an element in: it fades up from transparent while moving the
     /// given offset back to where it sits, and optionally grows from a scale
     /// a little under 1 (set <see cref="UIElement.CenterPoint"/> to choose
@@ -67,8 +95,17 @@ internal static class Motion
     /// </summary>
     public static void Enter(UIElement element, float dx = 0, float dy = Rise, TimeSpan? duration = null, TimeSpan delay = default, float fromScale = 1)
     {
+        var interrupted = Cancel(element);
         if (!Enabled) { Settle(element); return; }
         var time = duration ?? Medium;
+        if (interrupted && delay == TimeSpan.Zero)
+        {
+            // Smoothly redirect from the live visual instead of flashing back to 0.
+            element.StartAnimation(Scalar("Opacity", null, 1, time, default, Decelerate));
+            element.StartAnimation(Vector("Translation", null, Vector3.Zero, time, default, Decelerate));
+            element.StartAnimation(Vector("Scale", null, Vector3.One, time, default, Decelerate));
+            return;
+        }
         element.StartAnimation(Scalar("Opacity", 0, 1, time, delay, Decelerate));
         element.StartAnimation(Vector("Translation", new(dx, dy, 0), Vector3.Zero, time, delay, Decelerate));
         element.StartAnimation(Vector("Scale", new(fromScale, fromScale, 1), Vector3.One, time, delay, Decelerate));
@@ -81,7 +118,8 @@ internal static class Motion
     /// </summary>
     public static void Exit(UIElement element, Action? completed, float dx = 0, float dy = 0, TimeSpan? duration = null, float toScale = 1)
     {
-        if (!Enabled) { completed?.Invoke(); return; }
+        Cancel(element);
+        if (!Enabled) { Settle(element); completed?.Invoke(); return; }
         var time = duration ?? Fast;
         element.StartAnimation(Scalar("Opacity", null, 0, time, default, Accelerate));
         if (dx != 0 || dy != 0) { element.StartAnimation(Vector("Translation", null, new(dx, dy, 0), time, default, Accelerate)); }
@@ -96,6 +134,7 @@ internal static class Motion
     /// </summary>
     public static void FadeTo(UIElement element, double opacity, TimeSpan? duration = null, TimeSpan delay = default)
     {
+        Cancel(element);
         var current = element.Opacity;
         if (current == opacity) { return; }
         element.Opacity = opacity;
@@ -117,6 +156,7 @@ internal static class Motion
     /// </summary>
     public static void SlideFrom(UIElement element, float dy, TimeSpan? duration = null)
     {
+        Cancel(element);
         if (!Enabled || Math.Abs(dy) < 0.5f) { Settle(element); return; }
         element.StartAnimation(Vector("Translation", new(0, dy, 0), Vector3.Zero, duration ?? Medium, default, Standard));
     }
@@ -138,6 +178,7 @@ internal static class Motion
     /// <summary>Lands an element on its rest state with no motion, ending anything running on it.</summary>
     public static void Settle(UIElement element)
     {
+        Cancel(element);
         var instant = TimeSpan.FromMilliseconds(1);
         element.StartAnimation(Scalar("Opacity", (float)element.Opacity, (float)element.Opacity, instant, default, Standard));
         element.StartAnimation(Vector("Translation", element.Translation, element.Translation, instant, default, Standard));
@@ -154,13 +195,25 @@ internal static class Motion
 
     private static void After(UIElement element, TimeSpan delay, Action? action)
     {
+        Cancel(element);
         if (action is null) { return; }
         var queue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
         if (queue is null) { action(); return; }
         var timer = queue.CreateTimer();
         timer.Interval = delay;
         timer.IsRepeating = false;
-        timer.Tick += (_, _) => { timer.Stop(); action(); };
+        var pending = new PendingExit(timer);
+        PendingExits.AddOrUpdate(element, pending);
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (pending.Cancelled) { return; }
+            if (PendingExits.TryGetValue(element, out var current) && ReferenceEquals(current, pending))
+            {
+                PendingExits.Remove(element);
+            }
+            action();
+        };
         timer.Start();
     }
 
@@ -192,6 +245,101 @@ internal static class Motion
             animation.DelayTime = delay;
             // Hidden through the delay, not shown and then snapped away.
             animation.DelayBehavior = AnimationDelayBehavior.SetInitialValueBeforeDelay;
+        }
+    }
+
+    /// <summary>
+    /// Coordinates directional, cancellable transitions between sibling tab views.
+    /// At most one outgoing view fades out at a time; reversing back to it cancels
+    /// its hide and glides it smoothly back from its live position.
+    /// </summary>
+    internal sealed class TabTransition
+    {
+        private UIElement? _leaving;
+        private Action? _finishLeaving;
+
+        public bool IsLeaving(UIElement element) => ReferenceEquals(_leaving, element);
+
+        /// <summary>Completes any in-flight outgoing transition immediately.</summary>
+        public void Finish()
+        {
+            if (_leaving is not { } leaving) { return; }
+            var finish = _finishLeaving;
+            _leaving = null;
+            _finishLeaving = null;
+            Settle(leaving);
+            leaving.IsHitTestVisible = true;
+            finish?.Invoke();
+        }
+
+        /// <summary>
+        /// Moves from <paramref name="outgoing"/> to <paramref name="incoming"/>.
+        /// Positive <paramref name="direction"/> slides in from the right; negative from the left.
+        /// Pass <paramref name="hideOutgoing"/> when <paramref name="outgoing"/> can cross-fade out
+        /// before collapsing; pass null when the caller hides it immediately.
+        /// </summary>
+        public void Switch(UIElement? outgoing, UIElement incoming, int direction, Action? hideOutgoing = null)
+        {
+            var returning = ReferenceEquals(_leaving, incoming);
+            if (returning)
+            {
+                _leaving = null;
+                _finishLeaving = null;
+                Cancel(incoming);
+                incoming.IsHitTestVisible = true;
+            }
+            else if (_leaving is not null && !ReferenceEquals(_leaving, outgoing))
+            {
+                Finish();
+            }
+
+            var sign = Math.Sign(direction);
+            var dx = sign * TabSlide;
+            var dy = sign == 0 ? Rise / 2 : 0f;
+
+            if (!Enabled)
+            {
+                if (outgoing is not null && !ReferenceEquals(outgoing, incoming))
+                {
+                    Settle(outgoing);
+                    outgoing.IsHitTestVisible = true;
+                    hideOutgoing?.Invoke();
+                }
+                incoming.Visibility = Visibility.Visible;
+                incoming.IsHitTestVisible = true;
+                Settle(incoming);
+                return;
+            }
+
+            if (outgoing is not null && !ReferenceEquals(outgoing, incoming) && hideOutgoing is not null)
+            {
+                _leaving = outgoing;
+                _finishLeaving = hideOutgoing;
+                outgoing.IsHitTestVisible = false;
+                var outDx = -sign * (TabSlide * 0.5f);
+                Exit(outgoing, () =>
+                {
+                    if (!ReferenceEquals(_leaving, outgoing)) { return; }
+                    _leaving = null;
+                    _finishLeaving = null;
+                    Settle(outgoing);
+                    outgoing.IsHitTestVisible = true;
+                    hideOutgoing();
+                }, dx: outDx, duration: TabExit);
+            }
+
+            incoming.Visibility = Visibility.Visible;
+            incoming.IsHitTestVisible = true;
+            if (returning)
+            {
+                incoming.StartAnimation(Scalar("Opacity", null, 1, Tab, default, Decelerate));
+                incoming.StartAnimation(Vector("Translation", null, Vector3.Zero, Tab, default, Decelerate));
+                incoming.StartAnimation(Vector("Scale", null, Vector3.One, Tab, default, Decelerate));
+            }
+            else
+            {
+                Enter(incoming, dx: dx, dy: dy, duration: Tab);
+            }
         }
     }
 }

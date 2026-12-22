@@ -11,12 +11,19 @@ public sealed partial class MainWindow
 
     private void SetUpPalette()
     {
-        // Under the title bar, so the caption buttons and dragging still work.
-        Grid.SetRow(_palette, 1);
-        Grid.SetRowSpan(_palette, 3);
+        // Dim the XAML title bar too. Windows still owns dragging and the caption buttons.
+        Grid.SetRow(_palette, 0);
+        Grid.SetRowSpan(_palette, Root.RowDefinitions.Count);
+        Canvas.SetZIndex(_palette, 101); // above notifications
         Root.Children.Add(_palette);
         // Native plugin editors are windows and would cover the palette.
-        _palette.OpenChanged += (_, open) => EffectsEditor.SetOverlayOpen(open);
+        _palette.OpenChanged += (_, open) =>
+        {
+            EffectsEditor.SetOverlayOpen(open);
+            QueueTitleBarRegions();
+        };
+        _palette.FocusFallback = SearchCommands;
+        _palette.ResultTemplate = (DataTemplate)Root.Resources["PaletteRow"];
         var shortcut = new Microsoft.UI.Xaml.Input.KeyboardAccelerator
         { Key = Windows.System.VirtualKey.K, Modifiers = Windows.System.VirtualKeyModifiers.Control };
         shortcut.Invoked += (_, e) => { TogglePalette(); e.Handled = true; };
@@ -27,7 +34,9 @@ public sealed partial class MainWindow
     {
         if (_palette.IsOpen) { _palette.Close(); return; }
         if (_closed || _guide.IsOpen) { return; }
+        ClosePresets();
         _palette.Open(PaletteCommands());
+        QueueTitleBarRegions();
     }
 
     /// <summary>Back to the mixer from Settings or the preset dialog, for commands that work there.</summary>
@@ -48,24 +57,9 @@ public sealed partial class MainWindow
         var excludeNoise = headphones || (channel && !editor.VoiceChain);
         var chainReady = ready && ChainControls.IsEnabled && editor.IsEnabled;
 
-        // The chain first: with an empty search, the effects you have are one Enter away.
-        var effects = editor.EffectList;
-        for (var i = 0; i < effects.Count; i++)
-        {
-            var index = i;
-            var (name, summary, glyph) = effects[i];
-            commands.Add(new(name, "In chain", glyph, () => { ShowPage(chainPage); ShowMixerTab(EditorTab); editor.SelectEffect(index); },
-                summary, "effect edit open jump"));
-        }
-
-        // Plugins you added lately come next, most recent first; the rest wait further down.
-        var shelf = PluginShelf.State;
-        var groups = chainReady && !headphones && !channel
-            ? PluginLibrary.Group(EffectsEditor.AvailablePlugins).Where(g => !g.Surround && !shelf.IsHidden(g.Key)).ToList()
-            : [];
-        var recentKeys = shelf.Recent.ToList();
-        var recentGroups = groups.Where(g => recentKeys.Contains(g.Key)).OrderBy(g => recentKeys.IndexOf(g.Key)).ToList();
-        foreach (var group in recentGroups) { commands.Add(PluginCommand(group, "Recent plugin")); }
+        // Keep destinations and primary audio controls ahead of long chains and plugin shelves.
+        AddPageCommands(commands);
+        commands.Add(new("Settings", "Customize yap", "\uE713", () => ShowSettingsTab(AppearanceTab), "Ctrl+,", "go to preferences"));
 
         if (ready)
         {
@@ -73,18 +67,43 @@ public sealed partial class MainWindow
             if (PlayButton.IsEnabled)
             {
                 commands.Add(running
-                    ? new("Stop audio", "Audio", "", () => OnStopClicked(this, new RoutedEventArgs()), Keywords: "off pause")
-                    : new("Start audio", "Audio", "", () => OnStartClicked(this, new RoutedEventArgs()), Keywords: "play run on"));
+                    ? new("Stop audio", "Audio", "\uE71A", () => OnStopClicked(this, new RoutedEventArgs()), Keywords: "off pause")
+                    : new("Start audio", "Audio", "\uE768", () => OnStartClicked(this, new RoutedEventArgs()), Keywords: "play run on"));
             }
             if (MuteButton.IsEnabled)
             {
                 var muted = MuteButton.IsChecked == true;
-                commands.Add(new(muted ? "Unmute output" : "Mute output", "Audio", muted ? "" : "", () =>
+                commands.Add(new(muted ? "Unmute output" : "Mute output", "Audio", muted ? "\uE767" : "\uE74F", () =>
                 {
                     MuteButton.IsChecked = !muted;
                     OnMuteClicked(this, new RoutedEventArgs());
                 }, Keywords: "silence sound volume"));
             }
+            if (MonitorButton.IsEnabled)
+            {
+                var monitoring = MonitorButton.IsChecked == true;
+                commands.Add(new(monitoring ? "Stop monitoring" : "Start monitoring", "Audio", "\uE7F6", () =>
+                {
+                    MonitorButton.IsChecked = !monitoring;
+                    OnMonitorClicked(this, new RoutedEventArgs());
+                }, monitoring ? "Stop hearing yourself on headphones" : "Hear yourself on headphones", "headphones listen hear yourself"));
+            }
+        }
+
+        // The slot distinguishes multiple instances of the same effect.
+        var effects = editor.EffectList;
+        for (var i = 0; i < effects.Count; i++)
+        {
+            var index = i;
+            var (name, summary, glyph) = effects[i];
+            commands.Add(new(name, $"In chain · {index + 1}", glyph, () => { ShowPage(chainPage); ShowMixerTab(EditorTab); editor.SelectEffect(index); },
+                summary, "effect edit open jump"));
+        }
+
+        AddAppShareCommand(commands);
+
+        if (ready)
+        {
             if (_state?.Status != AudioStatus.Running && SoundCheckFlow.Supported(_engine?.Info.Capabilities))
             {
                 commands.Add(new("Sound check", "Audio", "\uE720", () => _ = StartPreviewAsync(),
@@ -102,20 +121,18 @@ public sealed partial class MainWindow
                     });
                 }, "Record 10 seconds of your mic with its effects, then hear it back", "test listen record playback hear myself"));
             }
-            if (MonitorButton.IsEnabled)
-            {
-                var monitoring = MonitorButton.IsChecked == true;
-                commands.Add(new(monitoring ? "Stop monitoring" : "Monitor: hear yourself", "Audio", "", () =>
-                {
-                    MonitorButton.IsChecked = !monitoring;
-                    OnMonitorClicked(this, new RoutedEventArgs());
-                }, Keywords: "headphones listen"));
-            }
         }
 
-        // The pages, then the soundboard's sounds: playing one is a search away.
-        AddPageCommands(commands);
+        // Keep recent plugins in usage order, ahead of the full library.
+        var shelf = PluginShelf.State;
+        var groups = chainReady && !headphones && !channel
+            ? PluginLibrary.Group(EffectsEditor.AvailablePlugins).Where(g => !g.Surround && !shelf.IsHidden(g.Key)).ToList()
+            : [];
+        var recentKeys = shelf.Recent.ToList();
+        var recentGroups = groups.Where(g => recentKeys.Contains(g.Key)).OrderBy(g => recentKeys.IndexOf(g.Key)).ToList();
 
+        foreach (var group in recentGroups) { commands.Add(PluginCommand(group, "Add recent")); }
+        AddSoundCommands(commands);
         if (!headphones && !channel) { AddPresetCommands(commands); }
 
         if (chainReady)

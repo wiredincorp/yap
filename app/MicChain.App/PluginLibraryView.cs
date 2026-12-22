@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 
@@ -9,7 +10,7 @@ namespace MicChain.App;
 /// The scanned plugin library: one row per plugin with its Mono/Stereo builds
 /// as variants, favorites, hiding, a filter for each, and the files a scan
 /// could not open with the reason and what to do. The folders yap scans are in
-/// a pane on the left (a dropdown when narrow); Add folder, bottom right, adds one.
+/// a pane on the left (a dropdown when narrow), below the library shortcuts.
 /// </summary>
 public sealed class PluginLibraryView : UserControl
 {
@@ -17,7 +18,7 @@ public sealed class PluginLibraryView : UserControl
     private static readonly string[] Filters = ["All", "Favorites", "New", "Hidden", "Surround"];
 
     private readonly TextBox _search = new() { PlaceholderText = "Search plugins, vendors or types" };
-    private readonly SegmentedChoice _filter = new() { Options = string.Join('|', Filters) };
+    private readonly CompactFilterBar _filter = new(Filters);
     private readonly ListView _list = new() { SelectionMode = ListViewSelectionMode.None, IsItemClickEnabled = false };
     private readonly TextBlock _summary = TextStyles.Text("", TextStyles.SecondaryBody, wrap: true);
     private readonly TextBlock _empty = TextStyles.Text("", TextStyles.SecondaryBody, wrap: true);
@@ -30,18 +31,19 @@ public sealed class PluginLibraryView : UserControl
     private readonly Grid _header = new() { ColumnSpacing = 12, Padding = new(12, 12, 16, 8) };
     private readonly Border _table = TextStyles.Card();
     private readonly PluginFilterBar _filters = new(builtIns: false, plugins: true, shortcuts: false);
-    private readonly PluginFolderList _folderPane = new() { Width = 220, VerticalAlignment = VerticalAlignment.Top };
+    private readonly PluginFolderList _folderPane = new() { VerticalAlignment = VerticalAlignment.Top };
     private readonly Button _addFolder = new();
     private readonly TextBlock _folderNote = TextStyles.Text("", TextStyles.SecondaryCaption, wrap: true);
     private string? _folder;
     private bool _twoPanes = true;
-    private (IReadOnlyList<PluginFolder>, IReadOnlyList<PluginGroup>, IReadOnlyList<string>)? _foldersShown;
+    private (IReadOnlyList<PluginFolder>, IReadOnlyList<PluginGroup>, PluginShelfState, int)? _foldersShown;
     /// <summary>The folder pane shows from this width.</summary>
-    private const double TwoPaneWidth = 760;
+    private const double TwoPaneWidth = 800;
+    private double _sidebarWidth = 272;
     private IReadOnlyList<PluginGroup> _groups = [];
     private IReadOnlyDictionary<string, MicChain.EngineClient.PluginCompatibility> _compatibility =
         new Dictionary<string, MicChain.EngineClient.PluginCompatibility>();
-    private double _width = 900;
+    private bool _wide;
     private readonly DispatcherTimer _searchDelay = new() { Interval = TimeSpan.FromMilliseconds(150) };
     private bool _renderQueued;
 
@@ -67,50 +69,53 @@ public sealed class PluginLibraryView : UserControl
         _pending.ActionButton = scan;
         root.Children.Add(_pending);
 
-        var toolbar = new Grid { ColumnSpacing = 12, RowSpacing = 8 };
-        toolbar.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star), MaxWidth = 420 });
-        toolbar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        for (var row = 0; row < 3; row++) { toolbar.RowDefinitions.Add(new() { Height = GridLength.Auto }); }
-        toolbar.Children.Add(_search);
-        toolbar.Children.Add(_filter); Grid.SetColumn(_filter, 1);
-        toolbar.Children.Add(_summary); Grid.SetRow(_summary, 1); Grid.SetColumnSpan(_summary, 2);
-        root.Children.Add(toolbar);
-        root.Children.Add(_filters);
-
         var table = new StackPanel();
         table.Children.Add(_header);
         table.Children.Add(_list);
         _table.Padding = new(0, 0, 0, 4);
         _table.Child = table;
-        // Folders on the left, plugins on the right.
-        var split = new Grid { ColumnSpacing = 12 };
-        split.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        // Keep shortcuts above folders and line the search up with the results.
+        var split = new Grid { ColumnSpacing = 12, RowSpacing = 8 };
+        var sidebar = new ColumnDefinition { Width = new(_sidebarWidth) };
+        split.ColumnDefinitions.Add(sidebar);
         split.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+        for (var row = 0; row < 3; row++) { split.RowDefinitions.Add(new() { Height = GridLength.Auto }); }
+        var shortcuts = new ScrollViewer
+        {
+            Content = _filter, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalAlignment = VerticalAlignment.Center,
+        };
+        split.Children.Add(shortcuts);
+        _filter.SizeChanged += (_, e) =>
+        {
+            _sidebarWidth = Math.Clamp(Math.Ceiling(e.NewSize.Width), 256, 320);
+            if (_twoPanes) { sidebar.Width = new(_sidebarWidth); }
+        };
+        split.Children.Add(_search); Grid.SetColumn(_search, 1);
+        _search.VerticalAlignment = VerticalAlignment.Center;
         var folderCard = TextStyles.Card(_folderPane);
         folderCard.Padding = new(4, 8, 4, 8);
         folderCard.VerticalAlignment = VerticalAlignment.Top;
-        split.Children.Add(folderCard);
-        var right = new StackPanel { Spacing = 12 };
+        var left = new StackPanel { Spacing = 8, Children = { folderCard } };
+        split.Children.Add(left); Grid.SetRow(left, 1);
+        var right = new StackPanel { Spacing = 8, Children = { _filters, _summary } };
         right.Children.Add(_table);
         _empty.Visibility = Visibility.Collapsed;
         right.Children.Add(_empty);
-        split.Children.Add(right); Grid.SetColumn(right, 1);
+        split.Children.Add(right); Grid.SetRow(right, 1); Grid.SetColumn(right, 1);
         root.Children.Add(split);
 
-        // Bottom right: add a folder to scan.
+        // Keep Add folder in reach even when there are hundreds of results.
         _addFolder.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new FontIcon { Glyph = "\uE8F4", FontSize = 14 }, new TextBlock { Text = "Add folder" } } };
+        _addFolder.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetName(_addFolder, "Add a plugin folder");
         AutomationProperties.SetAutomationId(_addFolder, "LibraryAddPluginFolder");
         ToolTipService.SetToolTip(_addFolder, "Choose a folder of VST3 or VST2 plugins. yap scans it safely, each file in its own process.");
         _addFolder.Click += async (_, _) => await AddFolderAsync();
-        _folderNote.Text = "yap always scans the standard VST3 and VST2 folders. Add others here; right-click a folder to rescan or remove it.";
+        _folderNote.Text = "Standard VST folders are always scanned. Right-click a folder to rescan or remove it.";
         _folderNote.VerticalAlignment = VerticalAlignment.Center;
-        var bottom = new Grid { ColumnSpacing = 12 };
-        bottom.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
-        bottom.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        bottom.Children.Add(_folderNote);
-        bottom.Children.Add(_addFolder); Grid.SetColumn(_addFolder, 1);
-        root.Children.Add(bottom);
+        left.Children.Add(_addFolder);
+        left.Children.Add(_folderNote);
 
         _problemsExpander.Content = _problems;
         root.Children.Add(_problemsExpander);
@@ -121,7 +126,7 @@ public sealed class PluginLibraryView : UserControl
         // A pause in typing redraws once, rather than a few hundred rows per key.
         _searchDelay.Tick += (_, _) => { _searchDelay.Stop(); Render(animate: true); };
         _search.TextChanged += (_, _) => { _searchDelay.Stop(); _searchDelay.Start(); };
-        _filter.SelectionChanged += (_, _) => Render(animate: true);
+        _filter.SelectionChanged += (_, _) => { UpdateFolders(); Render(animate: true); };
         _filters.Changed += (_, _) =>
         {
             // The dropdown and the pane show the same folder; "Clear filters" resets both.
@@ -131,24 +136,28 @@ public sealed class PluginLibraryView : UserControl
         _folderPane.SelectionChanged += (_, _) => { _folder = _folderPane.Selected; _filters.Folder = _folder; Render(animate: true); };
         PluginShelf.Changed += (_, _) => { UpdateFolders(); QueueRender(); };
         PluginFolderHost.Changed += (_, _) => { if (DispatcherQueue.HasThreadAccess) { UpdateFolders(); } else { DispatcherQueue.TryEnqueue(UpdateFolders); } };
+        right.SizeChanged += (_, e) =>
+        {
+            var wide = e.NewSize.Width >= 600;
+            if (wide != _wide) { _wide = wide; Render(); }
+        };
         SizeChanged += (_, e) =>
         {
-            var wasWide = Wide;
-            _width = e.NewSize.Width;
-            var two = _width >= TwoPaneWidth;
-            if (two != _twoPanes)
-            {
-                _twoPanes = two;
-                folderCard.Visibility = two ? Visibility.Visible : Visibility.Collapsed;
-                _filters.ShowFolder = !two;
-                _folderPane.Selected = _folder;
-                _filters.Folder = _folder;
-            }
-            var stack = _width < 560;
-            Grid.SetColumn(_filter, stack ? 0 : 1);
-            Grid.SetRow(_filter, stack ? 1 : 0);
-            Grid.SetRow(_summary, stack ? 2 : 1);
-            if (wasWide != Wide) { Render(); }
+            var two = e.NewSize.Width >= TwoPaneWidth;
+            if (two == _twoPanes) { return; }
+            _twoPanes = two;
+            sidebar.Width = two ? new(_sidebarWidth) : new(1, GridUnitType.Star);
+            split.ColumnDefinitions[1].Width = two ? new(1, GridUnitType.Star) : GridLength.Auto;
+            folderCard.Visibility = _folderNote.Visibility = two ? Visibility.Visible : Visibility.Collapsed;
+            left.VerticalAlignment = two ? VerticalAlignment.Top : VerticalAlignment.Center;
+            _filters.ShowFolder = !two;
+            Grid.SetColumn(left, two ? 0 : 1);
+            Grid.SetColumn(_search, two ? 1 : 0);
+            Grid.SetRow(_search, two ? 0 : 1);
+            Grid.SetColumnSpan(shortcuts, two ? 1 : 2);
+            Grid.SetColumn(right, two ? 1 : 0);
+            Grid.SetRow(right, two ? 1 : 2);
+            Grid.SetColumnSpan(right, two ? 1 : 2);
         };
         UpdateFolders();
         Render();
@@ -162,10 +171,10 @@ public sealed class PluginLibraryView : UserControl
         var scanning = PluginFolderHost.Scanning;
         _addFolder.IsEnabled = !scanning && PluginFolderHost.AddFolder is not null;
         var folders = PluginFolderHost.Folders;
-        var key = (folders, _groups, PluginShelf.State.Hidden);
+        var key = (folders, _groups, PluginShelf.State, _filter.SelectedIndex);
         if (key == _foldersShown) { return; }
         _foldersShown = key;
-        var shown = _groups.Where(g => !g.Surround && !PluginShelf.State.IsHidden(g.Key)).ToList();
+        var shown = Shortcut(PluginShelf.State).ToList();
         _folderPane.Update(folders, PluginFilter.FolderCounts(shown, folders), shown.Count, null);
         _filters.SetOptions(PluginFilter.Vendors(_groups, builtIns: false), PluginFilter.AllCategories(_groups, []),
             folders.Where(f => f.Exists || !f.Standard).Select(f => ((string?)f.Path, f.Label)).ToList());
@@ -205,7 +214,7 @@ public sealed class PluginLibraryView : UserControl
         _pending.Message = "Scan to add them. Only these files are opened; the rest keep what the last scan found.";
     }
 
-    /// <param name="problems">Files that could not be opened, each "file — reason".</param>
+    /// <param name="problems">Files that could not be opened, each "file: reason".</param>
     /// <param name="leftovers">Plugin folders with no plugin inside, as uninstallers leave them.</param>
     public void SetProblems(IReadOnlyList<string> problems, IReadOnlyList<string> leftovers)
     {
@@ -244,9 +253,6 @@ public sealed class PluginLibraryView : UserControl
         _leftoversExpander.Visibility = leftovers.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    /// <summary>Room for vendor and type columns: the table's own width, beside the folder pane when it shows.</summary>
-    private bool Wide => _width - (_twoPanes ? 232 : 0) >= 600;
-
     private IEnumerable<PluginGroup> Filtered(PluginShelfState shelf)
     {
         var filter = _filters.Filter with { Folder = _folder };
@@ -267,7 +273,7 @@ public sealed class PluginLibraryView : UserControl
         grid.ColumnDefinitions.Clear();
         grid.ColumnDefinitions.Add(new() { Width = new(32) });
         grid.ColumnDefinitions.Add(new() { Width = new(2.2, GridUnitType.Star) });
-        if (Wide)
+        if (_wide)
         {
             grid.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new() { Width = new(1.2, GridUnitType.Star) });
@@ -306,7 +312,7 @@ public sealed class PluginLibraryView : UserControl
         _empty.Visibility = matches.Count == 0 && _empty.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         _header.Children.Clear(); Columns(_header);
-        var headings = Wide ? new[] { "", "Plugin", "Vendor", "Type" } : ["", "Plugin"];
+        var headings = _wide ? new[] { "", "Plugin", "Vendor", "Type" } : ["", "Plugin"];
         for (var i = 0; i < headings.Length; i++)
         {
             var heading = TextStyles.Text(headings[i], TextStyles.SecondaryCaption);
@@ -362,7 +368,7 @@ public sealed class PluginLibraryView : UserControl
         if (shelf.IsHidden(group.Key)) { title.Children.Add(Badge("Hidden")); }
         name.Children.Add(title);
         var details = new List<string>();
-        if (!Wide) { details.Add($"{group.Vendor} · {PluginLibrary.Category(group.SubCategories)}"); }
+        if (!_wide) { details.Add($"{group.Vendor} · {PluginLibrary.Category(group.SubCategories)}"); }
         if (group.Variants.Count > 1) { details.Add(string.Join(" · ", group.Variants.Select(v => v.Label))); }
         if (details.Count > 0) { name.Children.Add(TextStyles.Text(string.Join("  ·  ", details), TextStyles.SecondaryCaption)); }
         if (group.Variants.Select(v => PluginCatalog.CompatibilityLine(v.Entry, _compatibility)).FirstOrDefault(l => l is not null) is { } tested)
@@ -372,7 +378,7 @@ public sealed class PluginLibraryView : UserControl
             name.Children.Add(line);
         }
         grid.Children.Add(name); Grid.SetColumn(name, 1);
-        if (Wide)
+        if (_wide)
         {
             var cells = new[] { group.Vendor, PluginLibrary.Category(group.SubCategories) };
             for (var i = 0; i < cells.Length; i++)
@@ -387,7 +393,7 @@ public sealed class PluginLibraryView : UserControl
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
         actions.Children.Add(AddButton(group));
         actions.Children.Add(MoreButton(group));
-        grid.Children.Add(actions); Grid.SetColumn(actions, Wide ? 4 : 2);
+        grid.Children.Add(actions); Grid.SetColumn(actions, _wide ? 4 : 2);
         return new ListViewItem { Content = grid, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new(12, 0, 16, 0), Margin = new(0), BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(24, 128, 128, 128)), BorderThickness = new(0, 1, 0, 0) };
     }
 
@@ -484,5 +490,72 @@ public sealed class PluginLibraryView : UserControl
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", arguments) { UseShellExecute = false })?.Dispose();
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+    }
+
+    /// <summary>
+    /// Compact single-line segmented filter using the shared SegmentTrackStyle and
+    /// CompactSegmentStyle so all five library shortcuts fit above the folder list
+    /// while preserving UI Automation group + radio-button selection.
+    /// </summary>
+    private sealed class CompactFilterBar : UserControl
+    {
+        private readonly List<RadioButton> _buttons = [];
+        private readonly string[] _items;
+        private int _selectedIndex = -1;
+        private bool _setting;
+
+        public event EventHandler? SelectionChanged;
+
+        public CompactFilterBar(string[] items)
+        {
+            _items = items;
+            var group = $"PluginLibraryFilter{GetHashCode()}";
+            var grid = new Grid { ColumnSpacing = 2 };
+            for (var i = 0; i < items.Length; i++)
+            {
+                var index = i;
+                var label = items[i];
+                grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+                var button = new RadioButton
+                {
+                    Content = label,
+                    GroupName = group,
+                    Style = TextStyles.Get("CompactSegmentStyle"),
+                    MinHeight = 28,
+                };
+                AutomationProperties.SetName(button, label);
+                button.Checked += (_, _) => { if (!_setting) { SelectedIndex = index; } };
+                Grid.SetColumn(button, i);
+                grid.Children.Add(button);
+                _buttons.Add(button);
+            }
+            Content = new Border { Style = TextStyles.Get("SegmentTrackStyle"), Child = grid };
+            HorizontalAlignment = HorizontalAlignment.Left;
+            IsTabStop = false;
+        }
+
+        public int SelectedIndex
+        {
+            get => _selectedIndex;
+            set
+            {
+                var next = value < 0 || value >= _items.Length ? -1 : value;
+                if (next == _selectedIndex) { return; }
+                _selectedIndex = next;
+                _setting = true;
+                try { for (var i = 0; i < _buttons.Count; i++) { _buttons[i].IsChecked = i == next; } }
+                finally { _setting = false; }
+                SelectionChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
+        protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this);
+
+        private sealed class Peer(CompactFilterBar owner) : FrameworkElementAutomationPeer(owner)
+        {
+            protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Group;
+            protected override string GetClassNameCore() => nameof(CompactFilterBar);
+            protected override bool IsControlElementCore() => true;
+        }
     }
 }

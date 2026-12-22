@@ -18,6 +18,20 @@ public sealed class EffectAmountTests
         Assert.Equal(expected, EffectAmount.Next(mix, direction, fine));
 
     [Fact]
+    public void Drag_supports_coarse_fine_and_clamps_to_range()
+    {
+        Assert.Equal(60, EffectAmount.Drag(50, 15, fine: false), 3);
+        Assert.Equal(52.5, EffectAmount.Drag(50, 15, fine: true), 3);
+        Assert.Equal(100, EffectAmount.Drag(95, 30, fine: false), 3);
+        Assert.Equal(0, EffectAmount.Drag(5, -30, fine: false), 3);
+
+        // Mid-drag switch to fine mode preserves sub-step travel.
+        var mid = EffectAmount.Drag(50, 1, fine: true);
+        Assert.True(mid > 50 && mid < 51);
+        Assert.Equal(51, EffectAmount.Drag(mid, 5, fine: true), 3);
+    }
+
+    [Fact]
     public void Summaries_name_the_amount_except_where_the_compressor_names_its_mix()
     {
         var gain = new EffectConfig { Kind = EffectKind.Gain, Mix = 65 };

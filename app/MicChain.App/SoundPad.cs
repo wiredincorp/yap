@@ -33,45 +33,53 @@ internal sealed class SoundPad : Grid
     private readonly TextBlock _keyText;
     private readonly FontIcon _state;
     private readonly FontIcon? _placeholder;
-    private readonly FrameworkElement _moreGlyph;
-    private readonly Thickness _nameMargin;
-    private bool _hasPicture;
+    private readonly Grid? _thumb;
+    private readonly PadColor? _color;
+    private readonly bool _highContrast;
     private bool _pointerOver;
     private bool _lifted;
 
-    public SoundPad(SoundClip clip, int index, SoundboardViewMode mode, string? hotkey, ElementTheme theme = ElementTheme.Default)
+    internal static Windows.UI.Color Rgb(int rgb) =>
+        Windows.UI.Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+
+    public SoundPad(SoundClip clip, int index, SoundboardViewMode mode, string? hotkey, ElementTheme theme = ElementTheme.Default, bool highContrast = false)
     {
         Sound = clip;
         _mode = mode;
         _theme = theme;
+        _highContrast = highContrast;
+        _color = highContrast ? null : PadColor.Find(clip.Color);
         var list = mode == SoundboardViewMode.List;
-        var radius = mode switch { SoundboardViewMode.Small => 8.0, SoundboardViewMode.Large => 14.0, SoundboardViewMode.List => 8.0, _ => 11.0 };
-        var corners = new CornerRadius(radius);
-        var inner = new CornerRadius(Math.Max(0, radius - 1));
+        var small = mode == SoundboardViewMode.Small;
+        var corners = new CornerRadius(8);
+        var menuSize = list ? 32 : small ? 24 : 28;
+        var padding = mode switch { SoundboardViewMode.Small => new Thickness(9, 8, 5, 5), SoundboardViewMode.Large => new Thickness(16, 14, 10, 10), _ => new Thickness(13, 10, 8, 8) };
 
-        _picture = new Border { CornerRadius = list ? new(6) : inner, Visibility = Visibility.Collapsed, IsHitTestVisible = false };
+        _picture = new Border { CornerRadius = list ? new(6) : corners, Visibility = Visibility.Collapsed, IsHitTestVisible = false };
         _scrim = new Border
         {
-            CornerRadius = inner, Visibility = Visibility.Collapsed, IsHitTestVisible = false,
+            CornerRadius = corners, Visibility = Visibility.Collapsed, IsHitTestVisible = false,
             Background = new LinearGradientBrush
             {
                 StartPoint = new(0, 0), EndPoint = new(0, 1),
                 GradientStops =
                 {
-                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0, 0, 0), Offset = 0.25 },
-                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x70, 0, 0, 0), Offset = 0.6 },
-                    new GradientStop { Color = Windows.UI.Color.FromArgb(0xD0, 0, 0, 0), Offset = 1 },
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x99, 0, 0, 0), Offset = 0.0 },
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0xA8, 0, 0, 0), Offset = 0.55 },
+                    new GradientStop { Color = _color is null ? Windows.UI.Color.FromArgb(0xD0, 0, 0, 0) : Rgb(_color.Fill), Offset = 1 },
                 },
             },
         };
-        _hover = new Border { CornerRadius = inner, Opacity = 0, IsHitTestVisible = false, Background = ThemeBrush("SubtleFillColorSecondaryBrush", theme) };
+        _hover = new Border { CornerRadius = corners, Opacity = 0, IsHitTestVisible = false, Background = ThemeBrush("SubtleFillColorSecondaryBrush", theme) };
 
         _name = TextStyles.Text(clip.Name, TextStyles.BodyStrong, wrap: !list);
-        _name.MaxLines = mode == SoundboardViewMode.Small ? 2 : list ? 1 : 3;
+        _name.MaxLines = list ? 1 : 3;
         _name.TextTrimming = TextTrimming.CharacterEllipsis;
-        if (mode == SoundboardViewMode.Small) { _name.FontSize = 13; _name.LineHeight = 16; }
-        if (mode == SoundboardViewMode.Large) { _name.FontSize = 17; _name.LineHeight = 22; }
+        if (small) { _name.FontSize = 13; _name.LineHeight = 17; }
+        else if (mode == SoundboardViewMode.Large) { _name.FontSize = 17; _name.LineHeight = 22; }
+        else if (!list) { _name.LineHeight = 19; }
         _detail = TextStyles.Text(Detail(clip, mode), TextStyles.SecondaryCaption);
+        if (small) { _detail.FontSize = 11; }
         _detail.VerticalAlignment = VerticalAlignment.Center;
         _state = new FontIcon { Glyph = "\uE768", FontSize = list ? 14 : mode == SoundboardViewMode.Small ? 13 : 16, Style = TextStyles.Get("EffectIconStyle"), VerticalAlignment = VerticalAlignment.Center };
         _keyText = TextStyles.Text("", TextStyles.SecondaryCaption);
@@ -80,12 +88,15 @@ internal sealed class SoundPad : Grid
         _keyText.VerticalAlignment = VerticalAlignment.Center;
         _key = new Border
         {
-            CornerRadius = new(4), Padding = new(5, 0, 5, 1), MinWidth = 18, VerticalAlignment = VerticalAlignment.Center,
+            CornerRadius = new(4), Padding = small ? new(4, 0, 4, 1) : new(5, 0, 5, 1), MinWidth = small ? 16 : 18, VerticalAlignment = VerticalAlignment.Center,
             Background = ThemeBrush("SegmentTrackBrush", theme), Child = _keyText,
         };
-        _moreGlyph = new FontIcon { Glyph = "\uE712", FontSize = 14 };
-
-        var face = new Grid();
+        // Keep the fill inside the button so its pointer states never replace the pad color.
+        var face = new Grid { CornerRadius = corners };
+        if (!highContrast)
+        {
+            face.Background = _color is { } color ? new SolidColorBrush(Rgb(color.Fill)) : ThemeBrush("ButtonBackground", theme);
+        }
         face.Children.Add(_picture);
         face.Children.Add(_scrim);
         face.Children.Add(_hover);
@@ -100,12 +111,12 @@ internal sealed class SoundPad : Grid
             row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             face.Children.Remove(_picture);
             _placeholder = new FontIcon { Glyph = "\uE8D6", FontSize = 16, Style = TextStyles.Get("TertiaryIconStyle") };
-            var thumb = new Grid
+            _thumb = new Grid
             {
                 Width = 40, Height = 40, CornerRadius = new(6), VerticalAlignment = VerticalAlignment.Center,
                 Background = ThemeBrush("SegmentTrackBrush", theme), Children = { _placeholder, _picture },
             };
-            row.Children.Add(thumb);
+            row.Children.Add(_thumb);
             // The number key sits before the name, the detail under it.
             var title = new Grid();
             _key.Margin = new(0, 0, 6, 0);
@@ -140,24 +151,20 @@ internal sealed class SoundPad : Grid
         }
         else
         {
-            var padding = mode switch { SoundboardViewMode.Small => new Thickness(10, 9, 9, 9), SoundboardViewMode.Large => new Thickness(16, 14, 14, 16), _ => new Thickness(13, 11, 11, 12) };
-            var body = new Grid { RowSpacing = mode == SoundboardViewMode.Small ? 3 : 6, Padding = padding };
+            var body = new Grid { RowSpacing = 4, Padding = padding };
             body.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) });
-            body.RowDefinitions.Add(new() { Height = GridLength.Auto });
-            body.RowDefinitions.Add(new() { Height = GridLength.Auto });
-            // The name at the top, clear of the corner's menu button; on a
-            // picture it moves down onto the scrim (see SetPicture).
-            _nameMargin = new(0, 0, mode == SoundboardViewMode.Small ? 22 : 28, 0);
-            _name.Margin = _nameMargin;
+            body.RowDefinitions.Add(new() { Height = new(menuSize) });
+            // Keep the menu in the footer so every title line has the full pad width.
+            _name.Margin = new(0, 0, padding.Left - padding.Right, 0);
             body.Children.Add(_name);
-            var bottom = new Grid { ColumnSpacing = 6 };
+            var bottom = new Grid { ColumnSpacing = small ? 3 : 6, Margin = new(0, 0, menuSize + (small ? 2 : 4), 0) };
             bottom.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             bottom.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
             bottom.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             bottom.Children.Add(_key);
             bottom.Children.Add(_detail); SetColumn(_detail, 1);
             bottom.Children.Add(_state); SetColumn(_state, 2);
-            body.Children.Add(bottom); SetRow(bottom, 2);
+            body.Children.Add(bottom); SetRow(bottom, 1);
             face.Children.Add(body);
         }
 
@@ -165,17 +172,17 @@ internal sealed class SoundPad : Grid
         {
             HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch,
-            Padding = new(0), CornerRadius = corners, Content = face,
+            Padding = new(0), BorderThickness = new(highContrast ? 1 : 0), CornerRadius = corners, Content = face,
             // A touch held on the pad picks it up to move; the corner button has the menu.
             IsHoldingEnabled = false,
         };
         More = new Button
         {
             Style = TextStyles.Get("QuietButtonStyle"),
-            Width = list ? 32 : mode == SoundboardViewMode.Small ? 24 : 28, Height = list ? 32 : mode == SoundboardViewMode.Small ? 24 : 28,
-            Margin = list ? new(0, 0, 8, 0) : mode == SoundboardViewMode.Small ? new(0, 4, 4, 0) : new(0, 6, 6, 0),
-            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = list ? VerticalAlignment.Center : VerticalAlignment.Top,
-            Content = _moreGlyph, CornerRadius = new(list ? 6 : 7),
+            Width = menuSize, Height = menuSize, BorderThickness = new(highContrast ? 1 : 0),
+            Margin = list ? new(0, 0, 8, 0) : new(0, 0, padding.Right, padding.Bottom),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = list ? VerticalAlignment.Center : VerticalAlignment.Bottom,
+            Content = new FontIcon { Glyph = "\uE712", FontSize = 14 }, CornerRadius = corners,
         };
         _ring = new Border
         {
@@ -185,7 +192,7 @@ internal sealed class SoundPad : Grid
         _progress = new Border
         {
             Height = 3, CornerRadius = new(2), VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = list ? new(60, 0, 12, 3) : mode == SoundboardViewMode.Small ? new(10, 0, 10, 4) : new(14, 0, 14, 5),
+            Margin = list ? new(60, 0, 12, 3) : new(10, 0, 10, 2),
             Background = ThemeBrush("AccentFillColorDefaultBrush", theme),
             RenderTransform = _progressScale, RenderTransformOrigin = new(0, 0.5), Opacity = 0, IsHitTestVisible = false,
         };
@@ -210,6 +217,7 @@ internal sealed class SoundPad : Grid
         Main.AddHandler(PointerReleasedEvent, new PointerEventHandler((_, _) => Press(false)), true);
         Main.AddHandler(PointerCanceledEvent, new PointerEventHandler((_, _) => Press(false)), true);
         Main.AddHandler(PointerCaptureLostEvent, new PointerEventHandler((_, _) => Press(false)), true);
+        SetPicture(null);
         SetIndex(index, hotkey);
     }
 
@@ -237,12 +245,13 @@ internal sealed class SoundPad : Grid
         if (index < 9) { keys.Add((index + 1).ToString()); }
         if (hotkey is { Length: > 0 }) { keys.Add(hotkey); }
         var tip = $"Play {Sound.Name}" + (keys.Count > 0 ? $" ({string.Join(", ", keys)})" : string.Empty);
-        ToolTipService.SetToolTip(Main, tip + "\nHold or drag to move it");
+        var color = Sound.Color is { } name ? $"{name} pad. " : string.Empty;
+        ToolTipService.SetToolTip(Main, tip + $"\n{color}Hold or drag to move it");
         AutomationProperties.SetName(Main, $"Play {Sound.Name}");
-        AutomationProperties.SetHelpText(Main, $"Sound {index + 1}. Ctrl+Shift+arrow keys move it.");
+        AutomationProperties.SetHelpText(Main, $"{color}Sound {index + 1}. Ctrl+Shift+arrow keys move it.");
         AutomationProperties.SetPositionInSet(Main, index + 1);
         AutomationProperties.SetName(More, $"More for {Sound.Name}");
-        ToolTipService.SetToolTip(More, "Trim, picture, hotkey and more");
+        ToolTipService.SetToolTip(More, "Color, picture, trim, hotkey and more");
     }
 
     public void SetCount(int count)
@@ -253,38 +262,66 @@ internal sealed class SoundPad : Grid
     /// <summary>Shows a decoded picture, or none.</summary>
     public void SetPicture(ImageSource? source)
     {
-        _hasPicture = source is not null;
         _picture.Background = source is null ? null : new ImageBrush { ImageSource = source, Stretch = Stretch.UniformToFill };
-        _picture.Visibility = _hasPicture ? Visibility.Visible : Visibility.Collapsed;
-        if (_placeholder is not null) { _placeholder.Visibility = _hasPicture ? Visibility.Collapsed : Visibility.Visible; }
-        if (_mode == SoundboardViewMode.List) { return; }
-        // Over a picture the name sits low, white on the scrim, whatever the theme.
-        _scrim.Visibility = _picture.Visibility;
-        SetRow(_name, _hasPicture ? 1 : 0);
-        _name.VerticalAlignment = _hasPicture ? VerticalAlignment.Bottom : VerticalAlignment.Top;
-        _name.Margin = _hasPicture ? new Thickness(0) : _nameMargin;
-        if (_hasPicture)
+        _picture.Visibility = source is not null ? Visibility.Visible : Visibility.Collapsed;
+        if (_placeholder is not null)
         {
-            var white = new SolidColorBrush(Microsoft.UI.Colors.White);
-            _name.Foreground = white;
-            _detail.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xD8, 0xFF, 0xFF, 0xFF));
-            _state.Foreground = white;
-            _key.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x66, 0, 0, 0));
-            _keyText.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xE0, 0xFF, 0xFF, 0xFF));
-            // The menu button gets a dark chip so it shows on a bright picture.
-            More.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x70, 0, 0, 0));
-            More.Foreground = white;
+            _placeholder.Visibility = source is not null ? Visibility.Collapsed : Visibility.Visible;
         }
         else
+        {
+            _scrim.Visibility = _picture.Visibility;
+            _name.VerticalAlignment = source is not null ? VerticalAlignment.Bottom : VerticalAlignment.Top;
+        }
+        var darkFace = _color is not null || (source is not null && _mode != SoundboardViewMode.List);
+        if (!darkFace)
         {
             _name.ClearValue(TextBlock.ForegroundProperty);
             _detail.ClearValue(TextBlock.ForegroundProperty);
             _state.ClearValue(IconElement.ForegroundProperty);
             _key.Background = ThemeBrush("SegmentTrackBrush", _theme);
             _keyText.ClearValue(TextBlock.ForegroundProperty);
+            if (_duration is not null) { _duration.ClearValue(TextBlock.ForegroundProperty); }
+            if (_placeholder is not null) { _placeholder.ClearValue(IconElement.ForegroundProperty); }
+            if (_thumb is not null) { _thumb.Background = ThemeBrush("SegmentTrackBrush", _theme); }
+            if (_hotkey?.Child is TextBlock normalHotkey)
+            {
+                _hotkey.Background = ThemeBrush("SegmentTrackBrush", _theme);
+                normalHotkey.ClearValue(TextBlock.ForegroundProperty);
+            }
             More.ClearValue(Control.BackgroundProperty);
             More.ClearValue(Control.ForegroundProperty);
+            More.Resources.Remove("SegmentHoverBrush");
+            More.Resources.Remove("SegmentPressedBrush");
+            More.Resources.Remove("ButtonBackgroundPointerOver");
+            More.Resources.Remove("ButtonBackgroundPressed");
+            More.Resources.Remove("ButtonForegroundPointerOver");
+            More.Resources.Remove("ButtonForegroundPressed");
+            _hover.Background = ThemeBrush("SubtleFillColorSecondaryBrush", _theme);
+            _ring.BorderBrush = _progress.Background = ThemeBrush("AccentFillColorDefaultBrush", _theme);
+            return;
         }
+
+        var white = new SolidColorBrush(Microsoft.UI.Colors.White);
+        var chip = new SolidColorBrush(Windows.UI.Color.FromArgb(0x40, 0, 0, 0));
+        _hover.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x18, 0, 0, 0));
+        _name.Foreground = _detail.Foreground = _keyText.Foreground = More.Foreground = white;
+        _key.Background = chip;
+        if (!_highContrast || source is not null)
+        {
+            More.Background = source is not null ? chip : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            More.Resources["SegmentHoverBrush"] = new SolidColorBrush(Windows.UI.Color.FromArgb(0x40, 0, 0, 0));
+            More.Resources["SegmentPressedBrush"] = new SolidColorBrush(Windows.UI.Color.FromArgb(0x66, 0, 0, 0));
+            More.Resources["ButtonBackgroundPointerOver"] = new SolidColorBrush(Windows.UI.Color.FromArgb(0x66, 0, 0, 0));
+            More.Resources["ButtonBackgroundPressed"] = new SolidColorBrush(Windows.UI.Color.FromArgb(0x88, 0, 0, 0));
+            More.Resources["ButtonForegroundPointerOver"] = white;
+            More.Resources["ButtonForegroundPressed"] = white;
+        }
+        if (_duration is not null) { _duration.Foreground = white; }
+        if (_placeholder is not null) { _placeholder.Foreground = white; }
+        if (_thumb is not null) { _thumb.Background = chip; }
+        if (_hotkey?.Child is TextBlock hotkey) { _hotkey.Background = chip; hotkey.Foreground = white; }
+        _state.Foreground = _ring.BorderBrush = _progress.Background = new SolidColorBrush(Rgb(0xA6FF00));
     }
 
     public void SetPlaying(bool playing, double progress)

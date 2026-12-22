@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 
@@ -13,6 +14,26 @@ namespace MicChain.App;
 internal static class AppIcons
 {
     private static readonly Dictionary<string, Task<(int Size, byte[] Pixels)?>> Cache = new(StringComparer.OrdinalIgnoreCase);
+
+    // Keep the fallback (a tag or glyph) under the image. A strip can change
+    // membership while a cold executable is still being read.
+    public static void Show(Grid tile, string? path, int size)
+    {
+        if (string.Equals(tile.Tag as string, path, StringComparison.OrdinalIgnoreCase)) { return; }
+        tile.Tag = path;
+        if (tile.Children.Count > 1) { tile.Children.RemoveAt(1); }
+        if (tile.Children.Count > 0) { tile.Children[0].Opacity = 1; }
+        if (!string.IsNullOrEmpty(path)) { _ = InstallAsync(tile, path, size); }
+    }
+
+    private static async Task InstallAsync(Grid tile, string path, int size)
+    {
+        if (await LoadAsync(path, size * 2) is not { } source
+            || !string.Equals(tile.Tag as string, path, StringComparison.OrdinalIgnoreCase)
+            || tile.Children.Count != 1) { return; }
+        tile.Children[0].Opacity = 0;
+        tile.Children.Add(new Image { Source = source, Width = size, Height = size, Stretch = Stretch.Uniform });
+    }
 
     /// <summary>The icon at <paramref name="size"/> pixels square, or null when the file has none or can't be read.</summary>
     public static async Task<ImageSource?> LoadAsync(string path, int size)

@@ -326,6 +326,16 @@ public sealed class EngineIntegrationTests
     }
 
     [Fact]
+    public async Task Large_preset_import_preserves_escaped_plugin_state()
+    {
+        await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
+        var json = """{"version":1,"name":"large","chain":{"bypassed":false,"effects":[{"kind":"plugin","plugin":{"path":"test.vst3","classId":"0123456789ABCDEF0123456789ABCDEF","state":"STATE"}}]}}"""
+            .Replace("STATE", new string('+', 128 * 1024)).PadRight(5 * 1024 * 1024);
+        await engine.ImportPresetAsync(json);
+        Assert.Equal(json, (await engine.ExportPresetAsync("large")).Json);
+    }
+
+    [Fact]
     public async Task Chain_presets_round_trip_exactly_and_reject_invalid_updates()
     {
         await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
@@ -462,5 +472,33 @@ public sealed class EngineIntegrationTests
         ];
         var state = await engine.SetChainAsync(new(false, effects));
         Assert.Equal(effects, state.Settings.Chain!.Effects);
+    }
+
+    [Fact]
+    public async Task Listening_volume_changes_mic_monitor_level_without_changing_outgoing_mic()
+    {
+        await using var engine = await EngineLauncher.ConnectOrStartAsync(UniqueEngine());
+        Assert.Contains(ChannelStrips.MixCapability, engine.Info.Capabilities ?? []);
+
+        var beforeAudio = await engine.GetAudioStateAsync();
+        // Set a distinct outgoing stream level first, then adjust only MON (listening volume).
+        var initial = await engine.SetChannelAsync(new ChannelPatch(ChannelStrips.MicId, Stream: 0.85, Monitor: 1.0));
+        Assert.NotNull(initial.Mic);
+        Assert.Equal(0.85f, initial.Mic.Stream, 3);
+        Assert.Equal(1.0f, initial.Mic.Monitor, 3);
+
+        var lowered = await engine.SetChannelAsync(new ChannelPatch(ChannelStrips.MicId, Monitor: ChannelStrips.MixLevel(35)));
+        Assert.NotNull(lowered.Mic);
+        Assert.Equal(0.35f, lowered.Mic.Monitor, 3);
+        Assert.Equal(0.85f, lowered.Mic.Stream, 3);
+
+        var silentInHeadphones = await engine.SetChannelAsync(new ChannelPatch(ChannelStrips.MicId, Monitor: ChannelStrips.MixLevel(0)));
+        Assert.NotNull(silentInHeadphones.Mic);
+        Assert.Equal(0.0f, silentInHeadphones.Mic.Monitor, 3);
+        Assert.Equal(0.85f, silentInHeadphones.Mic.Stream, 3);
+
+        var afterAudio = await engine.GetAudioStateAsync();
+        Assert.Equal(beforeAudio.Settings.GainDb, afterAudio.Settings.GainDb);
+        Assert.Equal(beforeAudio.Settings.Muted, afterAudio.Settings.Muted);
     }
 }

@@ -25,8 +25,8 @@ public sealed partial class MainWindow
     {
         FooterLayout.Meters => MeterPanel,
         FooterLayout.Input => MicStatusButton,
-        FooterLayout.VirtualMic => VirtualMicButton,
-        FooterLayout.Status => StreamStatusButton,
+        FooterLayout.Latency => StreamStatusButton,
+        FooterLayout.Status => ListeningButton,
         FooterLayout.Headphones => HeadphoneStatusButton,
         FooterLayout.Presets => FooterPresets,
         _ => Transport,
@@ -49,6 +49,8 @@ public sealed partial class MainWindow
         {
             FooterPart(id).Visibility = visible.Contains(id) ? Visibility.Visible : Visibility.Collapsed;
         }
+        // Keep the monitor reachable in compact layouts and when the full picker is hidden.
+        MonitorMenuButton.Visibility = visible.Contains(FooterLayout.Status) ? Visibility.Collapsed : Visibility.Visible;
         UpdateFooterPresets();
 
         var columns = Footer.ColumnDefinitions;
@@ -126,7 +128,7 @@ public sealed partial class MainWindow
             actions.Children.Add(done);
             var body = new StackPanel { Spacing = 10, Width = 320 };
             body.Children.Add(TextStyles.Text("Customize footer", TextStyles.BodyStrong));
-            body.Children.Add(TextStyles.Text("Drag to reorder, or use the arrows. Uncheck a part to hide it; the output menu offers a hidden microphone or virtual mic.", TextStyles.SecondaryCaption, wrap: true));
+            body.Children.Add(TextStyles.Text("Drag to reorder, or use the arrows. Uncheck a part to hide it; hiding Headphones keeps a monitor button beside Play and Mute.", TextStyles.SecondaryCaption, wrap: true));
             body.Children.Add(_footerRows);
             body.Children.Add(actions);
             _footerCustomizer = new Flyout { Content = body, Placement = FlyoutPlacementMode.TopEdgeAlignedRight };

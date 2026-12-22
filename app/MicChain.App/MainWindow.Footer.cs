@@ -7,11 +7,12 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 namespace MicChain.App;
 
 /// <summary>
-/// The footer: the play/stop, mute and monitor toggles; one pill per target
-/// with its menu (the microphone and its channels, the virtual mic, and the
-/// output with the stream's numbers and their hover card); the headphone EQ
-/// button while it applies; and the user's arrangement of parts. Each action
-/// has one home here; the menus only hold what the footer itself does not show.
+/// The footer: one microphone dropdown (physical inputs, channels and virtual
+/// mic setup/status split by divider), a separate headphones dropdown
+/// (self-monitoring, monitor device, independent MON listening volume, monitor
+/// mode and direct output when virtual mic is off), plain visible latency with
+/// hover/focus details, headphone EQ while it applies, and the play/stop and
+/// mute transport controls.
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -22,49 +23,258 @@ public sealed partial class MainWindow
     private double _pluginLatencyMs;
     private double _effectLatencyMs;
     private (ulong Underruns, ulong Gaps, ulong Dropped)? _dropouts;
+    private FooterTone? _virtualMicTone;
+    private FooterTone? _listeningTone;
+    private float? _micMonitorLevel;
+    private bool _syncingListening;
+    private DispatcherTimer? _listeningVolumeTimer;
+    private int _listeningVolumeEdit;
+    private double? _listeningVolumePending;
 
     private void SetUpFooter()
     {
         PlayButton.Resources = TransportColors.Live();
         MuteButton.Resources = TransportColors.Muted();
-        MonitorButton.Resources = TransportColors.Monitor();
+        MonitorButton.Resources = TransportColors.Live();
         PlayButton.ToggleRequested += (_, _) => OnPlayClicked(this, new RoutedEventArgs());
         // Mute and monitor flip at once and apply; the engine's reply confirms them.
         MuteButton.ToggleRequested += (_, _) => { MuteButton.IsChecked = MuteButton.IsChecked != true; OnMuteClicked(this, new RoutedEventArgs()); };
         MonitorButton.ToggleRequested += (_, _) => { MonitorButton.IsChecked = MonitorButton.IsChecked != true; OnMonitorClicked(this, new RoutedEventArgs()); };
         foreach (var toggle in new ToggleButton[] { MuteButton, MonitorButton })
         {
-            toggle.Checked += (_, _) => UpdateTransport();
-            toggle.Unchecked += (_, _) => UpdateTransport();
+            toggle.Checked += (_, _) => { UpdateTransport(); ShowStreamStatus(); };
+            toggle.Unchecked += (_, _) => { UpdateTransport(); ShowStreamStatus(); };
         }
         SetUpStatusCard();
         SetUpNotifications();
+        SetUpListeningFlyout();
 
         void Menu(MenuFlyout menu, Action build, bool afterCable = false)
         {
-            menu.Opening += (_, _) => { EffectsEditor.SetOverlayOpen(true); _statusCard!.IsOpen = false; build(); };
+            menu.Opening += (_, _) => { EffectsEditor.SetOverlayOpen(true); if (_statusCard is not null) { _statusCard.IsOpen = false; } build(); };
             if (afterCable) { menu.Closed += OnCableMenuClosed; }
             else { menu.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false); }
         }
-        Menu(MicQuickMenu, BuildMicMenu);
-        Menu(VirtualMicQuickMenu, () => BuildVirtualMicMenu(VirtualMicQuickMenu), afterCable: true);
-        Menu(StreamQuickMenu, () => BuildStreamMenu(StreamQuickMenu), afterCable: true);
+        Menu(MicQuickMenu, BuildMicMenu, afterCable: true);
         Menu(CableSwitchMenu, () => BuildVirtualMicMenu(CableSwitchMenu), afterCable: true);
-        Menu(MonitorQuickMenu, BuildMonitorMenu);
         Menu(HeadphoneQuickMenu, BuildHeadphoneMenu);
         Menu(FooterContextMenu, BuildFooterMenu);
-        // A pill's menu is as wide as the pill at its fullest, at least, so it reads as the pill's own.
-        var menuWidth = new Style(typeof(MenuFlyoutPresenter))
+        // Keep the microphone menu at least as wide as its footer pill.
+        MicQuickMenu.MenuFlyoutPresenterStyle = new Style(typeof(MenuFlyoutPresenter))
         {
             Setters = { new Setter(FrameworkElement.MinWidthProperty, MicPillMaxWidth + 20) },
         };
-        MicQuickMenu.MenuFlyoutPresenterStyle = VirtualMicQuickMenu.MenuFlyoutPresenterStyle = StreamQuickMenu.MenuFlyoutPresenterStyle = menuWidth;
-        // The output pill names the monitor while the virtual mic carries the output; the mic pill names the input.
-        foreach (var combo in new[] { CaptureDevice, RenderDevice, MonitorDevice }) { combo.SelectionChanged += (_, _) => ShowStreamStatus(); }
-        MonitorButton.Checked += (_, _) => ShowStreamStatus();
-        MonitorButton.Unchecked += (_, _) => ShowStreamStatus();
+        foreach (var combo in new[] { CaptureDevice, RenderDevice, MonitorDevice, MonitorTapChoiceBox })
+        {
+            combo.SelectionChanged += (_, _) => { ShowStreamStatus(); SyncListeningFlyout(); };
+        }
+        StreamStatusButton.Click += (_, _) => ShowStreamDetailsFlyout();
+        StreamStatusButton.PointerEntered += (_, _) => _ = RefreshDelayForCardAsync();
+        StreamStatusButton.GotFocus += (_, _) =>
+        {
+            _ = RefreshDelayForCardAsync();
+            if (StreamStatusButton.FocusState == FocusState.Keyboard && _statusCard is not null)
+            {
+                UpdateStatusCard();
+                _statusCard.IsOpen = true;
+            }
+        };
+        StreamStatusButton.LostFocus += (_, _) => { if (_statusCard is not null) { _statusCard.IsOpen = false; } };
+
         UpdateTransport();
         UpdateFooterHeadphones();
+    }
+
+    private void SetUpListeningFlyout()
+    {
+        _listeningVolumeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
+        _listeningVolumeTimer.Tick += (_, _) => { _listeningVolumeTimer.Stop(); _ = FlushListeningVolumeAsync(); };
+
+        ListeningFlyout.Opening += (_, _) =>
+        {
+            EffectsEditor.SetOverlayOpen(true);
+            if (_statusCard is not null) { _statusCard.IsOpen = false; }
+            SyncListeningFlyout();
+            _ = RefreshListeningVolumeAsync();
+        };
+        ListeningFlyout.Closed += (_, _) =>
+        {
+            EffectsEditor.SetOverlayOpen(false);
+            _ = FlushListeningVolumeAsync();
+        };
+        MonitorMenuButton.Click += (_, _) => ListeningFlyout.ShowAt(MonitorMenuButton);
+
+        ListeningDevice.SelectionChanged += async (_, _) =>
+        {
+            if (_syncingListening || _fillingDevices || _showingState || _engine is null || _busy) { return; }
+            if (ListeningDevice.SelectedValue is var id && !Equals(id, MonitorDevice.SelectedValue))
+            {
+                await SelectComboChoiceAsync(MonitorDevice, id as string);
+                SyncListeningFlyout();
+            }
+        };
+        ListeningVolume.ValueChanged += (_, e) =>
+        {
+            ListeningValue.Text = $"{e.NewValue:0}%";
+            if (_syncingListening) { return; }
+            _listeningVolumePending = e.NewValue;
+            _micMonitorLevel = (float)ChannelStrips.MixLevel(e.NewValue);
+            ShowStreamStatus();
+            _listeningVolumeTimer.Stop();
+            _listeningVolumeTimer.Start();
+        };
+        ListeningVolume.DoubleTapped += (_, _) =>
+        {
+            if (ListeningVolume.IsEnabled) { ListeningVolume.Value = 100; }
+        };
+        ListeningTap.SelectionChanged += (_, _) =>
+        {
+            if (_syncingListening || _fillingDevices || _showingState || ListeningTap.SelectedIndex < 0) { return; }
+            if (MonitorTapChoiceBox.SelectedIndex != ListeningTap.SelectedIndex)
+            {
+                MonitorTapChoiceBox.SelectedIndex = ListeningTap.SelectedIndex;
+            }
+            UpdateListeningTapNote();
+        };
+        DirectOutput.SelectionChanged += async (_, _) =>
+        {
+            if (_syncingListening || _fillingDevices || _showingState || _engine is null || _busy) { return; }
+            if (DirectOutput.SelectedValue is var id && !Equals(id, RenderDevice.SelectedValue))
+            {
+                await SelectComboChoiceAsync(RenderDevice, id as string);
+                SyncListeningFlyout();
+            }
+        };
+        ListeningSettings.Click += (_, _) =>
+        {
+            ListeningFlyout.Hide();
+            ShowSettingsTab(AudioTab);
+        };
+    }
+
+    private static bool SupportsMixes(EngineConnection? engine) =>
+        engine?.Info.Capabilities?.Contains(ChannelStrips.MixCapability) == true;
+
+    private void ResetListeningState()
+    {
+        _listeningVolumeTimer?.Stop();
+        _listeningVolumePending = null;
+        _listeningVolumeEdit++;
+        _micMonitorLevel = null;
+        SyncListeningFlyout();
+    }
+
+    private async Task RefreshListeningVolumeAsync()
+    {
+        if (_engine is not { } engine || !SupportsMixes(engine)) { return; }
+        var edit = _listeningVolumeEdit;
+        try
+        {
+            var list = await engine.GetChannelsAsync(_lifetime.Token);
+            if (_closed || engine != _engine || edit != _listeningVolumeEdit || list.Mic is not { } mic) { return; }
+            _micMonitorLevel = mic.Monitor;
+            SyncListeningFlyout();
+            ShowStreamStatus();
+        }
+        catch (Exception e) when (e is EngineException or IOException or OperationCanceledException or ObjectDisposedException) { }
+    }
+
+    private async Task FlushListeningVolumeAsync()
+    {
+        _listeningVolumeTimer?.Stop();
+        if (_listeningVolumePending is not { } percent) { return; }
+        _listeningVolumePending = null;
+        if (_engine is not { } engine || !SupportsMixes(engine)) { return; }
+        var edit = ++_listeningVolumeEdit;
+        try
+        {
+            // Reuse the mixer's mic MON level; Stream stays null so outgoing mic is unchanged.
+            var list = await engine.SetChannelAsync(
+                new ChannelPatch(ChannelStrips.MicId, Monitor: ChannelStrips.MixLevel(percent)), _lifetime.Token);
+            if (_closed || engine != _engine || edit != _listeningVolumeEdit) { return; }
+            if (list.Mic is { } mic) { _micMonitorLevel = mic.Monitor; }
+            SyncListeningFlyout();
+            ShowStreamStatus();
+        }
+        catch (EngineException error) { if (!_closed) { ShowChainMessage(error.Message); } }
+        catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { }
+    }
+
+    private void SyncListeningFlyout()
+    {
+        if (_syncingListening) { return; }
+        _syncingListening = true;
+        try
+        {
+            var connected = _engine is not null;
+            var ready = connected && !_busy;
+
+            if (!ReferenceEquals(ListeningDevice.ItemsSource, MonitorDevice.ItemsSource))
+            {
+                ListeningDevice.ItemsSource = MonitorDevice.ItemsSource;
+            }
+            if (ListeningDevice.SelectedIndex != MonitorDevice.SelectedIndex)
+            {
+                ListeningDevice.SelectedIndex = MonitorDevice.SelectedIndex;
+            }
+            ListeningDevice.IsEnabled = ready;
+
+            var mixes = SupportsMixes(_engine);
+            ListeningLevel.Visibility = !connected || mixes ? Visibility.Visible : Visibility.Collapsed;
+            ListeningVolume.IsEnabled = connected && mixes;
+            if (_listeningVolumePending is null && _listeningVolumeTimer?.IsEnabled != true)
+            {
+                var percent = _micMonitorLevel is { } level ? ChannelStrips.MixPercent(level) : 100;
+                if (Math.Abs(ListeningVolume.Value - percent) >= 1) { ListeningVolume.Value = percent; }
+                ListeningValue.Text = $"{ListeningVolume.Value:0}%";
+            }
+
+            var tapSupported = SupportsMonitorTap(_engine);
+            ListeningTap.Visibility = tapSupported ? Visibility.Visible : Visibility.Collapsed;
+            if (tapSupported)
+            {
+                if (ListeningTap.ItemsSource is null)
+                {
+                    ListeningTap.ItemsSource = MonitorTapChoice.Choices.Select(choice => choice.Label).ToList();
+                }
+                var tapIndex = MonitorTapChoiceBox.SelectedIndex >= 0
+                    ? MonitorTapChoiceBox.SelectedIndex
+                    : MonitorTapChoice.IndexOf(_state?.Settings.MonitorTap ?? MonitorTap.FullChain);
+                if (ListeningTap.SelectedIndex != tapIndex) { ListeningTap.SelectedIndex = tapIndex; }
+                ListeningTap.IsEnabled = ready;
+            }
+            UpdateListeningTapNote();
+
+            var cableOutput = CableSetup.InUse(CableCard.Cables, CurrentRenderId) is not null;
+            if (!cableOutput && RenderDevice.ItemsSource is IEnumerable<DeviceChoice> renderDevices)
+            {
+                var playback = FooterSummary.Playback(renderDevices, d => d.Id, CableCard.Cables).ToList();
+                var current = DirectOutput.ItemsSource as IReadOnlyList<DeviceChoice>;
+                if (current is null || !current.SequenceEqual(playback)) { DirectOutput.ItemsSource = playback; }
+                var selectedId = RenderDevice.SelectedValue as string;
+                var idx = playback.FindIndex(d => d.Id == selectedId);
+                if (DirectOutput.SelectedIndex != idx) { DirectOutput.SelectedIndex = idx; }
+                DirectOutput.Visibility = Visibility.Visible;
+                DirectOutput.IsEnabled = ready;
+            }
+            else
+            {
+                DirectOutput.Visibility = Visibility.Collapsed;
+            }
+        }
+        finally { _syncingListening = false; }
+    }
+
+    private void UpdateListeningTapNote()
+    {
+        if (!SupportsMonitorTap(_engine))
+        {
+            ListeningNote.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var tap = MonitorTapChoice.At(ListeningTap.SelectedIndex >= 0 ? ListeningTap.SelectedIndex : MonitorTapChoiceBox.SelectedIndex);
+        ListeningNote.Text = MonitorTapChoice.Describe(tap, _state?.Settings.Chain, _state?.Plugins, _state?.Streams?.SampleRate);
+        ListeningNote.Visibility = Visibility.Visible;
     }
 
     // ---- Transport -------------------------------------------------------
@@ -104,7 +314,8 @@ public sealed partial class MainWindow
         MuteGlyph.Glyph = muted ? "" : "";
         SetTip(MuteButton, muted ? "Output muted: click to unmute" : "Mute output");
         var monitoring = MonitorButton.IsChecked == true;
-        SetTip(MonitorButton, monitoring ? $"Monitoring through {ChoiceName(MonitorDevice)}. Click to stop." : "Monitor: hear yourself");
+        SetTip(MonitorButton, monitoring ? $"Monitoring through {ChoiceName(MonitorDevice)}. Click to stop." : "Hear yourself in headphones");
+        SetTip(MonitorMenuButton, monitoring ? $"Headphones: monitoring through {ChoiceName(MonitorDevice)}" : "Headphones and monitoring");
     }
 
     /// <summary>Sets a string tooltip only when it changes, so one already open stays open.</summary>
@@ -115,17 +326,16 @@ public sealed partial class MainWindow
 
     private static string ChoiceName(ComboBox combo) => (combo.SelectedItem as DeviceChoice)?.Name ?? "Windows default";
 
-    // ---- Stream status and its hover card ---------------------------------
+    // ---- Stream status and its hover/focus card ----------------------------
 
     private ToolTip? _statusCard;
     private readonly TextBlock _cardTitle = TextStyles.Text(string.Empty, TextStyles.BodyStrong);
     private readonly Dictionary<string, (FrameworkElement Row, TextBlock Value)> _cardRows = [];
-    private static readonly string[] CardRowNames = ["Virtual mic", "Sample rate", "Latency", "Dropouts", "Input", "Output", "Monitor", "Headphones", "Engine"];
+    private static readonly string[] CardRowNames = ["Latency", "Breakdown", "Sample rate", "Dropouts", "Virtual mic", "Input", "Output", "Monitor", "Headphones", "Engine"];
 
     /// <summary>
-    /// The status button's hover card: a title, then labelled rows. It is made
-    /// once and its text updated in place; replacing the tooltip on every meter
-    /// update is what closed it under the pointer.
+    /// The latency indicator's hover/focus card: a title, then labelled rows.
+    /// Made once and updated in place so live meter ticks do not dismiss it.
     /// </summary>
     private void SetUpStatusCard()
     {
@@ -135,10 +345,10 @@ public sealed partial class MainWindow
         foreach (var name in CardRowNames)
         {
             var row = new Grid { ColumnSpacing = 12, Margin = new Thickness(0, 2, 0, 2) };
-            row.ColumnDefinitions.Add(new() { Width = new GridLength(80) });
+            row.ColumnDefinitions.Add(new() { Width = new GridLength(84) });
             row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
             var label = TextStyles.Text(name, TextStyles.SecondaryCaption);
-            var value = TextStyles.Text(string.Empty, TextStyles.Caption);
+            var value = TextStyles.Text(string.Empty, TextStyles.Caption, wrap: name == "Breakdown");
             Grid.SetColumn(value, 1);
             row.Children.Add(label);
             row.Children.Add(value);
@@ -146,44 +356,46 @@ public sealed partial class MainWindow
             _cardRows[name] = (row, value);
         }
         body.Children.Add(rows);
-        body.Children.Add(TextStyles.Text("Click to choose where you hear yap, or to see where the delay comes from", TextStyles.TertiaryCaption));
+        body.Children.Add(TextStyles.Text("Click or press Enter for delay breakdown and audio settings", TextStyles.TertiaryCaption, wrap: true));
         _statusCard = new ToolTip { Content = body, MaxWidth = 400, Placement = PlacementMode.Top };
         ToolTipService.SetToolTip(StreamStatusButton, _statusCard);
     }
 
     /// <summary>
-    /// The footer's three pills: the microphone (device, endpoint and
-    /// channels), the virtual mic (the cable, and whether other apps hear
-    /// yap, with its dot) and the output (where you hear yap, with the
-    /// stream's delay and rate, and its hover card).
+    /// Updates the footer controls: microphone (input + virtual mic status),
+    /// headphones (monitor device, status and MON volume), and visible latency.
     /// </summary>
     private void ShowStreamStatus()
     {
         var connected = _engine is not null;
-        var mic = FooterSummary.Microphone(connected, MicrophoneName(), FooterChannelChoice());
+        var mic = FooterSummary.Microphone(connected, MicrophoneName(), FooterChannelChoice(), CableCard.Status);
         SetLines(MicTitle, MicDetails, mic);
+        if (_virtualMicTone != mic.Tone) { _virtualMicTone = mic.Tone; ShowDot(StatusCableDot, mic.Tone); }
         AutomationProperties.SetName(MicStatusButton, $"{mic.Title}: microphone");
         AutomationProperties.SetItemStatus(MicStatusButton, mic.Details);
-        SetTip(MicStatusButton, $"Microphone: {MicrophoneName()}\n{mic.Details}");
+        SetTip(MicStatusButton, $"Microphone: {MicrophoneName()}\n{CableStatusText()}");
 
-        var virtualMic = FooterSummary.VirtualMic(connected, CableCard.Status);
-        SetLines(VirtualMicTitle, VirtualMicDetails, virtualMic);
-        if (_virtualMicTone != virtualMic.Tone) { _virtualMicTone = virtualMic.Tone; ShowDot(StatusCableDot, virtualMic.Tone); }
-        // The name starts with what the button shows, for speech input.
-        AutomationProperties.SetName(VirtualMicButton, $"{virtualMic.Title}: virtual microphone");
-        AutomationProperties.SetItemStatus(VirtualMicButton, virtualMic.Details);
-        SetTip(VirtualMicButton, CableStatusText());
-
-        // While the virtual mic carries yap's output, you hear yourself on the monitor.
         var cableOutput = CableSetup.InUse(CableCard.Cables, CurrentRenderId) is not null;
-        var (output, note) = cableOutput
-            ? (DeviceOrDefaultName(MonitorDevice), MonitorButton.IsChecked == true ? null : "Monitor off")
-            : (_state?.Streams?.Render.DeviceName ?? DeviceOrDefaultName(RenderDevice), (string?)null);
-        var line = FooterSummary.Output(connected, output, note, _state?.Status ?? AudioStatus.Stopped, _state?.Streams?.SampleRate, _latencyMs);
-        SetLines(StatusCableText, StreamDetails, line);
-        AutomationProperties.SetName(StreamStatusButton, $"{line.Title}: output");
-        AutomationProperties.SetItemStatus(StreamStatusButton, line.Details);
+        var monitoring = MonitorButton.IsChecked == true;
+        var listeningName = cableOutput || monitoring
+            ? DeviceOrDefaultName(MonitorDevice)
+            : (_state?.Streams?.Render.DeviceName ?? DeviceOrDefaultName(RenderDevice));
+        var listening = FooterSummary.Listening(connected, listeningName, monitoring, cableOutput,
+            SupportsMixes(_engine) ? _micMonitorLevel : null);
+        SetLines(ListeningTitle, ListeningDetails, listening);
+        if (_listeningTone != listening.Tone) { _listeningTone = listening.Tone; ShowDot(ListeningDot, listening.Tone); }
+        AutomationProperties.SetName(ListeningButton, $"{listening.Title}: headphones");
+        AutomationProperties.SetItemStatus(ListeningButton, listening.Details);
+        SetTip(ListeningButton, monitoring
+            ? $"Headphones: {listeningName}\n{listening.Details}"
+            : $"Headphones: {listeningName}\nClick to hear yourself or adjust listening volume");
+
+        var latency = FooterSummary.Latency(connected, _state?.Status ?? AudioStatus.Stopped, _state?.Streams?.SampleRate, _latencyMs);
+        SetLines(LatencyValue, LatencyLabel, latency);
+        AutomationProperties.SetName(StreamStatusButton, $"{latency.Title}: latency");
+        AutomationProperties.SetItemStatus(StreamStatusButton, latency.Title);
         UpdateStatusCard();
+        if (ListeningFlyout.IsOpen) { SyncListeningFlyout(); }
 
         static void SetLines(TextBlock title, TextBlock details, FooterLine line)
         {
@@ -216,9 +428,6 @@ public sealed partial class MainWindow
         return index >= 0 ? choices[index] : null;
     }
 
-    private FooterTone? _virtualMicTone;
-
-
     private void UpdateStatusCard()
     {
         if (_statusCard is null) { return; }
@@ -231,6 +440,17 @@ public sealed partial class MainWindow
             : state?.Status == AudioStatus.Recovering ? "Reconnecting audio…"
             : "Audio stopped";
 
+        Row("Latency", running && _latencyMs is { } total
+            ? $"{total:0} ms" + (PluginPresentation.AddedDelayText(_pluginLatencyMs, _effectLatencyMs) is { Length: > 0 } added ? $" · {added}" : string.Empty)
+            : null);
+        Row("Breakdown", running && _delay is { } breakdown && breakdown.SampleRate == streams?.SampleRate
+            ? string.Join(" · ", DelayList.Rows(breakdown).Select(r => $"{r.Label} {r.Value}"))
+            : null);
+        Row("Sample rate", streams is null ? null
+            : $"{streams.SampleRate / 1000.0:0.###} kHz" + (streams.Capture.NativeFormat && streams.Render.NativeFormat ? string.Empty : " · converted"));
+        Row("Dropouts", running && _dropouts is { } d
+            ? d.Underruns + d.Gaps + d.Dropped == 0 ? "None" : $"{d.Underruns} underruns · {d.Gaps} gaps · {d.Dropped} dropped"
+            : null);
         Row("Virtual mic", CableCard.Status switch
         {
             { Working: true, Cable: { } cable } => cable.Name,
@@ -238,17 +458,12 @@ public sealed partial class MainWindow
             { Stage: CableStage.NoCable } => "No cable installed",
             _ => "Off",
         });
-        Row("Sample rate", streams is null ? null
-            : $"{streams.SampleRate / 1000.0:0.###} kHz" + (streams.Capture.NativeFormat && streams.Render.NativeFormat ? string.Empty : " · converted"));
-        Row("Latency", running && _latencyMs is { } total
-            ? $"{total:0} ms" + (PluginPresentation.AddedDelayText(_pluginLatencyMs, _effectLatencyMs) is { Length: > 0 } added ? $" · {added}" : string.Empty)
-            : null);
-        Row("Dropouts", running && _dropouts is { } d
-            ? d.Underruns + d.Gaps + d.Dropped == 0 ? "None" : $"{d.Underruns} underruns · {d.Gaps} gaps · {d.Dropped} dropped"
-            : null);
         Row("Input", streams?.Capture.DeviceName ?? (connected ? ChoiceName(CaptureDevice) : null));
         Row("Output", streams?.Render.DeviceName ?? (connected ? ChoiceName(RenderDevice) : null));
-        Row("Monitor", !connected ? null : MonitorButton.IsChecked == true ? ChoiceName(MonitorDevice) : "Off");
+        Row("Monitor", !connected ? null
+            : MonitorButton.IsChecked == true
+                ? ChoiceName(MonitorDevice) + (_micMonitorLevel is { } level && SupportsMixes(_engine) ? $" · {ChannelStrips.MixPercent(level):0}%" : string.Empty)
+                : "Off");
         Row("Headphones", state?.Settings.Headphones is not { } headphones || !connected ? null
             : state.Headphones?.Status == AudioStatus.Running ? state.Headphones.Streams?.Render.DeviceName ?? "On"
             : state.Headphones?.Status == AudioStatus.Recovering ? "Waiting for routing"
@@ -300,29 +515,13 @@ public sealed partial class MainWindow
 
     // ---- Menus -------------------------------------------------------------
 
-    /// <summary>
-    /// The output pill's menu: where the delay comes from, then where you hear
-    /// yap (the output device, or the monitor while the virtual mic carries
-    /// the output), then the microphone or the virtual mic when the user hid
-    /// their own pills, then Audio settings. Groups are separated.
-    /// </summary>
-    private void BuildStreamMenu(MenuFlyout menu)
-    {
-        var cableOutput = CableSetup.InUse(CableCard.Cables, CurrentRenderId) is not null;
-        FillMenu(menu,
-        [
-            DelayMenuGroup(),
-            cableOutput ? MonitorMenuGroup() : OutputMenuGroup(),
-            HiddenFromFooter(FooterLayout.VirtualMic) ? CableMenuGroup(menu) : [],
-            HiddenFromFooter(FooterLayout.Input) ? InputMenuGroup() : [],
-            SettingsMenuGroup(menu),
-        ]);
-    }
-
-    /// <summary>The virtual mic pill's menu (and the Routing view's pill in narrow windows): off or a cable, then its setup.</summary>
+    /// <summary>The narrow Routing view's virtual mic menu: off or a cable, then its setup.</summary>
     private void BuildVirtualMicMenu(MenuFlyout menu) => FillMenu(menu, [CableMenuGroup(menu), SettingsMenuGroup(menu, virtualMic: true)]);
 
-    /// <summary>The microphone pill's menu: the input device, then which of its channels are the mic.</summary>
+    /// <summary>
+    /// The microphone dropdown: physical inputs and input channels, separated by
+    /// a divider from virtual microphone status, cable selection and setup.
+    /// </summary>
     private void BuildMicMenu()
     {
         var menu = MicQuickMenu;
@@ -330,7 +529,7 @@ public sealed partial class MainWindow
         devices.AddRange(DeviceItems(CaptureDevice, "MicDeviceMenu", "Microphone"));
         var settings = new MenuFlyoutItem { Text = "Input settings…" };
         settings.Click += (_, _) => FocusAudio(InputChannelsChoice);
-        FillMenu(menu, [devices, InputChannelGroup(), [settings]]);
+        FillMenu(menu, [devices, InputChannelGroup(), CableMenuGroup(menu, includeStatusAndSetup: true), [settings]]);
     }
 
     private static void FillMenu(MenuFlyout menu, List<MenuFlyoutItemBase>[] groups)
@@ -385,93 +584,87 @@ public sealed partial class MainWindow
         return items;
     }
 
-    /// <summary>While the virtual mic carries the output: the device you hear yourself on.</summary>
-    private List<MenuFlyoutItemBase> MonitorMenuGroup()
-    {
-        var items = new List<MenuFlyoutItemBase> { MenuHeader("Hear yourself through") };
-        items.AddRange(DeviceItems(MonitorDevice, "OutputMonitorMenu", "Monitor"));
-        return items.Count > 1 ? items : [];
-    }
+    // ---- Delay breakdown and status flyout ---------------------------------
 
-    // ---- Delay breakdown -----------------------------------------------------
-
-    /// <summary>The last breakdown the engine sent, shown at once while a fresh one is asked for.</summary>
+    /// <summary>The last breakdown the engine sent, for the hover/focus card and click flyout.</summary>
     private DelayBreakdown? _delay;
-    /// <summary>The delay submenu of the open output menu, while there is one.</summary>
-    private MenuFlyoutSubItem? _delayItem;
 
     private static bool SupportsDelay(EngineConnection? engine) =>
         engine?.Info.Capabilities?.Contains("audio.delay.v1") == true;
 
-    /// <summary>
-    /// The footer's delay, taken apart: a submenu first in the output button's menu, while
-    /// audio runs on an engine that can say where its delay comes from (DelayList).
-    /// </summary>
-    private List<MenuFlyoutItemBase> DelayMenuGroup()
+    private async Task RefreshDelayForCardAsync()
     {
-        _delayItem = null;
-        if (!SupportsDelay(_engine) || _state is not { Status: AudioStatus.Running, Streams: { } streams }) { return []; }
-        if (_delay?.SampleRate != streams.SampleRate) { _delay = null; }
-        var item = new MenuFlyoutSubItem { Icon = new FontIcon { Glyph = "" } };
-        ToolTipService.SetToolTip(item, "Where the delay comes from");
-        _delayItem = item;
-        FillDelayItem(item, _delay);
-        _ = RefreshDelayAsync(item);
-        return [item];
+        if (_engine is not { } engine || !SupportsDelay(engine) || _state?.Status != AudioStatus.Running) { return; }
+        try
+        {
+            var delay = await engine.GetDelayAsync(_lifetime.Token);
+            if (_closed || engine != _engine || _state?.Status != AudioStatus.Running) { return; }
+            _delay = delay;
+            UpdateStatusCard();
+        }
+        catch (Exception e) when (e is EngineException or IOException or OperationCanceledException or ObjectDisposedException) { }
     }
 
-    private void FillDelayItem(MenuFlyoutSubItem item, DelayBreakdown? delay)
+    /// <summary>Command palette entry point for delay details.</summary>
+    private void ShowDelayDetails() => ShowDelayDetailsAt(SearchCommands);
+
+    /// <summary>Latency click handler: interactive delay breakdown while running, else stream status.</summary>
+    private void ShowStreamDetailsFlyout()
     {
-        item.Items.Clear();
-        if (delay is null)
+        if (_statusCard is not null) { _statusCard.IsOpen = false; }
+        if (_state?.Status == AudioStatus.Running && SupportsDelay(_engine))
         {
-            item.Text = "Delay";
-            item.Items.Add(new MenuFlyoutItem { Text = "Measuring…", IsEnabled = false });
-            AutomationProperties.SetName(item, "Delay: measuring");
+            ShowDelayDetailsAt(StreamStatusButton);
             return;
         }
-        item.Text = DelayList.Title(delay);
-        AutomationProperties.SetName(item, item.Text);
-        // Enabled, so each part's tooltip shows and the keyboard reaches it; a click only closes the menu.
-        foreach (var row in DelayList.Rows(delay))
+        UpdateStatusCard();
+        var panel = new StackPanel { Spacing = 8, MaxWidth = 320 };
+        panel.Children.Add(TextStyles.Text(_cardTitle.Text, TextStyles.BodyStrong));
+        foreach (var name in CardRowNames)
         {
-            item.Items.Add(DelayLine(row.Label, row.Value, row.Tip));
+            var (row, value) = _cardRows[name];
+            if (row.Visibility != Visibility.Visible) { continue; }
+            var line = new Grid { ColumnSpacing = 12 };
+            line.ColumnDefinitions.Add(new() { Width = new GridLength(84) });
+            line.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            line.Children.Add(TextStyles.Text(name, TextStyles.SecondaryCaption));
+            var text = TextStyles.Text(value.Text, TextStyles.Caption, wrap: true);
+            Grid.SetColumn(text, 1);
+            line.Children.Add(text);
+            panel.Children.Add(line);
         }
-        item.Items.Add(new MenuFlyoutSeparator());
-        var estimate = DelayList.IsEstimate(delay);
-        item.Items.Add(DelayLine("Total", DelayList.Total(delay), estimate
-            ? "Part of this is worked out from buffer sizes rather than measured."
-            : "Measured with the devices' own timestamps, plus what the plugins report."));
-        if (DelayList.NotCounted(delay) is { Length: > 0 } left)
-        {
-            item.Items.Add(new MenuFlyoutItem { Text = left, IsEnabled = false, FontSize = 12 });
-        }
-
-        static MenuFlyoutItem DelayLine(string label, string value, string tip)
-        {
-            var line = new MenuFlyoutItem { Text = label, KeyboardAcceleratorTextOverride = value };
-            ToolTipService.SetToolTip(line, tip);
-            AutomationProperties.SetName(line, $"{label}: {value}");
-            AutomationProperties.SetHelpText(line, tip);
-            return line;
-        }
+        var settings = new Button { Content = "Audio settings", HorizontalAlignment = HorizontalAlignment.Stretch, Height = 34, CornerRadius = new(8), BorderThickness = new(0) };
+        panel.Children.Add(settings);
+        var flyout = new Flyout { Content = panel, Placement = FlyoutPlacementMode.Top };
+        settings.Click += (_, _) => { flyout.Hide(); ShowSettingsTab(AudioTab); };
+        flyout.Opened += (_, _) => EffectsEditor.SetOverlayOpen(true);
+        flyout.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false);
+        flyout.ShowAt(StreamStatusButton);
     }
 
-    /// <summary>Asks the engine for a fresh breakdown and shows it, if the menu that asked is still open.</summary>
-    private async void ShowDelayDetails()
+    /// <summary>Asks the engine for a fresh breakdown and shows it anchored to <paramref name="anchor"/>.</summary>
+    private async void ShowDelayDetailsAt(FrameworkElement anchor)
     {
         if (_engine is not { } engine) { return; }
         try
         {
             var delay = await engine.GetDelayAsync(_lifetime.Token);
             if (_closed || engine != _engine || _state?.Status != AudioStatus.Running) { return; }
+            _delay = delay;
+            UpdateStatusCard();
             var rows = DelayList.Rows(delay);
             var largest = rows.MaxBy(row => row.Ms);
             var panel = new StackPanel { Spacing = 8, MaxWidth = 320 };
             panel.Children.Add(TextStyles.Text(DelayList.Title(delay), TextStyles.BodyStrong));
             foreach (var row in rows)
             {
-                var line = TextStyles.Text($"{row.Label}   {row.Value}", TextStyles.Body);
+                var line = new Grid { ColumnSpacing = 12 };
+                line.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+                line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+                line.Children.Add(TextStyles.Text(row.Label, TextStyles.Body));
+                var val = TextStyles.Text(row.Value, TextStyles.Body);
+                Grid.SetColumn(val, 1);
+                line.Children.Add(val);
                 ToolTipService.SetToolTip(line, row.Tip);
                 panel.Children.Add(line);
             }
@@ -480,31 +673,22 @@ public sealed partial class MainWindow
                 panel.Children.Add(TextStyles.Text($"Largest contribution · {largest.Label}. {largest.Tip}", TextStyles.SecondaryCaption, wrap: true));
             }
             if (DelayList.NotCounted(delay) is { Length: > 0 } left) { panel.Children.Add(TextStyles.Text(left, TextStyles.SecondaryCaption, wrap: true)); }
+            var flyout = new Flyout { Content = panel, Placement = anchor == StreamStatusButton ? FlyoutPlacementMode.Top : FlyoutPlacementMode.Bottom };
             if (delay.Effects.Any(e => e.Ms > 0))
             {
-                var listen = new Button { Content = "Adjust monitoring delay" };
+                var listen = new Button { Content = "Adjust monitoring delay", HorizontalAlignment = HorizontalAlignment.Stretch, Height = 34, CornerRadius = new(8), BorderThickness = new(0) };
                 panel.Children.Add(listen);
-                listen.Click += (_, _) => FocusAudio(MonitorTapRow);
+                listen.Click += (_, _) => { flyout.Hide(); FocusAudio(MonitorTapRow); };
             }
-            var flyout = new Flyout { Content = panel };
+            var audioSettings = new Button { Content = "Audio settings", HorizontalAlignment = HorizontalAlignment.Stretch, Height = 34, CornerRadius = new(8), BorderThickness = new(0) };
+            panel.Children.Add(audioSettings);
+            audioSettings.Click += (_, _) => { flyout.Hide(); ShowSettingsTab(AudioTab); };
             flyout.Opened += (_, _) => EffectsEditor.SetOverlayOpen(true);
             flyout.Closed += (_, _) => EffectsEditor.SetOverlayOpen(false);
-            flyout.ShowAt(SearchCommands);
+            flyout.ShowAt(anchor);
         }
         catch (Exception e) when (e is EngineException or IOException or OperationCanceledException or ObjectDisposedException)
         { if (!_closed) { ShowChainMessage("Delay is unavailable. Check that audio is running."); } }
-    }
-
-    private async Task RefreshDelayAsync(MenuFlyoutSubItem item)
-    {
-        if (_engine is not { } engine) { return; }
-        try
-        {
-            var delay = await engine.GetDelayAsync(_lifetime.Token);
-            _delay = delay;
-            if (_delayItem == item) { FillDelayItem(item, delay); }
-        }
-        catch (Exception e) when (e is EngineException or IOException or OperationCanceledException or ObjectDisposedException) { }
     }
 
     /// <summary>Hides the menu, then runs the action: cable changes show their result in Settings.</summary>
@@ -514,77 +698,60 @@ public sealed partial class MainWindow
         menu.Hide();
     }
 
-    /// <summary>Virtual microphone: off, or the cable other apps hear yap through.</summary>
-    private List<MenuFlyoutItemBase> CableMenuGroup(MenuFlyout menu)
+    /// <summary>Virtual microphone: status, off or cable choices, and optional setup shortcut.</summary>
+    private List<MenuFlyoutItemBase> CableMenuGroup(MenuFlyout menu, bool includeStatusAndSetup = false)
     {
         var items = new List<MenuFlyoutItemBase>();
         var render = CurrentRenderId;
         var cables = CableCard.Cables;
+        var status = CableCard.Status;
         var inUse = CableSetup.InUse(cables, render);
         var ready = _engine is not null && !CableCard.Busy;
         items.Add(MenuHeader("Virtual microphone"));
+        if (includeStatusAndSetup && status is { Stage: CableStage.Routed, Cable: { } routed })
+        {
+            var statusItem = new MenuFlyoutItem
+            {
+                Text = status.Working ? $"Ready · Select {routed.Recording.Name} in apps" : $"Needs attention · {routed.Name}",
+                IsEnabled = false,
+                FontSize = 12,
+            };
+            ToolTipService.SetToolTip(statusItem, CableStatusText());
+            items.Add(statusItem);
+        }
         if (cables.Count == 0)
         {
-            items.Add(new MenuFlyoutItem { Text = CableCard.Status is null ? "Looking for virtual cables…" : "No virtual cable is installed", IsEnabled = false });
-            return items;
+            items.Add(new MenuFlyoutItem { Text = status is null ? "Looking for virtual cables…" : "No virtual cable installed", IsEnabled = false });
         }
-        var off = new RadioMenuFlyoutItem { Text = "Off", GroupName = "VirtualCable", IsChecked = inUse is null, IsEnabled = ready };
-        ToolTipService.SetToolTip(off, inUse is null ? "Other apps don't hear yap" : $"Play through {DeviceName(_cableRouting.OutputAfterCable)} instead");
-        AutomationProperties.SetName(off, "Virtual microphone off");
-        off.Click += (_, _) => { if (inUse is not null) { AfterMenuCloses(menu, StopCableAsync); } };
-        items.Add(off);
-        foreach (var cable in cables)
+        else
         {
-            var item = new RadioMenuFlyoutItem
+            var off = new RadioMenuFlyoutItem { Text = "Off", GroupName = "VirtualCable", IsChecked = inUse is null, IsEnabled = ready };
+            ToolTipService.SetToolTip(off, inUse is null ? "Other apps don't hear yap" : $"Play through {DeviceName(_cableRouting.OutputAfterCable)} instead");
+            AutomationProperties.SetName(off, "Virtual microphone off");
+            off.Click += (_, _) => { if (inUse is not null) { AfterMenuCloses(menu, StopCableAsync); } };
+            items.Add(off);
+            foreach (var cable in cables)
             {
-                Text = cable.Enabled ? cable.Name : $"{cable.Name} (turned off)",
-                GroupName = "VirtualCable",
-                IsChecked = cable == inUse,
-                IsEnabled = ready,
-            };
-            ToolTipService.SetToolTip(item, CableSetup.Describe(cable, render));
-            item.Click += (_, _) => AfterMenuCloses(menu, () => SwitchCableAsync(cable));
-            items.Add(item);
+                var item = new RadioMenuFlyoutItem
+                {
+                    Text = cable.Enabled ? cable.Name : $"{cable.Name} (turned off)",
+                    GroupName = "VirtualCable",
+                    IsChecked = cable == inUse,
+                    IsEnabled = ready,
+                };
+                ToolTipService.SetToolTip(item, CableSetup.Describe(cable, render));
+                item.Click += (_, _) => AfterMenuCloses(menu, () => SwitchCableAsync(cable));
+                items.Add(item);
+            }
         }
-        return items;
-    }
-
-    /// <summary>
-    /// The microphone, as submenus. Its pill is its home; it shows in the
-    /// output menu only when the user hid that pill from a wide window's footer.
-    /// </summary>
-    private List<MenuFlyoutItemBase> InputMenuGroup()
-    {
-        var items = new List<MenuFlyoutItemBase> { DeviceSubmenu("Microphone", CaptureDevice, "QuickInput") };
-        AddInputChannelItems(items);
-        return items;
-    }
-
-    /// <summary>
-    /// The output devices yap can play through instead of a virtual cable
-    /// (cables are the virtual mic's choices above). One is checked while
-    /// the virtual mic is off; choosing one while it is on turns it off.
-    /// </summary>
-    private List<MenuFlyoutItemBase> OutputMenuGroup()
-    {
-        var items = new List<MenuFlyoutItemBase> { MenuHeader("Output device") };
-        if (RenderDevice.ItemsSource is not IEnumerable<DeviceChoice> devices) { return []; }
-        var cables = CableCard.Cables;
-        var cable = CableSetup.InUse(cables, CurrentRenderId) ?? CableSetup.InUse(cables, RenderDevice.SelectedValue as string);
-        var selectedId = RenderDevice.SelectedValue as string;
-        var ready = _engine is not null && !_busy;
-        foreach (var choice in FooterSummary.Playback(devices, d => d.Id, cables))
+        if (includeStatusAndSetup)
         {
-            var id = choice.Id;
-            var item = new RadioMenuFlyoutItem { Text = choice.Name, GroupName = "OutputDeviceMenu", IsChecked = cable is null && id == selectedId, IsEnabled = ready };
-            AutomationProperties.SetName(item, $"Output: {choice.Name}");
-            if (cable is not null) { ToolTipService.SetToolTip(item, $"Play through {choice.Name}. Other apps stop hearing yap."); }
-            item.Click += async (_, _) =>
-            {
-                if (cable is null && id == selectedId) { return; }
-                await SelectComboChoiceAsync(RenderDevice, id);
-            };
-            items.Add(item);
+            var setupText = cables.Count == 0 && status is not null ? "Set up virtual mic…"
+                : status is { Working: false, Stage: CableStage.Routed } ? "Fix virtual mic…"
+                : "Virtual mic setup…";
+            var setup = new MenuFlyoutItem { Text = setupText };
+            setup.Click += (_, _) => AfterMenuCloses(menu, () => { ShowCableSettings(); return Task.CompletedTask; });
+            items.Add(setup);
         }
         return items;
     }
@@ -616,48 +783,6 @@ public sealed partial class MainWindow
         var header = new MenuFlyoutItem { Text = text, IsEnabled = false, FontSize = 12 };
         AutomationProperties.SetHeadingLevel(header, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
         return header;
-    }
-
-    private MenuFlyoutSubItem DeviceSubmenu(string title, ComboBox source, string groupName)
-    {
-        var sub = new MenuFlyoutSubItem { Text = title, IsEnabled = _engine is not null && !_busy };
-        if (source.ItemsSource is IEnumerable<DeviceChoice> devices)
-        {
-            var selectedId = source.SelectedValue as string;
-            foreach (var choice in devices)
-            {
-                var id = choice.Id;
-                var item = new RadioMenuFlyoutItem { Text = choice.Name, GroupName = groupName, IsChecked = id == selectedId };
-                item.Click += async (_, _) => await SelectComboChoiceAsync(source, id);
-                sub.Items.Add(item);
-            }
-        }
-        return sub;
-    }
-
-    /// <summary>The monitor button's chevron: which device you hear yourself through. The button turns it on and off.</summary>
-    private void BuildMonitorMenu()
-    {
-        var menu = MonitorQuickMenu;
-        menu.Items.Clear();
-        menu.Items.Add(MenuHeader("Hear yourself through"));
-        if (MonitorDevice.ItemsSource is not IEnumerable<DeviceChoice> devices) { return; }
-        var selectedId = MonitorDevice.SelectedValue as string;
-        var ready = _engine is not null && !_busy;
-        foreach (var choice in devices)
-        {
-            var id = choice.Id;
-            var item = new RadioMenuFlyoutItem { Text = choice.Name, GroupName = "MonitorDeviceMenu", IsChecked = id == selectedId, IsEnabled = ready };
-            item.Click += async (_, _) => await SelectComboChoiceAsync(MonitorDevice, id);
-            menu.Items.Add(item);
-        }
-        if (SupportsMonitorTap(_engine))
-        {
-            var mode = new MenuFlyoutItem { Text = "Choose mic effects to hear…" };
-            mode.Click += (_, _) => FocusAudio(MonitorTapRow);
-            menu.Items.Add(new MenuFlyoutSeparator());
-            menu.Items.Add(mode);
-        }
     }
 
     // ---- Headphone EQ ------------------------------------------------------

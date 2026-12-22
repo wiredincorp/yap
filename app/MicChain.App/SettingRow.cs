@@ -88,12 +88,13 @@ public sealed class SettingRow : Panel
         {
             var textHeight = _text.DesiredSize.Height;
             _text.Arrange(new Rect(left, Padding.Top, width, textHeight));
-            // Under the text the control starts at the left edge; a stretching
-            // one fills the row up to its MaxWidth.
+            // Keep switches on the same trailing edge even when text wraps
+            // onto its own row. Wider editors can use the full line.
             var controlWidth = control.HorizontalAlignment == HorizontalAlignment.Stretch && double.IsNaN(control.Width)
                 ? Math.Min(width, control.MaxWidth)
                 : Math.Min(width, control.DesiredSize.Width);
-            control.Arrange(new Rect(left, Padding.Top + textHeight + StackedGap, controlWidth, control.DesiredSize.Height));
+            var x = control.HorizontalAlignment == HorizontalAlignment.Right ? left + width - controlWidth : left;
+            control.Arrange(new Rect(x, Padding.Top + textHeight + StackedGap, controlWidth, control.DesiredSize.Height));
             return final;
         }
         var controlSize = control?.DesiredSize ?? new Size();
