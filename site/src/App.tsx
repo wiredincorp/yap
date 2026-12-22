@@ -9,6 +9,7 @@ import { Features } from './components/Features';
 import { Footer } from './components/Footer';
 import { Hero } from './components/Hero';
 import { Nav } from './components/Nav';
+import { Release } from './components/Release';
 import { ScrollProgress } from './components/ScrollProgress';
 import { Specs } from './components/Specs';
 import { Tour } from './components/Tour';
@@ -33,6 +34,7 @@ export default function App() {
       <main>
         <Hero mic={mic} />
         <Tour />
+        <Release />
         <Chain />
         <Apps />
         <Features />

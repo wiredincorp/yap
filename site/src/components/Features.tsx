@@ -39,19 +39,18 @@ function Narrow() {
   const a = useTransform(scrollYProgress, [0, 1], ['12%', '-12%']);
   const b = useTransform(scrollYProgress, [0, 1], ['-4%', '4%']);
   const shots = [
-    { src: '/shots/yap-narrow-effects.png', alt: 'Effects on a narrow window', y: a },
-    { src: '/shots/yap-narrow-editor.png', alt: 'Editor on a narrow window', y: b },
-    { src: '/shots/yap-narrow-routing.png', alt: 'Routing on a narrow window', y: a },
+    { src: '/shots/yap-narrow-effects.png', alt: 'Effects in a narrow window', y: a },
+    { src: '/shots/yap-narrow-editor.png', alt: 'The equalizer in a narrow window', y: b },
   ];
   return (
-    <div ref={ref} className="mt-8 grid grid-cols-3 gap-2 md:gap-4">
+    <div ref={ref} className="mt-8 grid grid-cols-2 gap-2 md:gap-4">
       {shots.map((s) => (
         <m.img
           key={s.src}
           src={s.src}
           alt={s.alt}
-          width={404}
-          height={752}
+          width={454}
+          height={780}
           loading="lazy"
           style={{ y: s.y }}
           className="h-auto w-full rounded-[10px] shadow-[0_20px_50px_-15px_rgba(0,0,0,0.35)] ring-1 ring-black/10"
@@ -61,11 +60,49 @@ function Narrow() {
   );
 }
 
+function Window({ src, alt }: { src: string; alt: string }) {
+  return (
+    <img
+      src={src}
+      alt={alt}
+      width={1240}
+      height={780}
+      loading="lazy"
+      className="mt-6 h-auto w-full rounded-[10px] shadow-[0_20px_50px_-15px_rgba(0,0,0,0.35)]"
+    />
+  );
+}
+
+function Shot({
+  label,
+  title,
+  body,
+  src,
+  alt,
+  delay,
+}: {
+  label: string;
+  title: string;
+  body: string;
+  src: string;
+  alt: string;
+  delay?: number;
+}) {
+  return (
+    <Card className="bg-ink/5 md:col-span-3" delay={delay}>
+      <p className="label text-ink/60">{label}</p>
+      <p className="mt-6 text-[24px] leading-[1.1] font-bold tracking-[-0.035em] md:text-[30px]">{title}</p>
+      <p className="mt-4 text-[15px] leading-snug text-ink/70">{body}</p>
+      <Window src={src} alt={alt} />
+    </Card>
+  );
+}
+
 export function Features() {
   return (
     <section id="features" className="bg-paper px-5 py-24 md:px-10 md:py-40">
       <div className="mx-auto max-w-[1400px]">
-        <p className="label text-ink/60">04 · Built to stay up</p>
+        <p className="label text-ink/60">05 · Built to stay up</p>
         <h2 className="display mt-5 text-[16vw] md:text-[7vw] lg:text-[6.5rem]">
           Built to keep
           <br />
@@ -79,7 +116,7 @@ export function Features() {
               Every plugin is tried in a throwaway process first.
             </p>
             <p className="mt-5 max-w-lg text-[15px] leading-snug text-night/75 md:text-[17px]">
-              One that crashes is stopped on its own. The rest of the chain keeps playing, and Retry brings it
+              One that crashes is stopped on its own. The rest of the chain keeps playing, and Try again brings it
               back. Plugin windows belong to the engine, so they can’t take the app down.
             </p>
           </Card>
@@ -95,15 +132,15 @@ export function Features() {
               className="mx-auto mt-6 h-auto w-full max-w-[264px]"
             />
             <p className="mt-6 text-[15px] leading-snug text-day/75">
-              Close the window and audio keeps running. Mute, monitor, presets and routing are one click away
-              in the tray.
+              Close the window and audio keeps running. Mute, presets and your devices are one click away in
+              the tray.
             </p>
           </Card>
 
           <Card className="bg-ink/5 md:col-span-3">
             <p className="label text-ink/60">Any window size</p>
             <p className="mt-6 text-[24px] leading-[1.1] font-bold tracking-[-0.035em] md:text-[30px]">
-              Narrow? Effects, Editor and Routing, one at a time.
+              Fits beside your game or call.
             </p>
             <Narrow />
           </Card>
@@ -117,12 +154,12 @@ export function Features() {
             </div>
             <dl className="grid gap-4">
               {[
+                [['Ctrl', '1'], 'Mic'],
+                [['Ctrl', '2'], 'Headphones'],
+                [['Ctrl', '3'], 'Mixer'],
+                [['Ctrl', '4'], 'Soundboard'],
+                [['Ctrl', 'K'], 'Search everything'],
                 [['Ctrl', ','], 'Settings'],
-                [['Alt', 'S'], 'Settings, too'],
-                [['Esc'], 'Back'],
-                [['I'], 'Input'],
-                [['O'], 'Output'],
-                [['V'], 'Virtual microphone'],
               ].map(([keys, what]) => (
                 <div key={what as string} className="flex items-center justify-between gap-4 border-t border-ink/10 pt-4">
                   <dt className="flex gap-1.5">
@@ -136,14 +173,31 @@ export function Features() {
             </dl>
           </Card>
 
+          <Shot
+            label="Headphones"
+            title="Tune everything you hear."
+            body="Five simple sliders, a full equalizer, or an AutoEq tuning made for your headphones."
+            src="/shots/yap-headphones.png"
+            alt="The Headphones tab with a seven-band equalizer curve and the key of the music playing"
+          />
+          <Shot
+            label="Mixer"
+            title="One slider for them. One for you."
+            body="Share music or a game with your call, and set how loud it is for others and for yourself."
+            src="/shots/yap-mixer.png"
+            alt="The Mixer tab with sliders for a mic, a soundboard, app audio and a second input"
+            delay={0.08}
+          />
+
           <Card className="bg-ink/5 md:col-span-3">
             <p className="label text-ink/60">Soundboard</p>
             <p className="mt-6 text-[24px] leading-[1.1] font-bold tracking-[-0.035em] md:text-[30px]">
               Drop a sound, trim it, play it into your mic.
             </p>
             <p className="mt-4 text-[15px] leading-snug text-ink/70">
-              Attach pad images, drag to reorder, and trigger clips from a pad or hotkey.
+              Up to 96 sounds, each with its own color or picture. Show them as pads or a list.
             </p>
+            <Window src="/shots/yap-soundboard.png" alt="The Soundboard tab with sixteen colored sounds in a list" />
             <a
               href="/docs/#soundboard"
               className="mt-6 inline-flex h-10 items-center rounded-lg bg-ink px-4 text-[14px] font-semibold text-paper transition-transform active:scale-95 dark:bg-volt dark:text-night"
@@ -153,37 +207,38 @@ export function Features() {
           </Card>
 
           <Card className="bg-ink/5 md:col-span-3" delay={0.06}>
-            <p className="label text-ink/60">App audio</p>
+            <p className="label text-ink/60">Plugins</p>
             <p className="mt-6 text-[24px] leading-[1.1] font-bold tracking-[-0.035em] md:text-[30px]">
-              Mix music or game audio with separate out and monitor levels.
+              Your whole plugin collection, sorted.
             </p>
             <p className="mt-4 text-[15px] leading-snug text-ink/70">
-              Pick any running app and balance what your call hears separately from your headphones.
+              Folders on the left, stars for favorites, and a switch to hide the ones you never use.
             </p>
+            <Window src="/shots/yap-plugins.png" alt="The plugin page with folders on the left and a list of plugins on the right" />
             <a
-              href="/docs/#app-audio"
+              href="/docs/#effects-and-presets"
               className="mt-6 inline-flex h-10 items-center rounded-lg bg-ink px-4 text-[14px] font-semibold text-paper transition-transform active:scale-95 dark:bg-volt dark:text-night"
             >
-              App audio guide
+              Plugin guide
             </a>
           </Card>
 
           <Card className="bg-ink/5 md:col-span-2">
             <p className="label text-ink/60">Presets</p>
             <p className="mt-6 text-[22px] leading-[1.1] font-bold tracking-[-0.035em]">
-              Versioned JSON. Save, load, import, export.
+              Clean voice, Podcast, Game chat and more. Or save your own.
             </p>
           </Card>
           <Card className="bg-ink/5 md:col-span-2" delay={0.06}>
             <p className="label text-ink/60">Monitor</p>
             <p className="mt-6 text-[22px] leading-[1.1] font-bold tracking-[-0.035em]">
-              Hear yourself on a second device. Use headphones.
+              Hear yourself the way others do. Wear headphones.
             </p>
           </Card>
           <Card className="bg-ink/5 md:col-span-2" delay={0.12}>
             <p className="label text-ink/60">Appearance</p>
             <p className="mt-6 text-[22px] leading-[1.1] font-bold tracking-[-0.035em]">
-              Mica, Acrylic or Gradient. Light or dark. 100–150%.
+              Light or dark. Solid, Mica or Acrylic.
             </p>
           </Card>
         </div>

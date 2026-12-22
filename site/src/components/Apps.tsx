@@ -28,7 +28,7 @@ export function Apps() {
     >
       <div className="mx-auto max-w-[1400px] px-5 md:px-10">
         <div className="flex items-start justify-between">
-          <p className="label text-day/65">03 · Other apps</p>
+          <p className="label text-day/65">04 · Other apps</p>
           <p className="label quoted text-volt">Virtual microphone</p>
         </div>
       </div>
@@ -48,9 +48,8 @@ export function Apps() {
       <div className="mx-auto mt-16 grid max-w-[1400px] gap-12 px-5 md:mt-24 md:grid-cols-2 md:px-10">
         <p className="max-w-lg text-[17px] leading-snug text-day/75 md:text-[19px]">
           yap sends your processed voice through a virtual cable you already have: VB-CABLE, Virtual Audio Cable
-          or Steam’s. <span className="text-day">Settings › Audio</span> finds the cable, turns it on, matches
-          its formats and levels, and tells you which microphone to pick in the other app. Something off? It
-          offers a one-click fix.
+          or Steam’s. Pick it once in yap, then pick the matching microphone in the other app. Anything that
+          can use a mic can use yap.
         </p>
 
         {/* Signal route, drawn like a patch diagram. */}

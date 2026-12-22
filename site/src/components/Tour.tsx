@@ -87,10 +87,10 @@ export function Tour() {
               className="pointer-events-none absolute inset-0 rounded-[10px] shadow-[0_40px_120px_-20px_rgba(0,0,0,0.3)] md:rounded-[14px]"
             />
             <img
-              src="/shots/yap-mixer.png"
-              width={1164}
-              height={752}
-              alt="The yap mixer: input and output pickers, an effect chain of high-pass, gate, parametric EQ, compressor, gain and limiter, and the EQ's frequency response curve."
+              src="/shots/yap-mic.png"
+              width={1240}
+              height={780}
+              alt="The Mic tab in yap: noise suppression, high-pass, parametric EQ, compressor and limiter in a list, the EQ curve with five colored dots, and level meters along the bottom."
               className="relative block h-auto w-full rounded-[10px] ring-1 ring-black/10 md:rounded-[14px]"
             />
             {TOUR.map((t, i) => (

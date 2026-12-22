@@ -2,7 +2,7 @@
 
 // Shown until GitHub says which release is newest (see release.ts), and whenever it can't.
 // It must name a published release, so its installer link works.
-export const VERSION = '1.5.0-a';
+export const VERSION = '1.6.0-a';
 
 export const WIREDIN_URL = 'https://wiredin.dev';
 
@@ -15,7 +15,6 @@ export const DOWNLOAD_URL = `${GITHUB_URL}/releases/download/v${VERSION}/yap-set
 export const ISSUES_URL = `${GITHUB_URL}/issues`;
 
 export const RUNTIMES = [
-  { name: '.NET 10 Desktop Runtime (x64)', href: 'https://dotnet.microsoft.com/download/dotnet/10.0' },
   {
     name: 'Microsoft Visual C++ Redistributable (x64)',
     href: 'https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist',
@@ -26,13 +25,19 @@ export type Effect = {
   name: string;
   value: string;
   body: string;
-  viz: 'highpass' | 'gate' | 'eq' | 'comp' | 'gain' | 'limit';
+  viz: 'noise' | 'highpass' | 'gate' | 'eq' | 'comp' | 'gain' | 'limit';
 };
 
 export const EFFECTS: Effect[] = [
+  {
+    name: 'Noise suppression',
+    value: 'No added delay',
+    body: 'Fans, hum and room noise drop away. Your voice stays.',
+    viz: 'noise',
+  },
   { name: 'High-pass', value: '80 Hz', body: 'Cuts rumble, desk thumps and fan hum below your voice.', viz: 'highpass' },
   { name: 'Gate', value: '−50 dB', body: 'The space between words stays silent.', viz: 'gate' },
-  { name: 'Parametric EQ', value: '8 bands', body: 'Drag up to eight bands right on the response curve.', viz: 'eq' },
+  { name: 'Parametric EQ', value: '16 bands', body: 'Drag up to sixteen bands right on the curve.', viz: 'eq' },
   { name: 'Compressor', value: '3:1 · −20 dB', body: 'Loud and quiet, brought closer together.', viz: 'comp' },
   { name: 'Gain', value: '+4 dB', body: 'Make-up gain, set to the tenth of a decibel.', viz: 'gain' },
   { name: 'Limiter', value: '−1 dB ceiling', body: 'Sample-peak limiting. Nothing clips.', viz: 'limit' },
@@ -40,37 +45,38 @@ export const EFFECTS: Effect[] = [
 
 export const TOUR = [
   {
-    key: 'Route',
-    body: 'Pick your mic as Input and where to hear it as Output, right in the title bar.',
-    pin: { x: 33, y: 3.5 },
+    key: 'Tabs',
+    body: 'Mic, Headphones, Mixer and Soundboard, one click apart.',
+    pin: { x: 67, y: 3.4 },
   },
   {
-    key: 'Chain',
-    body: 'Stack effects and VST3 or VST2 plugins. Drag to reorder, switch each one on or off.',
-    pin: { x: 14, y: 34 },
+    key: 'Effects',
+    body: 'Add effects or your own VST3 and VST2 plugins. Drag to reorder, pull sideways to remove.',
+    pin: { x: 13, y: 53 },
   },
   {
     key: 'Edit',
-    body: 'Every effect has a graphical editor, docked here or in its own window.',
-    pin: { x: 64, y: 40 },
+    body: 'Click an effect to change it. Drag the dots and watch your voice move behind them.',
+    pin: { x: 61, y: 37 },
   },
   {
-    key: 'Meter',
-    body: 'Meters with real ballistics: instant attack, steady release, peak hold.',
-    pin: { x: 22, y: 95 },
+    key: 'Mic',
+    body: 'Pick your mic and your virtual mic in one place, right next to the meters.',
+    pin: { x: 13, y: 95.5 },
   },
 ];
 
 export const SPECS: [string, string][] = [
   ['Version', VERSION],
   ['Platform', 'Windows 11 x64'],
-  ['Interface', 'WinUI 3, native'],
+  ['Interface', 'Native, drawn on the GPU (GPUI, Rust)'],
   ['Audio engine', 'Rust, separate process'],
-  ['Effects', 'High-pass, gate, 8-band EQ, compressor, gain, limiter'],
+  ['Effects', 'Noise suppression, high-pass, gate, 16-band EQ, compressor, gain, limiter'],
   ['Plugins', 'VST3 and VST2, sandboxed before joining the chain'],
   ['Routing', 'VB-CABLE, Virtual Audio Cable, Steam'],
-  ['Presets', 'Versioned JSON: save, load, import, export'],
-  ['Appearance', 'Light, dark, system · Mica, Acrylic, Gradient · 100–150%'],
-  ['Install', 'Per user, no admin prompt'],
+  ['Presets', 'Five starting points, plus your own'],
+  ['Appearance', 'Light, dark, system · Solid, Mica, Mica Alt, Acrylic'],
+  ['Soundboard', 'Up to 96 sounds'],
+  ['Install', 'About 45 MB, per user, no admin prompt'],
   ['License', 'MIT OR Apache-2.0'],
 ];

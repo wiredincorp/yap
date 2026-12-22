@@ -6,6 +6,7 @@ import { ThemeToggle } from './ThemeToggle';
 
 export const SECTIONS = [
   { href: '#app', label: 'App' },
+  { href: '#new', label: 'New' },
   { href: '#chain', label: 'Chain' },
   { href: '#apps', label: 'Apps' },
   { href: '#specs', label: 'Specs' },
