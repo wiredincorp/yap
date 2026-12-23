@@ -19,7 +19,7 @@ use crate::menu::{Action, MenuKind};
 use crate::scale::{dp, px};
 use crate::store::{PluginEntry, plugin_folders, read_data, write_data};
 use crate::theme::{Palette, take_keyboard};
-use crate::ui::{Tip, button, card, icon_button, id, quiet, scroll_fades, text};
+use crate::ui::{Tip, button, card, hover_button, icon_button, id, quiet, scroll_fades, text};
 
 const SHELF: &str = "plugin-library.json";
 const RECENT: usize = 6;
@@ -630,16 +630,18 @@ impl YapApp {
             |view: View, name: String, glyph: &'static str, count: usize, group: Option<String>| {
                 let on = view == current;
                 let key = format!("library {view:?}");
-                quiet(id(key), p)
+                let hover = if on {
+                    p.card_selected_bg
+                } else {
+                    p.quiet_hover_bg
+                };
+                hover_button(id(key), hover)
                     .w_full()
                     .flex_none()
                     .px_2()
                     .gap_2()
                     .justify_start()
-                    .when(on, |el| {
-                        el.bg(p.card_selected_bg)
-                            .hover(move |s| s.bg(p.card_selected_bg))
-                    })
+                    .when(on, |el| el.bg(p.card_selected_bg))
                     .child(icon(
                         glyph,
                         px(15.0),

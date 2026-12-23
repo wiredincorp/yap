@@ -6,6 +6,7 @@ use serde_json::json;
 use crate::app::{ChainTarget, YapApp};
 use crate::chain_types::{EffectConfig, EffectKind};
 use crate::eq_canvas::{format_freq, freq_to_note};
+use crate::idle_apps::idle_app;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Param {
@@ -284,6 +285,8 @@ impl YapApp {
             ValueId::Fader(id, monitor) => {
                 let (stream, mon) = if id == "mic" {
                     (self.channels.mic.stream, self.channels.mic.monitor)
+                } else if let Some(exe) = idle_app(id) {
+                    self.raising.get(exe).copied().unwrap_or_default()
                 } else {
                     self.channel(id)
                         .map_or((0.0, 0.0), |c| (c.stream, c.monitor))
@@ -346,6 +349,9 @@ impl YapApp {
             ValueId::HeadphoneGain => {
                 self.audio.settings.headphones.gain_db = value;
                 self.queue("headphones.configure", "gain", json!({ "gainDb": value }));
+            }
+            ValueId::Fader(strip, monitor) if idle_app(strip).is_some() => {
+                self.raise_app(strip, *monitor, value);
             }
             ValueId::Fader(channel, monitor) => {
                 if channel == "mic" {

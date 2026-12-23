@@ -15,7 +15,7 @@ use crate::menu::{Action, Item, MenuKind, item};
 use crate::scale::px;
 use crate::strips::keep_strip;
 use crate::theme::Palette;
-use crate::ui::{button, card, icon_button, id, text, title};
+use crate::ui::{button, card, icon_button, id, lit_button, text, title};
 use crate::values::ValueId;
 
 /// As many as the engine has room for.
@@ -378,14 +378,9 @@ impl YapApp {
             })
             .child(levels)
             .child(
-                button(id(format!("mute mix {}", mix.id)), p)
+                lit_button(id(format!("mute mix {}", mix.id)), muted, p)
                     .on_mouse_down(MouseButton::Left, keep_strip)
                     .h(px(30.0))
-                    .when(muted, |el| {
-                        el.bg(p.warm)
-                            .text_color(p.on_warm)
-                            .hover(move |s| s.bg(p.warm))
-                    })
                     .child(if muted { "Muted" } else { "Mute" })
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.run(mute.clone(), window, cx)),

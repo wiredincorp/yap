@@ -10,7 +10,7 @@ use crate::icons::icon;
 use crate::menu::MenuKind;
 use crate::scale::px;
 use crate::theme::{Palette, take_keyboard};
-use crate::ui::{card, icon_button, id, quiet, text, title};
+use crate::ui::{card, hover_button, icon_button, id, quiet, text, title};
 
 /// How long a hotkey stays lit after it was used.
 const LIT: Duration = Duration::from_millis(450);
@@ -41,7 +41,13 @@ impl YapApp {
         p: Palette,
     ) -> Stateful<Div> {
         let set = action.to_owned();
-        let frame = quiet(id(format!("set {action}")), p)
+        let listening = self.capturing.as_deref() == Some(action);
+        let hover = if listening {
+            p.accent
+        } else {
+            p.quiet_hover_bg
+        };
+        let frame = hover_button(id(format!("set {action}")), hover)
             .px(px(4.0))
             .gap_1()
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -49,24 +55,20 @@ impl YapApp {
                 this.capturing = (this.capturing.as_ref() != Some(&set)).then(|| set.clone());
                 cx.notify();
             }));
-        if self.capturing.as_deref() == Some(action) {
+        if listening {
             let held = modifier_names(window.modifiers());
-            return frame
-                .bg(p.accent)
-                .hover(move |s| s.bg(p.accent))
-                .px_3()
-                .child(
-                    text(
-                        if held.is_empty() {
-                            "Press keys or a side mouse button".to_owned()
-                        } else {
-                            format!("{} + …", held.join(" + "))
-                        },
-                        12.5,
-                        p.on_accent,
-                    )
-                    .font_weight(FontWeight::SEMIBOLD),
-                );
+            return frame.bg(p.accent).px_3().child(
+                text(
+                    if held.is_empty() {
+                        "Press keys or a side mouse button".to_owned()
+                    } else {
+                        format!("{} + …", held.join(" + "))
+                    },
+                    12.5,
+                    p.on_accent,
+                )
+                .font_weight(FontWeight::SEMIBOLD),
+            );
         }
         let lit =
             matches!(&self.hotkeys.used, Some((used, at)) if used == action && at.elapsed() < LIT);

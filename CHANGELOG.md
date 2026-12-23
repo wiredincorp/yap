@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Apps show up in the mixer by themselves.** Every app that plays sound has a strip,
+  at zero. Nobody else hears it until you raise its slider or choose **Share**.
+- **Hide from the mixer**, in the menu of a strip, keeps an app out. **Hidden apps**
+  brings it back. Parts of Windows start out hidden.
+
 ## 1.6.0-a
 
 yap has a new app. It opens about twice as fast, looks simpler and keeps your

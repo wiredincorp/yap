@@ -278,6 +278,8 @@ pub struct YapApp {
 
     pub hotkeys: hotkeys::Hotkeys,
     pub strips: Strips,
+    /// Levels of apps that are being shared, by executable: others, you.
+    pub raising: HashMap<String, (f32, f32)>,
     pub guide: Option<Guide>,
     pub sound_check: SoundCheck,
     pub level_check: LevelReading,
@@ -457,6 +459,7 @@ impl YapApp {
             // A test run must not take the user's keys.
             hotkeys: hotkeys::Hotkeys::new(!launch.ephemeral),
             strips: Strips::default(),
+            raising: HashMap::new(),
             guide: None,
             sound_check: SoundCheck::default(),
             level_check: LevelReading::default(),
@@ -854,6 +857,9 @@ impl YapApp {
         let value = match result {
             Ok(value) => value,
             Err(error) => {
+                if tag == "apps.shared" {
+                    self.raising.clear();
+                }
                 // Questions asked over and over stay quiet; the link says enough.
                 if tag == "hotkeys" {
                     // An engine from before it took them over.
@@ -870,6 +876,7 @@ impl YapApp {
                     && let Ok(list) = serde_json::from_value(value)
                 {
                     self.channels = list;
+                    self.settle_raised();
                 }
             }
             "levels" => {
@@ -878,14 +885,20 @@ impl YapApp {
                         peak.as_f64().unwrap_or(0.0) as f32;
                 }
             }
-            "apps" => {
+            "apps" | "apps.shared" => {
                 if let Ok(output) = serde_json::from_value(value["output"].clone()) {
                     self.app_output = output;
                 }
-                if self.last_edit.elapsed() > EDIT_SETTLE
+                let shared = tag == "apps.shared";
+                if (shared || self.last_edit.elapsed() > EDIT_SETTLE)
                     && let Ok(apps) = serde_json::from_value(value["apps"].clone())
                 {
                     self.apps = apps;
+                }
+                if shared {
+                    // Its channel, which may be new.
+                    self.engine
+                        .request("channels.changed", "channels.list", json!({}));
                 }
             }
             "sounds" => {
@@ -955,6 +968,7 @@ impl YapApp {
                     self.take_state(state);
                     self.plugin_host.forget();
                     self.listening = None;
+                    self.raising.clear();
                     self.hotkeys.forget();
                     self.engine.request("presets", "presets.list", json!({}));
                     let volume = json!({ "volume": self.board.volume });

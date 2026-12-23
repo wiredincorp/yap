@@ -4,8 +4,78 @@
 
 use std::collections::HashSet;
 
-use crate::channels::{Channels, DEFAULT_GROUP};
+use crate::channels::{ChannelPatch, Channels, DEFAULT_GROUP};
 use crate::sounds::AppAudio;
+
+/// Shares an app at these levels, or changes them once it is shared. They are
+/// in place before any of its sound arrives, so it never starts out loud.
+pub fn share(
+    channels: &Channels,
+    apps: &AppAudio,
+    exe: &str,
+    name: Option<String>,
+    (stream, monitor): (Option<f32>, Option<f32>),
+) -> Result<(), String> {
+    let exe = exe.trim().to_lowercase();
+    // Known from here on, but not shared yet unless it already was.
+    apps.set(&exe, name, None, None, None, None)?;
+    let routes = apps.routes();
+    let route = routes
+        .iter()
+        .find(|r| r.exe == exe)
+        .ok_or("choose another app")?;
+    let own = route.group.clone().filter(|id| {
+        id != DEFAULT_GROUP
+            && channels.has_group(id)
+            && !routes
+                .iter()
+                .any(|r| r.enabled && r.exe != exe && r.group.as_ref() == Some(id))
+    });
+    let id = match own {
+        Some(id) => id,
+        None => make_room(channels, apps, &HashSet::new(), &route.name, None)?,
+    };
+    channels.set(ChannelPatch {
+        id: id.clone(),
+        stream,
+        monitor,
+        // Raising an app is asking to hear it.
+        muted: (!route.enabled).then_some(false),
+        ..ChannelPatch::default()
+    })?;
+    if !route.enabled || route.group.as_ref() != Some(&id) {
+        apps.set(&exe, None, Some(true), None, Some(id), None)?;
+    }
+    Ok(())
+}
+
+/// A new channel, in place of one no shared app uses when there is no room.
+fn make_room(
+    channels: &Channels,
+    apps: &AppAudio,
+    owned: &HashSet<String>,
+    name: &str,
+    like: Option<&str>,
+) -> Result<String, String> {
+    channels.add_group(name, like).or_else(|error| {
+        let routes = apps.routes();
+        let kept = |id: &str| {
+            routes
+                .iter()
+                .any(|r| r.enabled && r.group.as_deref() == Some(id))
+        };
+        let unused = channels
+            .group_ids()
+            .into_iter()
+            .find(|id| id != DEFAULT_GROUP && !owned.contains(id) && !kept(id));
+        let Some(unused) = unused else {
+            return Err(error);
+        };
+        channels.remove_group(&unused)?;
+        apps.forget_group(&unused);
+        channels.add_group(name, like)
+    })
+}
 
 /// Gives each shared app that has none, or shares one, a channel of its own.
 /// `inherit`: it starts out like the group it was in, not from scratch.
@@ -33,24 +103,7 @@ pub fn separate(channels: &Channels, apps: &AppAudio, inherit: bool) {
             continue;
         }
         let like = inherit.then(|| there.unwrap_or(DEFAULT_GROUP));
-        let added = channels.add_group(&route.name, like).or_else(|error| {
-            let kept = |id: &str| {
-                routes
-                    .iter()
-                    .any(|r| r.enabled && r.group.as_deref() == Some(id))
-            };
-            let unused = channels
-                .group_ids()
-                .into_iter()
-                .find(|id| id != DEFAULT_GROUP && !owned.contains(id) && !kept(id));
-            let Some(unused) = unused else {
-                return Err(error);
-            };
-            channels.remove_group(&unused)?;
-            apps.forget_group(&unused);
-            channels.add_group(&route.name, like)
-        });
-        match added {
+        match make_room(channels, apps, &owned, &route.name, like) {
             Ok(id) => {
                 owned.insert(id.clone());
                 if let Err(error) = apps.set(&route.exe, None, None, None, Some(id), None) {
@@ -66,13 +119,13 @@ pub fn separate(channels: &Channels, apps: &AppAudio, inherit: bool) {
 mod tests {
     use super::*;
     use crate::app_output::AppOutput;
-    use crate::channels::{ChannelPatch, MAX_GROUPS};
+    use crate::channels::MAX_GROUPS;
 
     fn apps() -> AppAudio {
         AppAudio::open(None, AppOutput::open(None, None))
     }
 
-    fn share(apps: &AppAudio, exe: &str, on: bool, group: Option<&str>) {
+    fn turn(apps: &AppAudio, exe: &str, on: bool, group: Option<&str>) {
         let group = group.map(str::to_owned);
         apps.set(exe, Some(exe.to_owned()), Some(on), None, group, None)
             .unwrap();
@@ -95,9 +148,9 @@ mod tests {
                 })
                 .unwrap();
         }
-        share(&apps, "music-one.exe", true, None);
-        share(&apps, "game-one.exe", true, Some(&group));
-        share(&apps, "game-two.exe", true, Some(&group));
+        turn(&apps, "music-one.exe", true, None);
+        turn(&apps, "game-one.exe", true, Some(&group));
+        turn(&apps, "game-two.exe", true, Some(&group));
         separate(&channels, &apps, true);
 
         let ids: HashSet<_> = ["music-one.exe", "game-one.exe", "game-two.exe"]
@@ -118,24 +171,78 @@ mod tests {
     #[test]
     fn an_app_shared_again_gets_its_channel_back_while_there_is_room() {
         let (channels, apps) = (Channels::for_test(), apps());
-        share(&apps, "music-one.exe", true, None);
+        turn(&apps, "music-one.exe", true, None);
         separate(&channels, &apps, false);
         let first = group_of(&apps, "music-one.exe").unwrap();
-        share(&apps, "music-one.exe", false, None);
+        turn(&apps, "music-one.exe", false, None);
         separate(&channels, &apps, false);
         assert!(channels.has_group(&first));
 
         // The default channel takes one of the places.
         for n in 1..MAX_GROUPS {
-            share(&apps, &format!("app-{n}.exe"), true, None);
+            turn(&apps, &format!("app-{n}.exe"), true, None);
             separate(&channels, &apps, false);
         }
         assert!(
             group_of(&apps, "music-one.exe").is_none(),
             "its place was needed"
         );
-        share(&apps, "music-one.exe", true, None);
+        turn(&apps, "music-one.exe", true, None);
         separate(&channels, &apps, false);
         assert_eq!(group_of(&apps, "music-one.exe"), None, "no room left");
+    }
+
+    #[test]
+    fn a_raised_app_starts_at_its_level_and_keeps_its_channel() {
+        let (channels, apps) = (Channels::for_test(), apps());
+        let level = |id: &str| {
+            let list = channels.list();
+            let c = list.iter().find(|c| c.id == id).unwrap();
+            (c.stream, c.monitor, c.muted)
+        };
+        let name = || Some("Music".to_owned());
+        share(
+            &channels,
+            &apps,
+            "Music.exe",
+            name(),
+            (Some(0.1), Some(0.0)),
+        )
+        .unwrap();
+        let id = group_of(&apps, "music.exe").unwrap();
+        assert!(apps.routes()[0].enabled);
+        assert_eq!(level(&id), (0.1, 0.0, false));
+
+        // Only what is given changes.
+        share(&channels, &apps, "music.exe", None, (None, Some(0.5))).unwrap();
+        assert_eq!(level(&id), (0.1, 0.5, false));
+        assert_eq!(apps.routes().len(), 1);
+
+        // Shared again it is heard, at the new level and not the old one.
+        channels
+            .set(ChannelPatch {
+                id: id.clone(),
+                stream: Some(1.0),
+                muted: Some(true),
+                ..ChannelPatch::default()
+            })
+            .unwrap();
+        turn(&apps, "music.exe", false, Some(&id));
+        share(&channels, &apps, "music.exe", None, (Some(0.02), Some(0.0))).unwrap();
+        assert_eq!(group_of(&apps, "music.exe").unwrap(), id);
+        assert_eq!(level(&id), (0.02, 0.0, false));
+    }
+
+    #[test]
+    fn an_app_without_room_is_not_shared() {
+        let (channels, apps) = (Channels::for_test(), apps());
+        let levels = (Some(0.5), Some(0.0));
+        // The default channel takes one of the places.
+        for n in 1..MAX_GROUPS {
+            share(&channels, &apps, &format!("app-{n}.exe"), None, levels).unwrap();
+        }
+        assert!(share(&channels, &apps, "late.exe", None, levels).is_err());
+        let late = apps.routes().into_iter().find(|r| r.exe == "late.exe");
+        assert!(!late.unwrap().enabled);
     }
 }
