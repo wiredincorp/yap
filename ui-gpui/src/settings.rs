@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::app::{SettingsTab, YapApp};
 use crate::icons::icon;
 use crate::ipc::engine_path;
+use crate::levels::LevelStyle;
 use crate::menu::MenuKind;
 use crate::scale::{DENSITIES, SCALES, px};
 use crate::store::scan_plugins;
@@ -111,6 +112,13 @@ impl YapApp {
         let densities = self.choices("lists", &DENSITIES, Some(density), cx, p, |this, choice| {
             this.prefs.set("Lists", json!(DENSITIES[choice]));
         });
+        let styles = LevelStyle::ALL.map(LevelStyle::label);
+        let style = LevelStyle::ALL
+            .iter()
+            .position(|s| *s == self.level_style());
+        let levels = self.choices("levels", &styles, style, cx, p, |this, choice| {
+            this.set_level_style(LevelStyle::ALL[choice]);
+        });
         let kinds = BackdropKind::ALL.map(BackdropKind::label);
         let kind = BackdropKind::ALL.iter().position(|k| *k == self.backdrop);
         let backgrounds = self.choices("background", &kinds, kind, cx, p, |this, choice| {
@@ -177,6 +185,12 @@ impl YapApp {
                 backgrounds,
                 p,
             ))
+            .child(row(
+                "Levels",
+                "Right-click the bar at the bottom for this, and to change what is in it.",
+                levels,
+                p,
+            ))
             .child(row("Tint", "", swatches, p))
             .child(row("Tint strength", "", strength, p))
             .into_any_element()
@@ -220,6 +234,10 @@ impl YapApp {
         });
         let listen = self.switch("monitor", settings.monitor_enabled, cx, p, |this, _| {
             this.toggle_monitor()
+        });
+        let warns = self.warns_about_routing();
+        let warn = self.switch("routing", warns, cx, p, |this, on| {
+            this.warn_about_routing(on);
         });
         let taps = self.choices(
             "tap",
@@ -382,6 +400,12 @@ impl YapApp {
                     "What you hear",
                     "Lower delay skips the effects that add the most.",
                     taps,
+                    p,
+                ))
+                .child(row(
+                    "Warn about echo",
+                    "When people in a call can hear themselves or your PC. Turning it on brings back warnings you said never to.",
+                    warn,
                     p,
                 )),
         )

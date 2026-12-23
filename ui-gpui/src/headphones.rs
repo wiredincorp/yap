@@ -226,22 +226,15 @@ impl YapApp {
                 .h(px(if advanced { 680.0 } else { 300.0 }))
                 .flex_none();
             let effects = self.render_effect_list(&target, cx, p);
-            let key = self.render_key(p);
             let area = self.scrolling("headphones", |el| {
-                el.flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(path)
-                    .child(eq)
-                    .child(key)
-                    .child(
-                        div()
-                            .h(px(280.0))
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .child(effects),
-                    )
+                el.flex().flex_col().gap_3().child(path).child(eq).child(
+                    div()
+                        .h(px(280.0))
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .child(effects),
+                )
             });
             return page.child(area).into_any_element();
         }
@@ -265,7 +258,6 @@ impl YapApp {
                 .flex_col()
                 .gap_3()
                 .child(self.render_eq_card(cx, p).flex_1().min_h_0())
-                .child(self.render_key(p))
                 .into_any_element()
         };
         page.flex()
@@ -519,38 +511,5 @@ impl YapApp {
             );
         }
         sliders
-    }
-
-    fn render_key(&self, p: Palette) -> impl IntoElement + use<> {
-        let on = self.audio.settings.headphones.enabled;
-        let (headline, hint) = match (self.detector.key(), self.detector.hears_sound()) {
-            (Some(key), _) => (key.to_string(), "Key of what is playing"),
-            _ if !on => ("—".into(), "Turn on headphone effects to detect the key"),
-            (_, true) => ("Listening…".into(), "Needs a few seconds of music"),
-            _ => ("—".into(), "Play some music to detect its key"),
-        };
-        card(p)
-            .flex_none()
-            .p_4()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(icon("icons/headphones.svg", px(20.0), p.text_secondary))
-                    .child(
-                        div()
-                            .child(
-                                text(headline, 21.0, p.text_primary)
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(text(hint, 11.5, p.text_secondary)),
-                    ),
-            )
     }
 }

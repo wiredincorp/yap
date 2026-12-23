@@ -58,6 +58,19 @@ impl Key {
     pub fn mode(self) -> &'static str {
         if self.minor { "minor" } else { "major" }
     }
+
+    /// "Am" for A minor, "C" for C major.
+    pub fn short(self) -> String {
+        format!("{}{}", self.note(), if self.minor { "m" } else { "" })
+    }
+
+    /// Its place on the wheel DJs mix by: C major is 8B, a fifth up 9B, and
+    /// a minor key has the number of the major one with the same notes.
+    pub fn camelot(self) -> String {
+        let major = self.tonic + if self.minor { 3 } else { 0 };
+        let letter = if self.minor { 'A' } else { 'B' };
+        format!("{}{letter}", (major * 7 + 7) % 12 + 1)
+    }
 }
 
 impl fmt::Display for Key {
@@ -365,5 +378,24 @@ mod tests {
         assert_eq!(name(&detector), "F♯ major");
         play(&mut detector, &[-120.0; SPECTRUM_BINS], now, 14);
         assert!(detector.key().is_none() && !detector.hears_sound());
+    }
+
+    #[test]
+    fn keys_have_short_names() {
+        let key = |tonic, minor| Key { tonic, minor };
+        let names = [
+            (key(0, false), "C", "8B"),
+            (key(7, false), "G", "9B"),
+            (key(5, false), "F", "7B"),
+            (key(11, false), "B", "1B"),
+            (key(9, true), "Am", "8A"),
+            (key(6, true), "F♯m", "11A"),
+        ];
+        for (key, short, camelot) in names {
+            assert_eq!(
+                (key.short().as_str(), key.camelot().as_str()),
+                (short, camelot)
+            );
+        }
     }
 }

@@ -20,6 +20,7 @@ mod idle_apps;
 mod instance;
 mod ipc;
 mod key_detector;
+mod levels;
 mod menu;
 mod mixer;
 mod mixes;
@@ -28,6 +29,7 @@ mod plugin_host;
 mod plugins;
 mod preset_files;
 mod presets;
+mod routing;
 mod rows;
 mod scale;
 mod settings;
@@ -169,9 +171,10 @@ fn main() {
                     let closing = app.clone();
                     window.on_window_should_close(cx, move |window, cx| {
                         if let WindowBounds::Windowed(bounds) = window.window_bounds() {
-                            closing.update(cx, |app, _| {
+                            closing.update(cx, |app, cx| {
                                 app.prefs
                                     .set("Width", json!(f32::from(bounds.size.width).round()));
+                                app.close_popup(cx);
                                 app.prefs
                                     .set("Height", json!(f32::from(bounds.size.height).round()));
                             });

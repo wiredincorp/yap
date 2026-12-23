@@ -10,9 +10,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
-use micchain_core::apps::{self, AppCapture};
+use micchain_core::apps::{self, AppCapture, AppEar};
 use micchain_core::mix::{self, Bus, Clip, SourceHandle};
 
 use crate::app_output::{AppOutput, AppView};
@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 const MAX_SECONDS: u64 = 600;
 /// Sounds kept decoded between plays.
 const CACHED: usize = 48;
+/// How long yap goes on listening to apps after the mixer last asked.
+const LISTEN: Duration = Duration::from_secs(6);
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -272,6 +274,8 @@ pub struct AppInfo {
     pub running: bool,
     /// Has an audio session that is playing now.
     pub active: bool,
+    /// Makes a sound now, rather than only keeping its session open.
+    pub audible: bool,
     pub enabled: bool,
     pub gain: f32,
     /// Its sound reaches the microphone now.
@@ -297,10 +301,19 @@ struct Running {
     pid: u32,
 }
 
+/// Hears whether an app that is not shared makes a sound.
+struct Ear {
+    ear: AppEar,
+    /// The top of the app's processes.
+    pid: u32,
+    asked: Instant,
+}
+
 #[derive(Default)]
 struct AppState {
     routes: Vec<AppRoute>,
     running: HashMap<String, Running>,
+    ears: HashMap<String, Ear>,
     errors: HashMap<String, String>,
     names: HashMap<String, String>,
     /// Executable paths by file name, from apps seen playing.
@@ -411,7 +424,7 @@ fn candidates(
 }
 
 /// A readable name for an executable: its file description, else its file name.
-fn display_name(path: &str) -> String {
+pub(crate) fn display_name(path: &str) -> String {
     let stem = Path::new(path)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -477,7 +490,7 @@ fn description(path: &str) -> Option<String> {
 }
 
 /// yap's own processes never show as apps to add.
-fn own(exe: &str) -> bool {
+pub(crate) fn own(exe: &str) -> bool {
     matches!(exe, "yap.exe" | "yap-engine.exe")
 }
 
@@ -625,10 +638,20 @@ impl AppAudio {
         self.reconcile();
     }
 
+    /// The processes to change an app's output through, those with sound open first.
+    pub fn processes_of(&self, exe: &str) -> Vec<u32> {
+        let sessions = apps::sessions().unwrap_or_default();
+        let recorded = lock(&self.state).running.get(exe).map(|r| r.pid);
+        candidates(&processes(), &sessions, exe, recorded)
+    }
+
     /// Starts captures for routed apps that run, and stops the rest, then
     /// moves apps on or off the speakers to match. Blocks on Windows; call it
     /// away from the async runtime.
     pub fn reconcile(&self) {
+        lock(&self.state)
+            .ears
+            .retain(|_, ear| ear.asked.elapsed() < LISTEN);
         self.reconcile_captures();
         if self.output.active() {
             self.output.sync(&self.output_views());
@@ -746,10 +769,17 @@ impl AppAudio {
         }
     }
 
-    /// Apps that play sound now, then routed apps that do not, by name.
-    pub fn list(&self) -> Vec<AppInfo> {
+    /// Apps that play sound now, then routed apps that do not, by name. With
+    /// `listen`, yap hears each one for itself to tell which make a sound;
+    /// Windows' own meters can show the whole device's level for every app.
+    pub fn list(&self, listen: bool) -> Vec<AppInfo> {
         let sessions = apps::sessions().unwrap_or_default();
         let list = processes();
+        let playing: Vec<u32> = sessions
+            .iter()
+            .filter(|s| s.active)
+            .map(|s| s.pid)
+            .collect();
         let mut state = lock(&self.state);
         let mut found: Vec<AppInfo> = Vec::new();
         for session in sessions {
@@ -765,6 +795,7 @@ impl AppAudio {
             }
             if let Some(known) = found.iter_mut().find(|a| a.exe == exe) {
                 known.active |= session.active;
+                known.audible |= session.audible;
                 continue;
             }
             let name = state
@@ -778,6 +809,7 @@ impl AppAudio {
                 name,
                 running: true,
                 active: session.active,
+                audible: session.audible,
                 enabled: false,
                 gain: 1.0,
                 capturing: false,
@@ -797,6 +829,7 @@ impl AppAudio {
                     name: route.name.clone(),
                     running: list.iter().any(|p| p.exe == route.exe),
                     active: false,
+                    audible: false,
                     enabled: false,
                     gain: route.gain,
                     capturing: false,
@@ -830,8 +863,34 @@ impl AppAudio {
                 if app.path.is_none() {
                     app.path = apps::process_image(running.pid);
                 }
+                app.audible = app.level > apps::SILENCE;
+                state.ears.remove(&app.exe);
             }
             app.error = state.errors.get(&app.exe).cloned();
+            if app.capturing {
+                continue;
+            }
+            if listen
+                && app.active
+                && let Some(pid) = root_of(&list, &app.exe, &playing)
+            {
+                let known = state.ears.get_mut(&app.exe).filter(|ear| ear.pid == pid);
+                if let Some(ear) = known {
+                    ear.asked = Instant::now();
+                } else {
+                    let ear = Ear {
+                        ear: AppEar::open(pid),
+                        pid,
+                        asked: Instant::now(),
+                    };
+                    state.ears.insert(app.exe.clone(), ear);
+                }
+            }
+            if let Some(Ear { ear, .. }) = state.ears.get(&app.exe)
+                && ear.works()
+            {
+                app.audible = ear.take_peak() > apps::SILENCE;
+            }
         }
         // A steady order: apps that run, by name, then routed apps that do not.
         // Sorting by what plays would move rows under the pointer.
@@ -910,7 +969,12 @@ mod tests {
             entry(12, 10, "spotify.exe"),
             entry(20, 1, "game.exe"),
         ];
-        let session = |pid, active| apps::AudioSession { pid, active };
+        let session = |pid, active| apps::AudioSession {
+            pid,
+            active,
+            audible: active,
+            devices: Vec::new(),
+        };
         let sessions = [session(20, true), session(11, false), session(12, true)];
         assert_eq!(
             candidates(&list, &sessions, "spotify.exe", Some(10)),

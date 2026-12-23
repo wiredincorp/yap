@@ -620,7 +620,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol": PROTOCOL_VERSION,
                 "pid": std::process::id(),
-                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "presets.manage.v1", "presets.large.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "channels.listen.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "chain.noiseSuppression.inline.v1", "asio.buffer.v1", "mixes.v1", "mixes.user.v1", "apps.output.v1", "chain.noiseSuppression.highQuality.v1", "hotkeys.v1", "apps.channels.v1", "cables.v1"],
+                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "presets.manage.v1", "presets.large.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "channels.listen.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "chain.noiseSuppression.inline.v1", "asio.buffer.v1", "mixes.v1", "mixes.user.v1", "apps.output.v1", "chain.noiseSuppression.highQuality.v1", "hotkeys.v1", "apps.channels.v1", "cables.v1", "routing.v1"],
             }),
         ),
         method::ENGINE_SHUTDOWN => {
@@ -797,6 +797,27 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
             .unwrap_or_else(|error| Err(error.to_string()));
             match result {
                 Ok(result) => Outgoing::result(id, result),
+                Err(error) => Outgoing::error(Some(id), error_code::DEVICE_ERROR, error),
+            }
+        }
+        "routing.state" | "routing.moveWindows" | "routing.moveApp" => {
+            let text = |key: &str| request.params[key].as_str().unwrap_or_default().to_owned();
+            let (from, to, exe) = (text("from"), text("to"), text("exe"));
+            let apps = Arc::clone(&shared.apps);
+            let method = request.method.clone();
+            // All block on Windows' audio service.
+            let result = tokio::task::spawn_blocking(move || {
+                match method.as_str() {
+                    "routing.moveWindows" => crate::routing::move_windows(&from, &to)?,
+                    "routing.moveApp" => crate::routing::move_app(&apps, &exe, &to)?,
+                    _ => {}
+                }
+                crate::routing::state()
+            })
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()));
+            match result {
+                Ok(state) => Outgoing::result(id, json!(state)),
                 Err(error) => Outgoing::error(Some(id), error_code::DEVICE_ERROR, error),
             }
         }
@@ -1007,6 +1028,8 @@ async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) ->
     let levels = (level("stream"), level("monitor"));
     let off_speakers = params.get("offSpeakers").and_then(Value::as_bool);
     let group = text("group");
+    // The mixer shows the apps that make a sound.
+    let listen = params.get("listen").and_then(Value::as_bool) == Some(true);
     let output_patch = (method == "apps.setOutput").then(|| params.clone());
     // A new quiet output is checked against what is heard right now.
     let audio_state = if output_patch.is_some() {
@@ -1056,7 +1079,9 @@ async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) ->
                 // With levels it is shared at those, from its first sound on.
                 if enabled == Some(true) && (levels.0.is_some() || levels.1.is_some()) {
                     crate::app_strips::share(&channels, &apps, &exe, name, levels)?;
-                    return Ok(json!({ "apps": apps.list(), "output": apps.output().state() }));
+                    return Ok(
+                        json!({ "apps": apps.list(listen), "output": apps.output().state() }),
+                    );
                 }
                 apps.set(
                     &exe,
@@ -1067,7 +1092,7 @@ async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) ->
                     off_speakers,
                 )?;
                 crate::app_strips::separate(&channels, &apps, false);
-                Ok(json!({ "apps": apps.list(), "output": apps.output().state() }))
+                Ok(json!({ "apps": apps.list(listen), "output": apps.output().state() }))
             }
             "apps.setOutput" => {
                 let patch: crate::app_output::OutputPatch =
@@ -1081,9 +1106,9 @@ async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) ->
                 }
                 apps.output().configure(patch)?;
                 apps.reconcile();
-                Ok(json!({ "apps": apps.list(), "output": apps.output().state() }))
+                Ok(json!({ "apps": apps.list(listen), "output": apps.output().state() }))
             }
-            _ => Ok(json!({ "apps": apps.list(), "output": apps.output().state() })),
+            _ => Ok(json!({ "apps": apps.list(listen), "output": apps.output().state() })),
         }
     });
     match work.await {

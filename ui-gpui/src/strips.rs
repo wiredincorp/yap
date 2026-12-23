@@ -1,5 +1,6 @@
-//! Which strips the mixer shows, and in what order. A strip is held and
-//! dragged sideways to its place; the others make room.
+//! Which strips the mixer shows, in what order and where. Strips that do not
+//! fit beside each other go on in another row, so none is cut off. One is held
+//! and dragged to its place; the others make room.
 
 use std::collections::HashMap;
 
@@ -21,15 +22,21 @@ const SLOP: f32 = 5.0;
 const EDGE: f32 = 56.0;
 const EDGE_SPEED: f32 = 900.0;
 
+/// How high a strip is at most, and at least where there are several rows.
+const TALL: f32 = 372.0;
+const SHORT: f32 = 250.0;
+
 /// The mixer's strips as they move.
 #[derive(Default)]
 pub struct Strips {
     /// Below each other, in a narrow window, rather than side by side.
     list: bool,
-    places: HashMap<String, Spring>,
+    places: HashMap<String, (Spring, Spring)>,
     lift: HashMap<String, Spring>,
     scroll: ScrollHandle,
-    /// As last drawn, from left to right.
+    /// How high strips are that stand side by side.
+    pub tall: f32,
+    /// As last drawn.
     order: Vec<String>,
 }
 
@@ -39,13 +46,17 @@ pub struct StripDrag {
     start: Point<Pixels>,
     at: Point<Pixels>,
     /// Where in the strip it was taken.
-    grip: f32,
+    grip: (f32, f32),
     held: bool,
     /// The order it leaves when dropped now.
     order: Vec<String>,
 }
 
 impl StripDrag {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     pub fn follow(&mut self, position: Point<Pixels>) {
         self.at = position;
         let moved = position - self.start;
@@ -75,17 +86,42 @@ fn arrange(ids: Vec<String>, saved: &[String]) -> Vec<String> {
     order
 }
 
-/// Which place a strip held at `left` is nearest to, between the `others`.
-fn nearest_slot(left: f32, others: &[f32]) -> usize {
-    let mut start = 0.0;
-    let mut best = (0, left.abs());
-    for (index, width) in others.iter().enumerate() {
-        start += width + GAP;
-        if (left - start).abs() < best.1 {
-            best = (index + 1, (left - start).abs());
-        }
-    }
-    best.0
+/// Puts strips of these widths side by side, and into another row where the
+/// next has no room. Gives the left edge and the row of each.
+fn flow(widths: &[f32], room: f32) -> Vec<(f32, usize)> {
+    let (mut x, mut row) = (0.0, 0);
+    widths
+        .iter()
+        .map(|width| {
+            if x > 0.0 && x + width > room + 0.5 {
+                (x, row) = (0.0, row + 1);
+            }
+            let at = (x, row);
+            x += width + GAP;
+            at
+        })
+        .collect()
+}
+
+/// How high strips are in this many rows, and how far a row is from the next.
+/// Where there are more than fit, the next one starts right outside the room.
+fn row_height(rows: usize, room: f32) -> (f32, f32) {
+    let fit = (((room + GAP) / (SHORT + GAP)) as usize).clamp(1, rows.max(1));
+    let pitch = (room + GAP) / fit as f32;
+    let tall = (pitch - GAP).min(TALL);
+    (tall, if fit < rows { pitch } else { tall + GAP })
+}
+
+/// Which place a held strip is nearest to: the one it would leave closest to
+/// where it is. `place` lays out an order.
+fn nearest_slot(held: (f32, f32), count: usize, place: impl Fn(usize) -> (f32, f32)) -> usize {
+    let far = |slot: usize| {
+        let (x, y) = place(slot);
+        (x - held.0).hypot(y - held.1)
+    };
+    (0..=count)
+        .min_by(|a, b| far(*a).total_cmp(&far(*b)))
+        .unwrap_or(0)
 }
 
 /// For the buttons of a strip: pressing one does not take the strip.
@@ -103,7 +139,7 @@ impl YapApp {
 
     /// The channels with something in them: not the second input while it is
     /// off, nor those of apps that are not shared now.
-    pub fn shown_channels(&self) -> Vec<ChannelInfo> {
+    pub fn open_channels(&self) -> impl Iterator<Item = &ChannelInfo> {
         self.channels
             .channels
             .iter()
@@ -112,8 +148,15 @@ impl YapApp {
                 "input2" => c.enabled == Some(true),
                 id => self.apps_in(id).next().is_some(),
             })
-            .cloned()
-            .collect()
+    }
+
+    /// The channels with a strip: apps have one while they are heard.
+    pub fn shown_channels(&self) -> impl Iterator<Item = &ChannelInfo> {
+        self.open_channels().filter(|c| {
+            matches!(c.id.as_str(), "soundboard" | "input2")
+                || self.strip_busy(&c.id)
+                || self.apps_in(&c.id).any(|app| self.has_strip(app))
+        })
     }
 
     fn saved_order(&self) -> Vec<String> {
@@ -148,7 +191,8 @@ impl YapApp {
         let Some(place) = self.strips.places.get(id) else {
             return;
         };
-        let grip = self.strips.pointer(position) - place.at;
+        let pointer = self.strips.pointer(position);
+        let grip = (pointer.0 - place.0.at, pointer.1 - place.1.at);
         self.drag = Some(Drag::Strip(StripDrag {
             id: id.to_owned(),
             start: position,
@@ -203,16 +247,18 @@ impl YapApp {
         self.prefs.set("MixerOrder", json!(order));
     }
 
-    /// Lays the strips out in the user's order, `end` behind them.
+    /// Lays the strips out in the user's order, `end` behind them. `room` is
+    /// the width there is. In a list, a strip's `width` is its height.
     pub fn render_strips(
         &mut self,
         strips: Vec<Placed>,
-        end: AnyElement,
+        end: Option<Placed>,
         list: bool,
+        room: f32,
     ) -> impl IntoElement + use<> {
         let dt = self.dt;
         if self.strips.list != list {
-            // Places along the other axis mean nothing here.
+            // Places in the other layout mean nothing here.
             self.strips.places.clear();
             self.strips.list = list;
         }
@@ -220,71 +266,100 @@ impl YapApp {
             strips.iter().map(|s| s.id.clone()).collect(),
             &self.saved_order(),
         );
-        let widths: HashMap<String, f32> = strips.iter().map(|s| (s.id.clone(), s.width)).collect();
-        let total: f32 = widths.values().map(|w| w + GAP).sum();
+        let mut sizes: HashMap<String, f32> =
+            strips.iter().map(|s| (s.id.clone(), s.width)).collect();
+        let last = end.as_ref().map(|end| end.id.clone());
+        sizes.extend(end.iter().map(|end| (end.id.clone(), end.width)));
+        let height = dp(self.strips.scroll.bounds().size.height);
+        let height = if height > 0.0 { height } else { TALL };
+        // The end stands behind whatever the order is.
+        let widths = |order: &[String]| -> Vec<f32> {
+            order.iter().chain(&last).map(|id| sizes[id]).collect()
+        };
+        let rows = flow(&widths(&order), room).last().map_or(1, |at| at.1 + 1);
+        let (tall, pitch) = row_height(rows, height);
+        self.strips.tall = tall;
+        let place = |order: &[String]| -> Vec<(f32, f32)> {
+            let sizes = widths(order);
+            if list {
+                let mut y = 0.0;
+                return sizes
+                    .iter()
+                    .map(|size| {
+                        let at = (0.0, y);
+                        y += size + GAP;
+                        at
+                    })
+                    .collect();
+            }
+            flow(&sizes, room)
+                .into_iter()
+                .map(|(x, row)| (x, row as f32 * pitch))
+                .collect()
+        };
+
         let mut held = None;
         if let Some(Drag::Strip(drag)) = &mut self.drag
             && drag.held
-            && let Some(width) = widths.get(&drag.id)
+            && order.contains(&drag.id)
         {
             self.animating |= self.strips.scroll_at_edge(drag.at, dt);
-            let left = (self.strips.pointer(drag.at) - drag.grip).clamp(0.0, total - width - GAP);
+            let pointer = self.strips.pointer(drag.at);
+            let at = (
+                if list { 0.0 } else { pointer.0 - drag.grip.0 },
+                pointer.1 - drag.grip.1,
+            );
             order.retain(|id| *id != drag.id);
-            let others: Vec<f32> = order.iter().map(|id| widths[id]).collect();
-            order.insert(nearest_slot(left, &others), drag.id.clone());
+            let with = |slot: usize| {
+                let mut order = order.clone();
+                order.insert(slot, drag.id.clone());
+                order
+            };
+            let slot = nearest_slot(at, order.len(), |slot| place(&with(slot))[slot]);
+            order = with(slot);
             drag.order.clone_from(&order);
-            held = Some((drag.id.clone(), left));
+            held = Some((drag.id.clone(), at));
         }
         self.strips.order.clone_from(&order);
-        self.strips.places.retain(|id, _| widths.contains_key(id));
-        self.strips.lift.retain(|id, _| widths.contains_key(id));
+        let places = place(&order);
+        order.extend(last);
+        self.strips.places.retain(|id, _| sizes.contains_key(id));
+        self.strips.lift.retain(|id, _| sizes.contains_key(id));
 
-        let mut elements: HashMap<String, AnyElement> =
-            strips.into_iter().map(|s| (s.id, s.element)).collect();
-        let mut row = div()
-            .id("strips")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .track_scroll(&self.strips.scroll)
-            .flex()
-            .map(|el| {
-                if list {
-                    el.flex_col().overflow_y_scroll()
-                } else {
-                    el.overflow_x_scroll()
-                }
-            })
-            .gap(px(GAP));
-        let mut x = 0.0;
-        for id in order {
+        let all = strips.into_iter().chain(end);
+        let mut elements: HashMap<String, AnyElement> = all.map(|s| (s.id, s.element)).collect();
+        let lowest = order.last().map_or(0.0, |id| sizes[id]);
+        let bottom = places.last().map_or(0.0, |at| at.1) + if list { lowest } else { tall };
+        let mut area = div().relative().w_full().h(px(bottom)).flex_none();
+        for (id, (x, y)) in order.into_iter().zip(places) {
             let Some(element) = elements.remove(&id) else {
                 continue;
             };
-            let place = self
+            let at = self
                 .strips
                 .places
                 .entry(id.clone())
-                .or_insert_with(|| Spring::new(x));
+                .or_insert_with(|| (Spring::new(x), Spring::new(y)));
             let lift = self.strips.lift.entry(id.clone()).or_default();
-            let carried = held.as_ref().filter(|(held, _)| *held == id);
-            if let Some((_, left)) = carried {
-                *place = Spring::new(*left);
+            if let Some((_, (x, y))) = held.as_ref().filter(|(held, _)| *held == id) {
+                *at = (Spring::new(*x), Spring::new(*y));
                 self.animating |= lift.advance(1.0, 26.0, dt);
             } else {
-                self.animating |= place.advance(x, 20.0, dt);
+                self.animating |= at.0.advance(x, 20.0, dt);
+                self.animating |= at.1.advance(y, 20.0, dt);
                 self.animating |= lift.advance(0.0, 20.0, dt);
             }
             let up = lift.at.clamp(0.0, 1.0);
+            let size = px(sizes[&id]);
             let strip = div()
-                .flex_none()
-                .relative()
+                .absolute()
+                .left(px(at.0.at))
+                .top(px(at.1.at))
                 .map(|el| {
-                    let (length, off) = (px(widths[&id]), px(place.at - x));
                     if list {
-                        el.w_full().h(length).top(off)
+                        el.w_full().h(size)
                     } else {
-                        el.h_full().w(length).left(off)
+                        el.w(size).h(px(tall))
                     }
                 })
                 .rounded(px(12.0))
@@ -299,44 +374,40 @@ impl YapApp {
                 })
                 .child(element);
             // One that is up is drawn over its neighbours.
-            row = if up > 0.01 {
-                row.child(deferred(strip))
+            area = if up > 0.01 {
+                area.child(deferred(strip))
             } else {
-                row.child(strip)
+                area.child(strip)
             };
-            x += widths[&id] + GAP;
         }
-        row.child(end)
+        div()
+            .id("strips")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.strips.scroll)
+            .child(area)
     }
 }
 
 impl Strips {
-    /// The pointer's place along the strips, however far they are scrolled.
-    fn pointer(&self, position: Point<Pixels>) -> f32 {
+    /// The pointer's place among the strips, however far they are scrolled.
+    fn pointer(&self, position: Point<Pixels>) -> (f32, f32) {
         let at = position - self.scroll.bounds().origin - self.scroll.offset();
-        dp(if self.list { at.y } else { at.x })
+        (dp(at.x), dp(at.y))
     }
 
     fn scroll_at_edge(&self, at: Point<Pixels>, dt: f32) -> bool {
         let bounds = self.scroll.bounds();
-        let (left, right) = if self.list {
-            (dp(at.y - bounds.top()), dp(bounds.bottom() - at.y))
-        } else {
-            (dp(at.x - bounds.left()), dp(bounds.right() - at.x))
-        };
         let near = |distance: f32| ((EDGE - distance) / EDGE).clamp(0.0, 1.0);
-        let speed = near(left) - near(right);
+        let speed = near(dp(at.y - bounds.top())) - near(dp(bounds.bottom() - at.y));
         let mut offset = self.scroll.offset();
-        let most = self.scroll.max_offset();
-        let (room, along) = if self.list {
-            (dp(most.y).abs(), &mut offset.y)
-        } else {
-            (dp(most.x).abs(), &mut offset.x)
-        };
-        let to = (dp(*along) + speed * EDGE_SPEED * dt).clamp(-room, 0.0);
-        let moves = (to - dp(*along)).abs() > 0.01;
+        let room = dp(self.scroll.max_offset().y).abs();
+        let to = (dp(offset.y) + speed * EDGE_SPEED * dt).clamp(-room, 0.0);
+        let moves = (to - dp(offset.y)).abs() > 0.01;
         if moves {
-            *along = px(to);
+            offset.y = px(to);
             self.scroll.set_offset(offset);
         }
         moves
@@ -363,12 +434,38 @@ mod tests {
     }
 
     #[test]
+    fn strips_without_room_go_on_below() {
+        let widths = [138.0, 138.0, 138.0, 44.0];
+        assert_eq!(
+            flow(&widths, 500.0),
+            [(0.0, 0), (146.0, 0), (292.0, 0), (438.0, 0)]
+        );
+        assert_eq!(
+            flow(&widths, 430.0),
+            [(0.0, 0), (146.0, 0), (292.0, 0), (0.0, 1)]
+        );
+        // One that is wider than the room still has a row.
+        assert_eq!(flow(&[190.0, 190.0], 100.0), [(0.0, 0), (0.0, 1)]);
+    }
+
+    #[test]
+    fn rows_fill_the_height_and_none_is_cut_off() {
+        // A tall window does not make tall faders.
+        assert_eq!(row_height(1, 900.0), (TALL, TALL + GAP));
+        assert_eq!(row_height(1, 300.0), (300.0, 308.0));
+        assert_eq!(row_height(2, 600.0), (296.0, 304.0));
+        // Two of three rows show, and the third starts below the window.
+        assert_eq!(row_height(3, 520.0), (256.0, 264.0));
+        assert_eq!(row_height(2, 440.0), (TALL, 448.0));
+    }
+
+    #[test]
     fn a_held_strip_takes_the_nearest_place() {
-        let others = [138.0, 138.0, 190.0];
-        assert_eq!(nearest_slot(0.0, &others), 0);
-        assert_eq!(nearest_slot(70.0, &others), 0);
-        assert_eq!(nearest_slot(80.0, &others), 1);
-        assert_eq!(nearest_slot(290.0, &others), 2);
-        assert_eq!(nearest_slot(900.0, &others), 3);
+        let places = [(0.0, 0.0), (146.0, 0.0), (0.0, 300.0), (146.0, 300.0)];
+        let nearest = |x, y| nearest_slot((x, y), 3, |slot| places[slot]);
+        assert_eq!(nearest(60.0, 10.0), 0);
+        assert_eq!(nearest(80.0, 10.0), 1);
+        assert_eq!(nearest(-40.0, 190.0), 2);
+        assert_eq!(nearest(900.0, 900.0), 3);
     }
 }

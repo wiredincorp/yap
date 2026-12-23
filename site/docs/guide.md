@@ -56,10 +56,11 @@ Use the **…** on a sound to trim it, set its volume, or give it a color or pic
 Every app has its own strip. Once you share it, it also has its own mute and effects. Hold a strip and drag it to change the order.
 
 - **Stop sharing an app:** open the **…** on its strip. It stays in the mixer at zero.
-- **Keep an app out of the mixer:** choose **Hide from the mixer** in the same menu. **Hidden apps** brings it back.
+- **Keep an app out of the mixer:** choose **Hide from the mixer** in the same menu. **+ Add** under the master levels brings it back.
+- **Quiet apps:** an app's strip goes when it stops playing. Choose **Show quiet apps** under **+ Add** to see them all.
 - **Hide an app from your speakers:** open the **…** on its strip. Others still hear it. This needs an output you don't listen to, such as a spare virtual cable.
 - **Extra mix:** adds another mix for a recorder or a second app, with its own levels and output.
-- **Key:** under the levels, yap names the key of the music that is playing.
+- **Key:** the footer names the key of the music that is playing. Click it to choose what it listens to.
 
 ## Headphones
 

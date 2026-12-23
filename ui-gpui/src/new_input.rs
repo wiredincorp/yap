@@ -153,7 +153,7 @@ impl NewInputs {
 
 impl YapApp {
     /// The input yap uses, or the one it follows Windows to.
-    fn used_input(&self) -> Option<&AudioDeviceInfo> {
+    pub fn used_input(&self) -> Option<&AudioDeviceInfo> {
         let chosen = self.audio.settings.capture_device_id.as_deref();
         self.devices
             .iter()

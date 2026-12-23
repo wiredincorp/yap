@@ -12,14 +12,17 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
-use crate::app::{ChainTarget, Edit, EditTarget, MainTab, SettingsTab, YapApp};
+use crate::app::{ChainTarget, EVERYTHING, Edit, EditTarget, MainTab, SettingsTab, YapApp};
 use crate::cable_install::{Offer, Purpose};
 use crate::cables;
 use crate::chain_types::{EffectConfig, EffectKind, PluginRef};
+use crate::footer::Module;
 use crate::hotkeys;
 use crate::icons::icon;
 use crate::idle_apps::idle_app;
 use crate::ipc::AudioDeviceInfo;
+use crate::levels::LevelStyle;
+use crate::mixes::MAX_MIXES;
 use crate::plugins::{Field, PluginGroup, View};
 use crate::presets::{STARTERS, new_effect, starter};
 use crate::scale::{dp, pick, px};
@@ -43,8 +46,10 @@ pub enum MenuKind {
     MonitorDevice,
     HeadphoneSource,
     HeadphoneOutput,
-    /// Apps kept out of the mixer.
-    HiddenApps,
+    /// What else the mixer can show: quiet apps, another input, a mix.
+    MixerAdd,
+    /// What the footer has in it.
+    Footer,
     KeySource,
     ImportEq,
     SecondInput,
@@ -104,8 +109,13 @@ pub enum Action {
     HeadphoneRouting(bool),
     Channel(Value),
     App(Value),
-    /// Shows an app in the mixer or hides it.
-    ShowApp(String, bool),
+    /// Keeps an app in the mixer or out of it, or leaves that to its sound.
+    ShowApp(String, Option<bool>),
+    QuietApps(bool),
+    FooterModule(Module),
+    FooterLevels(LevelStyle),
+    ArrangeFooter,
+    ResetFooter,
     UseCable(String),
     GetCable(Offer),
     FixCable,
@@ -151,6 +161,8 @@ pub enum Action {
     DeleteSound(String),
     ImportSounds,
     KeySource(String),
+    /// Whether keys are written as DJs do: 8A for A minor.
+    Camelot(bool),
     PasteEq,
     OpenEq,
     AdvancedEq,
@@ -642,38 +654,94 @@ impl YapApp {
             ],
             MenuKind::KeySource => {
                 let current = self.key_source();
-                let mic = ("mic".to_owned(), "Mic".to_owned(), "icons/mic.svg");
-                let shown = self.shown_channels();
-                let channels = shown.iter().map(|c| {
-                    (
-                        c.id.clone(),
-                        c.name.clone(),
-                        crate::mixer::strip_icon(&c.id),
-                    )
-                });
-                std::iter::once(mic)
-                    .chain(channels)
+                let mut sources = vec![("mic".to_owned(), "Mic".to_owned(), "icons/mic.svg")];
+                sources.extend(self.open_channels().map(|c| {
+                    let glyph = crate::mixer::strip_icon(&c.id);
+                    (c.id.clone(), c.name.clone(), glyph)
+                }));
+                if self.audio.settings.headphones.enabled {
+                    let name = "Everything you hear".to_owned();
+                    sources.push((EVERYTHING.into(), name, "icons/headphones.svg"));
+                }
+                let camelot = self.prefs.text("KeyNotation") == Some("Camelot");
+                let mut items: Vec<Item> = sources
+                    .into_iter()
                     .map(|(id, name, glyph)| {
-                        item("", name, Action::KeySource(id.clone()))
+                        let on = id == current;
+                        let picture = self
+                            .apps_in(&id)
+                            .find_map(|app| self.app_icon(app.path.as_deref()));
+                        item("Key of", name, Action::KeySource(id))
                             .icon(glyph)
-                            .checked(id == current)
+                            .image(picture)
+                            .checked(on)
                     })
-                    .collect()
+                    .collect();
+                items.push(item("Written as", "A minor", Action::Camelot(false)).checked(!camelot));
+                items.push(
+                    item("Written as", "8A (Camelot)", Action::Camelot(true)).checked(camelot),
+                );
+                items
             }
-            MenuKind::HiddenApps => self
-                .hidden_apps()
-                .map(|app| {
-                    let status = if app.active {
-                        "Playing sound now"
-                    } else {
-                        "Not playing"
+            MenuKind::MixerAdd => {
+                let mut items = Vec::new();
+                if self
+                    .channel("input2")
+                    .is_some_and(|c| c.enabled != Some(true))
+                {
+                    items.push(
+                        item("Add", "Second input…", Action::Open(MenuKind::SecondInput))
+                            .icon("icons/mic.svg"),
+                    );
+                }
+                if self.channels.mixes.len() < MAX_MIXES {
+                    items.push(item("Add", "Extra mix", Action::NewMix).icon("icons/sliders.svg"));
+                }
+                let quiet = self.shows_quiet_apps();
+                items.push(
+                    item("Other apps", "Show quiet apps", Action::QuietApps(!quiet)).checked(quiet),
+                );
+                items.extend(self.other_apps().map(|app| {
+                    let status = match (app.enabled, app.running) {
+                        (_, false) => "Not open",
+                        (true, _) => "Quiet, shared",
+                        _ if self.is_heard(app) => "Hidden, playing now",
+                        _ if self.app_choice(&app.exe) == Some(false) => "Hidden",
+                        _ => "Quiet",
                     };
-                    item("", app.name.clone(), Action::ShowApp(app.exe.clone(), true))
+                    let show = Action::ShowApp(app.exe.clone(), Some(true));
+                    item("Other apps", app.name.clone(), show)
                         .detail(status)
                         .icon("icons/app.svg")
                         .image(self.app_icon(app.path.as_deref()))
-                })
-                .collect(),
+                        .taken(!app.running)
+                }));
+                items
+            }
+            MenuKind::Footer => {
+                let style = self.level_style();
+                let mut items: Vec<Item> = LevelStyle::ALL
+                    .map(|choice| {
+                        item("Levels", choice.label(), Action::FooterLevels(choice))
+                            .detail(choice.detail())
+                            .checked(choice == style)
+                    })
+                    .into();
+                items.extend(Module::ALL.map(|module| {
+                    item("Show", module.label(), Action::FooterModule(module))
+                        .icon(module.icon())
+                        .checked(self.module_shown(module))
+                }));
+                items.push(
+                    item("Layout", "Move things around", Action::ArrangeFooter)
+                        .icon("icons/sort.svg"),
+                );
+                items.push(
+                    item("Layout", "Back to the original", Action::ResetFooter)
+                        .icon("icons/reset.svg"),
+                );
+                items
+            }
             MenuKind::LibraryView => {
                 let current = &self.library.view;
                 let mut items: Vec<Item> = self
@@ -900,13 +968,27 @@ impl YapApp {
         items
     }
 
+    /// Whether an app stays in the mixer while it is quiet.
+    fn keep_item(&self, exe: &str) -> Item {
+        let kept = self.app_choice(exe) == Some(true);
+        let choice = (!kept).then_some(true);
+        item(
+            "App",
+            "Keep while quiet",
+            Action::ShowApp(exe.into(), choice),
+        )
+        .icon("icons/star.svg")
+        .checked(kept)
+    }
+
     fn channel_items(&self, channel: &str) -> Vec<Item> {
         if let Some(exe) = idle_app(channel) {
             return vec![
+                self.keep_item(exe),
                 item(
                     "App",
                     "Hide from the mixer",
-                    Action::ShowApp(exe.into(), false),
+                    Action::ShowApp(exe.into(), Some(false)),
                 )
                 .icon("icons/close.svg"),
             ];
@@ -921,6 +1003,9 @@ impl YapApp {
                     item("App", "Rename", Action::RenameChannel(channel.into()))
                         .icon("icons/edit.svg"),
                 );
+            }
+            for app in self.apps_in(channel).filter(|_| alone) {
+                items.push(self.keep_item(&app.exe));
             }
             for app in self.apps_in(channel) {
                 let name = if alone {
@@ -1168,7 +1253,8 @@ impl YapApp {
     }
 
     pub fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        let anchor = self.menu.take().map(|menu| menu.anchor);
+        let menu = self.menu.take();
+        let anchor = menu.as_ref().map(|menu| menu.anchor.clone());
         self.search = None;
         let target = self.target();
         match action {
@@ -1186,7 +1272,22 @@ impl YapApp {
                     .request("channels.changed", "channels.set", patch)
             }
             Action::App(patch) => self.engine.request("apps", "apps.set", patch),
-            Action::ShowApp(exe, on) => self.show_app(&exe, on),
+            Action::ShowApp(exe, choice) => self.show_app(&exe, choice),
+            Action::QuietApps(on) => {
+                self.prefs.set("MixerQuiet", json!(on));
+                self.menu = menu;
+            }
+            // These stay open, to try one after the other.
+            Action::FooterModule(module) => {
+                self.toggle_module(module);
+                self.menu = menu;
+            }
+            Action::FooterLevels(style) => {
+                self.set_level_style(style);
+                self.menu = menu;
+            }
+            Action::ArrangeFooter => self.arranging = true,
+            Action::ResetFooter => self.reset_footer(),
             Action::UseCable(id) => self.use_cable(&id),
             Action::GetCable(offer) => self.get_cable(offer, Purpose::Microphone, cx),
             Action::FixCable => self.fix_cable(),
@@ -1393,7 +1494,11 @@ impl YapApp {
             Action::Scale(percent) => self.set_scale(percent),
             Action::KeySource(id) => {
                 self.prefs.set("MixerKey", json!(id));
-                self.mixer_detector.clear();
+                self.key_detector.clear();
+            }
+            Action::Camelot(on) => {
+                let notation = if on { "Camelot" } else { "Names" };
+                self.prefs.set("KeyNotation", json!(notation));
             }
             Action::OpenUrl(url) => cx.open_url(url),
             Action::UndoRemove => self.undo_remove(),
@@ -1645,7 +1750,6 @@ impl YapApp {
         }
         if items.is_empty() {
             let empty = match menu.kind {
-                MenuKind::HiddenApps => "No hidden apps",
                 MenuKind::SecondInput => "No other inputs",
                 MenuKind::QuietOutput => "No spare output. A virtual cable gives you one",
                 _ => "Nothing found",
