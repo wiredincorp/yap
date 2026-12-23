@@ -226,7 +226,7 @@ impl YapApp {
                 .flex_none();
             let effects = self.render_effect_list(&target, cx, p);
             let key = self.render_key(p);
-            let area = self.scrolling("headphones", true, p, |el| {
+            let area = self.scrolling("headphones", |el| {
                 el.flex()
                     .flex_col()
                     .gap_3()

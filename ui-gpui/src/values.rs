@@ -24,6 +24,7 @@ pub enum Param {
     Hold,
     /// The level of a whole EQ.
     Output,
+    Semitones,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -59,6 +60,8 @@ pub enum Unit {
     Percent,
     /// 0 to 1, shown as a percentage.
     Fraction,
+    /// Whole steps of pitch.
+    Semitones,
     Plain,
 }
 
@@ -121,7 +124,7 @@ impl Spec {
     /// Where the control does nothing, and its fill starts: 0 dB if it is in
     /// the range, else the low end.
     pub fn rest(&self) -> f32 {
-        if self.unit == Unit::Db && self.min < 0.0 && self.max > 0.0 {
+        if matches!(self.unit, Unit::Db | Unit::Semitones) && self.min < 0.0 && self.max > 0.0 {
             self.norm(0.0)
         } else {
             0.0
@@ -151,6 +154,8 @@ impl Spec {
             Unit::Ratio => format!("{value:.1}:1"),
             Unit::Percent => format!("{value:.0}%"),
             Unit::Fraction => format!("{:.0}%", value * 100.0),
+            Unit::Semitones if value.abs() < 0.5 => "0 st".into(),
+            Unit::Semitones => format!("{value:+.0} st"),
             Unit::Plain => format!("{value:.2}"),
         }
     }
@@ -207,6 +212,7 @@ pub fn effect_spec(kind: EffectKind, param: Param) -> Spec {
         },
         Param::Hold => linear(0.0, 2000.0, 60.0, Unit::Ms),
         Param::Output => bipolar(30.0),
+        Param::Semitones => linear(-24.0, 24.0, 0.0, Unit::Semitones),
     }
 }
 
@@ -225,6 +231,7 @@ fn effect_field(effect: &mut EffectConfig, param: Param) -> &mut f32 {
         Param::Range => &mut effect.range_db,
         Param::Hold => &mut effect.hold_ms,
         Param::Output => &mut effect.output_db,
+        Param::Semitones => &mut effect.semitones,
     }
 }
 
@@ -312,6 +319,9 @@ impl YapApp {
         // Zero is easy to find on controls that turn up and down from it.
         if spec.rest() > 0.0 && value.abs() < 0.12 {
             value = 0.0;
+        }
+        if spec.unit == Unit::Semitones {
+            value = value.round();
         }
         match id {
             ValueId::Effect(target, index, param) => {
@@ -452,6 +462,10 @@ mod tests {
             linear(0.0, 1.0, 1.0, Unit::Fraction).parse("40%"),
             Some(0.4)
         );
+        let pitch = effect_spec(EffectKind::Pitch, Param::Semitones);
+        assert_eq!(pitch.parse("-12 st"), Some(-12.0));
+        assert_eq!(pitch.format(7.0), "+7 st");
+        assert_eq!(pitch.rest(), 0.5);
         assert_eq!(hz.parse("loud"), None);
         assert_eq!(bipolar(24.0).format(-0.01), "0.0 dB");
         assert_eq!(bipolar(24.0).rest(), 0.5);

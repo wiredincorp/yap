@@ -8,6 +8,7 @@
 use crate::analysis::{AnalysisTap, Telemetry};
 use crate::denoise::{Suppressor, VOICED, VoiceDetector};
 use crate::dsp::db_to_gain;
+use crate::pitch::PitchShifter;
 use rtrb::Producer;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{FRAC_1_SQRT_2, LN_2, LOG2_10, LOG10_2, PI};
@@ -116,6 +117,8 @@ pub enum EffectKind {
     /// Removes steady background noise with almost no delay; see
     /// [`crate::denoise`]. `range_db` limits how much it takes away.
     NoiseSuppression,
+    /// Moves the pitch by `semitones`; see [`crate::pitch`].
+    Pitch,
 }
 
 /// Filter shape of one parametric EQ band.
@@ -257,6 +260,10 @@ pub struct EffectConfig {
     /// headphone correction. Left out of the JSON at 0 dB.
     #[serde(skip_serializing_if = "is_zero")]
     pub output_db: f32,
+    /// Pitch only: how far it moves, in semitones; 12 is an octave. Left out
+    /// of the JSON at 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub semitones: f32,
     /// A name of its own, such as the headphones a correction is for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -287,6 +294,7 @@ impl Default for EffectConfig {
             voice_aware: false,
             bands: None,
             output_db: 0.0,
+            semitones: 0.0,
             label: None,
             plugin: None,
         }
@@ -295,9 +303,12 @@ impl Default for EffectConfig {
 
 impl EffectConfig {
     /// The delay this effect adds at `sample_rate`, in samples, when it is
-    /// switched on: noise suppression in high quality or inline mode. Plugins
-    /// report their own; other built-in effects add none.
+    /// switched on: a pitch change, or noise suppression in high quality or
+    /// inline mode. Plugins report their own; other built-in effects add none.
     pub fn delay_samples(&self, sample_rate: u32) -> u32 {
+        if self.enabled && self.kind == EffectKind::Pitch && self.semitones != 0.0 {
+            return crate::pitch::delay_samples(sample_rate);
+        }
         if !self.enabled || self.kind != EffectKind::NoiseSuppression {
             0
         } else if self.high_quality {
@@ -395,6 +406,12 @@ impl ChainConfig {
                 ("rangeDb", effect.range_db, -100.0, 0.0),
                 ("holdMs", effect.hold_ms, 0.0, 2000.0),
                 ("outputDb", effect.output_db, -30.0, 30.0),
+                (
+                    "semitones",
+                    effect.semitones,
+                    -crate::pitch::MAX_SEMITONES,
+                    crate::pitch::MAX_SEMITONES,
+                ),
             ] {
                 if !value.is_finite() || !(min..=max).contains(&value) {
                     return Err(format!("{name} must be finite and between {min} and {max}"));
@@ -404,9 +421,8 @@ impl ChainConfig {
         Ok(())
     }
 
-    /// Delay the built-in effects add at `sample_rate`, in samples: today only
-    /// noise suppression in inline or high quality mode. Plugins report their
-    /// own.
+    /// Delay the built-in effects add at `sample_rate`, in samples; see
+    /// [`EffectConfig::delay_samples`]. Plugins report their own.
     pub fn effect_latency_samples(&self, sample_rate: u32) -> u32 {
         if self.bypassed {
             return 0;
@@ -436,6 +452,7 @@ impl ChainConfig {
         let mut stages = [Stage::Bypass; MAX_EFFECTS];
         let mut filters = Vec::new();
         let mut eqs = Vec::new();
+        let mut pitches = Vec::new();
         let mut denoisers = Vec::new();
         let mut detectors = Vec::new();
         // The last noise suppressor that runs, for voice-aware gates after it.
@@ -506,6 +523,11 @@ impl ChainConfig {
                         let idx = eqs.len() as u8;
                         eqs.push(eq);
                         Stage::Eq(idx)
+                    }
+                    EffectKind::Pitch if config.semitones == 0.0 => Stage::Bypass,
+                    EffectKind::Pitch => {
+                        pitches.push(PitchShifter::new(config.semitones, sample_rate));
+                        Stage::Pitch(pitches.len() as u8 - 1)
                     }
                     EffectKind::Gate => Stage::Gate {
                         voice: match (config.voice_aware, last_denoiser) {
@@ -602,6 +624,7 @@ impl ChainConfig {
             stages,
             filters: filters.into_boxed_slice(),
             eqs: eqs.into_boxed_slice(),
+            pitches: pitches.into_boxed_slice(),
             denoisers: denoisers.into_boxed_slice(),
             detectors: detectors.into_boxed_slice(),
             count: self.effects.len(),
@@ -1218,6 +1241,8 @@ enum Stage {
     Filter(u8),
     /// Index into `PreparedChainData::eqs`.
     Eq(u8),
+    /// Index into `PreparedChainData::pitches`.
+    Pitch(u8),
     Gate {
         threshold: f64,
         attack: f64,
@@ -1408,6 +1433,7 @@ struct PreparedChainData {
     stages: [Stage; MAX_EFFECTS],
     filters: Box<[Cascade]>,
     eqs: Box<[Equalizer]>,
+    pitches: Box<[PitchShifter]>,
     denoisers: Box<[DenoiseSlot]>,
     /// Voice detectors of voice-aware gates with no noise suppression before
     /// them. Like suppressors, they move to each new chain in order.
@@ -1568,6 +1594,10 @@ impl PreparedChain {
                     self.0.filters[usize::from(*new_idx)]
                         .keep_history(&previous.0.filters[usize::from(*old_idx)]);
                 }
+                (Stage::Pitch(new_idx), Stage::Pitch(old_idx)) => {
+                    self.0.pitches[usize::from(*new_idx)]
+                        .keep_history(&previous.0.pitches[usize::from(*old_idx)]);
+                }
                 (Stage::Eq(new_idx), Stage::Eq(old_idx)) => {
                     let new = &mut self.0.eqs[usize::from(*new_idx)];
                     let old = &previous.0.eqs[usize::from(*old_idx)];
@@ -1663,6 +1693,10 @@ impl PreparedChain {
                 Stage::Filter(fi) => {
                     meter.input = meter.input.max(block_peak(left, right) as f32);
                     data.filters[usize::from(*fi)].process_block(left, right);
+                }
+                Stage::Pitch(pi) => {
+                    meter.input = meter.input.max(block_peak(left, right) as f32);
+                    data.pitches[usize::from(*pi)].process(left, right);
                 }
                 Stage::Eq(ei) => {
                     meter.input = meter.input.max(block_peak(left, right) as f32);
@@ -2180,8 +2214,8 @@ impl ChainProcessor {
     }
 
     /// The first stage of the live chain that adds delay: a plugin whose
-    /// node reports latency, or noise suppression in inline or high quality
-    /// mode.
+    /// node reports latency, a pitch change, or noise suppression in inline or
+    /// high quality mode.
     pub fn first_slow_stage(&self) -> Option<usize> {
         let data = &self.active.0;
         data.stages[..data.count]
@@ -2196,6 +2230,7 @@ impl ChainProcessor {
                     .denoisers
                     .get(usize::from(*slot))
                     .is_some_and(DenoiseSlot::delays),
+                Stage::Pitch(_) => true,
                 _ => false,
             })
     }
@@ -2414,6 +2449,43 @@ fn run_plugin(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_pitch_change_adds_its_delay_and_none_at_rest() {
+        let mut config = chain(EffectKind::Pitch);
+        assert_eq!(config.effect_latency_samples(48_000), 0);
+        let mut data = [0.25f32; 64];
+        run(&config, &mut data);
+        assert_eq!(data, [0.25; 64], "0 semitones changes nothing");
+        config.effects[0].semitones = -12.0;
+        assert_eq!(config.effect_latency_samples(48_000), 480);
+        let processor = ChainProcessor::new(config.prepare(48_000).unwrap(), 48_000);
+        assert_eq!(processor.first_slow_stage(), Some(0));
+        config.effects[0].semitones = 25.0;
+        assert!(config.validate().is_err());
+    }
+
+    /// Moving the pitch while talking: no gap and no jump.
+    #[test]
+    fn dragging_the_pitch_keeps_the_sound_going() {
+        let mut config = chain(EffectKind::Pitch);
+        config.effects[0].semitones = 1.0;
+        let mut processor = ChainProcessor::new(config.prepare(48_000).unwrap(), 48_000);
+        let tone = |i: usize| (i as f32 * std::f32::consts::TAU * 150.0 / 48_000.0).sin() * 0.5;
+        let mut at = 0;
+        for step in 0..60 {
+            if step > 10 && processor.can_update() {
+                config.effects[0].semitones = (step % 12) as f32 + 1.0;
+                processor.replace(config.prepare(48_000).unwrap());
+            }
+            let mut block: Vec<f32> = (at..at + 480).flat_map(|i| [tone(i); 2]).collect();
+            at += 480;
+            processor.process(&mut block);
+            let peak = block.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            assert!(step < 5 || peak > 0.3, "a gap at step {step}: {peak}");
+            assert!(peak < 0.7);
+        }
+    }
+
     fn chain(kind: EffectKind) -> ChainConfig {
         ChainConfig {
             bypassed: false,

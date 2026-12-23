@@ -12,7 +12,7 @@ use crate::app::{SettingsTab, YapApp};
 use crate::icons::icon;
 use crate::ipc::engine_path;
 use crate::menu::MenuKind;
-use crate::scale::{SCALES, px};
+use crate::scale::{DENSITIES, SCALES, px};
 use crate::store::scan_plugins;
 use crate::theme::{BackdropKind, Palette, TINTS};
 use crate::ui::{accent_button, button, card, quiet, text, title};
@@ -77,7 +77,7 @@ impl YapApp {
             SettingsTab::Plugins => return self.render_library(cx, p),
             SettingsTab::About => self.render_about(cx, p),
         };
-        self.scrolling("settings", true, p, |el| {
+        self.scrolling("settings", |el| {
             el.px_3().pb_3().child(
                 div()
                     .w_full()
@@ -102,6 +102,14 @@ impl YapApp {
         let labels = SCALES.map(|percent| format!("{percent}%"));
         let sizes = self.choices("size", &labels, size, cx, p, |this, choice| {
             this.set_scale(SCALES[choice]);
+        });
+        let density = self
+            .prefs
+            .text("Lists")
+            .and_then(|chosen| DENSITIES.iter().position(|d| *d == chosen))
+            .unwrap_or(0);
+        let densities = self.choices("lists", &DENSITIES, Some(density), cx, p, |this, choice| {
+            this.prefs.set("Lists", json!(DENSITIES[choice]));
         });
         let kinds = BackdropKind::ALL.map(BackdropKind::label);
         let kind = BackdropKind::ALL.iter().position(|k| *k == self.backdrop);
@@ -155,6 +163,12 @@ impl YapApp {
                 "Interface size",
                 "Ctrl + and Ctrl − change it too.",
                 sizes,
+                p,
+            ))
+            .child(row(
+                "Lists",
+                "Compact fits more on screen. Automatic turns it on in a small window.",
+                densities,
                 p,
             ))
             .child(row(

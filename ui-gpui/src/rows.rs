@@ -18,13 +18,11 @@ use crate::controls::render_mix_ring;
 use crate::effects::{effect_icon, effect_name, effect_summary};
 use crate::icons::icon;
 use crate::menu::MenuKind;
-use crate::scale::{dp, px};
+use crate::scale::{dense, dp, pick, px};
 use crate::theme::Palette;
-use crate::ui::{icon_button, id, quiet, scroll_fades, text};
+use crate::ui::{icon_button, id, quiet, text};
 use crate::values::{Param, ValueId};
 
-const ROW: f32 = 54.0;
-const PITCH: f32 = 57.0;
 /// How far the pointer moves before a press becomes a drag.
 const SLOP: f32 = 5.0;
 /// Part of the row's width it must be pulled, or the speed it must be flicked
@@ -36,6 +34,15 @@ const LINE: f32 = 28.0;
 /// A wheel that began scrolling keeps scrolling for this long after its last
 /// step, whatever rolls under the pointer.
 const SAME_SCROLL: Duration = Duration::from_millis(350);
+
+/// The height of a row, and how far apart two begin.
+fn row_height() -> f32 {
+    pick(54.0, 36.0)
+}
+
+fn pitch() -> f32 {
+    pick(57.0, 38.0)
+}
 
 /// A critically damped spring: quick, and never overshoots from rest.
 #[derive(Debug, Clone, Copy, Default)]
@@ -85,7 +92,7 @@ impl Row {
     fn at(index: usize, mix: f32, shown: f32) -> Self {
         Self {
             x: Spring::default(),
-            y: Spring::new(index as f32 * PITCH),
+            y: Spring::new(index as f32 * pitch()),
             lift: Spring::default(),
             shown: Spring::new(shown),
             mix: Spring::new(mix),
@@ -153,7 +160,7 @@ fn wheel_sets_amount(on_icon: bool, scrolls: bool, control: bool, mid_scroll: bo
 
 /// The rows to draw while the list shows `height` pixels from `top` on.
 fn in_view(y: f32, top: f32, height: f32) -> bool {
-    height < 1.0 || (y + ROW > top - PITCH && y < top + height + PITCH)
+    height < 1.0 || (y + row_height() > top - pitch() && y < top + height + pitch())
 }
 
 /// The rows' places while the one at `from` is held over `to`.
@@ -248,7 +255,7 @@ impl Rows {
             self.leaving.clear();
             self.pill_row = None;
             self.pill = Spring::default();
-            self.pill_y = selected as f32 * PITCH;
+            self.pill_y = selected as f32 * pitch();
             self.gliding = None;
         }
         let mut moving = false;
@@ -290,9 +297,9 @@ impl Rows {
                         offset.y = px(next);
                         self.scroll.set_offset(offset);
                     }
-                    let last = (effects.len() - 1) as f32 * PITCH;
+                    let last = (effects.len() - 1) as f32 * pitch();
                     let y = (pointer - next - drag.grip).clamp(-10.0, last + 10.0);
-                    drag.to = (y / PITCH).round().clamp(0.0, (effects.len() - 1) as f32) as usize;
+                    drag.to = (y / pitch()).round().clamp(0.0, (effects.len() - 1) as f32) as usize;
                     held = Some((drag.index, 0.0, y, drag.to));
                 }
                 Some(true) => {
@@ -300,7 +307,7 @@ impl Rows {
                     held = Some((
                         drag.index,
                         x - x.signum() * SLOP.min(x.abs()),
-                        drag.index as f32 * PITCH,
+                        drag.index as f32 * pitch(),
                         drag.index,
                     ));
                 }
@@ -320,7 +327,7 @@ impl Rows {
                 row.lift.advance(1.0, 26.0, dt);
             } else {
                 moving |= row.x.advance(0.0, 20.0, dt);
-                moving |= row.y.advance(slot as f32 * PITCH, 20.0, dt);
+                moving |= row.y.advance(slot as f32 * pitch(), 20.0, dt);
                 moving |= row.lift.advance(0.0, 18.0, dt);
             }
             moving |= row.shown.advance(1.0, 18.0, dt);
@@ -545,7 +552,7 @@ impl YapApp {
             self.animating |= list.step(&chain.effects, selected, drag, dt);
         }
         let width = dp(list.scroll.bounds().size.width).max(1.0);
-        let height = (chain.effects.len() as f32 * PITCH - (PITCH - ROW)).max(0.0);
+        let height = (chain.effects.len() as f32 * pitch() - (pitch() - row_height())).max(0.0);
         let mut content = div().relative().flex_none().w_full().h(px(height));
 
         if highlight && !chain.effects.is_empty() && held.is_none_or(|(index, _)| index != selected)
@@ -556,7 +563,7 @@ impl YapApp {
                     .top(px(list.pill_y))
                     .left(px(list.rows[selected].x.at))
                     .w_full()
-                    .h(px(ROW))
+                    .h(px(row_height()))
                     .rounded(px(12.0))
                     .bg(p.card_selected_bg),
             );
@@ -679,27 +686,22 @@ impl YapApp {
                     }),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(
-                        div()
-                            .id("effect-list")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .overflow_x_hidden()
-                            .track_scroll(&scroll)
-                            .child(content)
-                            .when(chain.effects.is_empty(), |el| {
-                                el.child(div().p_4().child(text(
-                                    "No effects yet",
-                                    12.5,
-                                    p.text_secondary,
-                                )))
-                            }),
-                    )
-                    .child(scroll_fades(&scroll, p.window_bg)),
+                div().flex_1().min_h_0().relative().child(
+                    div()
+                        .id("effect-list")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .overflow_x_hidden()
+                        .track_scroll(&scroll)
+                        .child(content)
+                        .when(chain.effects.is_empty(), |el| {
+                            el.child(div().p_4().child(text(
+                                "No effects yet",
+                                12.5,
+                                p.text_secondary,
+                            )))
+                        }),
+                ),
             )
     }
 
@@ -710,7 +712,7 @@ impl YapApp {
             .top(px(y))
             .left_0()
             .w_full()
-            .h(px(ROW))
+            .h(px(row_height()))
             .px_4()
             .rounded(px(12.0))
             .bg(p.red.opacity(shown * if ready { 0.34 } else { 0.16 }))
@@ -731,7 +733,7 @@ impl YapApp {
             .top(px(row.y.at))
             .left(px(row.x.at))
             .w_full()
-            .h(px(ROW))
+            .h(px(row_height()))
             .px_2()
             .rounded(px(12.0))
             .opacity(row.shown.at.clamp(0.0, 1.0))
@@ -748,7 +750,7 @@ impl YapApp {
         let ring = row.ring.at.clamp(0.0, 1.0);
         div()
             .relative()
-            .size(px(38.0))
+            .size(px(pick(38.0, 28.0)))
             .flex_none()
             .when(ring > 0.01, |el| {
                 el.child(div().absolute().inset_0().child(render_mix_ring(
@@ -765,7 +767,7 @@ impl YapApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon(effect_icon(effect), px(18.0), ink)),
+                    .child(icon(effect_icon(effect), px(pick(18.0, 14.0)), ink)),
             )
     }
 
@@ -773,13 +775,18 @@ impl YapApp {
         div()
             .flex_1()
             .min_w_0()
+            // A compact row has one line: the name, then what there is room for.
+            .when(dense(), |el| {
+                el.flex().items_baseline().gap_2().overflow_hidden()
+            })
             .child(
                 text(
                     name,
-                    13.5,
+                    pick(13.5, 13.0),
                     if on { p.text_primary } else { p.text_tertiary },
                 )
                 .font_weight(FontWeight::SEMIBOLD)
+                .when(dense(), |el| el.min_w_0().max_w_full().flex_shrink_0())
                 .truncate(),
             )
             .child(
@@ -788,6 +795,7 @@ impl YapApp {
                     11.5,
                     if problem { p.amber } else { p.text_secondary },
                 )
+                .min_w_0()
                 .truncate(),
             )
     }
@@ -1031,11 +1039,11 @@ mod tests {
     fn only_rows_in_view_are_drawn() {
         let drawn = |top: f32| {
             (0..16)
-                .filter(|i| in_view(*i as f32 * PITCH, top, 300.0))
+                .filter(|i| in_view(*i as f32 * pitch(), top, 300.0))
                 .collect::<Vec<_>>()
         };
         assert_eq!(drawn(0.0), [0, 1, 2, 3, 4, 5, 6]);
-        assert_eq!(drawn(16.0 * PITCH - 300.0).last(), Some(&15));
+        assert_eq!(drawn(16.0 * pitch() - 300.0).last(), Some(&15));
         assert!(
             in_view(9000.0, 0.0, 0.0),
             "all of them before the list has a size"

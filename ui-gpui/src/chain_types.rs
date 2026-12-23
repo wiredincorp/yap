@@ -14,6 +14,7 @@ pub enum EffectKind {
     Limiter,
     Plugin,
     NoiseSuppression,
+    Pitch,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +102,9 @@ pub struct EffectConfig {
     /// The level of a whole EQ, such as a headphone correction's preamp.
     #[serde(skip_serializing_if = "is_zero")]
     pub output_db: f32,
+    /// How far a pitch effect moves it; 12 is an octave.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub semitones: f32,
     /// A name of its own, such as the headphones a correction is for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -139,6 +143,7 @@ impl Default for EffectConfig {
             voice_aware: false,
             bands: None,
             output_db: 0.0,
+            semitones: 0.0,
             label: None,
             plugin: None,
         }

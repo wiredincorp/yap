@@ -14,13 +14,13 @@ use crate::app::{Drag, EditTarget, Ghost, YapApp};
 use crate::hotkeys;
 use crate::icons::icon;
 use crate::menu::{Action, MenuKind};
-use crate::scale::{dp, px};
+use crate::scale::{dense, dp, px};
 use crate::store::{MAX_SOUNDS, PAD_COLORS, SOUND_EXTENSIONS, SoundClip, import_sound, wave_peaks};
 use crate::theme::Palette;
 use crate::ui::{accent_button, button, card, icon_button, id, lit_button, text, title};
 use crate::values::ValueId;
 
-const VIEWS: [&str; 4] = ["Small", "Medium", "Large", "List"];
+pub const VIEWS: [&str; 4] = ["Small", "Medium", "Large", "List"];
 const WAVE_BARS: usize = 220;
 
 #[derive(Clone)]
@@ -48,7 +48,8 @@ impl YapApp {
         }
         if let Some(clip) = self.board.clip(clip) {
             let params = self.sound_params(clip);
-            self.engine.request("sounds", "sounds.play", params);
+            // Its own tag: asking for what plays stays quiet about errors, this must not.
+            self.engine.request("sound.played", "sounds.play", params);
         }
     }
 
@@ -149,27 +150,30 @@ impl YapApp {
         cx.notify();
     }
 
+    pub fn board_view(&self) -> usize {
+        self.prefs
+            .text("SoundboardView")
+            .and_then(|v| VIEWS.iter().position(|n| *n == v))
+            .unwrap_or(1)
+    }
+
     pub fn render_soundboard(
         &mut self,
         cx: &mut Context<Self>,
         p: Palette,
     ) -> impl IntoElement + use<> {
         let compact = self.compact;
-        let view = self
-            .prefs
-            .text("SoundboardView")
-            .and_then(|v| VIEWS.iter().position(|n| *n == v))
-            .unwrap_or(1);
+        let view = self.board_view();
         let playing = !self.playing.is_empty();
         let left = div()
             .flex()
-            .flex_wrap()
+            .flex_none()
             .items_center()
             .gap_2()
             .child(
                 button("add-sounds", p)
                     .child(icon("icons/plus.svg", px(13.0), p.accent))
-                    .child("Add sounds")
+                    .when(!compact, |el| el.child("Add sounds"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.run(Action::ImportSounds, window, cx)
                     })),
@@ -181,7 +185,7 @@ impl YapApp {
                         px(13.0),
                         if playing { p.on_warm } else { p.text_secondary },
                     ))
-                    .child("Stop all")
+                    .when(!compact, |el| el.child("Stop all"))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.run(Action::StopSounds, window, cx)),
                     ),
@@ -193,28 +197,46 @@ impl YapApp {
                     p.text_secondary,
                 ))
             });
+        let volume = self.slider(ValueId::BoardVolume, cx, p);
         let right = div()
             .flex()
-            .flex_wrap()
+            .min_w_0()
             .items_center()
             .gap_2()
+            .when(compact, |el| el.flex_1())
             .child(icon("icons/speaker.svg", px(15.0), p.text_secondary))
-            .child(self.slider(ValueId::BoardVolume, cx, p).w(px(130.0)))
+            .child(if compact {
+                volume.flex_1().min_w(px(60.0))
+            } else {
+                volume.w(px(130.0))
+            })
             .child(self.value_chip(&ValueId::BoardVolume, 12.0, cx, p))
-            .child(
-                icon_button("sort", "icons/sort.svg", p.text_secondary, p).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.board.sort_by_color();
-                        this.say("Sorted by colour");
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                self.choices("pad-size", &VIEWS, Some(view), cx, p, |this, choice| {
-                    this.prefs.set("SoundboardView", json!(VIEWS[choice]));
-                }),
-            );
+            .map(|el| {
+                if compact {
+                    el.child(
+                        self.picker("board-view", MenuKind::BoardView, None, VIEWS[view], cx, p)
+                            .flex_none(),
+                    )
+                } else {
+                    el.child(
+                        icon_button("sort", "icons/sort.svg", p.text_secondary, p).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.run(Action::SortSounds, window, cx)
+                            }),
+                        ),
+                    )
+                    .child(self.choices(
+                        "pad-size",
+                        &VIEWS,
+                        Some(view),
+                        cx,
+                        p,
+                        |this, choice| {
+                            this.prefs.set("SoundboardView", json!(VIEWS[choice]));
+                        },
+                    ))
+                }
+            });
 
         let clips = self.board.clips.clone();
         let mut pads = div().flex().flex_wrap().gap_2();
@@ -244,14 +266,13 @@ impl YapApp {
                 div()
                     .flex_none()
                     .flex()
-                    .when(compact, |el| el.flex_col())
                     .justify_between()
                     .gap_2()
                     .child(left)
                     .child(right),
             )
             .child(
-                self.scrolling("pads", false, p, |el| {
+                self.scrolling("pads", |el| {
                     el.map(|el| {
                         if empty {
                             el.flex()
@@ -284,7 +305,13 @@ impl YapApp {
         p: Palette,
     ) -> impl IntoElement + use<> {
         let list = view == 3;
-        let (least, height) = [(130.0, 62.0), (168.0, 96.0), (226.0, 140.0), (290.0, 46.0)][view];
+        let (least, height) = if dense() {
+            [(104.0, 36.0), (130.0, 58.0), (190.0, 100.0), (230.0, 32.0)][view]
+        } else {
+            [(130.0, 62.0), (168.0, 96.0), (226.0, 140.0), (290.0, 46.0)][view]
+        };
+        // One line: only the name.
+        let single = !list && height < 50.0;
         // As many as fit, sharing the width evenly.
         let across = self
             .anchors
@@ -331,7 +358,7 @@ impl YapApp {
             clip.id.clone(),
             anchor.clone(),
         );
-        let ghost = clip.name.clone();
+        let (ghost, dropped) = (clip.name.clone(), clip.id.clone());
         let action = hotkeys::pad(&clip.id);
         let capturing = self.capturing.as_ref() == Some(&action);
         let hotkey = if capturing {
@@ -380,7 +407,11 @@ impl YapApp {
             })
             .drag_over::<DraggedSound>(move |s, _, _, _| s.bg(p.accent.opacity(0.3)))
             .on_drop(cx.listener(move |this, from: &DraggedSound, _, cx| {
-                if from.0 < this.board.clips.len() {
+                if from.0 == index {
+                    // GPUI calls it a drag after two pixels. Let go on itself,
+                    // it was a click with an unsteady hand.
+                    this.play_sound(&dropped);
+                } else if from.0 < this.board.clips.len() {
                     let clip = this.board.clips.remove(from.0);
                     this.board
                         .clips
@@ -429,11 +460,16 @@ impl YapApp {
                 div()
                     .relative()
                     .size_full()
-                    .px_3()
-                    .py_2()
+                    .map(|el| {
+                        if single {
+                            el.px_2()
+                        } else {
+                            el.px_3().when(!list, |el| el.py_2())
+                        }
+                    })
                     .flex()
                     .map(|el| {
-                        if list {
+                        if list || single {
                             el.items_center().gap_3()
                         } else {
                             el.flex_col().justify_between()
@@ -446,28 +482,34 @@ impl YapApp {
                             .when(list, |el| el.flex_1().pr(px(28.0)))
                             .child(name),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap_2()
-                            .when(progress.is_some(), |el| {
-                                el.child(icon("icons/stop.svg", px(11.0), ink))
-                            })
-                            .children(hotkey.map(|keys| text(keys, 11.0, faint)))
-                            .when(!capturing, |el| {
-                                el.child(text(seconds(clip.length_ms()), 11.0, faint))
-                            }),
-                    ),
+                    .when(!single || capturing, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap_2()
+                                .when(progress.is_some(), |el| {
+                                    el.child(icon("icons/stop.svg", px(11.0), ink))
+                                })
+                                .children(hotkey.map(|keys| text(keys, 11.0, faint)))
+                                .when(!capturing, |el| {
+                                    el.child(text(seconds(clip.length_ms()), 11.0, faint))
+                                }),
+                        )
+                    }),
             )
             .child(
                 div()
                     .absolute()
                     .right(px(4.0))
                     .map(|el| {
-                        if list {
-                            el.top(px(9.0))
+                        if single {
+                            el.top(px((height - 28.0) / 2.0))
+                                .bg(p.dialog_bg)
+                                .rounded(px(8.0))
+                        } else if list {
+                            el.top(px((height - 28.0) / 2.0))
                                 .mr(px(if progress.is_some() { 67.0 } else { 48.0 }))
                         } else {
                             el.bottom(px(3.0))

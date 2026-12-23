@@ -21,13 +21,17 @@ use crate::idle_apps::idle_app;
 use crate::ipc::AudioDeviceInfo;
 use crate::plugins::{Field, PluginGroup, View};
 use crate::presets::{STARTERS, new_effect, starter};
-use crate::scale::{dp, px};
+use crate::scale::{dp, pick, px};
 use crate::store::{PAD_COLORS, PluginEntry, new_id};
 use crate::theme::{Palette, take_keyboard};
-use crate::ui::{id, scroll_fades, text};
+use crate::ui::{id, text};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum MenuKind {
+    /// Every page of the window.
+    Pages,
+    /// How the soundboard shows its sounds.
+    BoardView,
     Input,
     Output,
     Preset,
@@ -130,6 +134,8 @@ pub enum Action {
     ToggleMonitor,
     ToggleBypass,
     StopSounds,
+    BoardView(usize),
+    SortSounds,
     PlaySound(String),
     RenameSound(String),
     ColorSound(String, Option<&'static str>),
@@ -193,7 +199,11 @@ pub fn item(section: &'static str, title: impl Into<String>, action: Action) -> 
 
 impl Item {
     fn height(&self) -> f32 {
-        if self.detail.is_empty() { LINE } else { ROW }
+        if self.detail.is_empty() {
+            line_height()
+        } else {
+            row_height()
+        }
     }
 
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
@@ -227,7 +237,7 @@ impl Item {
     }
 }
 
-pub const BUILT_INS: [(EffectKind, &str, &str, &str); 7] = [
+pub const BUILT_INS: [(EffectKind, &str, &str, &str); 8] = [
     (
         EffectKind::Gain,
         "Gain",
@@ -251,6 +261,12 @@ pub const BUILT_INS: [(EffectKind, &str, &str, &str); 7] = [
         "Noise suppression",
         "AI, removes background noise",
         "icons/denoise.svg",
+    ),
+    (
+        EffectKind::Pitch,
+        "Pitch",
+        "Higher or lower, up to two octaves",
+        "icons/pitch.svg",
     ),
     (
         EffectKind::Gate,
@@ -281,9 +297,15 @@ fn matches(query: &str, text: &str) -> bool {
         .all(|word| text.contains(word))
 }
 
-const ROW: f32 = 44.0;
-/// A row without a second line.
-const LINE: f32 = 34.0;
+fn row_height() -> f32 {
+    pick(44.0, 38.0)
+}
+
+/// The height of a row without a second line.
+fn line_height() -> f32 {
+    pick(34.0, 28.0)
+}
+
 /// The row of colours.
 const SWATCH: f32 = 22.0;
 const SWATCHES: f32 = SWATCH + 12.0;
@@ -379,6 +401,36 @@ impl YapApp {
         let settings = &self.audio.settings;
         let target = self.target();
         let mut items = match &menu.kind {
+            MenuKind::Pages => {
+                let mut items: Vec<Item> = MainTab::ALL
+                    .iter()
+                    .map(|tab| {
+                        item("Pages", tab.label(), Action::Tab(*tab))
+                            .icon(tab.icon())
+                            .checked(!self.settings_open && self.tab == *tab)
+                    })
+                    .collect();
+                items.extend(SettingsTab::ALL.iter().map(|tab| {
+                    item("Settings", tab.label(), Action::Settings(*tab))
+                        .icon(tab.icon())
+                        .checked(self.settings_open && self.settings_tab == *tab)
+                }));
+                items
+            }
+            MenuKind::BoardView => {
+                let shown = self.board_view();
+                let mut items: Vec<Item> = crate::soundboard::VIEWS
+                    .iter()
+                    .enumerate()
+                    .map(|(index, name)| {
+                        item("Show as", *name, Action::BoardView(index)).checked(index == shown)
+                    })
+                    .collect();
+                items.push(
+                    item("Order", "Sort by colour", Action::SortSounds).icon("icons/sort.svg"),
+                );
+                items
+            }
             MenuKind::Input => {
                 // A cable's recording side is where yap's own sound comes out.
                 let mut items = self.cable_items();
@@ -1236,6 +1288,14 @@ impl YapApp {
                 self.chain_changed(&ChainTarget::Mic);
             }
             Action::StopSounds => self.engine.request("sounds", "sounds.stop", json!({})),
+            Action::BoardView(view) => {
+                self.prefs
+                    .set("SoundboardView", json!(crate::soundboard::VIEWS[view]));
+            }
+            Action::SortSounds => {
+                self.board.sort_by_color();
+                self.say("Sorted by colour");
+            }
             Action::PlaySound(id) => self.play_sound(&id),
             Action::RenameSound(id) => {
                 let name = self
@@ -1468,7 +1528,7 @@ impl YapApp {
             names.len()
         };
         let searchable = menu.kind == MenuKind::AddEffect;
-        let filter = if searchable { ROW + 2.0 } else { 0.0 };
+        let filter = if searchable { row_height() + 2.0 } else { 0.0 };
         let wanted = 2.0 * PADDING
             + filter
             + items
@@ -1476,7 +1536,7 @@ impl YapApp {
                 .filter(|i| i.swatch.is_none())
                 .map(Item::height)
                 .sum::<f32>()
-                .max(LINE)
+                .max(line_height())
             + if items.iter().any(|i| i.swatch.is_some()) {
                 SWATCHES
             } else {
@@ -1492,7 +1552,7 @@ impl YapApp {
         let height = wanted
             .min(MAX_HEIGHT)
             .min(if down { below } else { above })
-            .max(ROW + 2.0 * PADDING);
+            .max(row_height() + 2.0 * PADDING);
         let width = (right - left)
             .max(if searchable { 300.0 } else { 236.0 })
             .min(window_width - 16.0);
@@ -1568,7 +1628,7 @@ impl YapApp {
             };
             list = list.child(
                 text(empty, 12.5, p.text_tertiary)
-                    .h(px(LINE))
+                    .h(px(line_height()))
                     .px_2()
                     .flex()
                     .items_center(),
@@ -1576,7 +1636,6 @@ impl YapApp {
         }
         let bounds = menu.bounds.clone();
         let query = menu.query.clone();
-        let fades = scroll_fades(&menu.scroll, p.dialog_bg);
         self.menu = Some(menu);
         Some(
             div()
@@ -1617,7 +1676,7 @@ impl YapApp {
                         .when(searchable, |el| {
                             el.child(self.render_filter(&query, "Search effects and plugins", p))
                         })
-                        .child(div().relative().flex_1().min_h_0().child(list).child(fades)),
+                        .child(div().relative().flex_1().min_h_0().child(list)),
                 ),
         )
     }
@@ -1629,7 +1688,7 @@ impl YapApp {
         p: Palette,
     ) -> impl IntoElement + use<> {
         div()
-            .h(px(ROW - 2.0))
+            .h(px(row_height() - 2.0))
             .mb(px(4.0))
             .flex_none()
             .px_2()
@@ -1674,13 +1733,12 @@ impl YapApp {
         if items.is_empty() {
             list = list.child(
                 text("Nothing found", 12.5, p.text_tertiary)
-                    .h(px(ROW))
+                    .h(px(row_height()))
                     .px_2()
                     .flex()
                     .items_center(),
             );
         }
-        let fades = scroll_fades(&search.scroll, p.dialog_bg);
         let query = search.query.clone();
         self.search = Some(search);
         Some(
@@ -1734,7 +1792,7 @@ impl YapApp {
                             "Search pages, effects, presets and sounds",
                             p,
                         ))
-                        .child(div().relative().flex_1().min_h_0().child(list).child(fades)),
+                        .child(div().relative().flex_1().min_h_0().child(list)),
                 ),
         )
     }

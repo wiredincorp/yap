@@ -80,6 +80,13 @@ pub fn breakdown(
                 name: "Noise suppression".to_owned(),
                 ms: effect.delay_samples(rate) as f32 * 1000.0 / rate as f32,
             }),
+            EffectKind::Pitch => Some(EffectDelay {
+                kind: EffectKind::Pitch,
+                id: None,
+                name: "Pitch".to_owned(),
+                ms: effect.delay_samples(rate) as f32 * 1000.0 / rate as f32,
+            })
+            .filter(|delay| delay.ms > 0.0),
             _ => None,
         })
         .collect();
