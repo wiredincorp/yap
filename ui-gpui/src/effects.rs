@@ -91,6 +91,12 @@ pub fn effect_summary(effect: &EffectConfig) -> String {
             format!("{:.1}:1 from {:.0} dB", effect.ratio, effect.threshold_db)
         }
         EffectKind::Limiter => format!("Ceiling {:.1} dB", effect.ceiling_db),
+        EffectKind::Pitch => match effect.semitones {
+            0.0 => "Unchanged".into(),
+            -12.0 => "An octave down".into(),
+            12.0 => "An octave up".into(),
+            steps => effect_spec(effect.kind, Param::Semitones).format(steps),
+        },
         EffectKind::NoiseSuppression => NOISE_MODES[noise_mode(effect)].0.into(),
         EffectKind::Plugin => effect
             .plugin
@@ -107,6 +113,7 @@ fn controls(kind: EffectKind) -> (Named, Named) {
     match kind {
         EffectKind::Gain => (&[(Param::Gain, "Gain")], &[]),
         EffectKind::NoiseSuppression => (&[(Param::Range, "Maximum reduction")], &[]),
+        EffectKind::Pitch => (&[(Param::Semitones, "Pitch")], &[]),
         EffectKind::HighPass => (
             &[(Param::Frequency, "Cut below")],
             &[(Param::Q, "Resonance")],
@@ -367,6 +374,37 @@ impl YapApp {
                     self.choices("slope", &slopes, active, cx, p, move |this, choice| {
                         this.update_effect(&owner, index, |e| e.slope_db = SLOPES[choice]);
                     }),
+                )
+            }
+            EffectKind::Pitch => {
+                const STEPS: [(&str, f32); 5] = [
+                    ("-2 oct", -24.0),
+                    ("-1 oct", -12.0),
+                    ("Normal", 0.0),
+                    ("+1 oct", 12.0),
+                    ("+2 oct", 24.0),
+                ];
+                let active = STEPS.iter().position(|(_, by)| *by == effect.semitones);
+                let owner = target.clone();
+                let row = self.choices(
+                    "octaves",
+                    &STEPS.map(|(name, _)| name),
+                    active,
+                    cx,
+                    p,
+                    move |this, choice| {
+                        this.update_effect(&owner, index, |e| e.semitones = STEPS[choice].1);
+                    },
+                );
+                Some(
+                    row.flex_col().items_center().gap_2().child(
+                        text(
+                            "Others hear you about 10 ms later while it is on.",
+                            12.5,
+                            p.text_secondary,
+                        )
+                        .text_center(),
+                    ),
                 )
             }
             EffectKind::Compressor => {

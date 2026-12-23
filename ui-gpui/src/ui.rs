@@ -2,13 +2,12 @@
 //! hovered and selected states differ by background alone.
 
 use gpui::{
-    AnyElement, Background, Context, Div, ElementId, FontWeight, Hsla, MouseButton, MouseDownEvent,
-    ScrollEvent, ScrollHandle, SharedString, Stateful, canvas, div, linear_color_stop,
-    linear_gradient, prelude::*,
+    AnyElement, Context, Div, ElementId, FontWeight, Hsla, MouseButton, MouseDownEvent,
+    ScrollEvent, SharedString, Stateful, canvas, div, prelude::*,
 };
 
 use crate::app::{Drag, EditTarget, YapApp};
-use crate::controls::{render_rotary_knob, render_slider, render_vertical_fader};
+use crate::controls::{SLIDER_INSET, render_rotary_knob, render_slider, render_vertical_fader};
 use crate::icons::icon;
 use crate::menu::MenuKind;
 use crate::scale::{dp, px};
@@ -28,6 +27,12 @@ pub fn title(content: impl Into<SharedString>, size: f32, p: Palette) -> Div {
 
 /// A button without a resting background.
 pub fn quiet(id: impl Into<ElementId>, p: Palette) -> Stateful<Div> {
+    hover_button(id, p.quiet_hover_bg)
+}
+
+/// A quiet button with its own color under the pointer. An element takes one
+/// hover style, so it can't be changed afterwards.
+pub fn hover_button(id: impl Into<ElementId>, hover: Hsla) -> Stateful<Div> {
     div()
         .id(id)
         .h(px(34.0))
@@ -36,16 +41,34 @@ pub fn quiet(id: impl Into<ElementId>, p: Palette) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(move |s| s.bg(p.quiet_hover_bg))
+        .hover(move |s| s.bg(hover))
 }
 
 pub fn button(id: impl Into<ElementId>, p: Palette) -> Stateful<Div> {
+    lit_button(id, false, p)
+}
+
+/// A button filled with the warm color while `lit`, such as one that mutes.
+pub fn lit_button(id: impl Into<ElementId>, lit: bool, p: Palette) -> Stateful<Div> {
+    if lit {
+        filled_button(id, p.warm, p.warm, p.on_warm)
+    } else {
+        filled_button(id, p.button_bg, p.button_hover_bg, p.text_primary)
+    }
+}
+
+/// A button in the accent color, for what a page leads to.
+pub fn accent_button(id: impl Into<ElementId>, p: Palette) -> Stateful<Div> {
+    filled_button(id, p.accent, p.accent.opacity(0.88), p.on_accent)
+}
+
+fn filled_button(id: impl Into<ElementId>, fill: Hsla, hover: Hsla, ink: Hsla) -> Stateful<Div> {
     div()
         .id(id)
         .h(px(34.0))
         .px_3()
         .rounded(px(8.0))
-        .bg(p.button_bg)
+        .bg(fill)
         .flex()
         .flex_none()
         .items_center()
@@ -53,8 +76,8 @@ pub fn button(id: impl Into<ElementId>, p: Palette) -> Stateful<Div> {
         .gap_2()
         .cursor_pointer()
         .text_size(px(12.5))
-        .text_color(p.text_primary)
-        .hover(move |s| s.bg(p.button_hover_bg))
+        .text_color(ink)
+        .hover(move |s| s.bg(hover))
 }
 
 pub fn icon_button(
@@ -93,71 +116,20 @@ pub fn id(name: impl Into<String>) -> ElementId {
     ElementId::Name(SharedString::from(name.into()))
 }
 
-/// How far from its edge a scrolling area fades.
-const FADE: f32 = 30.0;
-
-/// The colour behind an area, from `from` at the far end to `to` at the edge.
-/// GPUI cannot mask what scrolls, so this covers it instead.
-pub fn fade(behind: Hsla, top_down: bool, from: f32, to: f32) -> Background {
-    let shade = |alpha: f32| behind.alpha(alpha);
-    linear_gradient(
-        if top_down { 180.0 } else { 0.0 },
-        linear_color_stop(shade(from), 0.0),
-        linear_color_stop(shade(to), 1.0),
-    )
-}
-
-/// How much is scrolled away above and below, 0 to 1 over the first pixels.
-fn hidden(handle: &ScrollHandle) -> (f32, f32) {
-    let above = -dp(handle.offset().y);
-    let below = dp(handle.max_offset().y) - above;
-    (
-        (above / FADE).clamp(0.0, 1.0),
-        (below / FADE).clamp(0.0, 1.0),
-    )
-}
-
-/// Fades to lay over a scrolling area, in a `relative` parent of its size.
-/// `behind` is the colour the area lies on.
-pub fn scroll_fades(handle: &ScrollHandle, behind: Hsla) -> Div {
-    let (above, below) = hidden(handle);
-    let edge = |height: f32| div().absolute().left_0().w_full().h(px(height));
-    div()
-        .absolute()
-        .inset_0()
-        .when(above > 0.0, |el| {
-            el.child(edge(FADE).top_0().bg(fade(behind, false, 0.0, above)))
-        })
-        .when(below > 0.0, |el| {
-            el.child(edge(FADE).bottom_0().bg(fade(behind, true, 0.0, below)))
-        })
-}
-
 impl YapApp {
-    /// A scrolling area that fills its parent and fades at its ends.
-    /// `titled`: it ends at the title bar, which then shades with it.
+    /// A scrolling area that fills its parent.
     pub fn scrolling(
         &mut self,
         key: &'static str,
-        titled: bool,
-        p: Palette,
         build: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
     ) -> Div {
         let handle = self.scrolls.entry(key).or_default().clone();
-        if titled {
-            self.under_title = hidden(&handle).0;
-        }
         let area = div()
             .id(key)
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&handle);
-        div()
-            .relative()
-            .size_full()
-            .min_h_0()
-            .child(build(area))
-            .child(scroll_fades(&handle, p.window_bg))
+        div().relative().size_full().min_h_0().child(build(area))
     }
 
     /// Remembers where its parent is on screen, under `key`. The parent must
@@ -476,6 +448,39 @@ impl YapApp {
         self.sliding(value, key.clone(), false, cx)
             .h(px(24.0))
             .child(render_slider(norm, spec.rest(), p.accent, p))
+            .child(self.track(key))
+    }
+
+    /// A mixer level lying down, with the live level as a line under it.
+    pub fn level(
+        &self,
+        value: ValueId,
+        signal: f32,
+        color: Hsla,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> Stateful<Div> {
+        let spec = self.spec(&value);
+        let norm = spec.norm(self.value(&value));
+        let key = format!("slider {value:?}");
+        self.sliding(value, key.clone(), false, cx)
+            .h(px(24.0))
+            .child(render_slider(norm, spec.rest(), color, p))
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left(px(SLIDER_INSET))
+                    .right(px(SLIDER_INSET))
+                    .h(px(2.0))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui::relative((signal * norm).clamp(0.0, 1.0)))
+                            .rounded_full()
+                            .bg(color.opacity(0.7)),
+                    ),
+            )
             .child(self.track(key))
     }
 

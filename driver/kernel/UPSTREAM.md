@@ -9,7 +9,7 @@ The Microsoft Public License is preserved verbatim in
 Source under this directory, including sample modifications, is distributed
 under that license. The independent `driver/shared` transport and clock code,
 user-mode tests and PowerShell tooling retain their MIT OR Apache-2.0 notices.
-None of this component is linked into the Rust engine or WinUI application.
+None of this component is linked into the Rust engine or application.
 
 Imported: sample `Main`, `Filters`, `Inc`, and the `hw`/`kshelper` utilities.
 Not imported: audio file writer, sine generator, sample project/solution files,

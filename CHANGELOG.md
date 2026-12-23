@@ -28,6 +28,23 @@
 - **Set up for you**: yap turns the cable on, matches both sides and fixes its level. If something changes later, there's a **Fix** button.
 - **Another one is a click away**: with a cable installed, the **+** beside **Virtual mic** shows more you can get.
 
+### Mixer, effects and small windows
+
+- **Apps show up in the mixer by themselves.** Every app that plays sound has a strip,
+  at zero. Nobody else hears it until you raise its slider or choose **Share**.
+- **Hide from the mixer**, in the menu of a strip, keeps an app out. **Hidden apps**
+  brings it back. Parts of Windows start out hidden.
+- **Pitch effect.** Makes a voice higher or lower, up to two octaves either way. It
+  adds about 10 ms of delay. Older versions of yap can't open a preset that uses it.
+- **Works in much smaller windows**, down to 330 by 340. The tabs become one menu,
+  and the mixer turns into a list.
+- **Compact lists.** Effects, sounds, plugins, menus and mixer strips take less room in
+  a small window. **Settings › Appearance › Lists** turns that on or off for good.
+- **Tidier title bar.** The tabs start at the left, and Settings has its own button.
+- **Sounds play when the mouse moves a little during a click.** If a sound can't play,
+  yap now says why.
+- The faded edges on lists are gone.
+
 ## 1.6.0-a
 
 yap has a new app. It opens about twice as fast, looks simpler and keeps your

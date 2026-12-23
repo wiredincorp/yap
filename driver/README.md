@@ -123,4 +123,4 @@ is not a Microsoft signature or permission to load on a retail machine. See the
 The Microsoft sample-derived [kernel source](kernel/UPSTREAM.md) is MS-PL, with
 its license retained and copied into each package. Original shared transport,
 clock, user-mode tests and tooling are MIT OR Apache-2.0. Kernel code is neither
-compiled into nor linked with the Rust engine or WinUI app.
+compiled into nor linked with the Rust engine or app.

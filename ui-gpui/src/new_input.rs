@@ -128,6 +128,10 @@ pub struct NewInputs {
 }
 
 impl NewInputs {
+    pub fn is_asking(&self) -> bool {
+        !self.asking.is_empty()
+    }
+
     /// Takes a new list of devices, with the input in use.
     pub fn update(&mut self, prefs: &mut Prefs, devices: &[AudioDeviceInfo], used: Option<&str>) {
         let mut seen: Option<Vec<Seen>> = prefs

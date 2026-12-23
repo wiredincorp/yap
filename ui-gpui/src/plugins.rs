@@ -16,14 +16,16 @@ use serde_json::json;
 use crate::app::{Edit, EditTarget, YapApp};
 use crate::icons::icon;
 use crate::menu::{Action, MenuKind};
-use crate::scale::{dp, px};
+use crate::scale::{dense, dp, pick, px};
 use crate::store::{PluginEntry, plugin_folders, read_data, write_data};
 use crate::theme::{Palette, take_keyboard};
-use crate::ui::{Tip, button, card, icon_button, id, quiet, scroll_fades, text};
+use crate::ui::{Tip, button, card, hover_button, icon_button, id, quiet, text};
 
 const SHELF: &str = "plugin-library.json";
 const RECENT: usize = 6;
-const ROW: f32 = 50.0;
+fn row_height() -> f32 {
+    pick(50.0, 36.0)
+}
 /// From this width the ways to narrow the list have a side of their own.
 const TWO_PANES: f32 = 860.0;
 
@@ -630,16 +632,18 @@ impl YapApp {
             |view: View, name: String, glyph: &'static str, count: usize, group: Option<String>| {
                 let on = view == current;
                 let key = format!("library {view:?}");
-                quiet(id(key), p)
+                let hover = if on {
+                    p.card_selected_bg
+                } else {
+                    p.quiet_hover_bg
+                };
+                hover_button(id(key), hover)
                     .w_full()
                     .flex_none()
                     .px_2()
                     .gap_2()
                     .justify_start()
-                    .when(on, |el| {
-                        el.bg(p.card_selected_bg)
-                            .hover(move |s| s.bg(p.card_selected_bg))
-                    })
+                    .when(on, |el| el.bg(p.card_selected_bg))
                     .child(icon(
                         glyph,
                         px(15.0),
@@ -721,7 +725,7 @@ impl YapApp {
             .child(icon("icons/plus.svg", px(15.0), p.accent))
             .child(text("Add a folder", 12.5, p.accent))
             .on_click(cx.listener(|this, _, _, cx| this.add_plugin_folder(cx)));
-        self.scrolling("library-side", false, p, move |el| {
+        self.scrolling("library-side", move |el| {
             el.flex()
                 .flex_col()
                 .gap(px(2.0))
@@ -905,7 +909,6 @@ impl YapApp {
         };
         let wide = width - if two { 260.0 } else { 0.0 } >= 640.0;
         let scroll = self.library.scroll.clone();
-        let fades = scroll.0.borrow().base_handle.clone();
         let rows = uniform_list(
             "library-rows",
             count,
@@ -942,7 +945,7 @@ impl YapApp {
                     13.0,
                     p.text_secondary,
                 )),
-                None => el.child(rows).child(scroll_fades(&fades, p.window_bg)),
+                None => el.child(rows),
             });
         let search = self.render_library_search(cx, p);
         let main = div()
@@ -1037,7 +1040,7 @@ impl YapApp {
         div()
             .id(id(format!("row {anchor}")))
             .group(hover.clone())
-            .h(px(ROW))
+            .h(px(row_height()))
             .w_full()
             .px_2()
             .rounded(px(10.0))
@@ -1096,6 +1099,13 @@ impl YapApp {
                                     .min_w_0()
                                     .truncate(),
                             )
+                            .when(!detail.is_empty() && dense(), |el| {
+                                el.child(
+                                    text(detail.clone(), 11.0, p.text_tertiary)
+                                        .min_w_0()
+                                        .truncate(),
+                                )
+                            })
                             .when(new, |el| {
                                 el.child(
                                     text("New", 10.5, p.accent)
@@ -1107,8 +1117,8 @@ impl YapApp {
                                 )
                             }),
                     )
-                    .when(!detail.is_empty(), |el| {
-                        el.child(text(detail, 11.5, p.text_tertiary).truncate())
+                    .when(!detail.is_empty() && !dense(), |el| {
+                        el.child(text(detail.clone(), 11.5, p.text_tertiary).truncate())
                     }),
             )
             .when(wide, |el| {
@@ -1184,7 +1194,7 @@ impl YapApp {
         let file = path.rsplit('\\').next().unwrap_or(&path).to_owned();
         Some(
             quiet(id(format!("problem {path}")), p)
-                .h(px(ROW))
+                .h(px(row_height()))
                 .w_full()
                 .px_3()
                 .gap_3()

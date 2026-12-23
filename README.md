@@ -26,7 +26,7 @@ for Windows 11.
 
 - **A new app.** Same yap underneath, with your settings, presets and sounds.
 - **Opens about twice as fast**: 0.25 seconds instead of 0.57 on the same PC.
-- **Smaller and simpler to install**: about 45 MB instead of 223 MB, and no .NET.
+- **Smaller and simpler to install**: about 47 MB instead of 212 MB, and no .NET.
 - **Tabs at the top** for Mic, Headphones, Mixer and Soundboard.
 - **Long effect lists scroll**, and the wheel over an effect's icon sets its amount.
 
@@ -47,7 +47,7 @@ changelog.
 ![The Mic tab with five effects and the equalizer open](assets/screenshots/yap-mic.png)
 
 - **Effects:** noise suppression, high-pass, gate, equalizer (up to 16 bands),
-  compressor, gain and limiter.
+  compressor, gain, limiter, and pitch up to two octaves up or down.
 - **Your plugins:** VST3 and VST2 plugins run in the same list, with their own
   windows. Each one is tried in a separate process first. If one crashes, the
   rest keeps playing.
@@ -73,7 +73,8 @@ changelog.
 
 - Every sound has two sliders: **Others** for your call or stream, **You** for
   your own ears.
-- Share music, a game or a browser. Each app gets its own strip.
+- Music, games and browsers show up by themselves, each with its own strip. Nobody
+  else hears an app until you raise its slider.
 - Add a second mic or instrument.
 - Hold a strip and drag it to put them in your order.
 - **Extra mixes** send their own levels to a recorder or a second app.
@@ -104,7 +105,7 @@ changelog.
 - **Keeps running** in the notification area when you close the window.
 - **Lock the Windows mic level** so chat apps can't change it.
 - **Your look:** light or dark, and Solid, Mica, Mica Alt or Acrylic backgrounds,
-  at 100% to 150% size.
+  at 100% to 150% size. Lists can be roomy or compact, and small windows work too.
 
 <p>
   <img src="assets/screenshots/yap-narrow-effects.png" width="210" alt="Effects in a narrow window">

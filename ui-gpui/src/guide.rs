@@ -15,7 +15,7 @@ use crate::menu::{Action, MenuKind};
 use crate::presets::STARTERS;
 use crate::scale::{dp, px};
 use crate::theme::Palette;
-use crate::ui::{button, icon_button, id, quiet, text, title};
+use crate::ui::{accent_button, button, icon_button, id, quiet, text, title};
 
 const TITLES: [&str; 5] = [
     "Welcome to yap",
@@ -775,14 +775,11 @@ impl YapApp {
 
 /// The one button a page leads to.
 fn primary(key: &'static str, label: &'static str, p: Palette) -> gpui::Stateful<Div> {
-    button(key, p)
+    accent_button(key, p)
         .h(px(40.0))
         .px_5()
         .rounded(px(10.0))
-        .bg(p.accent)
-        .text_color(p.on_accent)
         .font_weight(FontWeight::SEMIBOLD)
-        .hover(move |s| s.bg(p.accent.opacity(0.88)))
         .child(label)
 }
 

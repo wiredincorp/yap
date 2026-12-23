@@ -71,7 +71,7 @@ export const SPECS: [string, string][] = [
   ['Platform', 'Windows 11 x64'],
   ['Interface', 'Native, drawn on the GPU (GPUI, Rust)'],
   ['Audio engine', 'Rust, separate process'],
-  ['Effects', 'Noise suppression, high-pass, gate, 16-band EQ, compressor, gain, limiter'],
+  ['Effects', 'Noise suppression, high-pass, gate, 16-band EQ, compressor, gain, limiter, pitch'],
   ['Plugins', 'VST3 and VST2, sandboxed before joining the chain'],
   ['Routing', 'VB-CABLE, Virtual Audio Cable, Steam'],
   ['Presets', 'Five starting points, plus your own'],
@@ -79,6 +79,6 @@ export const SPECS: [string, string][] = [
   ['Soundboard', 'Up to 96 sounds'],
   ['Hotkeys', 'From any app, with side mouse buttons'],
   ['Status', 'Alpha'],
-  ['Install', 'About 45 MB, per user, no admin prompt'],
+  ['Install', 'About 47 MB, per user, no admin prompt'],
   ['License', 'MIT OR Apache-2.0'],
 ];

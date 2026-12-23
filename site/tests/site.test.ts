@@ -137,4 +137,20 @@ describe('docs, theme, and visual constraints', () => {
     expect(docsHtml).toContain('id="app-audio"');
     expect(docsHtml).toContain('href="#install-and-update"');
   });
+
+  test('both pages name one address, which the sitemap lists', () => {
+    const sitemap = readFileSync(join(SITE_DIR, 'public/sitemap.xml'), 'utf8');
+    for (const [file, path] of [['index.html', '/'], ['docs/index.html', '/docs/']]) {
+      const html = readFileSync(join(SITE_DIR, 'dist', file), 'utf8');
+      const url = `https://www.yap.rip${path}`;
+      expect(html).toContain(`<link rel="canonical" href="${url}" />`);
+      expect(html).toContain(`<meta property="og:url" content="${url}" />`);
+      expect(sitemap).toContain(`<loc>${url}</loc>`);
+      const description = html.match(/<meta name="description" content="([^"]+)"/)?.[1] ?? '';
+      expect(description.length).toBeGreaterThan(70);
+      expect(description.length).toBeLessThan(161);
+    }
+    const data = readFileSync(join(SITE_DIR, 'dist/index.html'), 'utf8').match(/ld\+json">([\s\S]+?)<\/script>/)?.[1];
+    expect(JSON.parse(data ?? '').name).toBe('yap');
+  });
 });

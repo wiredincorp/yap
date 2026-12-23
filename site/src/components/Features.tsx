@@ -183,7 +183,7 @@ export function Features() {
           <Shot
             label="Mixer"
             title="One slider for them. One for you."
-            body="Every app you share gets its own strip. Hold one and drag it to put them in your order."
+            body="Every app that plays sound shows up by itself. Nobody else hears it until you raise its slider."
             src="/shots/yap-mixer.png"
             alt="The Mixer tab with a strip each for a mic, a soundboard, a second input, a music app and a game"
             delay={0.08}

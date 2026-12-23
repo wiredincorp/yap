@@ -16,7 +16,7 @@ use crate::ipc::AudioDeviceInfo;
 use crate::menu::{Action, MenuKind};
 use crate::scale::px;
 use crate::theme::Palette;
-use crate::ui::{button, card, id, quiet, text, title};
+use crate::ui::{accent_button, button, card, id, quiet, text, title};
 use crate::values::{QUICK_EQ, ValueId};
 
 /// Larger than any setup: a file above this is something else.
@@ -227,7 +227,7 @@ impl YapApp {
                 .flex_none();
             let effects = self.render_effect_list(&target, cx, p);
             let key = self.render_key(p);
-            let area = self.scrolling("headphones", true, p, |el| {
+            let area = self.scrolling("headphones", |el| {
                 el.flex()
                     .flex_col()
                     .gap_3()
@@ -428,11 +428,8 @@ impl YapApp {
                     ),
             )
             .children(fix.map(|label| {
-                button("hp-fix", p)
-                    .bg(p.accent)
-                    .text_color(p.on_accent)
+                accent_button("hp-fix", p)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .hover(move |s| s.bg(p.accent.opacity(0.88)))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.headphone_route().is_err() {

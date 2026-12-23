@@ -1003,6 +1003,8 @@ async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) ->
         number("volume"),
     );
     let enabled = params.get("enabled").and_then(Value::as_bool);
+    let level = |key: &str| number(key).map(|v| v as f32);
+    let levels = (level("stream"), level("monitor"));
     let off_speakers = params.get("offSpeakers").and_then(Value::as_bool);
     let group = text("group");
     let output_patch = (method == "apps.setOutput").then(|| params.clone());
@@ -1050,6 +1052,11 @@ async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) ->
                     && !channels.has_group(group)
                 {
                     return Err("there is no such app group".to_owned());
+                }
+                // With levels it is shared at those, from its first sound on.
+                if enabled == Some(true) && (levels.0.is_some() || levels.1.is_some()) {
+                    crate::app_strips::share(&channels, &apps, &exe, name, levels)?;
+                    return Ok(json!({ "apps": apps.list(), "output": apps.output().state() }));
                 }
                 apps.set(
                     &exe,

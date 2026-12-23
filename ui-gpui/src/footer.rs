@@ -9,9 +9,9 @@ use crate::cables;
 use crate::controls::{Meter, render_studio_meter};
 use crate::icons::icon;
 use crate::menu::MenuKind;
-use crate::scale::px;
+use crate::scale::{pick, px};
 use crate::theme::Palette;
-use crate::ui::{id, quiet, text};
+use crate::ui::{hover_button, id, text};
 
 fn level_text(db: Option<f32>, running: bool) -> String {
     db.filter(|_| running)
@@ -53,24 +53,40 @@ impl YapApp {
                         .text_right(),
                 )
         };
-        let levels = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(meter("In", self.in_meter))
-            .child(meter("Out", self.out_meter));
+        let thin = |meter: Meter| {
+            div()
+                .h(px(5.0))
+                .w_full()
+                .child(render_studio_meter(meter.level, meter.hold, p))
+        };
+        let levels = if compact {
+            // Lines rather than bars: input over output.
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .child(thin(self.in_meter))
+                .child(thin(self.out_meter))
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(meter("In", self.in_meter))
+                .child(meter("Out", self.out_meter))
+        };
 
         let toggle = |key: &'static str, glyph: &'static str, on: Option<(Hsla, Hsla)>| {
             let (fill, ink) = on.unwrap_or((gpui::transparent_black(), p.text_primary));
-            quiet(key, p)
-                .size(px(44.0))
+            let hover = on.map_or(p.quiet_hover_bg, |_| fill.opacity(0.85));
+            hover_button(key, hover)
+                .size(px(pick(44.0, 38.0)))
                 .flex_none()
                 .rounded(px(12.0))
-                .when(on.is_some(), |el| {
-                    el.bg(fill).hover(move |s| s.bg(fill.opacity(0.85)))
-                })
+                .bg(fill)
                 .child(icon(glyph, px(18.0), ink))
         };
         let mute = toggle(
@@ -107,8 +123,12 @@ impl YapApp {
             .id("power")
             .relative()
             .overflow_hidden()
-            .h(px(44.0))
-            .w(px(if width < 460.0 { 44.0 } else { 104.0 }))
+            .h(px(pick(44.0, 38.0)))
+            .w(px(if width < 460.0 {
+                pick(44.0, 38.0)
+            } else {
+                pick(104.0, 92.0)
+            }))
             .flex_none()
             .rounded(px(12.0))
             .bg(p.button_bg)
@@ -154,20 +174,16 @@ impl YapApp {
             .w_full()
             .bg(p.footer_bg)
             .px_3()
-            .py(px(10.0));
+            .py(px(pick(10.0, 7.0)));
         if compact {
-            bar.flex()
-                .flex_col()
-                .gap_3()
-                .child(div().flex().child(levels))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(microphone.flex_1().min_w_0())
-                        .child(buttons),
-                )
+            bar.flex().flex_col().gap(px(7.0)).child(levels).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(microphone.flex_1().min_w_0())
+                    .child(buttons),
+            )
         } else {
             // As wide as the column above it.
             bar.flex()
@@ -197,7 +213,7 @@ impl YapApp {
         div()
             .id(id("input"))
             .relative()
-            .h(px(48.0))
+            .h(px(pick(48.0, 40.0)))
             .px_3()
             .rounded(px(12.0))
             .bg(if open { p.button_hover_bg } else { p.button_bg })
