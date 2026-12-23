@@ -2,6 +2,8 @@
 //! the soundboard folder and the plugin scan. Keys this app does not know are
 //! left as they are.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -227,9 +229,29 @@ pub struct Soundboard {
     pub folder: PathBuf,
     pub clips: Vec<SoundClip>,
     pub volume: f32,
+    /// Which pictures are there, and when that was looked up.
+    pictures: RefCell<HashMap<String, (Instant, bool)>>,
 }
 
 impl Soundboard {
+    /// The picture of a sound, if its file is there. Every pad asks in every
+    /// frame, so the disk is only looked at now and then.
+    pub fn picture_of(&self, clip: &SoundClip) -> Option<PathBuf> {
+        const FRESH: Duration = Duration::from_secs(2);
+        let name = clip.image.as_ref()?;
+        let file = self.folder.join(name);
+        let mut known = self.pictures.borrow_mut();
+        let there = match known.get(name) {
+            Some((at, there)) if at.elapsed() < FRESH => *there,
+            _ => {
+                let there = file.is_file();
+                known.insert(name.clone(), (Instant::now(), there));
+                there
+            }
+        };
+        there.then_some(file)
+    }
+
     pub fn load() -> Self {
         let folder = data_folder().join("Soundboard");
         let document: SoundboardDocument = fs::read_to_string(folder.join("soundboard.json"))
@@ -248,6 +270,7 @@ impl Soundboard {
             folder,
             clips,
             volume: document.volume.clamp(0.0, 2.0) as f32,
+            pictures: RefCell::default(),
         }
     }
 

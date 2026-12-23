@@ -528,8 +528,7 @@ impl YapApp {
 
     /// The file with a sound's picture, while it is there.
     fn picture_of(&self, clip: &SoundClip) -> Option<PathBuf> {
-        let file = self.board.folder.join(clip.image.as_ref()?);
-        file.is_file().then_some(file)
+        self.board.picture_of(clip)
     }
 
     fn render_pad(

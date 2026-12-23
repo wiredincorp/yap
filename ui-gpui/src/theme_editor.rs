@@ -2,8 +2,9 @@
 //! window its colour. What it changes shows at once, everywhere.
 
 use gpui::{
-    AnyElement, App, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
-    Window, div, linear_color_stop, linear_gradient, prelude::*, rgb, rgba,
+    AnyElement, App, Bounds, Context, Corners, Div, FontWeight, Hsla, MouseButton, MouseDownEvent,
+    Pixels, Point, Window, canvas, div, fill, linear_color_stop, linear_gradient, point,
+    prelude::*, rgb, rgba, size,
 };
 use serde_json::json;
 
@@ -517,104 +518,103 @@ fn swatch(color: u32, theme: &Theme, side: f32) -> Div {
         )
 }
 
-/// A small picture of the window in a theme's colours.
+/// A small picture of the window in a theme's colours. It is painted in one
+/// go: a page has dozens, each with more parts than are worth laying out.
 pub fn render_miniature(theme: &Theme) -> AnyElement {
-    let color = |layer: Layer| rgba(theme.colors.get(layer));
-    let line = |wide: f32, layer: Layer| {
-        div()
-            .h(px(3.0))
-            .w(px(wide))
-            .rounded(px(1.5))
-            .bg(color(layer))
+    let colors = theme.colors;
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| paint_miniature(&colors, bounds, window),
+    )
+    .h(px(74.0))
+    .w_full()
+    .into_any_element()
+}
+
+fn paint_miniature(colors: &Colors, bounds: Bounds<Pixels>, window: &mut Window) {
+    let seen = window.content_mask().bounds;
+    if !seen.intersects(&bounds) {
+        return;
+    }
+    let (wide, high) = (dp(bounds.size.width), dp(bounds.size.height));
+    let mut part = |[x, y, w, h]: [f32; 4], corners: Corners<Pixels>, color: u32| {
+        let at = point(bounds.left() + px(x), bounds.top() + px(y));
+        let area = Bounds::new(at, size(px(w), px(h)));
+        window.paint_quad(fill(area, rgba(color)).corner_radii(corners));
     };
-    let strip = |level: f32, layer: Layer| {
-        div()
-            .flex_1()
-            .rounded(px(4.0))
-            .bg(color(Layer::Card))
-            .p(px(4.0))
-            .flex()
-            .flex_col()
-            .justify_between()
-            .child(line(14.0, Layer::Text))
-            .child(
-                div()
-                    .h(px(4.0))
-                    .w_full()
-                    .rounded(px(2.0))
-                    .bg(color(Layer::Rail))
-                    .child(
-                        div()
-                            .h_full()
-                            .w(gpui::relative(level))
-                            .rounded(px(2.0))
-                            .bg(color(layer)),
-                    ),
-            )
+    let round = |radius: f32| Corners::all(px(radius));
+    let (none, corner) = (px(0.0), px(9.0));
+    let (title, foot) = (16.0, 13.0);
+    part(
+        [0.0, 0.0, wide, high],
+        round(9.0),
+        colors.get(Layer::Window) | 0xFF,
+    );
+    let top = Corners {
+        top_left: corner,
+        top_right: corner,
+        bottom_left: none,
+        bottom_right: none,
     };
-    div()
-        .h(px(74.0))
-        .w_full()
-        .rounded(px(9.0))
-        .overflow_hidden()
-        .bg(rgba(theme.colors.get(Layer::Window) | 0xFF))
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .h(px(16.0))
-                .flex_none()
-                .px(px(6.0))
-                .rounded_t(px(9.0))
-                .bg(color(Layer::TitleBar))
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .child(
-                    div()
-                        .h(px(7.0))
-                        .w(px(22.0))
-                        .rounded(px(3.0))
-                        .bg(color(Layer::Accent)),
-                )
-                .child(line(14.0, Layer::TextSoft))
-                .child(line(14.0, Layer::TextFaint)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .px(px(6.0))
-                .pb(px(5.0))
-                .flex()
-                .gap(px(4.0))
-                .child(strip(0.75, Layer::Accent))
-                .child(strip(0.5, Layer::Monitor))
-                .child(strip(0.62, Layer::Warm)),
-        )
-        .child(
-            div()
-                .h(px(13.0))
-                .flex_none()
-                .px(px(6.0))
-                .rounded_b(px(9.0))
-                .bg(color(Layer::Footer))
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(line(26.0, Layer::TextSoft))
-                .child(
-                    div().flex().gap(px(3.0)).children(
-                        [
-                            Layer::Band1,
-                            Layer::Band3,
-                            Layer::Band4,
-                            Layer::Band5,
-                            Layer::Band6,
-                        ]
-                        .map(|layer| div().size(px(4.0)).rounded_full().bg(color(layer))),
-                    ),
-                ),
-        )
-        .into_any_element()
+    part([0.0, 0.0, wide, title], top, colors.get(Layer::TitleBar));
+    part([6.0, 4.5, 22.0, 7.0], round(3.0), colors.get(Layer::Accent));
+    part(
+        [33.0, 6.5, 14.0, 3.0],
+        round(1.5),
+        colors.get(Layer::TextSoft),
+    );
+    part(
+        [52.0, 6.5, 14.0, 3.0],
+        round(1.5),
+        colors.get(Layer::TextFaint),
+    );
+
+    let strip = (wide - 12.0 - 8.0) / 3.0;
+    let tall = high - title - foot - 5.0;
+    let levels = [
+        (0.75, Layer::Accent),
+        (0.5, Layer::Monitor),
+        (0.62, Layer::Warm),
+    ];
+    for (index, (level, layer)) in levels.into_iter().enumerate() {
+        let x = 6.0 + index as f32 * (strip + 4.0);
+        let (rail, y) = (strip - 8.0, title + tall - 8.0);
+        part([x, title, strip, tall], round(4.0), colors.get(Layer::Card));
+        part(
+            [x + 4.0, title + 4.0, 14.0, 3.0],
+            round(1.5),
+            colors.get(Layer::Text),
+        );
+        part([x + 4.0, y, rail, 4.0], round(2.0), colors.get(Layer::Rail));
+        part(
+            [x + 4.0, y, rail * level, 4.0],
+            round(2.0),
+            colors.get(layer),
+        );
+    }
+
+    let bottom = Corners {
+        top_left: none,
+        top_right: none,
+        bottom_left: corner,
+        bottom_right: corner,
+    };
+    let y = high - foot;
+    part([0.0, y, wide, foot], bottom, colors.get(Layer::Footer));
+    part(
+        [6.0, y + 5.0, 26.0, 3.0],
+        round(1.5),
+        colors.get(Layer::TextSoft),
+    );
+    let dots = [
+        Layer::Band1,
+        Layer::Band3,
+        Layer::Band4,
+        Layer::Band5,
+        Layer::Band6,
+    ];
+    for (index, layer) in dots.into_iter().enumerate() {
+        let x = wide - 6.0 - 32.0 + index as f32 * 7.0;
+        part([x, y + 4.5, 4.0, 4.0], round(2.0), colors.get(layer));
+    }
 }
