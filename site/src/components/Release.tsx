@@ -13,7 +13,7 @@ export function Release() {
   return (
     <section id="new" className="bg-paper px-5 py-24 md:px-10 md:py-40">
       <div className="mx-auto max-w-[1400px]">
-        <p className="label text-ink/60">02 · New in 1.8.5</p>
+        <p className="label text-ink/60">02 · New in 1.8.5 and 1.8.6</p>
         <h2 className="display mt-5 text-[16vw] md:text-[7vw] lg:text-[6.5rem]">
           Your own
           <br />
@@ -48,7 +48,7 @@ export function Release() {
 
         <p className="mt-10 max-w-2xl text-[17px] leading-snug text-ink/70 md:text-[20px]">
           The equalizer has a new display, the footer parts go where you drag them, and a right-click on the logo checks
-          for updates. Themes come from{' '}
+          for updates. 1.8.6 makes the window much lighter on your processor. Themes come from{' '}
           <a href="https://open-vsx.org" className="underline">
             Open VSX
           </a>
