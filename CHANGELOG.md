@@ -1,6 +1,10 @@
 # Changelog
 
-## Next
+## 1.8.0-a
+
+yap rebuilds its equalizer with an accurate spectrum and dynamic bands, shows only
+apps making sound in the mixer, lets you arrange the footer, and warns about call
+echo. yap is still an alpha.
 
 ### Equalizer
 

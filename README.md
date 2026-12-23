@@ -16,20 +16,23 @@ yap cleans up your mic before anyone hears it. Pick your mic, add effects or
 your own plugins, and Discord, OBS and your games hear the result. It is free,
 for Windows 11.
 
-**Version 1.7.0-a** · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
+**Version 1.8.0-a** · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
 
 > [!NOTE]
 > yap is in **alpha**. It works day to day, but expect rough edges and changes
 > between builds. Please [report bugs and ideas](https://github.com/wiredincorp/yap/issues).
 
-## New in 1.7
+## New in 1.8
 
-- **Fewer dropouts and freezes.** A stuck plugin or driver no longer stops yap.
-- **Virtual cable setup.** Get VB-CABLE from the guide, and yap sets it up for you.
-- **Apps show up in the mixer by themselves**, at zero until you share them.
-- **Pitch effect**, up to two octaves higher or lower.
-- **Fits small windows**, with compact lists and a mixer that turns into a list.
-- **Asks about new mics** once, and never switches by itself.
+- **Rebuilt equalizer.** Shows the sound just before and after the EQ on its own dB
+  scale, with dynamic bands, left/right/mid/side, cuts up to 96 dB per octave, peak
+  grabbing and multi-band selection.
+- **Audible-only mixer.** Only apps making sound get a strip, and shorter strips wrap
+  into rows without getting cut off.
+- **Modular footer.** Move or hide parts, pick bars, waves or old-school block levels,
+  and view the musical key from any tab.
+- **Echo warnings.** Tells you when people in a call may hear themselves, with a
+  one-click fix and a popup over other windows.
 
 ### Why a new app in 1.6?
 
@@ -120,7 +123,7 @@ The screenshots use sample data.
 
 ## Install
 
-1. Get `yap-setup-1.7.0-a-x64-unsigned.exe` from
+1. Get `yap-setup-1.8.0-a-x64-unsigned.exe` from
    [Releases](https://github.com/wiredincorp/yap/releases).
 2. Run it. It installs for your account only, with no admin prompt.
 3. Windows may ask you to confirm, because the installer is not code-signed yet.
