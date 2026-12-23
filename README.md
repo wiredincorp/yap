@@ -52,6 +52,8 @@ changelog.
   rest keeps playing.
 - **Quick changes:** drag to reorder, pull sideways to remove, and scroll over an
   effect's icon to set how much of it you hear.
+- **Equalizer:** see the sound before and after it, grab a peak to make a band,
+  and let bands move only when the sound gets loud.
 - **Presets:** start from Clean voice, Broadcast, Podcast, Noisy room or Game
   chat, then save your own. Rename, copy, import and export them.
 - **Noise suppression** has three settings, from no added delay to the most

@@ -10,6 +10,7 @@ mod chain_types;
 mod controls;
 mod effects;
 mod eq_canvas;
+mod eq_editor;
 mod footer;
 mod guide;
 mod headphones;

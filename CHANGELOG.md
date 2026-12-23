@@ -2,6 +2,27 @@
 
 ## Next
 
+### Equalizer
+
+- **The spectrum is right.** It shows the sound just before and just after this EQ, not
+  the whole effect list, with levels in dB at the side and twice as many points. The
+  curve is drawn from the same filters that run on your sound.
+- **Set it up your way.** Click **Spectrum** for speed, detail, scale, tilt and freeze.
+- **Grab a peak.** Drag a peak of the spectrum, or the curve itself, to make a band there.
+- **Dynamic bands.** The new **Dynamic** knob lets a band move only when its part of the
+  sound is loud. The graph shows how far it can go and where it is now.
+- **Left, right, mid or side.** Each band in Headphones and the Mixer can work on one part
+  of the stereo sound.
+- **Several bands at once.** Drag a rectangle around them, or Ctrl-click, then change them
+  together.
+- **Mouse shortcuts.** Double-click adds a band, scroll changes its width or slope,
+  Alt-click turns it off, and right-click has the rest. While you drag, hold Shift for
+  fine steps, Ctrl for the width, or Alt to keep to one direction.
+- **More room.** The range goes from 3 to 30 dB and grows when a band needs it. Cuts go up
+  to 96 dB per octave. You can type a note such as A4 as a frequency.
+- Older versions of yap can't open an EQ that uses left, right, mid, side or a cut steeper
+  than 48 dB per octave.
+
 ### Mixer
 
 - **Only apps you can hear have a strip.** yap listens for sound itself, so an app that

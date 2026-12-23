@@ -5,8 +5,8 @@
 use std::path::Path;
 
 use crate::chain_types::{EffectConfig, EffectKind, EqBand, EqShape};
-use crate::effects::MAX_BANDS;
 use crate::eq_canvas::response_db_at;
+use crate::eq_editor::MAX_BANDS;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Profile {

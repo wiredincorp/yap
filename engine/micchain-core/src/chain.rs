@@ -8,6 +8,7 @@
 use crate::analysis::{AnalysisTap, Telemetry};
 use crate::denoise::{Suppressor, VOICED, VoiceDetector};
 use crate::dsp::db_to_gain;
+use crate::eq_scope;
 use crate::pitch::PitchShifter;
 use rtrb::Producer;
 use serde::{Deserialize, Serialize};
@@ -74,11 +75,8 @@ pub const MAX_EFFECTS: usize = 16;
 /// Bands one parametric EQ can hold.
 pub const MAX_EQ_BANDS: usize = 16;
 
-/// Steepness a cut band or the high-pass can have, in dB/octave.
-pub const CUT_SLOPES: [f32; 6] = [6.0, 12.0, 18.0, 24.0, 36.0, 48.0];
-
-/// Most filter sections one band runs: a 48 dB/octave cut is four biquads.
-const MAX_SECTIONS: usize = 4;
+pub use yap_eq_design::{CUT_SLOPES, EqShape, Placement};
+use yap_eq_design::{MAX_SECTIONS, Section, sections};
 
 /// Frames between filter updates of a dynamic EQ band.
 const DYNAMIC_STEP: u16 = 16;
@@ -121,26 +119,6 @@ pub enum EffectKind {
     Pitch,
 }
 
-/// Filter shape of one parametric EQ band.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum EqShape {
-    #[default]
-    Bell,
-    LowShelf,
-    HighShelf,
-    /// High-pass with the band's slope.
-    LowCut,
-    /// Low-pass with the band's slope.
-    HighCut,
-    Notch,
-    /// Passes only the band around its frequency, at unity gain on top.
-    BandPass,
-    /// Tilts the spectrum around its frequency: half the gain above, the
-    /// opposite half below.
-    TiltShelf,
-}
-
 /// One band of a multi-band parametric EQ.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
@@ -158,6 +136,10 @@ pub struct EqBand {
     /// 0 keeps the band static. Bell and shelf bands only.
     pub range_db: f32,
     pub threshold_db: f32,
+    /// The part of the stereo signal it works on. Left out of the JSON for
+    /// both sides, so older versions read those as before.
+    #[serde(skip_serializing_if = "Placement::is_stereo")]
+    pub placement: Placement,
 }
 
 impl Default for EqBand {
@@ -171,17 +153,14 @@ impl Default for EqBand {
             slope_db: 12.0,
             range_db: 0.0,
             threshold_db: -30.0,
+            placement: Placement::Stereo,
         }
     }
 }
 
 impl EqBand {
     fn is_dynamic(&self) -> bool {
-        self.range_db != 0.0
-            && matches!(
-                self.shape,
-                EqShape::Bell | EqShape::LowShelf | EqShape::HighShelf
-            )
+        self.range_db != 0.0 && self.shape.can_be_dynamic()
     }
 }
 
@@ -374,11 +353,11 @@ impl ChainConfig {
                 return Err(format!("an EQ holds at most {MAX_EQ_BANDS} bands"));
             }
             if !CUT_SLOPES.contains(&effect.slope_db) {
-                return Err("slopeDb must be 6, 12, 18, 24, 36 or 48".into());
+                return Err("slopeDb must be 6, 12, 18, 24, 36, 48, 72 or 96".into());
             }
             for band in bands {
                 if !CUT_SLOPES.contains(&band.slope_db) {
-                    return Err("band slopeDb must be 6, 12, 18, 24, 36 or 48".into());
+                    return Err("band slopeDb must be 6, 12, 18, 24, 36, 48, 72 or 96".into());
                 }
                 for (name, value, min, max) in [
                     ("band frequencyHz", band.frequency_hz, 20.0, 20_000.0),
@@ -644,6 +623,16 @@ struct Biquad {
     z: [[f64; 2]; 2],
 }
 
+impl From<Section> for Biquad {
+    fn from(section: Section) -> Self {
+        Self {
+            b: section.b,
+            a: section.a,
+            z: [[0.0; 2]; 2],
+        }
+    }
+}
+
 impl Biquad {
     const IDENTITY: Self = Self {
         b: [1.0, 0.0, 0.0],
@@ -651,80 +640,8 @@ impl Biquad {
         z: [[0.0; 2]; 2],
     };
 
-    /// Independently implemented RBJ "Audio EQ Cookbook" equations; see docs/M2.md.
     fn design(shape: EqShape, frequency_hz: f32, gain_db: f32, q: f32, rate: f64) -> Self {
-        let omega = 2.0 * PI * f64::from(frequency_hz).min(rate * 0.45) / rate;
-        let (sin, cos) = omega.sin_cos();
-        let alpha = sin / (2.0 * f64::from(q));
-        let a = 10.0f64.powf(f64::from(gain_db) / 40.0);
-        let shelf = 2.0 * a.sqrt() * alpha;
-        let (b0, b1, b2, a0, a1, a2) = match shape {
-            EqShape::Bell => (
-                1.0 + alpha * a,
-                -2.0 * cos,
-                1.0 - alpha * a,
-                1.0 + alpha / a,
-                -2.0 * cos,
-                1.0 - alpha / a,
-            ),
-            EqShape::LowShelf => (
-                a * ((a + 1.0) - (a - 1.0) * cos + shelf),
-                2.0 * a * ((a - 1.0) - (a + 1.0) * cos),
-                a * ((a + 1.0) - (a - 1.0) * cos - shelf),
-                (a + 1.0) + (a - 1.0) * cos + shelf,
-                -2.0 * ((a - 1.0) + (a + 1.0) * cos),
-                (a + 1.0) + (a - 1.0) * cos - shelf,
-            ),
-            EqShape::HighShelf => (
-                a * ((a + 1.0) + (a - 1.0) * cos + shelf),
-                -2.0 * a * ((a - 1.0) + (a + 1.0) * cos),
-                a * ((a + 1.0) + (a - 1.0) * cos - shelf),
-                (a + 1.0) - (a - 1.0) * cos + shelf,
-                2.0 * ((a - 1.0) - (a + 1.0) * cos),
-                (a + 1.0) - (a - 1.0) * cos - shelf,
-            ),
-            EqShape::LowCut => (
-                (1.0 + cos) / 2.0,
-                -(1.0 + cos),
-                (1.0 + cos) / 2.0,
-                1.0 + alpha,
-                -2.0 * cos,
-                1.0 - alpha,
-            ),
-            EqShape::HighCut => (
-                (1.0 - cos) / 2.0,
-                1.0 - cos,
-                (1.0 - cos) / 2.0,
-                1.0 + alpha,
-                -2.0 * cos,
-                1.0 - alpha,
-            ),
-            EqShape::Notch => (1.0, -2.0 * cos, 1.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha),
-            EqShape::BandPass => (alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cos, 1.0 - alpha),
-            // Two shelves; see Cascade::design. Alone it passes audio unchanged.
-            EqShape::TiltShelf => (1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
-        };
-        Self {
-            b: [b0 / a0, b1 / a0, b2 / a0],
-            a: [a1 / a0, a2 / a0],
-            z: [[0.0; 2]; 2],
-        }
-    }
-
-    /// First-order (6 dB/octave) high- or low-pass, by the bilinear transform.
-    fn first_order(high_pass: bool, frequency_hz: f32, rate: f64) -> Self {
-        let omega = 2.0 * PI * f64::from(frequency_hz).min(rate * 0.45) / rate;
-        let k = (omega / 2.0).tan();
-        let (b0, b1) = if high_pass {
-            (1.0 / (1.0 + k), -1.0 / (1.0 + k))
-        } else {
-            (k / (1.0 + k), k / (1.0 + k))
-        };
-        Self {
-            b: [b0, b1, 0.0],
-            a: [(k - 1.0) / (k + 1.0), 0.0],
-            z: [[0.0; 2]; 2],
-        }
+        Section::design(shape, frequency_hz, gain_db, q, rate).into()
     }
 
     /// Recomputes coefficients for a dynamic Bell/LowShelf/HighShelf using
@@ -917,60 +834,11 @@ impl Cascade {
         rate: f64,
     ) -> Self {
         let mut cascade = Self::IDENTITY;
-        match shape {
-            EqShape::LowCut | EqShape::HighCut => {
-                let high_pass = shape == EqShape::LowCut;
-                let order = ((slope_db / 6.0).round() as usize).clamp(1, 2 * MAX_SECTIONS);
-                if order % 2 == 1 {
-                    cascade.push(Biquad::first_order(high_pass, frequency_hz, rate));
-                }
-                // Butterworth pole pairs. The band's Q sets the resonance of
-                // the sharpest pair, so 0.707 is a plain Butterworth response
-                // and a 12 dB/octave cut is exactly the single biquad at Q.
-                let pairs = order / 2;
-                for k in 0..pairs {
-                    let theta = if order.is_multiple_of(2) {
-                        (2 * k + 1) as f64 * PI / (2 * order) as f64
-                    } else {
-                        (k + 1) as f64 * PI / order as f64
-                    };
-                    let mut section_q = 1.0 / (2.0 * theta.cos());
-                    if k + 1 == pairs {
-                        section_q *= f64::from(q) / FRAC_1_SQRT_2;
-                    }
-                    cascade.push(Biquad::design(
-                        shape,
-                        frequency_hz,
-                        0.0,
-                        section_q as f32,
-                        rate,
-                    ));
-                }
-            }
-            EqShape::TiltShelf => {
-                cascade.push(Biquad::design(
-                    EqShape::LowShelf,
-                    frequency_hz,
-                    -gain_db / 2.0,
-                    q,
-                    rate,
-                ));
-                cascade.push(Biquad::design(
-                    EqShape::HighShelf,
-                    frequency_hz,
-                    gain_db / 2.0,
-                    q,
-                    rate,
-                ));
-            }
-            _ => cascade.push(Biquad::design(shape, frequency_hz, gain_db, q, rate)),
+        for section in sections(shape, frequency_hz, gain_db, q, slope_db, rate).iter() {
+            cascade.sections[usize::from(cascade.count)] = (*section).into();
+            cascade.count += 1;
         }
         cascade
-    }
-
-    fn push(&mut self, section: Biquad) {
-        self.sections[usize::from(self.count)] = section;
-        self.count += 1;
     }
 
     fn keep_history(&mut self, old: &Self) {
@@ -993,9 +861,9 @@ impl Cascade {
 #[derive(Clone, Copy)]
 struct Band {
     filter: Cascade,
-    /// Shape and section count. A rebuilt band continues the live band's
-    /// history only when both match.
-    key: Option<(EqShape, u8)>,
+    /// Shape, section count and placement. A rebuilt band continues the live
+    /// band's history only when all match.
+    key: Option<(EqShape, u8, Placement)>,
     dynamic: Option<Dynamic>,
 }
 
@@ -1016,7 +884,7 @@ impl Band {
             rate,
         );
         Self {
-            key: Some((band.shape, filter.count)),
+            key: Some((band.shape, filter.count, band.placement)),
             filter,
             dynamic: band.is_dynamic().then(|| Dynamic::new(band, rate)),
         }
@@ -1024,9 +892,40 @@ impl Band {
 
     #[inline]
     fn process_block(&mut self, left: &mut [f64], right: &mut [f64]) {
-        if self.key.is_none() {
+        let Some((_, _, placement)) = self.key else {
             return;
+        };
+        if placement == Placement::Stereo {
+            return self.filter_block(left, right);
         }
+        // The side it leaves alone runs as silence, so that neither the
+        // filter nor what moves its gain hears it.
+        let mut silence = [0.0; MAX_BLOCK_FRAMES];
+        let silence = &mut silence[..left.len()];
+        let mid_side = matches!(placement, Placement::Mid | Placement::Side);
+        if mid_side {
+            for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                (*l, *r) = ((*l + *r) * 0.5, (*l - *r) * 0.5);
+            }
+        }
+        match placement {
+            Placement::Left | Placement::Mid => self.filter_block(left, silence),
+            _ => self.filter_block(silence, right),
+        }
+        if mid_side {
+            for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                (*l, *r) = (*l + *r, *l - *r);
+            }
+        }
+    }
+
+    /// How far its gain is moved now, in dB.
+    fn moved_db(&self) -> f32 {
+        self.dynamic.map_or(0.0, |dynamic| dynamic.delta_db as f32)
+    }
+
+    #[inline]
+    fn filter_block(&mut self, left: &mut [f64], right: &mut [f64]) {
         if let Some(dynamic) = &mut self.dynamic {
             dynamic.process_block(left, right, &mut self.filter.sections[0]);
         } else {
@@ -1656,6 +1555,7 @@ impl PreparedChain {
         range: std::ops::Range<usize>,
         left: &mut [f64],
         right: &mut [f64],
+        scope: Option<Scoped>,
     ) {
         let data = &mut *self.0;
         let frames = left.len();
@@ -1669,6 +1569,10 @@ impl PreparedChain {
                     data.stages[index],
                     Stage::Bypass | Stage::Plugin(_) | Stage::Denoise(_)
                 );
+            let scope = scope.filter(|scope| scope.stage == index);
+            if scope.is_some() {
+                eq_scope::before(left, right);
+            }
             let (dry_left, dry_right) = data.dry.split_at_mut(data.dry.len() / 2);
             if blend {
                 dry_left[..frames].copy_from_slice(left);
@@ -1895,6 +1799,15 @@ impl PreparedChain {
                     *r = dry_right[index] + (*r - dry_right[index]) * wet;
                 }
             }
+            if let Some(scope) = scope {
+                eq_scope::after(left, right, scope.rate);
+                if let Stage::Eq(ei) = data.stages[index] {
+                    let eq = &data.eqs[usize::from(ei)];
+                    for (at, band) in eq.bands[..usize::from(eq.count)].iter().enumerate() {
+                        eq_scope::band(at, band.moved_db());
+                    }
+                }
+            }
         }
     }
 
@@ -1906,8 +1819,7 @@ impl PreparedChain {
             if let Stage::Eq(ei) = self.0.stages[index] {
                 let eq = &self.0.eqs[usize::from(ei)];
                 for (band, slot) in eq.bands[..usize::from(eq.count)].iter().enumerate() {
-                    let delta = slot.dynamic.map_or(0.0, |dynamic| dynamic.delta_db as f32);
-                    telemetry.set_band(index, band, delta);
+                    telemetry.set_band(index, band, slot.moved_db());
                 }
             }
         }
@@ -2082,6 +1994,16 @@ pub struct ChainProcessor {
     /// than freed on the audio thread.
     leaked: u64,
     analysis: Option<AnalysisTap>,
+    /// Which chain this is to [`eq_scope`]; 0 for one that is never shown.
+    scope: u64,
+    sample_rate: u32,
+}
+
+/// The effect whose sound goes to [`eq_scope`].
+#[derive(Clone, Copy)]
+struct Scoped {
+    stage: usize,
+    rate: u32,
 }
 
 impl ChainProcessor {
@@ -2096,7 +2018,22 @@ impl ChainProcessor {
             retired: None,
             leaked: 0,
             analysis: None,
+            scope: 0,
+            sample_rate,
         }
+    }
+
+    /// Lets the editors look at this chain's equalizers under `key`.
+    pub fn with_scope(mut self, key: u64) -> Self {
+        self.scope = key;
+        self
+    }
+
+    fn scoped(&self) -> Option<Scoped> {
+        eq_scope::wanted(self.scope).map(|stage| Scoped {
+            stage,
+            rate: self.sample_rate,
+        })
     }
 
     /// Feeds the editors' spectrum analyzer and meters.
@@ -2257,15 +2194,16 @@ impl ChainProcessor {
 
     fn process_block(&mut self, block: &mut [f32], early: Option<(usize, &mut [f32])>) {
         let frames = (block.len() / 2) as u32;
+        let scope = self.scoped();
         if self.remaining == 0 {
             run(
                 &mut self.active,
-                &mut self.nodes,
+                Some(&mut self.nodes),
                 &mut self.scratch.left,
                 &mut self.scratch.right,
                 block,
-                true,
                 early,
+                scope,
             );
         } else if self.active.same_plugin_layout(&self.previous) {
             self.fade_segments(block, early);
@@ -2274,23 +2212,23 @@ impl ChainProcessor {
             old.copy_from_slice(block);
             run(
                 &mut self.previous,
-                &mut self.nodes,
+                None,
                 &mut self.scratch.left,
                 &mut self.scratch.right,
                 old,
-                false,
+                None,
                 None,
             );
             // The monitor's early copy comes from the incoming chain alone:
             // the outgoing one passes its plugins through.
             run(
                 &mut self.active,
-                &mut self.nodes,
+                Some(&mut self.nodes),
                 &mut self.scratch.left,
                 &mut self.scratch.right,
                 block,
-                true,
                 early,
+                scope,
             );
             for (index, (new, old)) in block
                 .as_chunks_mut::<2>()
@@ -2313,6 +2251,7 @@ impl ChainProcessor {
     fn fade_segments(&mut self, block: &mut [f32], mut early: Option<(usize, &mut [f32])>) {
         let frames = block.len() / 2;
         let fade_count = frames.min(self.remaining as usize);
+        let scope = self.scoped();
         let mut start = 0;
         while start < self.active.0.count {
             take_early(&mut early, start, block);
@@ -2346,15 +2285,17 @@ impl ChainProcessor {
                 fade_l.copy_from_slice(&left[..fade_count]);
                 fade_r.copy_from_slice(&right[..fade_count]);
                 self.previous
-                    .process_segment_planar(start..end, fade_l, fade_r);
-                self.active.process_segment_planar(start..end, left, right);
+                    .process_segment_planar(start..end, fade_l, fade_r, None);
+                self.active
+                    .process_segment_planar(start..end, left, right, scope);
                 for index in 0..fade_count {
                     let mix = f64::from(fade_mix(self.remaining, index as u32, self.fade_frames));
                     left[index] = fade_l[index] + (left[index] - fade_l[index]) * mix;
                     right[index] = fade_r[index] + (right[index] - fade_r[index]) * mix;
                 }
             } else {
-                self.active.process_segment_planar(start..end, left, right);
+                self.active
+                    .process_segment_planar(start..end, left, right, scope);
             }
             interleave_from_f64(left, right, block);
             start = end;
@@ -2386,14 +2327,15 @@ fn fade_mix(remaining: u32, index: u32, fade_frames: u32) -> f32 {
     }
 }
 
+/// Without `nodes` the plugins pass the audio through.
 fn run(
     chain: &mut PreparedChain,
-    nodes: &mut [Option<Box<dyn PluginNode>>; MAX_EFFECTS],
+    mut nodes: Option<&mut [Option<Box<dyn PluginNode>>; MAX_EFFECTS]>,
     scratch_left: &mut [f64; MAX_BLOCK_FRAMES],
     scratch_right: &mut [f64; MAX_BLOCK_FRAMES],
     block: &mut [f32],
-    plugins: bool,
     mut early: Option<(usize, &mut [f32])>,
+    scope: Option<Scoped>,
 ) {
     let frames = block.len() / 2;
     let mut start = 0;
@@ -2401,7 +2343,7 @@ fn run(
         take_early(&mut early, start, block);
         match chain.0.stages[start] {
             Stage::Plugin(slot) => {
-                if plugins {
+                if let Some(nodes) = nodes.as_deref_mut() {
                     chain.run_plugin_stage(start, slot, nodes, block);
                 }
                 start += 1;
@@ -2420,7 +2362,7 @@ fn run(
         let left = &mut scratch_left[..frames];
         let right = &mut scratch_right[..frames];
         deinterleave_to_f64(block, left, right);
-        chain.process_segment_planar(start..end, left, right);
+        chain.process_segment_planar(start..end, left, right, scope);
         interleave_from_f64(left, right, block);
         start = end;
     }
@@ -3533,10 +3475,17 @@ mod tests {
                 slope_db: slope,
                 ..band(EqShape::LowCut, 4000.0, 0.0, 0.707)
             };
-            // One octave further below a Butterworth corner the response
-            // falls by about the nominal slope.
-            let fall = eq_db(vec![cut], 2000.0) - eq_db(vec![cut], 1000.0);
-            assert!((fall - slope).abs() < 0.08 * slope + 0.5, "{slope}: {fall}");
+            // Below a Butterworth corner the response falls by about the
+            // nominal slope. The steepest ones are measured near it, before
+            // they reach the noise of the samples.
+            let (from, to) = if slope > 48.0 {
+                (2800.0, 2000.0)
+            } else {
+                (2000.0, 1000.0)
+            };
+            let fall = eq_db(vec![cut], from) - eq_db(vec![cut], to);
+            let want = slope * (from / to).log2();
+            assert!((fall - want).abs() < 0.08 * want + 0.5, "{slope}: {fall}");
             // Every slope is 3 dB down at the corner and flat well above it.
             assert!((eq_db(vec![cut], 4000.0) + 3.0).abs() < 0.3, "{slope}");
             assert!(eq_db(vec![cut], 16_000.0).abs() < 0.35, "{slope}");
@@ -3565,6 +3514,93 @@ mod tests {
         assert!((eq_db(vec![tilt], 40.0) + 3.0).abs() < 0.4);
         assert!(eq_db(vec![tilt], 1000.0).abs() < 0.3);
     }
+    /// The app draws `yap_eq_design`'s response. This measures the real thing:
+    /// what the whole chain does to one click, on the part it works on and on
+    /// the part it must leave alone.
+    #[test]
+    fn every_eq_band_does_what_the_app_draws() {
+        use yap_eq_design::Tone;
+        const RATE: u32 = 48_000;
+        let shapes = [
+            (EqShape::Bell, 9.0, 12.0),
+            (EqShape::LowShelf, -7.0, 12.0),
+            (EqShape::HighShelf, 5.0, 12.0),
+            (EqShape::TiltShelf, 6.0, 12.0),
+            (EqShape::Notch, 0.0, 12.0),
+            (EqShape::BandPass, 0.0, 12.0),
+            (EqShape::LowCut, 0.0, 6.0),
+            (EqShape::LowCut, 0.0, 96.0),
+            (EqShape::HighCut, 0.0, 18.0),
+        ];
+        let places = [
+            Placement::Stereo,
+            Placement::Left,
+            Placement::Right,
+            Placement::Mid,
+            Placement::Side,
+        ];
+        for ((shape, gain_db, slope_db), placement) in
+            shapes.into_iter().flat_map(|s| places.map(|p| (s, p)))
+        {
+            let band = EqBand {
+                slope_db,
+                placement,
+                ..band(shape, 800.0, gain_db, 0.9)
+            };
+            let config = ChainConfig {
+                bypassed: false,
+                effects: vec![EffectConfig {
+                    kind: EffectKind::Equalizer,
+                    bands: Some(vec![band]),
+                    ..EffectConfig::default()
+                }],
+            };
+            let mut chain = ChainProcessor::new(config.prepare(RATE).unwrap(), RATE);
+            let mut sound = vec![0.0f32; 2 * 16_384];
+            sound[0] = 0.5;
+            for block in sound.chunks_mut(960) {
+                chain.process(block);
+            }
+            // The two parts of the sound: left and right, or mid and side.
+            let mid_side = matches!(placement, Placement::Mid | Placement::Side);
+            let part = |frame: &[f32], first: bool| {
+                let (l, r) = (f64::from(frame[0]) * 2.0, f64::from(frame[1]) * 2.0);
+                match (mid_side, first) {
+                    (true, true) => l + r,
+                    (true, false) => l - r,
+                    (false, true) => l,
+                    (false, false) => r,
+                }
+            };
+            let db = |first: bool, hz: f64| {
+                let (mut re, mut im) = (0.0, 0.0);
+                for (n, frame) in sound.as_chunks::<2>().0.iter().enumerate() {
+                    let (sin, cos) = (2.0 * PI * hz * n as f64 / f64::from(RATE)).sin_cos();
+                    re += part(frame, first) * cos;
+                    im -= part(frame, first) * sin;
+                }
+                10.0 * (re * re + im * im).max(1e-12).log10()
+            };
+            let drawn = sections(shape, 800.0, gain_db, 0.9, slope_db, f64::from(RATE));
+            for hz in [90.0, 400.0, 800.0, 1300.0, 5000.0, 15_000.0] {
+                let drawn = drawn.response(Tone::new(hz, f64::from(RATE))).db();
+                let works_on_first = !matches!(placement, Placement::Right | Placement::Side);
+                for first in [true, false] {
+                    // The click is only on the left, so the right stays silent.
+                    if !mid_side && !first {
+                        continue;
+                    }
+                    let want = if first == works_on_first { drawn } else { 0.0 };
+                    let heard = db(first, hz);
+                    assert!(
+                        (heard - want).abs() < 0.1 || (heard < -70.0 && want < -70.0),
+                        "{shape:?} {slope_db} {placement:?} {hz} Hz: {heard} dB, drawn {want}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_dynamic_band_cuts_only_while_its_band_is_loud() {
         let mut c = chain(EffectKind::Equalizer);

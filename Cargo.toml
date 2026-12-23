@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["engine/micchain-core", "engine/micchain-engine", "engine/vst3-crash-fixture", "ui-gpui"]
+members = ["engine/eq-design", "engine/micchain-core", "engine/micchain-engine", "engine/vst3-crash-fixture", "ui-gpui"]
 
 [workspace.package]
 version = "1.7.0-a"

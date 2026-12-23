@@ -882,8 +882,9 @@ impl Bus {
             return Ok(None);
         }
         let (producer, consumer) = RingBuffer::new(CHAIN_RETIRED);
-        let processor =
-            ChainProcessor::new(entry.chain.prepare(rate)?, rate).with_retired(producer);
+        let processor = ChainProcessor::new(entry.chain.prepare(rate)?, rate)
+            .with_retired(producer)
+            .with_scope(entry.handle.key);
         entry.sent_rate = rate;
         entry.retired = Some(consumer);
         Ok(Some(ChainMessage::New(rate, Box::new(processor))))
