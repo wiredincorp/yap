@@ -31,7 +31,7 @@ use serde::Serialize;
 
 use crate::compat::CompatStore;
 use crate::host::crash::{crash_key, describe_exception};
-use crate::host::{LastCrashSite, PluginHost};
+use crate::host::{LastCrashSite, PluginHost, STALLED};
 use crate::{info, warn};
 
 /// How long the isolated check may take before the plugin is rejected.
@@ -78,6 +78,8 @@ fn from_another_boot(marker: &str, now: Option<u32>) -> bool {
 
 pub const SUSPENDED_MESSAGE: &str = "yap stopped unexpectedly while plugins were loaded, so plugins are paused and audio runs without them. Resume plugins when you're ready.";
 
+const HANGS: &str = "This plugin isn't responding. yap keeps running, but its controls and other plugins' windows wait for it.";
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginStatus {
@@ -98,6 +100,9 @@ pub struct PluginManager {
     /// Loaded instances and what loading reported.
     loaded: HashMap<String, crate::host::LoadedPlugin>,
     errors: HashMap<String, String>,
+    /// Instances to load or put into the chain once the plugin thread, which
+    /// hangs in one of them, works again.
+    waiting: HashSet<String>,
     slots: HashMap<String, usize>,
     /// Instances whose node is installed in the running audio path.
     installed: HashSet<String>,
@@ -152,6 +157,7 @@ impl PluginManager {
             host,
             loaded: HashMap::new(),
             errors: HashMap::new(),
+            waiting: HashSet::new(),
             slots: HashMap::new(),
             installed: HashSet::new(),
             suspended,
@@ -187,7 +193,7 @@ impl PluginManager {
             ),
             (None, Some(found)) => (
                 found,
-                "Turned off after it crashed yap while loading or in its controls or editor. The rest of the chain keeps running.",
+                "Turned off after it froze or crashed yap while loading or in its controls or editor. The rest of the chain keeps running.",
             ),
             (None, None) => return,
         };
@@ -256,6 +262,30 @@ impl PluginManager {
 
     pub fn suspended(&self) -> Option<&str> {
         self.suspended.as_deref()
+    }
+
+    /// Whether plugins wait for one that does not respond.
+    pub fn is_waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// `true` once when plugins waited and can go into the chain now.
+    pub fn take_ready(&mut self) -> bool {
+        if self.waiting.is_empty() || self.host.stalled() {
+            return false;
+        }
+        for id in self.waiting.drain() {
+            self.errors.remove(&id);
+        }
+        true
+    }
+
+    /// Notes why an instance is not in the chain.
+    fn failed(&mut self, id: &str, error: String) {
+        if error == STALLED {
+            self.waiting.insert(id.to_owned());
+        }
+        self.errors.insert(id.to_owned(), error);
     }
 
     pub fn has_loaded(&self) -> bool {
@@ -339,6 +369,10 @@ impl PluginManager {
                     .or_else(|| self.errors.get(&plugin.id))
                     .cloned()
                     .or_else(|| {
+                        (self.loaded.contains_key(&plugin.id) && self.host.hangs_in(&plugin.id))
+                            .then(|| HANGS.to_owned())
+                    })
+                    .or_else(|| {
                         self.suspended
                             .as_ref()
                             .filter(|_| !self.loaded.contains_key(&plugin.id))
@@ -365,6 +399,14 @@ impl PluginManager {
             .cloned()
             .collect();
         self.errors.retain(|id, _| ids.contains(id.as_str()));
+        self.waiting.retain(|id| {
+            let kept = ids.contains(id.as_str());
+            if !kept && !self.loaded.contains_key(id) {
+                // It may still finish loading.
+                self.host.unload(id);
+            }
+            kept
+        });
         let quarantined = self.quarantined.len();
         self.quarantined.retain(|id, _| ids.contains(id.as_str()));
         if self.quarantined.len() != quarantined {
@@ -389,6 +431,9 @@ impl PluginManager {
                 }
             };
             let module = verification_key(Path::new(&plugin.path), &plugin.class_id).ok();
+            // Before the call, so a plugin that ends the engine while it loads
+            // is found out too.
+            self.write_marker();
             let began = Instant::now();
             match self.host.load(plugin.clone()).await {
                 Ok(loaded) => {
@@ -406,14 +451,17 @@ impl PluginManager {
                             .loaded(&plugin, module, took, probe, loaded.layout);
                     }
                     self.errors.remove(&plugin.id);
+                    self.waiting.remove(&plugin.id);
                     self.loaded.insert(plugin.id.clone(), loaded);
-                    self.write_marker();
                 }
                 Err(error) => {
                     warn!("plugin '{}' could not load: {error}", plugin.name);
-                    self.errors.insert(plugin.id.clone(), error);
+                    self.failed(&plugin.id, error);
                 }
             }
+        }
+        if self.loaded.is_empty() && self.waiting.is_empty() {
+            self.remove_marker();
         }
         // Slots for loaded instances in the chain, reusing freed ones.
         for plugin in plugins(chain) {
@@ -466,9 +514,7 @@ impl PluginManager {
                     self.installed.insert(plugin.id.clone());
                     self.refresh_latency(plugin, rate).await;
                 }
-                Err(error) => {
-                    self.errors.insert(plugin.id.clone(), error);
-                }
+                Err(error) => self.failed(&plugin.id, error),
             }
         }
         let prepared = chain.prepare_with(rate, |plugin| {
@@ -529,9 +575,7 @@ impl PluginManager {
                     None => {
                         self.installed.insert(id);
                     }
-                    Some(error) => {
-                        self.errors.insert(id, error);
-                    }
+                    Some(error) => self.failed(&id, error),
                 }
             }
         }
@@ -597,7 +641,7 @@ impl PluginManager {
             self.installed.remove(&id);
             self.host.unload(&id);
         }
-        if self.loaded.is_empty() {
+        if self.loaded.is_empty() && self.waiting.is_empty() {
             self.remove_marker();
         }
     }
@@ -652,8 +696,10 @@ impl PluginManager {
         self.installed.clear();
         self.loaded.clear();
         self.slots.clear();
-        self.host.shutdown().await;
-        if self.suspended.is_none() {
+        self.waiting.clear();
+        // While a plugin hangs the marker stays, so the next start leaves that
+        // plugin out instead of hanging in it again.
+        if self.host.shutdown().await && self.suspended.is_none() {
             self.remove_marker();
         }
     }

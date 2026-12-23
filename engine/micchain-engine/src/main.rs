@@ -14,6 +14,7 @@ use micchain_engine::soak::{self, SoakOptions};
 use micchain_engine::tray::{Tray, TrayAudio, TrayDevice, TrayEvent, TrayStatus};
 use micchain_engine::{info, log, pipe, settings, warn};
 use tokio::sync::{Notify, broadcast};
+use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
 const USAGE: &str = "\
 yap-engine - the yap audio engine
@@ -323,6 +324,9 @@ fn list_devices() -> Result<String, String> {
     serde_json::to_string_pretty(&devices).map_err(|e| e.to_string())
 }
 
+/// How long the process may take to go once everything has stopped.
+const EXIT_LIMIT: Duration = Duration::from_secs(5);
+
 fn serve(options: ServeOptions) -> io::Result<()> {
     let settings_path = if options.ephemeral {
         None
@@ -344,7 +348,7 @@ fn serve(options: ServeOptions) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(async {
+    let result = runtime.block_on(async {
         // Bind before showing the tray icon, so a second engine that loses the
         // race for the pipe never flashes an icon.
         let server = Server::bind(ServerConfig {
@@ -417,7 +421,19 @@ fn serve(options: ServeOptions) -> io::Result<()> {
         drop(tray);
         info!("engine stopped");
         result
-    })
+    });
+    // Everything is saved. A driver or plugin that hangs must not keep the
+    // process, and with it the pipe the next engine needs.
+    std::thread::spawn(|| {
+        std::thread::sleep(EXIT_LIMIT);
+        warn!("the engine does not exit by itself; ending it");
+        // SAFETY: ends this process.
+        unsafe {
+            let _ = TerminateProcess(GetCurrentProcess(), 0);
+        }
+    });
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    result
 }
 
 /// Reads what the tray shows: audio state, devices and preset names.

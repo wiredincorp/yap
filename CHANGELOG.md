@@ -11,10 +11,22 @@
 - **Fewer false alarms**: restarting, shutting down or losing power no longer pauses your plugins.
 - **Settings survive**: one value yap can't read no longer resets all the others.
 
+### New microphones
+
+- **yap asks once**: plug in a new mic and yap offers to switch to it or keep the one you have. It never switches by itself.
+
+### Fewer freezes
+
+- **A stuck plugin stays its own problem**: if one stops responding, yap goes on without it and puts it back when it answers.
+- **A stuck plugin window no longer freezes yap**.
+- **Stuck devices don't hold yap up**: yap says which driver isn't responding, keeps trying and lets you pick another.
+- **Mute works at once**, also while a plugin loads or a device opens.
+
 ### Virtual cables
 
 - **Get one from the guide**: press VB-CABLE and yap downloads it, opens its setup, picks it when it's ready and tells you which mic to choose.
 - **Set up for you**: yap turns the cable on, matches both sides and fixes its level. If something changes later, there's a **Fix** button.
+- **Another one is a click away**: with a cable installed, the **+** beside **Virtual mic** shows more you can get.
 
 ## 1.6.0-a
 

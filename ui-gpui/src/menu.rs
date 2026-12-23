@@ -29,6 +29,8 @@ use crate::ui::{id, scroll_fades, text};
 #[derive(Debug, Clone, PartialEq)]
 pub enum MenuKind {
     Input,
+    /// Ways to get another virtual mic.
+    MoreCables,
     Output,
     Preset,
     AddEffect,
@@ -54,6 +56,9 @@ pub enum MenuKind {
     /// A sound to give a hotkey.
     HotkeySound,
 }
+
+/// The section of the cables other apps hear yap through.
+const VIRTUAL_MIC: &str = "Virtual mic";
 
 pub struct Menu {
     pub kind: MenuKind,
@@ -337,8 +342,27 @@ impl YapApp {
         items
     }
 
+    /// The virtual mics that can be had.
+    fn cable_offer_items(&self) -> Vec<Item> {
+        self.cable_offers()
+            .into_iter()
+            .map(|offer| {
+                let title = format!("Get {}", offer.name());
+                item(VIRTUAL_MIC, title, Action::GetCable(offer))
+                    .detail(self.offer_detail(offer))
+                    .icon("icons/popout.svg")
+            })
+            .collect()
+    }
+
+    /// Whether the heading of the virtual mics has a plus: with one installed,
+    /// others are not suggested in the list itself.
+    fn has_more_cables(&self) -> bool {
+        !self.cable_choices().is_empty() && !self.cable_offers().is_empty()
+    }
+
     fn cable_items(&self) -> Vec<Item> {
-        const SECTION: &str = "Virtual mic";
+        const SECTION: &str = VIRTUAL_MIC;
         let used = self.cable_in_use();
         let mut items: Vec<Item> = self
             .cable_choices()
@@ -350,16 +374,8 @@ impl YapApp {
                     .icon("icons/cable.svg")
             })
             .collect();
-        for offer in self.cable_offers() {
-            items.push(
-                item(
-                    SECTION,
-                    format!("Get {}", offer.name()),
-                    Action::GetCable(offer),
-                )
-                .detail(self.offer_detail(offer))
-                .icon("icons/popout.svg"),
-            );
+        if items.is_empty() {
+            items = self.cable_offer_items();
         }
         if used.is_some() {
             items.push(
@@ -387,6 +403,7 @@ impl YapApp {
                 ));
                 items
             }
+            MenuKind::MoreCables => self.cable_offer_items(),
             MenuKind::Output => {
                 let mut items = self.device_items(
                     "Speakers and headphones",
@@ -1516,6 +1533,7 @@ impl YapApp {
             list = list.child(self.render_swatches(&items, menu.index, cx, p));
         }
         let mut section = "";
+        let more_cables = self.has_more_cables();
         for (index, item) in items
             .iter()
             .enumerate()
@@ -1540,13 +1558,17 @@ impl YapApp {
                         )
                     })
                     .when(header, |el| {
+                        let plus = more_cables && item.section == VIRTUAL_MIC;
                         el.child(
                             text(item.section, 11.0, p.text_tertiary)
                                 .h(px(SECTION))
-                                .px_2()
+                                .pl_2()
+                                .pr_1()
                                 .flex()
                                 .items_center()
-                                .font_weight(FontWeight::SEMIBOLD),
+                                .justify_between()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .when(plus, |el| el.child(self.render_more_cables(cx, p))),
                         )
                     })
                     .child(self.render_row(format!("menu {index}"), item, highlighted, cx, p)),
@@ -1613,6 +1635,28 @@ impl YapApp {
                         .child(div().relative().flex_1().min_h_0().child(list).child(fades)),
                 ),
         )
+    }
+
+    /// The plus beside the virtual mics.
+    fn render_more_cables(&self, cx: &mut Context<Self>, p: Palette) -> impl IntoElement + use<> {
+        div()
+            .id("more-cables")
+            .size(px(24.0))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |s| s.bg(p.quiet_hover_bg))
+            .tooltip(move |_, cx| {
+                cx.new(|_| crate::ui::Tip("Get another virtual mic".into(), p))
+                    .into()
+            })
+            .child(icon("icons/plus.svg", px(14.0), p.text_secondary))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.run(Action::Open(MenuKind::MoreCables), window, cx);
+                cx.notify();
+            }))
     }
 
     fn render_filter(

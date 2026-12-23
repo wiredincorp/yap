@@ -12,8 +12,8 @@ yap looks for updates by itself. When one is ready, a blue button takes the plac
 
 The first time you open yap, a short guide walks you through these steps. Open it again from **Settings › About**.
 
-1. Click the mic button at the bottom left. Pick your microphone.
-2. In the same place, pick your virtual mic. This is the virtual cable that carries your voice to other apps. If you have none, choose **Get VB-CABLE** there: yap downloads it, opens its setup and picks it for you. VB-CABLE is a donationware by VB-Audio, [www.vb-cable.com](https://www.vb-cable.com/).
+1. Click the mic button at the bottom left. Pick your microphone. When you plug in a new one later, yap asks whether to switch to it.
+2. In the same place, pick your virtual mic. This is the virtual cable that carries your voice to other apps. If you have none, choose **Get VB-CABLE** there: yap downloads it, opens its setup and picks it for you. If you have one, the **+** beside **Virtual mic** gets another. VB-CABLE is a donationware by VB-Audio, [www.vb-cable.com](https://www.vb-cable.com/).
 3. Press **Start** at the bottom right and speak. The **In** and **Out** bars should move.
 
 To hear yourself, turn on the headphones button beside the meters. Wear headphones, or your speakers will feed back into the mic.

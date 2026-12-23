@@ -31,6 +31,7 @@ use crate::ipc::{
 };
 use crate::key_detector::KeyDetector;
 use crate::menu::{Action, Menu, Search};
+use crate::new_input::NewInputs;
 use crate::plugin_host::PluginHost;
 use crate::plugins::Library;
 use crate::rows::{RowDrag, Rows, index_after_move};
@@ -281,6 +282,7 @@ pub struct YapApp {
     pub strips: Strips,
     pub guide: Option<Guide>,
     pub cable_installer: Installer,
+    pub new_inputs: NewInputs,
     /// The installed cables and what is wrong with them.
     pub cable_states: Vec<CableStatus>,
     asked_cables: Instant,
@@ -464,6 +466,7 @@ impl YapApp {
             strips: Strips::default(),
             guide: None,
             cable_installer: Installer::default(),
+            new_inputs: NewInputs::default(),
             cable_states: Vec::new(),
             asked_cables: long_ago,
             sound_check: SoundCheck::default(),
@@ -976,6 +979,7 @@ impl YapApp {
                     self.engine.send_fire_and_forget("sounds.volume", volume);
                     self.engine.request("cables", "cables.list", json!({}));
                     self.take_new_cable();
+                    self.look_for_new_inputs();
                 }
                 EngineEvent::Disconnected(reason) => {
                     self.link = reason;
@@ -989,6 +993,7 @@ impl YapApp {
                     self.devices = devices;
                     self.engine.request("cables", "cables.list", json!({}));
                     self.take_new_cable();
+                    self.look_for_new_inputs();
                 }
                 EngineEvent::PluginEditorSize { id, width, height } => {
                     self.plugin_host.resized(&id, width, height);
@@ -2090,6 +2095,7 @@ impl Render for YapApp {
         let title_bar = self.render_title_bar(window, cx, p);
         let banner = self.render_banner(cx, p);
         let toast = self.render_toast(cx, p);
+        let new_input = self.render_new_input(cx, p);
         let footer = self.render_footer(cx, p, dp(viewport.width));
         let guide = self.render_guide(window, cx, p);
         let menu = self.render_menu(window, cx, p);
@@ -2212,6 +2218,7 @@ impl Render for YapApp {
                                 .opacity(0.2 + 0.8 * ease)
                                 .child(body),
                         )
+                        .children(new_input)
                         .children(toast),
                 )
                 .children(banner)

@@ -6,8 +6,10 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use serde::Serialize;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
@@ -97,7 +99,7 @@ impl fmt::Display for DeviceError {
 impl std::error::Error for DeviceError {}
 
 enum Command {
-    List(mpsc::Sender<Result<Vec<AudioDevice>, DeviceError>>),
+    List(mpsc::Sender<Result<Vec<AudioDevice>, DeviceError>>, Waiting),
     Shutdown,
 }
 
@@ -106,7 +108,15 @@ enum Command {
 pub struct DeviceService {
     commands: mpsc::Sender<Command>,
     thread: Option<JoinHandle<()>>,
+    /// Lists asked for and not answered yet.
+    waiting: Arc<AtomicUsize>,
+    /// A list took longer than [`LIST_LIMIT`].
+    late: AtomicBool,
 }
+
+/// How long Windows' audio service may take to list the devices. Without a
+/// limit a service that hangs would hold up everything that needs the list.
+const LIST_LIMIT: Duration = Duration::from_secs(10);
 
 impl DeviceService {
     /// Starts the device thread.
@@ -130,6 +140,8 @@ impl DeviceService {
             Ok(Ok(())) => Ok(Self {
                 commands,
                 thread: Some(thread),
+                waiting: Arc::default(),
+                late: AtomicBool::new(false),
             }),
             Ok(Err(error)) => {
                 let _ = thread.join();
@@ -145,19 +157,51 @@ impl DeviceService {
     /// Lists active capture and render endpoints. Blocks while the device
     /// thread queries Windows (typically a few milliseconds per endpoint).
     pub fn list(&self) -> Result<Vec<AudioDevice>, DeviceError> {
+        let unanswered = || DeviceError::new("Windows' audio service", "it is not responding");
+        if self.is_stuck() {
+            return Err(unanswered());
+        }
+        self.late.store(false, Ordering::Release);
         let (reply_tx, reply_rx) = mpsc::channel();
+        self.waiting.fetch_add(1, Ordering::AcqRel);
+        let waiting = Waiting(Arc::clone(&self.waiting));
         self.commands
-            .send(Command::List(reply_tx))
+            .send(Command::List(reply_tx, waiting))
             .map_err(|_| DeviceError::new("device thread is not running", "send failed"))?;
         reply_rx
-            .recv()
-            .map_err(|_| DeviceError::new("device thread is not running", "no reply"))?
+            .recv_timeout(LIST_LIMIT)
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => {
+                    self.late.store(true, Ordering::Release);
+                    unanswered()
+                }
+                mpsc::RecvTimeoutError::Disconnected => {
+                    DeviceError::new("device thread is not running", "no reply")
+                }
+            })?
+    }
+
+    /// Whether the device thread is still busy with a list that was given up on.
+    fn is_stuck(&self) -> bool {
+        self.late.load(Ordering::Acquire) && self.waiting.load(Ordering::Acquire) > 0
+    }
+}
+
+/// Counts a list as waiting until it is answered.
+struct Waiting(Arc<AtomicUsize>);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
 impl Drop for DeviceService {
     fn drop(&mut self) {
         let _ = self.commands.send(Command::Shutdown);
+        if self.is_stuck() {
+            return;
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -254,8 +298,10 @@ fn device_thread(
 
     while let Ok(command) = inbox.recv() {
         match command {
-            Command::List(reply) => {
-                let _ = reply.send(list_devices(&enumerator));
+            Command::List(reply, waiting) => {
+                let devices = list_devices(&enumerator);
+                drop(waiting);
+                let _ = reply.send(devices);
             }
             Command::Shutdown => break,
         }

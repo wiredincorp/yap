@@ -277,6 +277,20 @@ docs/                      This document
   `audio.start`, `audio.stop`, `audio.configure`, and `audio.getState`.
   Every audio response returns `{status, error, settings, streams}`.
   `engine.shutdown` replies before shutting the engine down.
+- Nothing a plugin, driver or Windows service does may hold up the engine for
+  good. Opening devices gives up after 20 s, closing them after 10 s, the
+  monitor and mix outputs after 8 s and listing devices after 10 s
+  ([`patience.rs`](../engine/micchain-engine/src/patience.rs)). What finishes
+  later is closed again, and the same devices are not tried while an earlier
+  try still hangs. Plugins are covered in
+  [VST3-HOSTING.md](VST3-HOSTING.md).
+- A client's requests are answered in order, but read ahead: `muted` in
+  `audio.configure` takes effect when the request arrives, also while an
+  earlier one loads a plugin. `audio.getState` answers with the last published
+  state when the controller is busy for 4 s; an `audio.state` event follows.
+- The app never opens a new input by itself. It remembers the inputs it has
+  seen in `ui.json` (`InputsSeen`) and asks once about each new one
+  ([`new_input.rs`](../ui-gpui/src/new_input.rs)).
 - Configuration fields: `captureDeviceId`, `renderDeviceId` (null follows the
   Windows default), `inputChannels` and `captureChannel` (below),
   `gainDb` (-60 to +24), `muted`, `lowLatency`, `exclusiveCapture`, `exclusiveRender`,

@@ -10,6 +10,7 @@ pub mod compat;
 pub mod diagnostics;
 pub mod level_check;
 pub mod log;
+pub mod patience;
 pub mod pipe;
 pub mod protocol;
 pub mod server;

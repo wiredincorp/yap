@@ -36,14 +36,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateIconFromResourceEx, CreateWindowExW,
     DefWindowProcW, DestroyWindow, GA_PARENT, GA_ROOT, GW_CHILD, GW_OWNER, GWL_EXSTYLE, GWL_STYLE,
     GetAncestor, GetClientRect, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect,
-    HWND_TOP, IDC_ARROW, IsChild, IsIconic, IsWindow, IsWindowVisible, LR_DEFAULTCOLOR, LWA_ALPHA,
-    LoadCursorW, PostMessageW, RegisterClassW, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED,
-    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetParent, SetWindowLongW, SetWindowPos,
-    ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDOWN,
-    WM_MBUTTONDOWN, WM_PARENTNOTIFY, WM_RBUTTONDOWN, WM_SIZE, WM_XBUTTONDOWN, WNDCLASSW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_MAXIMIZEBOX, WS_OVERLAPPEDWINDOW,
-    WS_THICKFRAME,
+    GetWindowThreadProcessId, HWND_TOP, IDC_ARROW, IsChild, IsIconic, IsWindow, IsWindowVisible,
+    LR_DEFAULTCOLOR, LWA_ALPHA, LoadCursorW, PostMessageW, RegisterClassW, SW_HIDE, SW_RESTORE,
+    SW_SHOW, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes, SetParent,
+    SetWindowLongW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_DESTROY,
+    WM_DPICHANGED, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_PARENTNOTIFY, WM_RBUTTONDOWN, WM_SIZE,
+    WM_XBUTTONDOWN, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED,
+    WS_MAXIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_THICKFRAME,
 };
 use windows::core::{HSTRING, w};
 
@@ -127,6 +127,40 @@ pub(crate) fn message_scope(site: &Arc<CrashSite>, mut hwnd: HWND) -> Option<Plu
         }
         None
     })
+}
+
+/// Editor windows that were made children of the app's window.
+static EMBEDDED: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+
+fn note_embedded(hwnd: HWND) {
+    let mut embedded = EMBEDDED.lock().unwrap();
+    if !embedded.contains(&(hwnd.0 as isize)) {
+        embedded.push(hwnd.0 as isize);
+    }
+}
+
+/// The app threads whose windows hold an editor now. Asks nothing of the
+/// plugin thread, so it works while that hangs.
+pub(super) fn parent_threads() -> Vec<u32> {
+    let mut threads = Vec::new();
+    EMBEDDED.lock().unwrap().retain(|&hwnd| {
+        let hwnd = HWND(hwnd as *mut _);
+        // SAFETY: plain queries, which fail for a window that is gone.
+        unsafe {
+            if !IsWindow(Some(hwnd)).as_bool() {
+                return false;
+            }
+            // One that was moved to a window of its own has no parent.
+            if style_of(hwnd).0.contains(WS_CHILD) {
+                let thread = GetWindowThreadProcessId(GetAncestor(hwnd, GA_PARENT), None);
+                if thread != 0 && !threads.contains(&thread) {
+                    threads.push(thread);
+                }
+            }
+        }
+        true
+    });
+    threads
 }
 
 fn notify_host() {
@@ -413,6 +447,9 @@ fn attach(
         }
         .map_err(|e| format!("Could not create the editor window: {e}"))?;
 
+        if parent.is_some() {
+            note_embedded(hwnd);
+        }
         let scale = view.cast::<IPlugViewContentScaleSupport>();
         if let Some(scale) = &scale {
             scale.setContentScaleFactor(GetDpiForWindow(hwnd) as f32 / 96.0);
@@ -620,6 +657,7 @@ fn dock(id: &str, hwnd: HWND, parent: HWND, position: (i32, i32)) -> Option<Edit
     unsafe {
         let (_, ex_style) = style_of(hwnd);
         let (_, resizable, _) = set_embedded(hwnd, true)?;
+        note_embedded(hwnd);
         let _ = ShowWindow(hwnd, SW_HIDE);
         SetWindowLongW(hwnd, GWL_STYLE, CHILD_STYLE.0 as i32);
         SetWindowLongW(hwnd, GWL_EXSTYLE, (ex_style | WS_EX_LAYERED).0 as i32);

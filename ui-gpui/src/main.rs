@@ -22,6 +22,7 @@ mod key_detector;
 mod menu;
 mod mixer;
 mod mixes;
+mod new_input;
 mod plugin_host;
 mod plugins;
 mod preset_files;
@@ -174,12 +175,22 @@ fn main() {
                                     .set("Height", json!(f32::from(bounds.size.height).round()));
                             });
                         }
+                        // Destroying our window waits for the editor in it.
+                        if plugin_host::editor_hangs(window) {
+                            store::flush();
+                            std::process::exit(0);
+                        }
                         true
                     });
                     app
                 },
             )
             .detach_and_log_err(cx);
+            cx.on_app_quit(|_| {
+                store::flush();
+                async {}
+            })
+            .detach();
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
