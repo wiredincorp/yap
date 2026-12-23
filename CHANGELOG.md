@@ -1,5 +1,31 @@
 # Changelog
 
+## Next
+
+### Mixer
+
+- **Only apps you can hear have a strip.** yap listens for sound itself, so an app that
+  keeps a silent stream open no longer shows. A strip goes 12 seconds after its app goes quiet.
+- **+ Add**, under the master levels, holds the second input, extra mixes and every other
+  app. **Show quiet apps** gives each open one a strip.
+- **Shorter strips.** They wrap into rows instead of running off the side, and nothing is
+  cut off at the bottom. The master levels keep their height.
+
+### Footer
+
+- **The key has moved here** from the Headphones and Mixer pages, so you see it everywhere.
+  Click it to choose what it listens to, and to write it as A minor or 8A.
+- **Three level styles.** Right-click the levels for bars, moving waves, or the blocks and
+  peaks of an old music player.
+- **Arrange it.** Right-click, choose **Move things around**, and drag the parts, or hide them.
+
+### Echo warnings
+
+- **yap says when people in a call may hear themselves**: a call that plays into your mic,
+  Hear yourself or headphone effects while you share your screen, or a mic that records
+  your PC. Most have a button that fixes it.
+- It shows over other windows too, while yap is open. **Settings › Audio** turns it off.
+
 ## 1.7.0-a
 
 yap cuts out and freezes less, sets up your virtual cable for you, and fits into

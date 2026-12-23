@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use gpui::{AnyElement, Context, FontWeight, Hsla, MouseButton, RenderImage, div, img, prelude::*};
+use gpui::{AnyElement, Context, Hsla, MouseButton, RenderImage, div, img, prelude::*};
 use serde_json::json;
 
 use crate::app::{ChainTarget, EditTarget, MainTab, YapApp};
@@ -12,13 +12,11 @@ use crate::controls::render_master_meter;
 use crate::icons::icon;
 use crate::idle_apps::idle_strip;
 use crate::ipc::AppInfo;
-use crate::key_detector::Key;
-use crate::menu::{Action, MenuKind};
-use crate::mixes::MAX_MIXES;
+use crate::menu::MenuKind;
 use crate::scale::{dense, px};
 use crate::strips::{Placed, keep_strip};
 use crate::theme::Palette;
-use crate::ui::{button, card, icon_button, id, lit_button, quiet, text, title};
+use crate::ui::{Tip, button, card, icon_button, id, lit_button, text, title};
 use crate::values::ValueId;
 
 pub fn strip_icon(id: &str) -> &'static str {
@@ -33,17 +31,16 @@ pub fn strip_icon(id: &str) -> &'static str {
 const SHOWN_APPS: usize = 4;
 const STRIP_WIDTH: f32 = 138.0;
 const MIX_WIDTH: f32 = 190.0;
-/// A mix in a list keeps its levels under its name.
-const MIX_HEIGHT: f32 = 230.0;
+const MASTER_WIDTH: f32 = 120.0;
 /// A strip in a list is one line from this width of window on, else two.
 const ONE_LINE: f32 = 640.0;
 
 /// What a strip says about its app.
-pub fn app_status(app: &AppInfo) -> String {
+fn app_status(app: &AppInfo, heard: bool) -> String {
     if let Some(error) = &app.error {
         return error.clone();
     }
-    let status = match (app.running, app.active) {
+    let status = match (app.running, heard) {
         (false, _) => "Not open",
         (_, true) => "Playing",
         _ => "Quiet",
@@ -70,22 +67,6 @@ struct Strip {
     idle: Option<String>,
 }
 
-/// "A" over "minor", or a dash while none is known.
-fn render_key_name(key: Option<Key>, p: Palette) -> impl IntoElement {
-    let (note, mode) = key.map_or(("—", " "), |key| (key.note(), key.mode()));
-    div()
-        .py_1()
-        .flex()
-        .flex_col()
-        .items_center()
-        .child(
-            text(note, 30.0, p.text_primary)
-                .line_height(px(36.0))
-                .font_weight(FontWeight::SEMIBOLD),
-        )
-        .child(text(mode, 12.5, p.text_secondary))
-}
-
 impl YapApp {
     pub fn render_mixer(&mut self, cx: &mut Context<Self>, p: Palette) -> AnyElement {
         if let Some(channel) = self.mixer_fx.clone() {
@@ -109,7 +90,8 @@ impl YapApp {
             idle: None,
         };
         strips.push(self.place(mic, cx, p));
-        for channel in self.shown_channels() {
+        let channels: Vec<_> = self.shown_channels().cloned().collect();
+        for channel in channels {
             // Its app is still being raised in the strip it had.
             if self.held_idle(&channel.id) {
                 continue;
@@ -134,7 +116,7 @@ impl YapApp {
                         .map(|a| self.app_icon(a.path.as_deref()))
                         .collect();
                     match apps[..] {
-                        [app] => app_status(app),
+                        [app] => app_status(app, self.is_heard(app)),
                         _ if apps.len() > SHOWN_APPS => format!("+{}", apps.len() - SHOWN_APPS),
                         _ => String::new(),
                     }
@@ -166,7 +148,7 @@ impl YapApp {
             let strip = Strip {
                 id: idle_strip(&app.exe),
                 name: app.name.clone(),
-                detail: app_status(&app),
+                detail: app_status(&app, self.is_heard(&app)),
                 apps: vec![self.app_icon(app.path.as_deref())],
                 icon: "icons/app.svg",
                 muted: false,
@@ -177,15 +159,32 @@ impl YapApp {
             strips.push(self.place(strip, cx, p));
         }
         for mix in self.channels.mixes.clone() {
+            let (width, tall) = if self.listed() {
+                let height = self.mix_height(&mix);
+                (height, height)
+            } else {
+                (MIX_WIDTH, self.strips.tall)
+            };
             strips.push(Placed {
                 id: mix.id.clone(),
-                width: if self.listed() { MIX_HEIGHT } else { MIX_WIDTH },
-                element: self.render_mix(&mix, cx, p).into_any_element(),
+                width,
+                element: self.render_mix(&mix, tall, cx, p).into_any_element(),
             });
         }
         let list = self.listed();
-        let end = self.render_additions(cx, p).into_any_element();
-        let row = self.render_strips(strips, end, list);
+        let add = self.render_additions(cx, p);
+        let (end, add) = if list {
+            let end = Placed {
+                id: "mixer-add".into(),
+                width: 34.0,
+                element: add,
+            };
+            (Some(end), None)
+        } else {
+            (None, Some(add))
+        };
+        let master = if list { 0.0 } else { MASTER_WIDTH + 8.0 };
+        let row = self.render_strips(strips, end, list, self.width - 24.0 - master);
         div()
             .size_full()
             .px_3()
@@ -193,7 +192,17 @@ impl YapApp {
             .flex()
             .gap_2()
             .child(row)
-            .when(!list, |el| el.child(self.render_master(cx, p)))
+            .children(add.map(|add| {
+                div()
+                    .w(px(MASTER_WIDTH))
+                    .flex_none()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(self.render_master(p))
+                    .child(add)
+            }))
             .into_any_element()
     }
 
@@ -604,33 +613,13 @@ impl YapApp {
             )
     }
 
-    /// What else can be mixed in.
-    fn render_additions(&mut self, cx: &mut Context<Self>, p: Palette) -> impl IntoElement + use<> {
-        let hidden = self.hidden_apps().next().is_some();
-        let second = self
-            .channel("input2")
-            .is_some_and(|c| c.enabled != Some(true));
-        let add = |app: &Self,
-                   key: &'static str,
-                   label: &'static str,
-                   kind: MenuKind,
-                   cx: &mut Context<Self>| {
-            quiet(key, p)
-                .relative()
-                .px_2()
-                .gap_2()
-                .justify_start()
-                .child(app.track(key))
-                .child(icon("icons/plus.svg", px(13.0), p.accent))
-                .child(text(label, 12.5, p.text_primary))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_menu(kind.clone(), key, window);
-                    cx.notify();
-                }))
-        };
-        let name_line = |line| {
-            div()
+    /// The way to what else can be mixed in: a list's last line, else under
+    /// the levels.
+    fn render_additions(&mut self, cx: &mut Context<Self>, p: Palette) -> AnyElement {
+        if let Some(line) = self.typing(&EditTarget::MixName(None)) {
+            return div()
                 .h(px(34.0))
+                .flex_none()
                 .px_3()
                 .rounded(px(8.0))
                 .bg(p.button_hover_bg)
@@ -638,110 +627,28 @@ impl YapApp {
                 .items_center()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(Self::typed_line(line, 12.5, p))
-        };
-        let list = self.listed();
-        div()
-            .flex_none()
-            .flex()
-            .gap_1()
-            .map(|el| {
-                if list {
-                    el.w_full().flex_wrap()
-                } else {
-                    el.w(px(150.0)).h_full().flex_col()
-                }
-            })
-            .when(hidden, |el| {
-                el.child(add(
-                    self,
-                    "add-app",
-                    "Hidden apps",
-                    MenuKind::HiddenApps,
-                    cx,
-                ))
-            })
-            .when(second, |el| {
-                el.child(add(self, "add-input", "Input 2", MenuKind::SecondInput, cx))
-            })
-            .when(self.channels.mixes.len() < MAX_MIXES, |el| {
-                el.child(match self.typing(&EditTarget::MixName(None)) {
-                    Some(line) => name_line(line).into_any_element(),
-                    None => quiet("add-mix", p)
-                        .px_2()
-                        .gap_2()
-                        .justify_start()
-                        .child(icon("icons/plus.svg", px(13.0), p.accent))
-                        .child(text("Extra mix", 12.5, p.text_primary))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.run(Action::NewMix, window, cx)),
-                        )
-                        .into_any_element(),
-                })
-            })
-            .when(list, |el| el.child(self.render_key_line(cx, p)))
-    }
-
-    /// The key, for a list of strips: as small as the buttons beside it.
-    fn render_key_line(&mut self, cx: &mut Context<Self>, p: Palette) -> impl IntoElement + use<> {
-        let key = self.mixer_detector.key().map_or("—".to_owned(), |key| {
-            format!("{} {}", key.note(), key.mode())
-        });
-        quiet("key-source", p)
+                .into_any_element();
+        }
+        let open = self.menu.as_ref().is_some_and(|m| m.anchor == "mixer-add");
+        button("mixer-add", p)
             .relative()
-            .px_2()
-            .gap_2()
-            .child(self.track("key-source"))
-            .child(text("Key", 12.5, p.text_secondary))
-            .child(title(key, 12.5, p))
-            .child(icon("icons/chevron-down.svg", px(10.0), p.text_tertiary))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.open_menu(MenuKind::KeySource, "key-source", window);
-                cx.notify();
-            }))
-    }
-
-    /// The key of what plays into one of the strips. A click picks which.
-    fn render_mixer_key(&mut self, cx: &mut Context<Self>, p: Palette) -> impl IntoElement + use<> {
-        let source = self.key_source();
-        let name = if source == "mic" {
-            "Mic".into()
-        } else {
-            self.channel(&source)
-                .map(|c| c.name.clone())
-                .unwrap_or_default()
-        };
-        let open = self.menu.as_ref().is_some_and(|m| m.anchor == "key-source");
-        card(p)
-            .id("key-source")
-            .relative()
-            .w_full()
-            .flex_none()
-            .p_3()
-            .flex()
-            .flex_col()
-            .items_center()
-            .cursor_pointer()
+            .w(px(MASTER_WIDTH))
             .when(open, |el| el.bg(p.button_hover_bg))
-            .hover(move |s| s.bg(p.button_hover_bg))
-            .child(self.track("key-source"))
-            .child(title("Key", 13.5, p))
-            .child(render_key_name(self.mixer_detector.key(), p))
-            .child(
-                div()
-                    .max_w_full()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(text(name, 11.0, p.text_tertiary).min_w_0().truncate())
-                    .child(icon("icons/chevron-down.svg", px(10.0), p.text_tertiary)),
-            )
+            .child(self.track("mixer-add"))
+            .child(icon("icons/plus.svg", px(13.0), p.accent))
+            .child("Add")
+            .tooltip(move |_, cx| {
+                cx.new(|_| Tip("Quiet apps, another input, an extra mix".into(), p))
+                    .into()
+            })
             .on_click(cx.listener(|this, _, window, cx| {
-                this.open_menu(MenuKind::KeySource, "key-source", window);
+                this.open_menu(MenuKind::MixerAdd, "mixer-add", window);
                 cx.notify();
             }))
+            .into_any_element()
     }
 
-    fn render_master(&mut self, cx: &mut Context<Self>, p: Palette) -> impl IntoElement + use<> {
+    fn render_master(&self, p: Palette) -> impl IntoElement + use<> {
         let db = |db: Option<f32>| db.map_or("−∞".into(), |db| format!("{db:.0}"));
         let lane = |label: &'static str, meter: crate::controls::Meter, color: Hsla| {
             div()
@@ -760,7 +667,7 @@ impl YapApp {
                 )
                 .child(title(db(meter.db()), 11.5, p).w(px(40.0)).text_center())
         };
-        let levels = card(p)
+        card(p)
             .w_full()
             .flex_1()
             .min_h_0()
@@ -780,16 +687,7 @@ impl YapApp {
                     .child(lane("In", self.in_meter, p.monitor))
                     .child(lane("Out", self.out_meter, p.accent)),
             )
-            .child(text("dB", 11.0, p.text_tertiary));
-        div()
-            .w(px(120.0))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(levels)
-            .child(self.render_mixer_key(cx, p))
+            .child(text("dB", 11.0, p.text_tertiary))
     }
 
     fn render_channel_effects(

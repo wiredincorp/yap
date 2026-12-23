@@ -4,24 +4,25 @@
 //! recording device, captured the same way in shared mode.
 
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
     AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
     AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, ActivateAudioInterfaceAsync, AudioSessionStateActive,
-    DEVICE_STATE_ACTIVE, IActivateAudioInterfaceAsyncOperation,
+    DEVICE_STATE_ACTIVE, EDataFlow, IActivateAudioInterfaceAsyncOperation,
     IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
     IAudioCaptureClient, IAudioClient, IAudioSessionControl2, IAudioSessionManager2,
     IMMDeviceEnumerator, MMDeviceEnumerator, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
-    VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVEFORMATEX, eRender,
+    VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVEFORMATEX, eCapture, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
@@ -34,7 +35,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::System::Variant::VT_BLOB;
 use windows::core::{HSTRING, Interface, PWSTR, Ref, implement};
 
-use crate::com::ComApartment;
+use crate::com::{ComApartment, endpoint_id};
 use crate::dsp::ENGINE_CHANNELS;
 use crate::mix::SourceInput;
 
@@ -42,13 +43,31 @@ use crate::mix::SourceInput;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioSession {
     pub pid: u32,
-    /// Playing right now, rather than only having played.
+    /// Playing right now, rather than only having played. An app that keeps
+    /// its stream open in silence is active too.
     pub active: bool,
+    /// Heard right now, by Windows' meter of the session. With some drivers
+    /// that is the meter of the whole device; an [`AppEar`] tells for sure.
+    pub audible: bool,
+    /// The devices its active sessions are on, by endpoint ID.
+    pub devices: Vec<String>,
 }
+
+/// Quieter than this, about -66 dB, is silence.
+pub const SILENCE: f32 = 5e-4;
 
 /// The processes with audio sessions on every active output, without the
 /// system sounds. A process with several sessions is listed once.
 pub fn sessions() -> Result<Vec<AudioSession>, String> {
+    sessions_on(eRender)
+}
+
+/// The processes that record from an input, likewise.
+pub fn recorders() -> Result<Vec<AudioSession>, String> {
+    sessions_on(eCapture)
+}
+
+fn sessions_on(flow: EDataFlow) -> Result<Vec<AudioSession>, String> {
     let _apartment = ComApartment::enter()?;
     let windows = |what: &str, e: windows::core::Error| format!("{what}: {}", e.message());
     let mut found: Vec<AudioSession> = Vec::new();
@@ -58,8 +77,8 @@ pub fn sessions() -> Result<Vec<AudioSession>, String> {
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
                 .map_err(|e| windows("no device enumerator", e))?;
         let devices = enumerator
-            .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
-            .map_err(|e| windows("could not list outputs", e))?;
+            .EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)
+            .map_err(|e| windows("could not list devices", e))?;
         for index in 0..devices.GetCount().unwrap_or(0) {
             let Ok(device) = devices.Item(index) else {
                 continue;
@@ -70,6 +89,7 @@ pub fn sessions() -> Result<Vec<AudioSession>, String> {
             let Ok(list) = manager.GetSessionEnumerator() else {
                 continue;
             };
+            let id = endpoint_id(&device);
             for at in 0..list.GetCount().unwrap_or(0) {
                 let Ok(session) = list.GetSession(at) else {
                     continue;
@@ -90,9 +110,28 @@ pub fn sessions() -> Result<Vec<AudioSession>, String> {
                 let active = session
                     .GetState()
                     .is_ok_and(|state| state == AudioSessionStateActive);
-                match found.iter_mut().find(|s| s.pid == pid) {
-                    Some(known) => known.active |= active,
-                    None => found.push(AudioSession { pid, active }),
+                let audible = active
+                    && session
+                        .cast::<IAudioMeterInformation>()
+                        .and_then(|meter| meter.GetPeakValue())
+                        .is_ok_and(|peak| peak > SILENCE);
+                let at = found.iter().position(|s| s.pid == pid).unwrap_or_else(|| {
+                    found.push(AudioSession {
+                        pid,
+                        active: false,
+                        audible: false,
+                        devices: Vec::new(),
+                    });
+                    found.len() - 1
+                });
+                let known = &mut found[at];
+                known.active |= active;
+                known.audible |= audible;
+                if let Some(id) = id
+                    .as_ref()
+                    .filter(|id| active && !known.devices.contains(id))
+                {
+                    known.devices.push(id.clone());
                 }
             }
         }
@@ -226,6 +265,82 @@ enum Target {
     Device(String),
 }
 
+/// Where a capture's sound goes.
+enum Sink {
+    Mix(SourceInput),
+    /// Only its peak, as the bits of a positive float: those sort as numbers.
+    Peak(Arc<AtomicU32>),
+}
+
+impl Sink {
+    fn push(&mut self, samples: &[f32]) {
+        match self {
+            Self::Mix(input) => {
+                input.push(samples);
+            }
+            Self::Peak(peak) => {
+                let loudest = samples.iter().fold(0.0f32, |top, s| top.max(s.abs()));
+                peak.fetch_max(loudest.to_bits(), Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn push_silence(&mut self, frames: usize) {
+        if let Self::Mix(input) = self {
+            input.push_silence(frames);
+        }
+    }
+}
+
+/// Listens to one app and its children, only for how loud they are.
+pub struct AppEar {
+    stop: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
+    peak: Arc<AtomicU32>,
+}
+
+impl AppEar {
+    /// Starts to listen, on a thread of its own; nothing here waits for Windows.
+    pub fn open(pid: u32) -> Self {
+        let ear = Self {
+            stop: Arc::default(),
+            done: Arc::default(),
+            peak: Arc::default(),
+        };
+        let (stop, done) = (Arc::clone(&ear.stop), Arc::clone(&ear.done));
+        let sink = Sink::Peak(Arc::clone(&ear.peak));
+        let spawned = std::thread::Builder::new()
+            .name("yap app level".into())
+            .spawn(move || {
+                let (ready, _) = mpsc::channel();
+                let _ = record(Target::Process(pid), 48_000, sink, &stop, &ready);
+                done.store(true, Ordering::Relaxed);
+            });
+        if spawned.is_err() {
+            ear.done.store(true, Ordering::Relaxed);
+        }
+        ear
+    }
+
+    /// Whether it can still hear, or is about to: Windows before version 2004
+    /// can't listen to one app.
+    pub fn works(&self) -> bool {
+        !self.done.load(Ordering::Relaxed)
+    }
+
+    /// The loudest sample since this was last asked.
+    pub fn take_peak(&self) -> f32 {
+        f32::from_bits(self.peak.swap(0, Ordering::Relaxed))
+    }
+}
+
+impl Drop for AppEar {
+    fn drop(&mut self) {
+        // The thread ends by itself within a tenth of a second.
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Records one app's sound, or a second input, into a [`SourceInput`] until dropped.
 pub struct AppCapture {
     stop: Arc<AtomicBool>,
@@ -261,7 +376,7 @@ impl AppCapture {
             std::thread::Builder::new()
                 .name(name.into())
                 .spawn(move || {
-                    if let Err(error) = record(target, rate, input, &stop, &ready_tx) {
+                    if let Err(error) = record(target, rate, Sink::Mix(input), &stop, &ready_tx) {
                         let _ = ready_tx.send(Err(error));
                     }
                     done.store(true, Ordering::Relaxed);
@@ -312,7 +427,7 @@ impl Drop for Event {
 fn record(
     target: Target,
     rate: u32,
-    mut input: SourceInput,
+    mut input: Sink,
     stop: &AtomicBool,
     ready: &mpsc::Sender<Result<(), String>>,
 ) -> Result<(), String> {

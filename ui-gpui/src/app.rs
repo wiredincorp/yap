@@ -21,6 +21,7 @@ use crate::cables::{self, Cable};
 use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, EqBand, EqShape};
 use crate::controls::{Meter, SLIDER_INSET, peak_to_meter};
 use crate::eq_canvas::{x_to_freq, y_to_db};
+use crate::footer::Module;
 use crate::guide::Guide;
 use crate::hotkeys;
 use crate::icons::icon;
@@ -30,11 +31,13 @@ use crate::ipc::{
     SoundboardState,
 };
 use crate::key_detector::KeyDetector;
+use crate::levels::{LevelStyle, Trace};
 use crate::menu::MenuKind;
 use crate::menu::{Action, Menu, Search};
 use crate::new_input::NewInputs;
 use crate::plugin_host::PluginHost;
 use crate::plugins::Library;
+use crate::routing::Warnings;
 use crate::rows::{RowDrag, Rows, index_after_move};
 use crate::scale::{dense, dp, px};
 use crate::store::{Prefs, Soundboard};
@@ -159,6 +162,8 @@ pub enum Drag {
     },
     Row(RowDrag),
     Strip(StripDrag),
+    /// A part of the footer, while they are arranged.
+    Module(Module, Point<Pixels>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -185,6 +190,9 @@ pub struct Edit {
 
 pub type Anchors = Rc<RefCell<HashMap<String, Bounds<Pixels>>>>;
 
+/// The key's source that is all the headphones play.
+pub const EVERYTHING: &str = "headphones";
+
 /// How long the engine's answers may lag behind what is being changed here.
 const EDIT_SETTLE: Duration = Duration::from_millis(600);
 
@@ -198,6 +206,9 @@ pub struct YapApp {
     pub meters: MeterSnapshot,
     pub in_meter: Meter,
     pub out_meter: Meter,
+    /// What the footer draws of both.
+    pub in_trace: Trace,
+    pub out_trace: Trace,
     /// Each mixer channel's newest peak and its meter.
     pub strip_meters: HashMap<String, (f32, Meter)>,
     pub analysis: Option<AnalysisFrame>,
@@ -231,10 +242,11 @@ pub struct YapApp {
     pub app_icons: HashMap<String, Option<Arc<RenderImage>>>,
     /// The mixer channel the engine was last asked to listen to.
     listening: Option<String>,
-    pub mixer_detector: KeyDetector,
-    /// The strip `mixer_detector` listened to last.
-    key_heard: String,
-    mixer_sequence: u64,
+    /// The key of what the footer listens to.
+    pub key_detector: KeyDetector,
+    /// What `key_detector` listened to last.
+    pub key_heard: String,
+    key_sequence: u64,
     selected: HashMap<ChainTarget, usize>,
     /// How each effect list moves.
     pub rows: HashMap<ChainTarget, Rows>,
@@ -283,6 +295,8 @@ pub struct YapApp {
     pub strips: Strips,
     /// Levels of apps that are being shared, by executable: others, you.
     pub raising: HashMap<String, (f32, f32)>,
+    /// When each app was last heard.
+    pub heard: HashMap<String, Instant>,
     pub guide: Option<Guide>,
     pub cable_installer: Installer,
     pub new_inputs: NewInputs,
@@ -292,8 +306,11 @@ pub struct YapApp {
     pub sound_check: SoundCheck,
     pub level_check: LevelReading,
     asked_checks: Instant,
-    pub detector: KeyDetector,
-    detector_sequence: u64,
+    /// The parts of the footer can be dragged.
+    pub arranging: bool,
+    pub warnings: Warnings,
+    asked_routing: Instant,
+    pub window_active: bool,
 
     /// Changes waiting to be sent: method, what they change, parameters.
     queued: Vec<(&'static str, String, Value)>,
@@ -302,6 +319,8 @@ pub struct YapApp {
     last_edit: Instant,
     resync: bool,
     asked_channels: Instant,
+    /// Since when the mixer shows; the engine listens to apps for it.
+    pub mixer_since: Option<Instant>,
     asked_levels: Instant,
     asked_sounds: Instant,
     _subscriptions: Vec<Subscription>,
@@ -363,7 +382,8 @@ impl YapApp {
         };
         let subscriptions = vec![
             cx.observe_window_activation(window, |this, window, cx| {
-                if window.is_window_active() {
+                this.window_active = window.is_window_active();
+                if this.window_active {
                     PluginHost::allow_foreground(this.engine_info.as_ref().map(|i| i.pid));
                 }
                 cx.notify();
@@ -413,6 +433,8 @@ impl YapApp {
             meters: MeterSnapshot::default(),
             in_meter: Meter::default(),
             out_meter: Meter::default(),
+            in_trace: Trace::default(),
+            out_trace: Trace::default(),
             strip_meters: HashMap::new(),
             analysis: None,
             hp_analysis: None,
@@ -468,6 +490,7 @@ impl YapApp {
             hotkeys: hotkeys::Hotkeys::new(!launch.ephemeral),
             strips: Strips::default(),
             raising: HashMap::new(),
+            heard: HashMap::new(),
             guide: None,
             cable_installer: Installer::default(),
             new_inputs: NewInputs::default(),
@@ -476,19 +499,22 @@ impl YapApp {
             sound_check: SoundCheck::default(),
             level_check: LevelReading::default(),
             asked_checks: long_ago,
-            detector: KeyDetector::default(),
+            arranging: false,
+            warnings: Warnings::default(),
+            asked_routing: long_ago,
+            window_active: window.is_window_active(),
             app_icons: HashMap::new(),
             listening: None,
-            mixer_detector: KeyDetector::default(),
+            key_detector: KeyDetector::default(),
             key_heard: String::new(),
-            mixer_sequence: 0,
-            detector_sequence: 0,
+            key_sequence: 0,
             queued: Vec::new(),
             changed_chains: Vec::new(),
             last_flush: long_ago,
             last_edit: long_ago,
             resync: false,
             asked_channels: long_ago,
+            mixer_since: None,
             asked_levels: long_ago,
             asked_sounds: long_ago,
             _subscriptions: subscriptions,
@@ -646,7 +672,10 @@ impl YapApp {
 
     fn close_overlay(&mut self) {
         // A held row springs back to where it was.
-        if matches!(self.drag, Some(Drag::Row(_) | Drag::Strip(_))) {
+        if matches!(
+            self.drag,
+            Some(Drag::Row(_) | Drag::Strip(_) | Drag::Module(..))
+        ) {
             self.drag = None;
             return;
         }
@@ -668,6 +697,9 @@ impl YapApp {
         }
         if self.guide.is_some() {
             return self.close_guide();
+        }
+        if std::mem::take(&mut self.arranging) {
+            return;
         }
         if self.selected_clip.take().is_some() {
             return;
@@ -876,7 +908,10 @@ impl YapApp {
                 if tag == "hotkeys" {
                     // An engine from before it took them over.
                     self.hotkeys.refused.clear();
-                } else if !matches!(tag, "channels" | "levels" | "apps" | "sounds" | "cables") {
+                } else if !matches!(
+                    tag,
+                    "channels" | "levels" | "apps" | "sounds" | "cables" | "routing"
+                ) {
                     self.say(error);
                 }
                 return;
@@ -896,6 +931,7 @@ impl YapApp {
                     self.strip_meters.entry(id.clone()).or_default().0 =
                         peak.as_f64().unwrap_or(0.0) as f32;
                 }
+                self.hear_apps();
             }
             "apps" | "apps.shared" => {
                 if let Ok(output) = serde_json::from_value(value["output"].clone()) {
@@ -906,6 +942,7 @@ impl YapApp {
                     && let Ok(apps) = serde_json::from_value(value["apps"].clone())
                 {
                     self.apps = apps;
+                    self.hear_apps();
                 }
                 if shared {
                     // Its channel, which may be new.
@@ -949,6 +986,11 @@ impl YapApp {
             "cables" => {
                 self.cable_states =
                     serde_json::from_value(value["cables"].clone()).unwrap_or_default();
+            }
+            "routing" | "routing.fixed" => {
+                if let Ok(state) = serde_json::from_value(value) {
+                    self.check_routing(&state);
+                }
             }
             "cable.prepared" => {
                 self.engine.request("cables", "cables.list", json!({}));
@@ -1045,6 +1087,7 @@ impl YapApp {
             self.save_board = false;
             self.board.save();
         }
+        self.follow_popup(cx);
         self.meters = self.engine.read_meters();
         if changed || self.capturing.is_some() || self.meters.running || self.hears_headphones() {
             cx.notify();
@@ -1053,51 +1096,74 @@ impl YapApp {
 
     fn hears_headphones(&self) -> bool {
         self.audio.settings.headphones.enabled
-            && self.tab == MainTab::Headphones
-            && !self.settings_open
+            && (self.tab == MainTab::Headphones && !self.settings_open
+                || self.module_shown(Module::Key) && self.key_source() == EVERYTHING)
     }
 
-    /// The strip whose key the mixer shows: the one chosen, or the apps'.
-    pub fn key_source(&self) -> String {
+    /// What the key in the footer is of: a strip's ID, or [`EVERYTHING`].
+    /// Unless one was chosen, it is an app that plays.
+    pub fn key_source(&self) -> &str {
         let chosen = self.prefs.text("MixerKey").unwrap_or_default();
-        let shown = self.shown_channels();
-        if chosen == "mic" || shown.iter().any(|c| c.id == chosen) {
-            return chosen.to_owned();
+        let everything = self.audio.settings.headphones.enabled;
+        let open = |id: &str| self.open_channels().any(|c| c.id == id);
+        if chosen == "mic" || chosen == EVERYTHING && everything || open(chosen) {
+            return chosen;
         }
-        // The first app, or what else there is.
-        shown
-            .iter()
-            .find(|c| !matches!(c.id.as_str(), "soundboard" | "input2"))
-            .map_or_else(|| "mic".to_owned(), |c| c.id.clone())
+        let is_app = |c: &&ChannelInfo| !matches!(c.id.as_str(), "soundboard" | "input2");
+        let heard = |c: &&ChannelInfo| self.apps_in(&c.id).any(|app| self.is_heard(app));
+        let mut apps = self.open_channels().filter(is_app);
+        // It stays with the last one through a pause.
+        if let Some(playing) = apps.find(heard) {
+            &playing.id
+        } else if open(&self.key_heard) {
+            &self.key_heard
+        } else if everything {
+            EVERYTHING
+        } else {
+            let first = self.open_channels().find(is_app);
+            first.map_or("mic", |c| c.id.as_str())
+        }
     }
 
-    fn follow_mixer_key(&mut self, now: Instant) {
-        let shown = self.tab == MainTab::Mixer && !self.settings_open && self.mixer_fx.is_none();
-        let source = shown.then(|| self.key_source());
-        let wanted = source.clone().filter(|id| id != "mic");
+    /// What the footer calls the key's source, and its icon.
+    pub fn key_source_name(&self) -> (String, &'static str) {
+        match self.key_source() {
+            "mic" => ("Mic".into(), "icons/mic.svg"),
+            EVERYTHING => ("Everything".into(), "icons/headphones.svg"),
+            id => (
+                self.channel(id).map(|c| c.name.clone()).unwrap_or_default(),
+                crate::mixer::strip_icon(id),
+            ),
+        }
+    }
+
+    fn follow_key(&mut self, now: Instant) {
+        let shown = self.module_shown(Module::Key);
+        let source = shown.then(|| self.key_source().to_owned());
+        let wanted = source.clone().filter(|id| id != "mic" && id != EVERYTHING);
         if self.listening != wanted && self.engine.is_connected() {
             self.engine
                 .send_fire_and_forget("channels.listen", json!({ "id": wanted }));
             self.listening = wanted;
         }
-        // The same music plays on while another page is open.
         if let Some(source) = &source
             && *source != self.key_heard
         {
             self.key_heard = source.clone();
-            self.mixer_detector.clear();
+            self.key_detector.clear();
         }
         let frame = match source.as_deref() {
             None => None,
             Some("mic") => self.analysis.clone(),
+            Some(EVERYTHING) => self.engine.read_headphone_analysis(),
             Some(_) => self.engine.read_mixer_analysis(),
         };
         match frame {
-            Some(frame) if frame.sequence != self.mixer_sequence => {
-                self.mixer_sequence = frame.sequence;
-                self.mixer_detector.observe(&frame.input, now);
+            Some(frame) if frame.sequence != self.key_sequence => {
+                self.key_sequence = frame.sequence;
+                self.key_detector.observe(&frame.input, now);
             }
-            None => self.mixer_detector.rest(now),
+            None => self.key_detector.rest(now),
             _ => {}
         }
     }
@@ -1117,9 +1183,17 @@ impl YapApp {
             due
         };
         let mixer = self.tab == MainTab::Mixer && !self.settings_open;
-        if due(&mut self.asked_channels, if mixer { 1500 } else { 6000 }) {
+        // Often at first, so what plays shows at once.
+        self.mixer_since = mixer.then(|| self.mixer_since.unwrap_or_else(Instant::now));
+        let every = match self.mixer_since {
+            Some(since) if since.elapsed() < Duration::from_millis(1500) => 250,
+            Some(_) => 1000,
+            None => 6000,
+        };
+        if due(&mut self.asked_channels, every) {
             self.engine.request("channels", "channels.list", json!({}));
-            self.engine.request("apps", "apps.list", json!({}));
+            let params = json!({ "listen": mixer });
+            self.engine.request("apps", "apps.list", params);
         }
         if mixer && due(&mut self.asked_levels, 40) {
             self.engine.request("levels", "channels.levels", json!({}));
@@ -1139,6 +1213,12 @@ impl YapApp {
         let watched = self.guide.is_some() || self.cable_problem().is_some();
         if due(&mut self.asked_cables, if watched { 3_000 } else { 60_000 }) {
             self.engine.request("cables", "cables.list", json!({}));
+        }
+        if self.warns_about_routing()
+            && (self.is_running() || self.audio.settings.headphones.enabled)
+            && due(&mut self.asked_routing, 3_000)
+        {
+            self.engine.request("routing", "routing.state", json!({}));
         }
         let board = self.tab == MainTab::Soundboard && !self.settings_open;
         if due(
@@ -1309,6 +1389,8 @@ impl YapApp {
             }
             Drag::Row(drag) => Self::drag_row(drag, position),
             Drag::Strip(drag) => drag.follow(position),
+            // Trades places as it is drawn.
+            Drag::Module(_, at) => *at = position,
         }
         self.drag = Some(drag);
     }
@@ -1558,19 +1640,20 @@ impl YapApp {
         } else {
             self.analysis = None;
         }
+        let traced = self.level_style() != LevelStyle::Bars && self.module_shown(Module::Levels);
+        if traced || !self.in_trace.is_resting() || !self.out_trace.is_resting() {
+            let frame = self.analysis.as_ref();
+            self.in_trace
+                .advance(input, frame.map(|f| f.input.as_slice()), dt);
+            self.out_trace
+                .advance(output, frame.map(|f| f.output.as_slice()), dt);
+            self.animating |= !self.in_trace.is_resting() || !self.out_trace.is_resting();
+        }
         let headphones = self.tab == MainTab::Headphones;
         if headphones {
             self.hp_analysis = self.engine.read_headphone_analysis();
-            if let Some(frame) = self
-                .hp_analysis
-                .as_ref()
-                .filter(|f| f.sequence != self.detector_sequence)
-            {
-                self.detector_sequence = frame.sequence;
-                self.detector.observe(&frame.input, now);
-            }
         }
-        self.follow_mixer_key(now);
+        self.follow_key(now);
         let target = self.target();
         let index = self.selected(&target);
         let frame = if headphones {
@@ -1604,7 +1687,7 @@ impl YapApp {
         let slot = self.anchors.borrow().get("plugin").copied();
         // The editor is a window over ours: it must make way for anything on top of it.
         let covered = self.search.is_some()
-            || self.compact && self.new_inputs.is_asking()
+            || self.compact && (self.new_inputs.is_asking() || self.is_warning())
             || self.guide.is_some()
             || self
                 .menu
@@ -2150,6 +2233,7 @@ impl Render for YapApp {
         let banner = self.render_banner(cx, p);
         let toast = self.render_toast(cx, p);
         let new_input = self.render_new_input(cx, p);
+        let warning = self.render_warning(cx, p);
         let footer = self.render_footer(cx, p, dp(viewport.width));
         let guide = self.render_guide(window, cx, p);
         let menu = self.render_menu(window, cx, p);
@@ -2273,6 +2357,7 @@ impl Render for YapApp {
                                 .child(body),
                         )
                         .children(new_input)
+                        .children(warning)
                         .children(toast),
                 )
                 .children(banner)

@@ -1,13 +1,21 @@
-//! Apps that make sound but are not shared. Each has a strip in the mixer with
-//! both levels at zero; raising one shares it. Nobody hears an app before that.
+//! Which apps have a strip in the mixer: those that make sound, and a little
+//! longer. One that is not shared has both levels at zero; raising one shares
+//! it. Nobody hears an app before that.
+
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::app::{Drag, YapApp};
+use crate::app::{Drag, EditTarget, YapApp};
 use crate::ipc::AppInfo;
+use crate::menu::MenuKind;
 use crate::values::ValueId;
 
 const PREFIX: &str = "app:";
+/// How long an app keeps its strip after it was last heard.
+const LINGER: Duration = Duration::from_secs(12);
+/// A peak below this is silence.
+const SILENCE: f32 = 5e-4;
 
 /// The strip of an app that is not shared.
 pub fn idle_strip(exe: &str) -> String {
@@ -29,28 +37,95 @@ fn part_of_windows(app: &AppInfo) -> bool {
 }
 
 impl YapApp {
-    fn hidden(&self, app: &AppInfo) -> bool {
-        self.prefs
-            .get("MixerApps")
-            .and_then(|apps| apps.get(&app.exe)?.as_bool())
-            .map_or_else(|| part_of_windows(app), |shown| !shown)
+    /// What the user chose for an app: always in the mixer, or never.
+    pub fn app_choice(&self, exe: &str) -> Option<bool> {
+        self.prefs.get("MixerApps")?.get(exe)?.as_bool()
     }
 
-    /// Open apps that are neither shared nor in the mixer.
-    pub fn hidden_apps(&self) -> impl Iterator<Item = &AppInfo> {
-        self.apps
-            .iter()
-            .filter(|app| app.running && !app.enabled && self.hidden(app))
-    }
-
-    pub fn show_app(&mut self, exe: &str, on: bool) {
+    pub fn show_app(&mut self, exe: &str, choice: Option<bool>) {
         let mut apps = self
             .prefs
             .get("MixerApps")
             .and_then(|apps| apps.as_object().cloned())
             .unwrap_or_default();
-        apps.insert(exe.to_owned(), json!(on));
+        match choice {
+            Some(shown) => apps.insert(exe.to_owned(), json!(shown)),
+            None => apps.remove(exe),
+        };
         self.prefs.set("MixerApps", json!(apps));
+    }
+
+    pub fn shows_quiet_apps(&self) -> bool {
+        self.prefs.get("MixerQuiet").and_then(|on| on.as_bool()) == Some(true)
+    }
+
+    /// Notes which apps are heard. The engine listens to them only while the
+    /// mixer shows; before that it knows Windows' meters, which can be wrong.
+    pub fn hear_apps(&mut self) {
+        let now = Instant::now();
+        let loud = |app: &AppInfo| {
+            let channel = app.group.as_deref().unwrap_or("apps");
+            app.audible && (app.enabled || self.mixer_since.is_some())
+                || app.enabled
+                    && channel != "apps"
+                    && self
+                        .strip_meters
+                        .get(channel)
+                        .is_some_and(|(peak, _)| *peak > SILENCE)
+        };
+        let heard: Vec<String> = self
+            .apps
+            .iter()
+            .filter(|app| {
+                loud(app)
+                    || self.strip_busy(&idle_strip(&app.exe))
+                    || app.enabled && app.group.as_ref().is_some_and(|id| self.strip_busy(id))
+            })
+            .map(|app| app.exe.clone())
+            .collect();
+        self.heard.extend(heard.into_iter().map(|exe| (exe, now)));
+        self.heard.retain(|_, at| at.elapsed() < LINGER);
+    }
+
+    /// Whether an app made a sound just now.
+    pub fn is_heard(&self, app: &AppInfo) -> bool {
+        self.heard.contains_key(&app.exe)
+    }
+
+    /// Whether something is being done to a strip, which must not go then.
+    pub fn strip_busy(&self, strip: &str) -> bool {
+        let is = |value: &ValueId| matches!(value, ValueId::Fader(id, _) if id == strip);
+        self.menu
+            .as_ref()
+            .is_some_and(|menu| matches!(&menu.kind, MenuKind::Channel(id) if id == strip))
+            || self.edit.as_ref().is_some_and(|edit| match &edit.target {
+                EditTarget::Value(value) => is(value),
+                EditTarget::ChannelName(id) => id == strip,
+                _ => false,
+            })
+            || match &self.drag {
+                Some(Drag::Slider { id, .. }) => is(id),
+                Some(Drag::Strip(drag)) => drag.id() == strip,
+                _ => false,
+            }
+    }
+
+    /// Whether an app belongs in the mixer now.
+    pub fn has_strip(&self, app: &AppInfo) -> bool {
+        let now = self.shows_quiet_apps() || self.is_heard(app);
+        match self.app_choice(&app.exe) {
+            // Others hear a shared one, so it can't hide.
+            _ if app.enabled && now => true,
+            Some(shown) => shown && app.running,
+            None => app.running && now && !part_of_windows(app),
+        }
+    }
+
+    /// Open or shared apps without a strip.
+    pub fn other_apps(&self) -> impl Iterator<Item = &AppInfo> {
+        self.apps
+            .iter()
+            .filter(|app| (app.running || app.enabled) && !self.has_strip(app))
     }
 
     /// The channel of a shared app, once the engine has told of it.
@@ -80,7 +155,8 @@ impl YapApp {
                 self.holds(&app.exe)
                     || self.channel_of(&app.exe).is_none()
                         && (self.raising.contains_key(&app.exe)
-                            || app.running && !app.enabled && !self.hidden(app))
+                            || !app.enabled
+                                && (self.has_strip(app) || self.strip_busy(&idle_strip(&app.exe))))
             })
             .cloned()
             .collect()

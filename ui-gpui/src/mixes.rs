@@ -21,6 +21,11 @@ use crate::values::ValueId;
 /// As many as the engine has room for.
 pub const MAX_MIXES: usize = 4;
 const MAX_OUTPUTS: usize = 4;
+/// A level in a mix with its name.
+const LEVEL: f32 = 48.0;
+/// All of a mix but its levels, without its line of status.
+const FRAME: f32 = 134.0;
+const STATUS: f32 = 24.0;
 
 fn same(a: &str, b: Option<&str>) -> bool {
     b.is_some_and(|b| a.eq_ignore_ascii_case(b))
@@ -232,10 +237,41 @@ impl YapApp {
             .request("apps", "apps.set", json!({ "exe": exe, "offSpeakers": on }));
     }
 
-    /// The strip of one of the user's own mixes.
+    /// What there is to say about a mix, and whether it is a problem.
+    fn mix_status(&self, mix: &MixInfo) -> (String, bool) {
+        if let Some(problem) = mix.outputs.iter().find_map(|o| o.error.clone()) {
+            return (problem, true);
+        }
+        // What other apps pick to hear it, once it plays into a cable.
+        let heard_as = mix.outputs.iter().find_map(|o| {
+            let recording = o.recording_id.as_deref()?;
+            let device = self.devices.iter().find(|d| same(&d.id, Some(recording)))?;
+            Some(cables::split_name(&device.name).0.to_owned())
+        });
+        match heard_as {
+            Some(name) => (format!("Apps pick “{name}”"), false),
+            None if mix.outputs.is_empty() => ("Choose where it plays".to_owned(), true),
+            None => (String::new(), false),
+        }
+    }
+
+    fn mix_frame(&self, mix: &MixInfo) -> f32 {
+        let status = !self.mix_status(mix).0.is_empty();
+        FRAME + if status { STATUS } else { 0.0 }
+    }
+
+    /// How high a mix is with all its levels in sight.
+    pub fn mix_height(&self, mix: &MixInfo) -> f32 {
+        // The mic is one more.
+        self.mix_frame(mix) + LEVEL * (self.shown_channels().count() + 1) as f32
+    }
+
+    /// The strip of one of the user's own mixes. In one that is `tall`,
+    /// whole levels fill the room, so none is cut off.
     pub fn render_mix(
         &mut self,
         mix: &MixInfo,
+        tall: f32,
         cx: &mut Context<Self>,
         p: Palette,
     ) -> impl IntoElement + use<> {
@@ -244,7 +280,10 @@ impl YapApp {
         let outputs = format!("mix outputs {}", mix.id);
         let muted = mix.muted;
         let names: Vec<(String, String)> = std::iter::once(("mic".to_owned(), "Mic".to_owned()))
-            .chain(self.shown_channels().into_iter().map(|c| (c.id, c.name)))
+            .chain(
+                self.shown_channels()
+                    .map(|c| (c.id.clone(), c.name.clone())),
+            )
             .collect();
         let mut levels = div()
             .id(id(format!("{anchor} levels")))
@@ -253,13 +292,20 @@ impl YapApp {
             .w_full()
             .overflow_y_scroll()
             .flex()
-            .flex_col()
-            .gap_2();
+            .flex_col();
+        let room = (tall - self.mix_frame(mix)).max(LEVEL);
+        let fit = ((room / LEVEL + 0.01) as usize).max(1);
+        let height = if names.len() > fit {
+            room / fit as f32
+        } else {
+            LEVEL
+        };
         for (channel, name) in names {
             let value = ValueId::MixLevel(mix.id.clone(), channel);
             levels = levels.child(
                 div()
                     .flex_none()
+                    .h(px(height))
                     .child(
                         div()
                             .flex()
@@ -271,19 +317,8 @@ impl YapApp {
                     .child(self.slider(value, cx, p)),
             );
         }
-        let problem = mix.outputs.iter().find_map(|o| o.error.clone());
-        // What other apps pick to hear it, once it plays into a cable.
-        let heard_as = mix.outputs.iter().find_map(|o| {
-            let recording = o.recording_id.as_deref()?;
-            let device = self.devices.iter().find(|d| same(&d.id, Some(recording)))?;
-            Some(cables::split_name(&device.name).0.to_owned())
-        });
-        let (status, ink) = match (problem, heard_as) {
-            (Some(problem), _) => (problem, p.amber),
-            (None, Some(name)) => (format!("Apps pick “{name}”"), p.text_tertiary),
-            (None, None) if mix.outputs.is_empty() => ("Choose where it plays".to_owned(), p.amber),
-            _ => (String::new(), p.text_tertiary),
-        };
+        let (status, problem) = self.mix_status(mix);
+        let ink = if problem { p.amber } else { p.text_tertiary };
         let place = match &mix.outputs[..] {
             [] => "No output".to_owned(),
             [output] => output

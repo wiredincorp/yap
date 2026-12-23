@@ -399,6 +399,8 @@ pub struct AppInfo {
     pub name: String,
     pub running: bool,
     pub active: bool,
+    /// Heard right now: an app can keep its sound open in silence.
+    pub audible: bool,
     pub enabled: bool,
     pub gain: f32,
     pub capturing: bool,

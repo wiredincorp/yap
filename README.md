@@ -72,13 +72,12 @@ changelog.
 
 - Every sound has two sliders: **Others** for your call or stream, **You** for
   your own ears.
-- Music, games and browsers show up by themselves, each with its own strip. Nobody
+- Music, games and browsers show up while they play, each with its own strip. Nobody
   else hears an app until you raise its slider.
 - Add a second mic or instrument.
 - Hold a strip and drag it to put them in your order.
 - **Extra mixes** send their own levels to a recorder or a second app.
 - **Hide an app from your speakers** while others still hear it.
-- **Key** names the musical key of what is playing.
 
 ### Soundboard
 
@@ -97,6 +96,9 @@ changelog.
 
 ### And the rest
 
+- **A footer you arrange:** levels as bars, waves or old-school blocks, the musical key
+  of what is playing, mute and more. Right-click it to choose.
+- **Echo warnings** when people in a call may hear themselves, with a button that fixes it.
 - **Setup guide** for the first start, and a **sound check** to hear how you sound.
 - **Works in other apps** through a virtual cable: VB-CABLE, Virtual Audio Cable
   or Steam's.

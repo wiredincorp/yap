@@ -13,6 +13,7 @@ pub mod log;
 pub mod patience;
 pub mod pipe;
 pub mod protocol;
+pub mod routing;
 pub mod server;
 pub mod settings;
 pub mod soak;
