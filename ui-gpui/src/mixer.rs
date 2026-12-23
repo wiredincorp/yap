@@ -4,7 +4,10 @@
 
 use std::sync::Arc;
 
-use gpui::{AnyElement, Context, Hsla, MouseButton, RenderImage, div, img, prelude::*};
+use gpui::{
+    AnyElement, Bounds, Context, Hsla, MouseButton, MouseDownEvent, RenderImage, div, img,
+    prelude::*, size,
+};
 use serde_json::json;
 
 use crate::app::{ChainTarget, EditTarget, MainTab, YapApp};
@@ -12,9 +15,9 @@ use crate::controls::render_master_meter;
 use crate::icons::icon;
 use crate::idle_apps::idle_strip;
 use crate::ipc::AppInfo;
-use crate::menu::MenuKind;
+use crate::menu::{Action, Item, MenuKind, item};
 use crate::scale::{dense, px};
-use crate::strips::{Placed, keep_strip};
+use crate::strips::{Placed, Room, StripSize, keep_strip};
 use crate::theme::Palette;
 use crate::ui::{Tip, button, card, icon_button, id, lit_button, text, title};
 use crate::values::ValueId;
@@ -67,7 +70,100 @@ struct Strip {
     idle: Option<String>,
 }
 
+/// How the mixer is laid out, by the user.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MixerView {
+    /// Always a list, never one, or one when there is little room.
+    List(Option<bool>),
+    Size(StripSize),
+    /// 0 at the left, 1 in the middle, 2 at the right.
+    Place(u8),
+    Levels(Levels),
+}
+
+/// Where the levels of all of it are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Levels {
+    Right,
+    Left,
+    Hidden,
+}
+
+const LAYOUTS: [(Option<bool>, &str); 3] = [
+    (None, "Automatic"),
+    (Some(false), "Strips"),
+    (Some(true), "List"),
+];
+const PLACES: [&str; 3] = ["Left", "Middle", "Right"];
+const LEVELS: [(Levels, &str); 3] = [
+    (Levels::Right, "At the right"),
+    (Levels::Left, "At the left"),
+    (Levels::Hidden, "Hidden"),
+];
+
 impl YapApp {
+    fn mixer_size(&self) -> StripSize {
+        let saved = self.prefs.text("MixerSize");
+        let known = |size: &StripSize| saved == Some(size.label());
+        StripSize::ALL
+            .into_iter()
+            .find(known)
+            .unwrap_or(StripSize::Fit)
+    }
+
+    fn mixer_place(&self) -> u8 {
+        self.prefs
+            .number("MixerPlace")
+            .map_or(1, |place| place.clamp(0.0, 2.0) as u8)
+    }
+
+    fn mixer_levels(&self) -> Levels {
+        let saved = self.prefs.text("MixerLevels");
+        let known = LEVELS.iter().find(|(_, name)| saved == Some(name));
+        known.map_or(Levels::Right, |(levels, _)| *levels)
+    }
+
+    pub fn set_mixer_view(&mut self, view: MixerView) {
+        let name = |levels| {
+            let known = LEVELS.iter().find(|(l, _)| *l == levels);
+            known.map(|(_, name)| *name)
+        };
+        let (key, value) = match view {
+            MixerView::List(list) => ("MixerList", json!(list)),
+            MixerView::Size(size) => ("MixerSize", json!(size.label())),
+            MixerView::Place(place) => ("MixerPlace", json!(place)),
+            MixerView::Levels(levels) => ("MixerLevels", json!(name(levels))),
+        };
+        self.prefs.set(key, value);
+    }
+
+    pub fn mixer_view_items(&self) -> Vec<Item> {
+        let chosen = self.prefs.get("MixerList").and_then(|list| list.as_bool());
+        let set = Action::MixerView;
+        let mut items: Vec<Item> = LAYOUTS
+            .map(|(list, name)| {
+                item("Layout", name, set(MixerView::List(list))).checked(list == chosen)
+            })
+            .into();
+        items[0].detail = "A list where there is little room".into();
+        if self.listed() {
+            return items;
+        }
+        let size = self.mixer_size();
+        items.extend(StripSize::ALL.map(|choice| {
+            item("Size", choice.label(), set(MixerView::Size(choice))).checked(choice == size)
+        }));
+        let place = usize::from(self.mixer_place());
+        items.extend(PLACES.into_iter().enumerate().map(|(at, name)| {
+            item("Place", name, set(MixerView::Place(at as u8))).checked(at == place)
+        }));
+        let levels = self.mixer_levels();
+        items.extend(LEVELS.map(|(choice, name)| {
+            item("Levels", name, set(MixerView::Levels(choice))).checked(choice == levels)
+        }));
+        items
+    }
+
     pub fn render_mixer(&mut self, cx: &mut Context<Self>, p: Palette) -> AnyElement {
         if let Some(channel) = self.mixer_fx.clone() {
             return self.render_channel_effects(&channel, cx, p);
@@ -172,43 +268,70 @@ impl YapApp {
             });
         }
         let list = self.listed();
-        let add = self.render_additions(cx, p);
-        let (end, add) = if list {
+        let levels = self.mixer_levels();
+        let beside = !list && !self.compact && levels != Levels::Hidden;
+        let add = self.render_additions(beside || list, cx, p);
+        let (end, add) = if beside {
+            (None, Some(add))
+        } else {
             let end = Placed {
                 id: "mixer-add".into(),
                 width: 34.0,
                 element: add,
             };
             (Some(end), None)
-        } else {
-            (None, Some(add))
         };
-        let master = if list { 0.0 } else { MASTER_WIDTH + 8.0 };
-        let row = self.render_strips(strips, end, list, self.width - 24.0 - master);
+        let room = Room {
+            width: self.width - 24.0,
+            beside: if beside { MASTER_WIDTH + 8.0 } else { 0.0 },
+            beside_left: levels == Levels::Left,
+            align: f32::from(self.mixer_place()) / 2.0,
+            size: self.mixer_size(),
+        };
+        let row = self.render_strips(strips, end, list, room);
+        let (at, height) = (self.strips.beside, self.strips.height);
         div()
+            .id("mixer")
             .size_full()
             .px_3()
             .pb_2()
-            .flex()
-            .gap_2()
-            .child(row)
-            .children(add.map(|add| {
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    let at = Bounds::new(event.position, size(px(0.0), px(0.0)));
+                    this.anchors.borrow_mut().insert("mixer-menu".into(), at);
+                    this.menu = None;
+                    this.open_menu(MenuKind::MixerView, "mixer-menu", window);
+                    cx.notify();
+                }),
+            )
+            .child(
                 div()
-                    .w(px(MASTER_WIDTH))
-                    .flex_none()
-                    .h_full()
+                    .relative()
+                    .size_full()
                     .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(self.render_master(p))
-                    .child(add)
-            }))
+                    .child(row)
+                    .children(add.map(|add| {
+                        div()
+                            .absolute()
+                            .left(px(at))
+                            .top_0()
+                            .w(px(MASTER_WIDTH))
+                            .h(px(height))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(self.render_master(p))
+                            .child(add)
+                    })),
+            )
             .into_any_element()
     }
 
     /// Strips below each other, their levels lying down.
     fn listed(&self) -> bool {
-        self.compact || dense()
+        let chosen = self.prefs.get("MixerList").and_then(|list| list.as_bool());
+        chosen.unwrap_or(self.compact || dense())
     }
 
     fn place(&mut self, strip: Strip, cx: &mut Context<Self>, p: Palette) -> Placed {
@@ -613,12 +736,14 @@ impl YapApp {
             )
     }
 
-    /// The way to what else can be mixed in: a list's last line, else under
-    /// the levels.
-    fn render_additions(&mut self, cx: &mut Context<Self>, p: Palette) -> AnyElement {
+    /// The way to what else can be mixed in, and to how all of it is laid out:
+    /// a list's last line, else under the levels, or behind the strips and
+    /// then without words.
+    fn render_additions(&mut self, worded: bool, cx: &mut Context<Self>, p: Palette) -> AnyElement {
         if let Some(line) = self.typing(&EditTarget::MixName(None)) {
             return div()
                 .h(px(34.0))
+                .min_w(px(MASTER_WIDTH))
                 .flex_none()
                 .px_3()
                 .rounded(px(8.0))
@@ -630,13 +755,22 @@ impl YapApp {
                 .into_any_element();
         }
         let open = self.menu.as_ref().is_some_and(|m| m.anchor == "mixer-add");
-        button("mixer-add", p)
+        let add = button("mixer-add", p)
             .relative()
-            .w(px(MASTER_WIDTH))
+            .px_0()
+            .map(|el| {
+                if self.listed() {
+                    el.w(px(MASTER_WIDTH))
+                } else if worded {
+                    el.flex_1()
+                } else {
+                    el.w_full()
+                }
+            })
             .when(open, |el| el.bg(p.button_hover_bg))
             .child(self.track("mixer-add"))
             .child(icon("icons/plus.svg", px(13.0), p.accent))
-            .child("Add")
+            .when(worded, |el| el.child("Add"))
             .tooltip(move |_, cx| {
                 cx.new(|_| Tip("Quiet apps, another input, an extra mix".into(), p))
                     .into()
@@ -644,7 +778,25 @@ impl YapApp {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_menu(MenuKind::MixerAdd, "mixer-add", window);
                 cx.notify();
-            }))
+            }));
+        let view = icon_button("mixer-view", "icons/sliders.svg", p.text_secondary, p)
+            .relative()
+            .child(self.track("mixer-view"))
+            .tooltip(move |_, cx| {
+                cx.new(|_| Tip("Size and place of the strips".into(), p))
+                    .into()
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_menu(MenuKind::MixerView, "mixer-view", window);
+                cx.notify();
+            }));
+        div()
+            .on_mouse_down(MouseButton::Left, keep_strip)
+            .flex()
+            .gap_1()
+            .when(!worded, |el| el.flex_col().w(px(34.0)))
+            .child(add)
+            .child(view)
             .into_any_element()
     }
 

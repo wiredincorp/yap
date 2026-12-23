@@ -7,6 +7,7 @@ use crate::app::{ChainTarget, YapApp};
 use crate::chain_types::{EffectConfig, EffectKind};
 use crate::eq_canvas::{format_freq, freq_to_note, note_to_freq};
 use crate::idle_apps::idle_app;
+use crate::links::read_time;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Param {
@@ -49,6 +50,9 @@ pub enum ValueId {
     Fader(String, bool),
     BoardVolume,
     ClipVolume(String),
+    /// Where the part of a sound that plays starts and ends.
+    ClipStart(String),
+    ClipEnd(String),
     TintStrength,
     /// How loud a channel (or "mic") is in one of the user's own mixes.
     MixLevel(String, String),
@@ -63,6 +67,8 @@ pub enum Unit {
     Percent,
     /// 0 to 1, shown as a percentage.
     Fraction,
+    /// Milliseconds within a sound, shown as a time.
+    Time,
     /// Whole steps of pitch.
     Semitones,
     Plain,
@@ -154,6 +160,13 @@ impl Spec {
             Unit::Ms if value >= 1000.0 => format!("{:.2} s", value / 1000.0),
             Unit::Ms if value < 10.0 => format!("{value:.1} ms"),
             Unit::Ms => format!("{value:.0} ms"),
+            Unit::Time if value >= 60_000.0 => {
+                // Rounded first, or 59.999 s would read as 0:60.
+                let hundredths = (value / 10.0).round() as u32;
+                let (minutes, rest) = (hundredths / 6000, hundredths % 6000);
+                format!("{minutes}:{:05.2}", rest as f32 / 100.0)
+            }
+            Unit::Time => format!("{:.2} s", value / 1000.0),
             Unit::Ratio => format!("{value:.1}:1"),
             Unit::Percent => format!("{value:.0}%"),
             Unit::Fraction => format!("{:.0}%", value * 100.0),
@@ -174,6 +187,10 @@ impl Spec {
             && let Some(hz) = note_to_freq(&text)
         {
             return Some(hz.clamp(self.min, self.max));
+        }
+        if self.unit == Unit::Time {
+            let ms = read_time(&text)? as f32 * 1000.0;
+            return Some(ms.clamp(self.min, self.max));
         }
         let split = text
             .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+')))
@@ -253,6 +270,10 @@ pub const QUICK_EQ: [(&str, f32); 5] = [
 ];
 
 impl YapApp {
+    fn clip_length(&self, clip: &str) -> f32 {
+        self.board.clip(clip).map_or(0.0, |c| c.duration_ms as f32)
+    }
+
     pub fn spec(&self, id: &ValueId) -> Spec {
         match id {
             ValueId::Effect(target, index, param) => {
@@ -273,6 +294,11 @@ impl YapApp {
             ValueId::Fader(..) | ValueId::MixLevel(..) => linear(0.0, 1.0, 1.0, Unit::Fraction),
             ValueId::ClipVolume(_) | ValueId::BoardVolume => linear(0.0, 2.0, 1.0, Unit::Fraction),
             ValueId::TintStrength => linear(0.0, 1.0, 0.5, Unit::Fraction),
+            ValueId::ClipStart(clip) => linear(0.0, self.clip_length(clip), 0.0, Unit::Time),
+            ValueId::ClipEnd(clip) => {
+                let length = self.clip_length(clip);
+                linear(0.0, length, length, Unit::Time)
+            }
         }
     }
 
@@ -314,6 +340,8 @@ impl YapApp {
             }
             ValueId::BoardVolume => self.board.volume,
             ValueId::ClipVolume(id) => self.board.clip(id).map_or(1.0, |c| c.volume as f32),
+            ValueId::ClipStart(id) => self.board.clip(id).map_or(0.0, |c| c.start_ms as f32),
+            ValueId::ClipEnd(id) => self.board.clip(id).map_or(0.0, |c| c.end() as f32),
             ValueId::TintStrength => self.tint.strength,
             ValueId::MixLevel(mix, channel) => self.mix(mix).map_or(0.0, |mix| {
                 if channel == "mic" {
@@ -406,6 +434,8 @@ impl YapApp {
                 self.save_board = true;
                 self.queue("sounds.volume", "", json!({ "volume": value }));
             }
+            ValueId::ClipStart(clip) => self.trim_to(clip, false, f64::from(value)),
+            ValueId::ClipEnd(clip) => self.trim_to(clip, true, f64::from(value)),
             ValueId::ClipVolume(id) => {
                 if let Some(clip) = self.board.clip_mut(id) {
                     clip.volume = f64::from(value);
@@ -464,6 +494,18 @@ mod tests {
                 assert!((spec.norm(spec.value(norm)) - norm).abs() < 1e-4);
             }
         }
+    }
+
+    #[test]
+    fn times_in_a_sound_read_as_they_are_typed() {
+        let spec = linear(0.0, 600_000.0, 0.0, Unit::Time);
+        assert_eq!(spec.format(3250.0), "3.25 s");
+        assert_eq!(spec.format(83_500.0), "1:23.50");
+        assert_eq!(spec.format(119_999.0), "2:00.00");
+        assert_eq!(spec.parse("1:23.5"), Some(83_500.0));
+        assert_eq!(spec.parse("3.25 s"), Some(3250.0));
+        assert_eq!(spec.parse("11:00"), Some(600_000.0));
+        assert_eq!(spec.parse("later"), None);
     }
 
     #[test]

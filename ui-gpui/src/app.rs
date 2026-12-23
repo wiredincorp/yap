@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Bounds, Context, DispatchPhase, FocusHandle, FontWeight, Hsla, KeyDownEvent, Modifiers,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollHandle,
-    SharedString, Subscription, Window, WindowAppearance, WindowControlArea, actions, canvas, div,
-    linear_color_stop, linear_gradient, prelude::*, rgb,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, RenderImage,
+    ScrollHandle, SharedString, Subscription, Window, WindowAppearance, WindowControlArea, actions,
+    canvas, div, linear_color_stop, linear_gradient, prelude::*, rgb, size,
 };
 use serde_json::{Value, json};
 
@@ -21,7 +21,7 @@ use crate::cables::{self, Cable};
 use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, EqBand, EqShape};
 use crate::controls::{Meter, SLIDER_INSET, peak_to_meter};
 use crate::eq_editor::{EqDrag, EqView};
-use crate::footer::Module;
+use crate::footer::{FooterView, Module, ModuleDrag};
 use crate::guide::Guide;
 use crate::hotkeys;
 use crate::icons::icon;
@@ -32,6 +32,7 @@ use crate::ipc::{
 };
 use crate::key_detector::KeyDetector;
 use crate::levels::{LevelStyle, Trace};
+use crate::link_page::LinkPage;
 use crate::menu::MenuKind;
 use crate::menu::{Action, Menu, Search};
 use crate::new_input::NewInputs;
@@ -43,6 +44,9 @@ use crate::scale::{dense, dp, px};
 use crate::store::{Prefs, Soundboard};
 use crate::strips::{StripDrag, Strips};
 use crate::theme::{BackdropKind, Palette, ThemeMode, Tint, apply_window_backdrop, take_keyboard};
+use crate::theme_editor::{ColorPart, ThemeEditor};
+use crate::theme_page::ThemeStore;
+use crate::themes::{OWN, Theme, Themes};
 use crate::ui::{Tip, quiet, text};
 use crate::update::{RELEASES, Stage, Updater};
 use crate::values::{QUICK_EQ, ValueId};
@@ -159,8 +163,10 @@ pub enum Drag {
     },
     Row(RowDrag),
     Strip(StripDrag),
-    /// A part of the footer, while they are arranged.
-    Module(Module, Point<Pixels>),
+    /// A part of the footer.
+    Module(ModuleDrag),
+    /// A field of the theme editor.
+    Color(ColorPart),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -175,6 +181,14 @@ pub enum EditTarget {
     ChannelName(String),
     /// A new mix, or the mix with this ID.
     MixName(Option<String>),
+    ThemeName(String),
+    /// The colour the theme editor is on.
+    ThemeColor,
+    /// What to look for on Open VSX.
+    StoreSearch,
+    /// A link to get a sound from, and where in it to start.
+    LinkAddress,
+    LinkStart,
 }
 
 /// Text being typed in the window.
@@ -228,6 +242,16 @@ pub struct YapApp {
     pub mode: ThemeMode,
     pub backdrop: BackdropKind,
     pub tint: Tint,
+    pub themes: Themes,
+    pub theme_editor: Option<ThemeEditor>,
+    pub theme_store: Option<ThemeStore>,
+    pub link_page: Option<LinkPage>,
+    /// The theme deleted last, for as long as its message shows.
+    pub deleted_theme: Option<Theme>,
+    /// The editor changed a theme, which is not saved yet.
+    pub save_theme: bool,
+    /// Windows has to be told of a change between light and dark.
+    pub retheme: bool,
 
     pub mic_chain: ChainConfig,
     pub hp_chain: ChainConfig,
@@ -287,6 +311,8 @@ pub struct YapApp {
     pub playing: Vec<SoundPlaying>,
     pub selected_clip: Option<String>,
     pub waves: HashMap<String, Vec<f32>>,
+    /// The part of the wave that shows, as shares of the whole sound.
+    pub wave_view: (f64, f64),
     pub importing: usize,
 
     pub hotkeys: hotkeys::Hotkeys,
@@ -304,8 +330,7 @@ pub struct YapApp {
     pub sound_check: SoundCheck,
     pub level_check: LevelReading,
     asked_checks: Instant,
-    /// The parts of the footer can be dragged.
-    pub arranging: bool,
+    pub footer: FooterView,
     pub warnings: Warnings,
     asked_routing: Instant,
     pub window_active: bool,
@@ -338,6 +363,8 @@ pub struct Launch {
     pub engine: Option<PathBuf>,
     pub ephemeral: bool,
     pub theme: Option<ThemeMode>,
+    /// The theme to show, for screenshots.
+    pub theme_id: Option<String>,
     pub tab: MainTab,
     pub settings: Option<SettingsTab>,
     /// Opens the setup guide at this step.
@@ -365,8 +392,14 @@ impl YapApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, launch: Launch) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let prefs = Prefs::load(!launch.ephemeral);
+        let mut prefs = Prefs::load(!launch.ephemeral);
+        let themes = Themes::load(!launch.ephemeral);
+        let shown = launch.theme_id.and_then(|id| themes.find(&id));
+        if let Some(theme) = shown {
+            prefs.set(Self::theme_key(theme.light), json!(theme.id));
+        }
         let theme_choice = match launch.theme {
+            _ if let Some(theme) = shown => if theme.light { "Light" } else { "Dark" }.into(),
             Some(ThemeMode::Light) => "Light".into(),
             Some(ThemeMode::Dark) => "Dark".into(),
             None => prefs.text("Theme").unwrap_or("Dark").to_owned(),
@@ -450,6 +483,13 @@ impl YapApp {
             mode: ThemeMode::Dark,
             backdrop: BackdropKind::from_label(prefs.text("Background").unwrap_or("Mica")),
             tint,
+            themes,
+            theme_editor: None,
+            theme_store: None,
+            link_page: None,
+            deleted_theme: None,
+            save_theme: false,
+            retheme: false,
             prefs,
             mic_chain: ChainConfig::default(),
             hp_chain: ChainConfig::default(),
@@ -484,6 +524,7 @@ impl YapApp {
             playing: Vec::new(),
             selected_clip: None,
             waves: HashMap::new(),
+            wave_view: (0.0, 1.0),
             importing: 0,
             // A test run must not take the user's keys.
             hotkeys: hotkeys::Hotkeys::new(!launch.ephemeral),
@@ -498,7 +539,7 @@ impl YapApp {
             sound_check: SoundCheck::default(),
             level_check: LevelReading::default(),
             asked_checks: long_ago,
-            arranging: false,
+            footer: FooterView::default(),
             warnings: Warnings::default(),
             asked_routing: long_ago,
             window_active: window.is_window_active(),
@@ -530,7 +571,14 @@ impl YapApp {
     // ---- Looks ----
 
     pub fn palette(&self) -> Palette {
-        Palette::build(self.mode, self.backdrop, self.tint)
+        let theme = self.theme();
+        let tint = (theme.id == OWN).then_some(self.tint.strength);
+        Palette::build(&theme, self.backdrop, tint)
+    }
+
+    /// The theme the window has now.
+    pub fn theme(&self) -> Theme {
+        self.theme_for(self.mode == ThemeMode::Light)
     }
 
     pub fn apply_theme(&mut self, window: &Window) {
@@ -567,6 +615,7 @@ impl YapApp {
     pub fn say(&mut self, message: impl Into<String>) {
         self.toast = Some((message.into(), Instant::now()));
         self.undo = None;
+        self.deleted_theme = None;
     }
 
     /// How far the newly selected effect's editor has come in: its opacity
@@ -671,12 +720,19 @@ impl YapApp {
 
     fn close_overlay(&mut self) {
         // A held row springs back to where it was.
-        if matches!(
-            self.drag,
-            Some(Drag::Row(_) | Drag::Strip(_) | Drag::Module(..))
-        ) {
+        if matches!(self.drag, Some(Drag::Row(_) | Drag::Strip(_))) {
             self.drag = None;
             return;
+        }
+        if let Some(Drag::Module(drag)) = &mut self.drag {
+            drag.cancelled = true;
+            return;
+        }
+        if self.menu.is_none() && self.theme_store.is_some() {
+            return self.close_theme_store();
+        }
+        if self.menu.is_none() && self.link_page.is_some() {
+            return self.close_link_page();
         }
         if self
             .edit
@@ -697,8 +753,8 @@ impl YapApp {
         if self.guide.is_some() {
             return self.close_guide();
         }
-        if std::mem::take(&mut self.arranging) {
-            return;
+        if self.theme_editor.is_some() {
+            return self.close_theme_editor();
         }
         if self.selected_clip.take().is_some() {
             return;
@@ -1082,6 +1138,7 @@ impl YapApp {
         {
             self.toast = None;
             self.undo = None;
+            self.deleted_theme = None;
             changed = true;
         }
         if self.engine.is_connected() {
@@ -1092,6 +1149,13 @@ impl YapApp {
             self.save_board = false;
             self.board.save();
         }
+        if self.save_theme && self.drag.is_none() {
+            self.save_theme = false;
+            if let Some(editor) = &self.theme_editor {
+                self.themes.save(&editor.id);
+            }
+        }
+        changed |= self.poll_store(cx);
         self.follow_popup(cx);
         self.meters = self.engine.read_meters();
         if changed || self.capturing.is_some() || self.meters.running || self.hears_headphones() {
@@ -1366,18 +1430,16 @@ impl YapApp {
                 self.slide_to(id, anchor, *vertical, position);
             }
             Drag::Trim { clip, end } => {
-                let slot = self.anchors.borrow().get("wave").copied();
-                if let Some(bounds) = slot {
-                    let at = dp(position.x - bounds.origin.x) / dp(bounds.size.width).max(1.0);
-                    self.trim(clip, *end, f64::from(at.clamp(0.0, 1.0)));
+                if let Some(at) = self.wave_share(position) {
+                    self.trim(clip, *end, at);
                 }
             }
             // Taken above.
             Drag::Eq(_) => {}
             Drag::Row(drag) => Self::drag_row(drag, position),
             Drag::Strip(drag) => drag.follow(position),
-            // Trades places as it is drawn.
-            Drag::Module(_, at) => *at = position,
+            Drag::Module(drag) => drag.follow(position),
+            Drag::Color(part) => self.drag_color(*part, position),
         }
         self.drag = Some(drag);
     }
@@ -1415,6 +1477,7 @@ impl YapApp {
             }) => self.edit_value(id),
             Some(Drag::Row(drag)) => self.drop_row(drag),
             Some(Drag::Strip(drag)) => self.drop_strip(drag),
+            Some(Drag::Module(drag)) => self.drop_module(&drag),
             _ => {}
         }
     }
@@ -1440,9 +1503,26 @@ impl YapApp {
                 }
             }
             EditTarget::PluginSearch => self.library.query = name,
+            EditTarget::StoreSearch => {
+                if let Some(store) = &mut self.theme_store {
+                    store.typed(&name);
+                }
+            }
+            EditTarget::LinkAddress => {
+                if let Some(page) = &mut self.link_page {
+                    page.typed(&name);
+                }
+            }
+            EditTarget::LinkStart => {
+                if let Some(page) = &mut self.link_page {
+                    page.from = name;
+                }
+            }
             _ if name.is_empty() => {}
             EditTarget::PresetName => self.save_preset(&name, cx),
             EditTarget::PresetRename(from) => self.rename_preset(&from, &name, cx),
+            EditTarget::ThemeName(id) => self.rename_theme(&id, &name),
+            EditTarget::ThemeColor => self.type_color(&name),
             EditTarget::ClipName(id) => {
                 if let Some(clip) = self.board.clip_mut(&id) {
                     clip.name = name;
@@ -1519,11 +1599,26 @@ impl YapApp {
         }
         if let Some(edit) = &mut self.edit {
             if key == "enter" {
+                let link = matches!(edit.target, EditTarget::LinkAddress | EditTarget::LinkStart);
                 self.finish_edit(cx);
-            } else if Self::type_into(&mut edit.text, &mut edit.selected, event, cx)
-                && edit.target == EditTarget::PluginSearch
-            {
-                self.library.show_top();
+                if link {
+                    self.fetch_link(cx);
+                }
+            } else if Self::type_into(&mut edit.text, &mut edit.selected, event, cx) {
+                match edit.target {
+                    EditTarget::PluginSearch => self.library.show_top(),
+                    EditTarget::StoreSearch => {
+                        if let Some(store) = &mut self.theme_store {
+                            store.typed(edit.text.trim());
+                        }
+                    }
+                    EditTarget::LinkAddress => {
+                        if let Some(page) = &mut self.link_page {
+                            page.typed(edit.text.trim());
+                        }
+                    }
+                    _ => {}
+                }
             }
             return;
         }
@@ -1676,6 +1771,9 @@ impl YapApp {
         let covered = self.search.is_some()
             || self.compact && (self.new_inputs.is_asking() || self.is_warning())
             || self.guide.is_some()
+            || self.theme_store.is_some()
+            || self.link_page.is_some()
+            || self.theme_editor.is_some()
             || self
                 .menu
                 .as_ref()
@@ -1800,11 +1898,10 @@ impl YapApp {
     ) -> impl IntoElement + use<> {
         let width = dp(window.viewport_size().width);
         let running = self.is_running();
-        let light = p.mode == ThemeMode::Light;
-        let (tile, ink): (Hsla, Hsla) = match (running, light) {
-            (true, _) => (p.accent, p.on_accent),
-            (false, true) => (rgb(0x111418).into(), rgb(0xFFFFFF).into()),
-            (false, false) => (rgb(0xF4F6F8).into(), rgb(0x0E1012).into()),
+        let (tile, ink) = if running {
+            (p.accent, p.on_accent)
+        } else {
+            (p.text_primary, p.window_bg.alpha(1.0))
         };
         let update = self.render_update_button(cx, p);
         let updating = update.is_some();
@@ -1834,6 +1931,18 @@ impl YapApp {
                 quiet("logo", p)
                     .px_2()
                     .gap_2()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            // The menu opens where the pointer is.
+                            let at = Bounds::new(event.position, size(px(0.0), px(0.0)));
+                            this.anchors.borrow_mut().insert("logo-menu".into(), at);
+                            this.menu = None;
+                            this.open_menu(MenuKind::Logo, "logo-menu", window);
+                            cx.notify();
+                        }),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.settings_open {
                             this.close_settings();
@@ -1932,6 +2041,7 @@ impl YapApp {
             .items_center()
             .gap_1()
             .relative()
+            .bg(p.title_bg)
             .child(
                 div()
                     .absolute()
@@ -2069,6 +2179,25 @@ impl YapApp {
         }
     }
 
+    /// Closes the app and the audio engine, as Exit in the tray does.
+    pub fn quit(&mut self, cx: &mut Context<Self>) {
+        if self.updating {
+            return;
+        }
+        self.plugin_host.close(&self.engine);
+        // The engine goes first: cut off while it plays, it can leave an
+        // audio driver stuck.
+        let gone = self
+            .engine
+            .shut_down(self.engine_info.as_ref().map(|i| i.pid));
+        let wait = cx.background_executor().spawn(async move { gone() });
+        cx.spawn(async move |_, cx| {
+            wait.await;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    }
+
     /// A line across the window that something needs attention.
     fn render_banner(
         &mut self,
@@ -2134,6 +2263,8 @@ impl YapApp {
         let ease = 1.0 - (1.0 - (age.min(left) / 0.2).clamp(0.0, 1.0)).powi(3);
         let (label, action) = if self.undo.is_some() {
             ("Undo", Action::UndoRemove)
+        } else if self.deleted_theme.is_some() {
+            ("Undo", Action::RestoreTheme)
         } else {
             ("OK", Action::Dismiss)
         };
@@ -2184,6 +2315,11 @@ impl Drop for YapApp {
         if self.save_board {
             self.board.save();
         }
+        if self.save_theme
+            && let Some(editor) = &self.theme_editor
+        {
+            self.themes.save(&editor.id);
+        }
     }
 }
 
@@ -2191,6 +2327,9 @@ impl Render for YapApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.step();
         self.load_app_icons(cx);
+        if std::mem::take(&mut self.retheme) {
+            self.apply_theme(window);
+        }
         let p = self.palette();
         crate::scale::apply(self.scale_choice(), window);
         let viewport = window.viewport_size();
@@ -2223,6 +2362,9 @@ impl Render for YapApp {
         let warning = self.render_warning(cx, p);
         let footer = self.render_footer(cx, p, dp(viewport.width));
         let guide = self.render_guide(window, cx, p);
+        let theme_editor = self.render_theme_editor(cx, p);
+        let theme_store = self.render_theme_store(window, cx, p);
+        let link_page = self.render_link_page(window, cx, p);
         let menu = self.render_menu(window, cx, p);
         let search = self.render_search(window, cx, p);
 
@@ -2345,11 +2487,14 @@ impl Render for YapApp {
                         )
                         .children(new_input)
                         .children(warning)
+                        .children(theme_editor)
                         .children(toast),
                 )
                 .children(banner)
                 .child(footer)
                 .children(guide)
+                .children(theme_store)
+                .children(link_page)
                 .children(menu)
                 .children(search);
         if self.animating {

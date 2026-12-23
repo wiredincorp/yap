@@ -6,6 +6,8 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 
+use crate::themes::{self, Layer, Theme};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeMode {
     Dark,
@@ -69,13 +71,17 @@ pub struct Tint {
     pub strength: f32,
 }
 
+/// The colours of a theme as the window is drawn with them.
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
     pub mode: ThemeMode,
     pub window_bg: Hsla,
+    pub title_bg: Hsla,
     pub card_bg: Hsla,
     pub card_selected_bg: Hsla,
     pub track_bg: Hsla,
+    /// Behind graphs and waveforms.
+    pub screen_bg: Hsla,
     pub button_bg: Hsla,
     pub button_hover_bg: Hsla,
     pub quiet_hover_bg: Hsla,
@@ -92,12 +98,12 @@ pub struct Palette {
     pub scrim_bg: Hsla,
     /// The unlit part of meters, sliders, knobs and switches.
     pub rail: Hsla,
+    /// The bodies of knobs and faders.
+    pub dial: Hsla,
+    pub cap: Hsla,
     pub amber: Hsla,
     pub red: Hsla,
-}
-
-fn hex_rgba(rgb: u32, alpha: u8) -> Hsla {
-    rgba((rgb << 8) | u32::from(alpha)).into()
+    bands: [Hsla; 8],
 }
 
 fn deep_tint(rgb_hex: u32, light: bool) -> (f32, f32, f32) {
@@ -153,93 +159,112 @@ fn blend_rgb(a: (f32, f32, f32), b: (f32, f32, f32), t: f32) -> (f32, f32, f32) 
     )
 }
 
+fn hex_of((r, g, b): (f32, f32, f32)) -> u32 {
+    let part = |c: f32| (c * 255.0).round() as u32;
+    (part(r) << 16) | (part(g) << 8) | part(b)
+}
+
+/// yap's window and dialogs with a tint over them, without alpha.
+pub fn tinted_window(light: bool, tint: Tint) -> (u32, u32) {
+    let base = if light {
+        (244.0 / 255.0, 245.0 / 255.0, 247.0 / 255.0)
+    } else {
+        (15.0 / 255.0, 17.0 / 255.0, 20.0 / 255.0)
+    };
+    let strength = tint.strength.clamp(0.0, 1.0);
+    let window = blend_rgb(base, deep_tint(tint.rgb, light), strength * 0.85);
+    let dialog = blend_rgb(window, (1.0, 1.0, 1.0), if light { 0.65 } else { 0.05 });
+    (hex_of(window), hex_of(dialog))
+}
+
 impl Palette {
-    pub fn build(mode: ThemeMode, backdrop: BackdropKind, tint: Tint) -> Self {
-        let light = mode == ThemeMode::Light;
-        let acrylic = backdrop == BackdropKind::Acrylic;
-        let base = if light {
-            (244.0 / 255.0, 245.0 / 255.0, 247.0 / 255.0)
-        } else {
-            (15.0 / 255.0, 17.0 / 255.0, 20.0 / 255.0)
-        };
-        let strength = tint.strength.clamp(0.0, 1.0);
-        let blended = blend_rgb(base, deep_tint(tint.rgb, light), strength * 0.85);
+    /// `tint` is how strong the tint of yap's own theme is; any other theme
+    /// keeps more of its colour over what is behind the window.
+    pub fn build(theme: &Theme, backdrop: BackdropKind, tint: Option<f32>) -> Self {
+        let color = |layer: Layer| -> Hsla { rgba(theme.colors.get(layer)).into() };
         // Lower lets more of the desktop through.
-        let bg_alpha = match backdrop {
-            BackdropKind::Solid => 1.0,
-            BackdropKind::Mica => 0.80,
-            BackdropKind::MicaAlt => 0.66,
-            BackdropKind::Acrylic => 0.42 + 0.22 * strength,
+        let shows = match (backdrop, tint) {
+            (BackdropKind::Solid, _) => 1.0,
+            (BackdropKind::Mica, Some(_)) => 0.80,
+            (BackdropKind::MicaAlt, Some(_)) => 0.66,
+            (BackdropKind::Acrylic, Some(strength)) => 0.42 + 0.22 * strength.clamp(0.0, 1.0),
+            (BackdropKind::Mica, None) => 0.90,
+            (BackdropKind::MicaAlt, None) => 0.80,
+            (BackdropKind::Acrylic, None) => 0.66,
         };
-
-        let window_bg: Hsla = Rgba {
-            r: blended.0,
-            g: blended.1,
-            b: blended.2,
-            a: bg_alpha,
-        }
-        .into();
-
-        let dialog_rgb = blend_rgb(blended, (1.0, 1.0, 1.0), if light { 0.65 } else { 0.05 });
-        let dialog_bg: Hsla = Rgba {
-            r: dialog_rgb.0,
-            g: dialog_rgb.1,
-            b: dialog_rgb.2,
-            a: 1.0,
-        }
-        .into();
-
-        if light {
-            Self {
-                mode,
-                window_bg,
-                card_bg: hex_rgba(0xFFFFFF, if acrylic { 0x99 } else { 0xD8 }),
-                card_selected_bg: hex_rgba(0xFFFFFF, 0xFF),
-                track_bg: hex_rgba(0x0F172A, 0x0E),
-                button_bg: hex_rgba(0x0F172A, 0x10),
-                button_hover_bg: hex_rgba(0x0F172A, 0x1C),
-                quiet_hover_bg: hex_rgba(0x0F172A, 0x0D),
-                accent: hex_rgba(0x2F6E00, 0xFF),
-                on_accent: hex_rgba(0xFFFFFF, 0xFF),
-                monitor: hex_rgba(0x0284C7, 0xFF),
-                warm: hex_rgba(0xE05526, 0xFF),
-                on_warm: hex_rgba(0xFFFFFF, 0xFF),
-                text_primary: hex_rgba(0x111418, 0xFF),
-                text_secondary: hex_rgba(0x525B66, 0xFF),
-                text_tertiary: hex_rgba(0x68717D, 0xFF),
-                footer_bg: hex_rgba(0xFFFFFF, if acrylic { 0x68 } else { 0xBA }),
-                dialog_bg,
-                scrim_bg: hex_rgba(0x090C10, 0x52),
-                rail: hex_rgba(0x0F172A, 0x1F),
-                amber: hex_rgba(0xC77700, 0xFF),
-                red: hex_rgba(0xD32F2F, 0xFF),
-            }
+        let mut window_bg = color(Layer::Window);
+        // Nothing is behind a solid window to show through.
+        window_bg.a = if backdrop == BackdropKind::Solid {
+            1.0
         } else {
-            Self {
-                mode,
-                window_bg,
-                card_bg: hex_rgba(0xFFFFFF, if acrylic { 0x12 } else { 0x0E }),
-                card_selected_bg: hex_rgba(0xFFFFFF, 0x20),
-                track_bg: hex_rgba(0x000000, 0x33),
-                button_bg: hex_rgba(0xFFFFFF, 0x16),
-                button_hover_bg: hex_rgba(0xFFFFFF, 0x26),
-                quiet_hover_bg: hex_rgba(0xFFFFFF, 0x12),
-                accent: hex_rgba(0xB2FF1A, 0xFF),
-                on_accent: hex_rgba(0x0C1400, 0xFF),
-                monitor: hex_rgba(0x5CE1FF, 0xFF),
-                warm: hex_rgba(0xFF6E40, 0xFF),
-                on_warm: hex_rgba(0x140A06, 0xFF),
-                text_primary: hex_rgba(0xF4F6F8, 0xFF),
-                text_secondary: hex_rgba(0xB4BCC7, 0xFF),
-                text_tertiary: hex_rgba(0x8C95A1, 0xFF),
-                footer_bg: hex_rgba(0x000000, 0x38),
-                dialog_bg,
-                scrim_bg: hex_rgba(0x050709, 0x9E),
-                rail: hex_rgba(0xFFFFFF, 0x24),
-                amber: hex_rgba(0xFFB52E, 0xFF),
-                red: hex_rgba(0xFF5252, 0xFF),
-            }
+            window_bg.a * shows
+        };
+        let through = |layer: Layer| {
+            let color = color(layer);
+            color.opacity(shows)
+        };
+        // Menus lie over other things, which must not be read through them.
+        let mut dialog_bg = color(Layer::Dialog);
+        dialog_bg.a = 1.0;
+        let first = Layer::Band1 as usize;
+        // A display is solid: what is behind the window would show between
+        // its segments.
+        let raw = |layer: Layer| theme.colors.get(layer);
+        let card = themes::over(raw(Layer::Card), raw(Layer::Window) >> 8);
+        let screen = themes::over(raw(Layer::Screen), card);
+        let screen_bg = rgba((screen << 8) | 0xFF).into();
+        Self {
+            mode: if theme.light {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            },
+            window_bg,
+            title_bg: through(Layer::TitleBar),
+            card_bg: color(Layer::Card),
+            card_selected_bg: color(Layer::CardSelected),
+            track_bg: color(Layer::Well),
+            screen_bg,
+            button_bg: color(Layer::Button),
+            button_hover_bg: color(Layer::ButtonHover),
+            quiet_hover_bg: color(Layer::Hover),
+            accent: color(Layer::Accent),
+            on_accent: color(Layer::OnAccent),
+            monitor: color(Layer::Monitor),
+            warm: color(Layer::Warm),
+            on_warm: color(Layer::OnWarm),
+            text_primary: color(Layer::Text),
+            text_secondary: color(Layer::TextSoft),
+            text_tertiary: color(Layer::TextFaint),
+            footer_bg: if tint.is_some() {
+                color(Layer::Footer)
+            } else {
+                through(Layer::Footer)
+            },
+            dialog_bg,
+            scrim_bg: color(Layer::Scrim),
+            rail: color(Layer::Rail),
+            dial: color(Layer::Dial),
+            cap: color(Layer::Cap),
+            amber: color(Layer::Amber),
+            red: color(Layer::Red),
+            bands: std::array::from_fn(|i| rgba(theme.colors.0[first + i]).into()),
         }
+    }
+
+    /// What reads on `color`: near black or white.
+    pub fn ink_on(&self, color: Hsla) -> Hsla {
+        let ink = if themes::is_dark(u32::from(Rgba::from(color)) >> 8) {
+            0xFFFFFFFF
+        } else {
+            0x101214FF
+        };
+        rgba(ink).into()
+    }
+
+    /// The colour of an EQ band.
+    pub fn band(&self, index: usize) -> Hsla {
+        self.bands[index % self.bands.len()]
     }
 }
 

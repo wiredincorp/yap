@@ -7,7 +7,9 @@ use gpui::{
 };
 
 use crate::app::{Drag, EditTarget, YapApp};
-use crate::controls::{SLIDER_INSET, render_rotary_knob, render_slider, render_vertical_fader};
+use crate::controls::{
+    SLIDER_INSET, render_encoder, render_rotary_knob, render_slider, render_vertical_fader,
+};
 use crate::icons::icon;
 use crate::menu::MenuKind;
 use crate::scale::{dp, px};
@@ -28,6 +30,21 @@ pub fn title(content: impl Into<SharedString>, size: f32, p: Palette) -> Div {
 /// A button without a resting background.
 pub fn quiet(id: impl Into<ElementId>, p: Palette) -> Stateful<Div> {
     hover_button(id, p.quiet_hover_bg)
+}
+
+/// A link to where something made by others comes from.
+pub fn source_link(label: impl Into<SharedString>, page: String, p: Palette) -> Stateful<Div> {
+    quiet(id(format!("page {page}")), p)
+        .h(px(24.0))
+        .px(px(6.0))
+        .flex_none()
+        .gap(px(5.0))
+        .child(text(label, 11.5, p.accent))
+        .child(icon("icons/popout.svg", px(11.0), p.accent))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            cx.open_url(&page);
+        })
 }
 
 /// A quiet button with its own color under the pointer. An element takes one
@@ -356,28 +373,16 @@ impl YapApp {
         self.set_value(value, next);
     }
 
-    /// A knob: drag up and down (Shift for finer steps), scroll, right-click
-    /// (or double-click) to reset, click its number to type. A large one shows the number inside.
-    pub fn knob(
-        &self,
-        value: ValueId,
-        label: &'static str,
-        size: f32,
-        color: Hsla,
-        cx: &mut Context<Self>,
-        p: Palette,
-    ) -> AnyElement {
-        let spec = self.spec(&value);
-        let norm = spec.norm(self.value(&value));
+    /// The part of a knob that is turned.
+    fn dial(&self, value: &ValueId, size: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let large = size >= 130.0;
         let (pressed, wheel) = (value.clone(), value.clone());
-        let dial = div()
+        div()
             .id(id(format!("knob {value:?}")))
             .relative()
             .size(px(size))
             .cursor_ns_resize()
-            .child(render_rotary_knob(norm, spec.rest(), color, p))
-            .on_mouse_down(MouseButton::Right, Self::resetting(&value, cx))
+            .on_mouse_down(MouseButton::Right, Self::resetting(value, cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -402,7 +407,54 @@ impl YapApp {
                 cx.stop_propagation();
                 this.on_value_wheel(&wheel, event);
                 cx.notify();
-            }));
+            }))
+    }
+
+    /// A flat knob, turned like any other. Its value is in a display, or
+    /// under it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encoder(
+        &self,
+        value: ValueId,
+        label: &'static str,
+        color: Hsla,
+        size: f32,
+        number: bool,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> Div {
+        let spec = self.spec(&value);
+        let norm = spec.norm(self.value(&value));
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                self.dial(&value, size, cx)
+                    .child(render_encoder(norm, spec.rest(), color, p)),
+            )
+            .child(text(label, 11.0, p.text_secondary).whitespace_nowrap())
+            .children(number.then(|| self.value_chip(&value, 12.0, cx, p).mt(px(-6.0))))
+    }
+
+    /// A knob: drag up and down (Shift for finer steps), scroll, right-click
+    /// (or double-click) to reset, click its number to type. A large one shows the number inside.
+    pub fn knob(
+        &self,
+        value: ValueId,
+        label: &'static str,
+        size: f32,
+        color: Hsla,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> AnyElement {
+        let spec = self.spec(&value);
+        let norm = spec.norm(self.value(&value));
+        let large = size >= 130.0;
+        let dial =
+            self.dial(&value, size, cx)
+                .child(render_rotary_knob(norm, spec.rest(), color, p));
         if large {
             let typing = self.typing(&EditTarget::Value(value.clone()));
             let number = size * 0.125;

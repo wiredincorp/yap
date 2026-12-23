@@ -23,13 +23,17 @@ use crate::icons::icon;
 use crate::idle_apps::idle_app;
 use crate::ipc::AudioDeviceInfo;
 use crate::levels::LevelStyle;
+use crate::mixer::MixerView;
 use crate::mixes::MAX_MIXES;
 use crate::plugins::{Field, PluginGroup, View};
 use crate::presets::{STARTERS, new_effect, starter};
 use crate::scale::{dp, pick, px};
 use crate::store::{PAD_COLORS, PluginEntry, new_id};
 use crate::theme::{Palette, take_keyboard};
+use crate::theme_page::ThemeEdit;
+use crate::themes::OWN;
 use crate::ui::{id, text};
+use crate::update::{ISSUES, REPOSITORY, Stage};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum MenuKind {
@@ -49,8 +53,12 @@ pub enum MenuKind {
     HeadphoneOutput,
     /// What else the mixer can show: quiet apps, another input, a mix.
     MixerAdd,
+    /// How the mixer is laid out.
+    MixerView,
     /// What the footer has in it.
     Footer,
+    /// Right-click on the logo: updates, settings, help and quitting.
+    Logo,
     KeySource,
     ImportEq,
     /// A band of an EQ: whose, which effect and which band.
@@ -72,6 +80,8 @@ pub enum MenuKind {
     QuietOutput,
     /// A sound to give a hotkey.
     HotkeySound,
+    /// A theme, and whether it is a light one.
+    Theme(String, bool),
 }
 
 /// The section of the cables other apps hear yap through.
@@ -122,8 +132,11 @@ pub enum Action {
     FooterLevels(LevelStyle),
     EqBand(ChainTarget, usize, usize, EqEdit),
     EqView(EqSetting),
-    ArrangeFooter,
+    MixerView(MixerView),
     ResetFooter,
+    CheckForUpdates,
+    UpdateNow,
+    Quit,
     UseCable(String),
     GetCable(Offer),
     FixCable,
@@ -151,6 +164,12 @@ pub enum Action {
     MoveEffect(usize, usize),
     RemoveEffect(usize),
     UndoRemove,
+    /// A theme, whether it is a light one, and what to do with it.
+    Theme(String, bool, ThemeEdit),
+    RestoreTheme,
+    ThemeStore,
+    ImportTheme,
+    EditTheme,
     ResumePlugins(Option<String>),
     PopOut(String),
     Tab(MainTab),
@@ -168,6 +187,11 @@ pub enum Action {
     EditSound(String),
     DeleteSound(String),
     ImportSounds,
+    /// Gets a sound from a web page.
+    SoundLink,
+    SoundPicture(String),
+    /// Takes the picture off a sound.
+    PlainSound(String),
     KeySource(String),
     /// Whether keys are written as DJs do: 8A for A minor.
     Camelot(bool),
@@ -659,6 +683,13 @@ impl YapApp {
                 )
                 .detail("For EqualizerAPO, then paste")
                 .icon("icons/popout.svg"),
+                item(
+                    "",
+                    "AutoEq on GitHub",
+                    Action::OpenUrl("https://github.com/jaakkopasanen/AutoEq"),
+                )
+                .detail("Who measures and makes them")
+                .icon("icons/link.svg"),
             ],
             MenuKind::KeySource => {
                 let current = self.key_source();
@@ -693,6 +724,7 @@ impl YapApp {
             }
             MenuKind::EqBand(target, index, band) => self.eq_band_items(target, *index, *band),
             MenuKind::EqView => self.eq_view_items(),
+            MenuKind::MixerView => self.mixer_view_items(),
             MenuKind::EqRange => self.eq_range_items(),
             MenuKind::MixerAdd => {
                 let mut items = Vec::new();
@@ -744,14 +776,40 @@ impl YapApp {
                         .checked(self.module_shown(module))
                 }));
                 items.push(
-                    item("Layout", "Move things around", Action::ArrangeFooter)
-                        .icon("icons/sort.svg"),
-                );
-                items.push(
                     item("Layout", "Back to the original", Action::ResetFooter)
+                        .detail("Drag any part of the bar to move it")
                         .icon("icons/reset.svg"),
                 );
                 items
+            }
+            MenuKind::Logo => {
+                const YAP: &str = concat!("yap ", env!("CARGO_PKG_VERSION"));
+                let update = match self.updater.stage() {
+                    Stage::Ready(version, _) => item(
+                        YAP,
+                        format!("Restart to update to {version}"),
+                        Action::UpdateNow,
+                    ),
+                    Stage::Available(version) => {
+                        item(YAP, format!("Download {version}"), Action::UpdateNow)
+                    }
+                    _ => item(YAP, "Check for updates", Action::CheckForUpdates),
+                };
+                vec![
+                    update.icon("icons/update.svg"),
+                    item(YAP, "What's new", Action::Settings(SettingsTab::About))
+                        .icon("icons/info.svg"),
+                    item(YAP, "Settings", Action::Settings(self.settings_tab))
+                        .icon("icons/gear.svg"),
+                    item("Help", "Report a problem", Action::OpenUrl(ISSUES))
+                        .icon("icons/popout.svg"),
+                    item("Help", "yap on GitHub", Action::OpenUrl(REPOSITORY))
+                        .icon("icons/popout.svg"),
+                    item("Quit", "Quit yap", Action::Quit)
+                        .detail("Stops your mic effects too")
+                        .icon("icons/close.svg")
+                        .danger(),
+                ]
             }
             MenuKind::LibraryView => {
                 let current = &self.library.view;
@@ -881,6 +939,7 @@ impl YapApp {
                 })
                 .collect(),
             MenuKind::QuietOutput => self.quiet_output_items(),
+            MenuKind::Theme(theme, light) => self.theme_items(theme, *light),
             MenuKind::Clip(clip) => {
                 let color = self.board.clip(clip).and_then(|c| c.color.clone());
                 let mut none = item("", "No colour", Action::ColorSound(clip.clone(), None))
@@ -900,6 +959,21 @@ impl YapApp {
                     item("", "Volume and trim", Action::EditSound(clip.clone()))
                         .icon("icons/wave.svg"),
                 );
+                let pictured = self.board.clip(clip).is_some_and(|c| c.image.is_some());
+                let picture = if pictured {
+                    "Change picture…"
+                } else {
+                    "Choose a picture…"
+                };
+                items.push(
+                    item("", picture, Action::SoundPicture(clip.clone())).icon("icons/image.svg"),
+                );
+                if pictured {
+                    items.push(
+                        item("", "Remove picture", Action::PlainSound(clip.clone()))
+                            .icon("icons/close.svg"),
+                    );
+                }
                 match self.hotkey(&hotkeys::pad(clip)) {
                     Some(keys) => items.extend([
                         item(
@@ -1111,6 +1185,12 @@ impl YapApp {
             item("Do", "Setup guide", Action::SetupGuide).icon("icons/sparkle.svg"),
             item("Do", "Import a preset…", Action::ImportPreset).icon("icons/folder.svg"),
             item("Do", "Save preset as…", Action::NamePreset).icon("icons/star.svg"),
+            item("Do", "Change the theme's colours", Action::EditTheme)
+                .icon("icons/appearance.svg"),
+            item("Do", "Get a sound from a link", Action::SoundLink).icon("icons/link.svg"),
+            item("Do", "Browse themes on Open VSX", Action::ThemeStore)
+                .icon("icons/appearance.svg"),
+            item("Do", "Import a theme…", Action::ImportTheme).icon("icons/folder.svg"),
         ];
         items.extend(
             MainTab::ALL.map(|tab| item("Go to", tab.label(), Action::Tab(tab)).icon(tab.icon())),
@@ -1131,6 +1211,19 @@ impl YapApp {
                     Action::Scale(percent),
                 )
                 .checked(self.scale_choice() == percent)
+                .icon("icons/appearance.svg")
+            }));
+            let theme = self.theme();
+            let own = [("yap Dark", OWN, false), ("yap Light", OWN, true)];
+            let all = self.themes.all.iter();
+            let all = all.map(|t| (t.name.as_str(), t.id.as_str(), t.light));
+            items.extend(own.into_iter().chain(all).map(|(name, id, light)| {
+                item(
+                    "Themes",
+                    name,
+                    Action::Theme(id.into(), light, ThemeEdit::Use),
+                )
+                .checked(theme.id == id && theme.light == light)
                 .icon("icons/appearance.svg")
             }));
             items.extend(self.presets.iter().map(|name| {
@@ -1297,6 +1390,10 @@ impl YapApp {
                 self.set_level_style(style);
                 self.menu = menu;
             }
+            Action::MixerView(view) => {
+                self.set_mixer_view(view);
+                self.menu = menu;
+            }
             Action::EqView(setting) => {
                 self.set_eq_view(setting);
                 if !matches!(setting, EqSetting::Range(_)) {
@@ -1304,7 +1401,6 @@ impl YapApp {
                 }
             }
             Action::EqBand(target, index, band, edit) => self.edit_eq(&target, index, band, edit),
-            Action::ArrangeFooter => self.arranging = true,
             Action::ResetFooter => self.reset_footer(),
             Action::UseCable(id) => self.use_cable(&id),
             Action::GetCable(offer) => self.get_cable(offer, Purpose::Microphone, cx),
@@ -1449,7 +1545,7 @@ impl YapApp {
                     self.board.save();
                 }
             }
-            Action::EditSound(id) => self.edit_sound(&id),
+            Action::EditSound(id) => self.edit_sound(&id, cx),
             Action::DeleteSound(id) => {
                 self.engine
                     .request("sounds", "sounds.stop", json!({ "id": id }));
@@ -1460,6 +1556,9 @@ impl YapApp {
                 }
             }
             Action::ImportSounds => self.choose_sounds(cx),
+            Action::SoundLink => self.open_link_page(window),
+            Action::SoundPicture(id) => self.choose_picture(id, cx),
+            Action::PlainSound(id) => self.set_picture(&id, None),
             Action::PasteEq => self.paste_eq(cx),
             Action::OpenEq => self.choose_eq(cx),
             Action::AdvancedEq => self.start_advanced_eq(),
@@ -1519,7 +1618,22 @@ impl YapApp {
                 self.prefs.set("KeyNotation", json!(notation));
             }
             Action::OpenUrl(url) => cx.open_url(url),
+            Action::CheckForUpdates => {
+                // The answer shows on the About page.
+                self.show_settings(SettingsTab::About);
+                self.updater.check();
+            }
+            Action::UpdateNow => self.update_now(cx),
+            Action::Quit => self.quit(cx),
             Action::UndoRemove => self.undo_remove(),
+            Action::Theme(theme, light, edit) => self.change_theme(&theme, light, edit, window, cx),
+            Action::RestoreTheme => self.restore_theme(),
+            Action::ThemeStore => self.open_theme_store(window),
+            Action::ImportTheme => self.choose_theme_files(cx),
+            Action::EditTheme => {
+                let theme = self.theme();
+                self.edit_theme(&theme);
+            }
             Action::Dismiss => self.toast = None,
         }
         cx.notify();

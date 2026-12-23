@@ -28,7 +28,7 @@ use crate::cables;
 use crate::icons::icon;
 use crate::scale::px;
 use crate::theme::Palette;
-use crate::ui::{button, id, text, title};
+use crate::ui::{button, id, source_link, text, title};
 use crate::update::{CREATE_NO_WINDOW, curl, hash};
 
 /// VB-Audio's package, pinned to one version. A package that differs
@@ -480,6 +480,10 @@ impl YapApp {
                                 text(self.offer_detail(offer), 11.5, p.text_secondary).truncate(),
                             ),
                     )
+                    // The others open their page themselves.
+                    .when(offer == Offer::VbCable, |el| {
+                        el.child(source_link("vb-audio.com", offer.page().into(), p))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.get_cable(offer, Purpose::Microphone, cx);
                         cx.notify();

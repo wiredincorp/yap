@@ -61,6 +61,19 @@ const I_POPOUT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 const I_FOLDER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2 4.6A1.3 1.3 0 0 1 3.3 3.3H5.9L7.6 5H12.7A1.3 1.3 0 0 1 14 6.3V11.6A1.3 1.3 0 0 1 12.7 12.9H3.3A1.3 1.3 0 0 1 2 11.6Z" fill="currentColor" fill-opacity="0.26" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const I_EDIT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 13L3.7 10.1L10.7 3.1A1.55 1.55 0 0 1 12.9 5.3L5.9 12.3Z" fill="currentColor" fill-opacity="0.26" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const I_DRAG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><g fill="currentColor"><circle cx="6" cy="4" r="1.1"/><circle cx="10" cy="4" r="1.1"/><circle cx="6" cy="8" r="1.1"/><circle cx="10" cy="8" r="1.1"/><circle cx="6" cy="12" r="1.1"/><circle cx="10" cy="12" r="1.1"/></g></svg>"##;
+const I_EQ_LOW_CUT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2 13C5 13 5 5 8.5 5H14.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+const I_EQ_HIGH_CUT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M14 13C11 13 11 5 7.5 5H1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+const I_EQ_LOW_SHELF: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M1.5 4.5H4C7 4.5 8 11 11 11H14.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+const I_EQ_HIGH_SHELF: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M14.5 4.5H12C9 4.5 8 11 5 11H1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+const I_EQ_BELL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M1.5 11.5C5.5 11.5 6 4 8 4S10.5 11.5 14.5 11.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+const I_EQ_NOTCH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M1.5 4.5H4.5C7 4.5 7.3 12.5 8 12.5S9 4.5 11.5 4.5H14.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+const I_EQ_BAND_PASS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2 13C5.5 13 5 4 8 4S10.5 13 14 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+const I_EQ_TILT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M1.5 11.5C6 11.5 10 4.5 14.5 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+const I_LINK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M6.8 9.2A2.6 2.6 0 0 0 10.5 9.2L12.9 6.8A2.6 2.6 0 0 0 9.2 3.1L8.2 4.1M9.2 6.8A2.6 2.6 0 0 0 5.5 6.8L3.1 9.2A2.6 2.6 0 0 0 6.8 12.9L7.8 11.9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+const I_IMAGE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.4"/><path d="M2.6 11.4L6 8.2L8.6 10.6L10.4 9L13.4 11.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="10.4" cy="6.2" r="1.1" fill="currentColor"/></svg>"##;
+const I_SCISSORS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="4.2" cy="4.2" r="1.9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="4.2" cy="11.8" r="1.9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.8 5.3L13.6 11.6M5.8 10.7L13.6 4.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+const I_CLOCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="currentColor" fill-opacity="0.26" stroke="currentColor" stroke-width="1.4"/><path d="M8 4.6V8L10.3 9.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+const I_SIDES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M5 5L2 8L5 11M11 5L14 8L11 11M2.4 8H13.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const I_APP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2.2 6.2H13.8V11.6A1.8 1.8 0 0 1 12 13.4H4A1.8 1.8 0 0 1 2.2 11.6Z" fill="currentColor" fill-opacity="0.26"/><path d="M4 2.6H12A1.8 1.8 0 0 1 13.8 4.4V11.6A1.8 1.8 0 0 1 12 13.4H4A1.8 1.8 0 0 1 2.2 11.6V4.4A1.8 1.8 0 0 1 4 2.6ZM2.4 6.2H13.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const I_SPARKLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 2L9.4 6.6L14 8L9.4 9.4L8 14L6.6 9.4L2 8L6.6 6.6Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const I_GATE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4.9 12.4V5.4A1.2 1.2 0 0 1 6.1 4.2H9.9A1.2 1.2 0 0 1 11.1 5.4V12.4" fill="currentColor" fill-opacity="0.26" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M1.8 12.4H4.9M11.1 12.4H14.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
@@ -119,6 +132,19 @@ impl AssetSource for YapAssets {
             "icons/folder.svg" => Some(I_FOLDER),
             "icons/edit.svg" => Some(I_EDIT),
             "icons/drag.svg" => Some(I_DRAG),
+            "icons/eq-low-cut.svg" => Some(I_EQ_LOW_CUT),
+            "icons/eq-high-cut.svg" => Some(I_EQ_HIGH_CUT),
+            "icons/eq-low-shelf.svg" => Some(I_EQ_LOW_SHELF),
+            "icons/eq-high-shelf.svg" => Some(I_EQ_HIGH_SHELF),
+            "icons/eq-bell.svg" => Some(I_EQ_BELL),
+            "icons/eq-notch.svg" => Some(I_EQ_NOTCH),
+            "icons/eq-band-pass.svg" => Some(I_EQ_BAND_PASS),
+            "icons/eq-tilt.svg" => Some(I_EQ_TILT),
+            "icons/link.svg" => Some(I_LINK),
+            "icons/image.svg" => Some(I_IMAGE),
+            "icons/scissors.svg" => Some(I_SCISSORS),
+            "icons/clock.svg" => Some(I_CLOCK),
+            "icons/sides.svg" => Some(I_SIDES),
             "icons/app.svg" => Some(I_APP),
             "icons/sparkle.svg" => Some(I_SPARKLE),
             "icons/gate.svg" => Some(I_GATE),

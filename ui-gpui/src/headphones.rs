@@ -16,7 +16,7 @@ use crate::ipc::AudioDeviceInfo;
 use crate::menu::{Action, MenuKind};
 use crate::scale::px;
 use crate::theme::Palette;
-use crate::ui::{accent_button, button, card, id, quiet, text, title};
+use crate::ui::{accent_button, button, card, id, quiet, source_link, text, title};
 use crate::values::{QUICK_EQ, ValueId};
 
 /// Larger than any setup: a file above this is something else.
@@ -187,6 +187,7 @@ impl YapApp {
                     .gap_3()
                     .child(icon("icons/eq.svg", px(28.0), p.text_tertiary))
                     .child(text("Correct your headphones with an AutoEq setup, or shape every band yourself.", 13.5, p.text_secondary).text_center())
+                    .child(source_link("AutoEq on GitHub", "https://github.com/jaakkopasanen/AutoEq".into(), p))
                     .child(button("start-eq", p).child("Start with a flat EQ").on_click(cx.listener(
                         |this, _, window, cx| this.run(Action::AdvancedEq, window, cx),
                     ))),

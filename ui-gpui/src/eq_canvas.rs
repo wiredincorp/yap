@@ -1,9 +1,11 @@
 //! The graph of a parametric EQ. Its curves come from the very filters the
 //! engine runs, at the rate it runs them; the spectra are the sound just
-//! before and just after the EQ, on a scale of their own at the right.
+//! before and just after the EQ, on a scale of their own at the right, drawn
+//! as the lit segments of a display.
 
 use gpui::{
-    Bounds, Hsla, PathBuilder, Pixels, Point, Window, canvas, fill, point, prelude::*, rgba, size,
+    Bounds, ContentMask, Hsla, PathBuilder, Pixels, Point, Window, canvas, fill, point, prelude::*,
+    rgba, size,
 };
 use yap_eq_design::{Placement, Response, Sections, Tone, sections};
 
@@ -17,17 +19,6 @@ pub const MAX_FREQ: f64 = 20_000.0;
 pub const RANGES: [f32; 4] = [3.0, 6.0, 12.0, 30.0];
 /// How deep the scale of the spectra can go, in dB.
 pub const DEPTHS: [f32; 3] = [60.0, 90.0, 120.0];
-
-pub const BAND_COLORS: [u32; 8] = [
-    0xFF6B6B, // 1 coral
-    0xFFA94D, // 2 amber
-    0xFFD43B, // 3 gold
-    0x69DB7C, // 4 mint
-    0x4DABF7, // 5 sky
-    0xB197FC, // 6 violet
-    0xF783AC, // 7 pink
-    0x66D9E8, // 8 cyan
-];
 
 pub fn freq_to_note(freq: f32) -> String {
     if freq < 16.0 {
@@ -177,8 +168,6 @@ pub fn response_db_at(bands: &[EqBand], freq: f64) -> f64 {
     response(&filters, Tone::new(freq, RATE)).db()
 }
 
-/// The rounding of the graph's corners.
-pub const CORNER: f32 = 12.0;
 /// The room above and below the range, so its ends are not cut off.
 pub const MARGIN: f32 = 14.0;
 
@@ -189,23 +178,6 @@ fn plot_area(graph: Bounds<Pixels>) -> Bounds<Pixels> {
         point(graph.origin.x, graph.origin.y + margin),
         size(graph.size.width, graph.size.height - margin * 2.0),
     )
-}
-
-/// How far a rounded corner cuts into the edge `from_side` away from the side.
-fn corner_cut(from_side: Pixels, corner: Pixels) -> Pixels {
-    let (at, r) = (f32::from(from_side).max(0.0), f32::from(corner));
-    if at >= r {
-        return gpui::px(0.0);
-    }
-    gpui::px(r - (r * r - (r - at) * (r - at)).max(0.0).sqrt())
-}
-
-/// Keeps a point inside the graph's rounded shape. GPUI clips drawing to the
-/// rectangle alone, so a fill would show square corners.
-fn inside(at: Point<Pixels>, graph: Bounds<Pixels>) -> Point<Pixels> {
-    let x = at.x.max(graph.left()).min(graph.right());
-    let cut = corner_cut((x - graph.left()).min(graph.right() - x), px(CORNER));
-    point(x, at.y.max(graph.top() + cut).min(graph.bottom() - cut))
 }
 
 /// The value between points of the spectrum, on a smooth curve through them.
@@ -233,25 +205,23 @@ fn draw_line(points: &[Point<Pixels>], width: f32, color: Hsla, window: &mut Win
     }
 }
 
-/// Fills between a curve and the level `base`, within the graph's shape.
-fn fill_under(
-    points: &[Point<Pixels>],
-    base: Pixels,
-    graph: Bounds<Pixels>,
-    color: Hsla,
-    window: &mut Window,
-) {
-    let Some(first) = points.first() else {
+/// Fills between a curve and the level `base`.
+fn fill_under(points: &[Point<Pixels>], base: Pixels, color: Hsla, window: &mut Window) {
+    let ends = [points.last(), points.first()].into_iter().flatten();
+    let mut outline = points.to_vec();
+    outline.extend(ends.map(|at| point(at.x, base)));
+    fill_shape(&outline, color, window);
+}
+
+/// Fills a closed outline.
+fn fill_shape(points: &[Point<Pixels>], color: Hsla, window: &mut Window) {
+    let Some((first, rest)) = points.split_first() else {
         return;
     };
     let mut path = PathBuilder::fill();
-    path.move_to(inside(point(first.x, base), graph));
-    for at in points {
-        path.line_to(inside(*at, graph));
-    }
-    // Back along the base, which follows the corners when it is the bottom.
-    for at in points.iter().rev() {
-        path.line_to(inside(point(at.x, base), graph));
+    path.move_to(*first);
+    for at in rest {
+        path.line_to(*at);
     }
     path.close();
     if let Ok(path) = path.build() {
@@ -259,20 +229,25 @@ fn fill_under(
     }
 }
 
-/// Fills a closed outline within the graph's shape.
-fn fill_shape(points: &[Point<Pixels>], graph: Bounds<Pixels>, color: Hsla, window: &mut Window) {
-    let Some(first) = points.first() else {
-        return;
-    };
-    let mut path = PathBuilder::fill();
-    path.move_to(inside(*first, graph));
-    for at in points {
-        path.line_to(inside(*at, graph));
-    }
-    path.close();
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
-    }
+/// From one column of the spectrum to the next, and how much of it is lit.
+const COLUMN: (f32, f32) = (6.0, 4.5);
+/// From one segment of a column to the next, and the gap between them.
+const SEGMENT: (f32, f32) = (4.0, 1.0);
+
+/// How many segments of each column a spectrum lights.
+fn segments(levels: &[f32], depth: f32, width: f32, height: f32) -> Vec<usize> {
+    let columns = (width / COLUMN.0).floor().max(1.0) as usize;
+    let rows = height / SEGMENT.0;
+    (0..columns)
+        .map(|column| {
+            // The loudest in a column, or a narrow peak would come and go.
+            let level = (0..4)
+                .map(|part| (column as f32 + (part as f32 + 0.5) / 4.0) / columns as f32)
+                .map(|t| spectrum_at(levels, t))
+                .fold(f32::MIN, f32::max);
+            (rows * (1.0 + level / depth).clamp(0.0, 1.0)).round() as usize
+        })
+        .collect()
 }
 
 pub const GRID_HZ: [(f64, &str); 8] = [
@@ -390,185 +365,231 @@ pub fn render_eq_canvas(
             plot
         },
         move |graph, bounds, window: &mut Window, _cx| {
-            let width = dp(graph.size.width);
-            if width < 8.0 || dp(graph.size.height) < 8.0 {
+            if dp(graph.size.width) < 8.0 || dp(graph.size.height) < 8.0 {
                 return;
             }
-            let light = palette.mode == ThemeMode::Light;
-            let ink =
-                |alpha: u32| -> Hsla { rgba((if light { 0 } else { 0xFFFFFF00 }) | alpha).into() };
             let plot = Plot {
                 bounds,
                 range: eq.range,
             };
-
-            for third in -3..=3 {
-                let y = plot.y(f64::from(eq.range) * f64::from(third) / 3.0);
-                window.paint_quad(fill(
-                    Bounds::new(point(graph.left(), y), size(graph.size.width, px(1.0))),
-                    ink(if third == 0 { 0x26 } else { 0x10 }),
-                ));
-            }
-            for (freq, _) in GRID_HZ {
-                let line = Bounds::new(
-                    point(plot.x(freq), graph.top()),
-                    size(px(1.0), graph.size.height),
-                );
-                window.paint_quad(fill(line, ink(0x10)));
-            }
-
-            // The sound before the EQ is an area, after it a line on top.
-            let shape = |levels: &Vec<f32>| -> Vec<Point<Pixels>> {
-                let steps = (width / 1.5).ceil() as usize;
-                (0..=steps)
-                    .map(|i| {
-                        let t = i as f32 / steps as f32;
-                        let down = -spectrum_at(levels, t) / eq.depth;
-                        let y = bounds.top() + bounds.size.height * down.max(-0.2);
-                        point(graph.left() + graph.size.width * t, y.min(graph.bottom()))
-                    })
-                    .collect()
-            };
-            let heard = |levels: &&Vec<f32>| levels.len() >= 2;
-            if let Some(before) = eq.before.as_ref().filter(heard) {
-                let shape = shape(before);
-                let alpha = if eq.after.is_some() { 0x14 } else { 0x20 };
-                fill_under(&shape, graph.bottom(), graph, ink(alpha), window);
-                draw_line(&shape, 1.0, ink(0x24), window);
-            }
-            if let Some(after) = eq.after.as_ref().filter(heard) {
-                let shape = shape(after);
-                let accent = palette.accent;
-                fill_under(&shape, graph.bottom(), graph, accent.alpha(0.07), window);
-                draw_line(&shape, 1.25, accent.alpha(0.45), window);
-            }
-
-            // Every other pixel, and exactly at each band, so that a narrow
-            // band keeps its peak. The ends lie just outside.
-            let mut freqs: Vec<f64> = (-2..=(width / 2.0).ceil() as i32 + 2)
-                .map(|i| {
-                    let t = f64::from(i) * 2.0 / f64::from(width);
-                    MIN_FREQ * (MAX_FREQ / MIN_FREQ).powf(t)
-                })
-                .chain(eq.bands.iter().map(|band| f64::from(band.frequency_hz)))
-                .filter(|hz| *hz < eq.rate * 0.499)
-                .collect();
-            freqs.sort_by(f64::total_cmp);
-            let tones: Vec<(Pixels, Tone)> = freqs
-                .iter()
-                .map(|&hz| (plot.x(hz), Tone::new(hz, eq.rate)))
-                .collect();
-            // A cut runs on below the range, out of the graph.
-            let far = f64::from(eq.range) * 2.0;
-            let curve = |filters: &[Sections]| -> Vec<Point<Pixels>> {
-                tones
-                    .iter()
-                    .map(|(x, tone)| {
-                        let db = response(filters, *tone).blended(eq.wet).db();
-                        point(*x, plot.y(db.clamp(-far, far)))
-                    })
-                    .collect()
-            };
-            let zero_y = plot.y(0.0);
-            let moved = |index: usize| eq.moved.get(index).copied().unwrap_or(0.0);
-
-            // The selected band by itself, and how far it can move.
-            if let Some(band) = eq.bands.get(eq.selected)
-                && let Some(filter) = band_filter(band, moved(eq.selected), eq.rate)
-            {
-                let hex = BAND_COLORS[eq.selected % BAND_COLORS.len()] << 8;
-                if band.is_dynamic()
-                    && let Some(end) = band_filter(band, band.range_db, eq.rate)
-                    && let Some(rest) = band_filter(band, 0.0, eq.rate)
-                {
-                    let (mut area, end) = (curve(&[rest]), curve(&[end]));
-                    draw_line(&end, 1.0, rgba(hex | 0x55).into(), window);
-                    area.extend(end.into_iter().rev());
-                    fill_shape(&area, graph, rgba(hex | 0x1E).into(), window);
-                }
-                let shape = curve(&[filter]);
-                let tint = rgba(hex | if light { 0x24 } else { 0x28 }).into();
-                fill_under(&shape, zero_y, graph, tint, window);
-                draw_line(&shape, 1.25, rgba(hex | 0x88).into(), window);
-            }
-
-            // What the bands do together: to both sides, and to each side
-            // that has bands of its own.
-            let filters = |keep: &dyn Fn(Placement) -> bool| -> Vec<Sections> {
-                let bands = eq.bands.iter().enumerate();
-                bands
-                    .filter(|(_, band)| keep(band.placement))
-                    .filter_map(|(i, band)| band_filter(band, moved(i), eq.rate))
-                    .collect()
-            };
-            for side in [
-                Placement::Left,
-                Placement::Right,
-                Placement::Mid,
-                Placement::Side,
-            ] {
-                if eq.bands.iter().any(|b| b.enabled && b.placement == side) {
-                    let shape = curve(&filters(&|p| p == side || p.is_stereo()));
-                    draw_line(&shape, 1.5, side_color(side, light).alpha(0.8), window);
-                }
-            }
-            let shape = curve(&filters(&|p| p.is_stereo()));
-            let tint = palette.accent.alpha(if light { 0.10 } else { 0.12 });
-            fill_under(&shape, zero_y, graph, tint, window);
-            if !light {
-                draw_line(&shape, 6.0, palette.accent.alpha(0.16), window);
-            }
-            draw_line(&shape, 2.2, palette.accent, window);
-
-            let dot = |at: Point<Pixels>, radius: f32, color: Hsla, window: &mut Window| {
-                let r = px(radius);
-                let around = Bounds::new(point(at.x - r, at.y - r), size(r * 2.0, r * 2.0));
-                window.paint_quad(fill(around, color).corner_radii(r));
-            };
-            if let Some(peak) = eq.peak {
-                let y = bounds.top() + bounds.size.height * (-peak.level / eq.depth);
-                let at = point(plot.x(f64::from(peak.hz)), y);
-                dot(at, 7.0, palette.accent.alpha(0.3), window);
-                dot(at, 3.5, palette.accent, window);
-            }
-            for (index, band) in eq.bands.iter().enumerate() {
-                let at = plot.node(band);
-                let hex = BAND_COLORS[index % BAND_COLORS.len()] << 8;
-                let selected = index == eq.selected;
-                if band.is_dynamic() {
-                    // A rail as long as the range, and where it stands now.
-                    let y = |db: f32| plot.y(f64::from(db.clamp(-eq.range, eq.range)));
-                    let end = y(band.gain_db + band.range_db);
-                    let rail = Bounds::from_corners(
-                        point(at.x - px(1.0), at.y.min(end)),
-                        point(at.x + px(1.0), at.y.max(end)),
-                    );
-                    window.paint_quad(fill(rail, rgba(hex | 0x90)));
-                    dot(point(at.x, end), 2.5, rgba(hex | 0x90).into(), window);
-                    let now = point(at.x, y(band.gain_db + moved(index)));
-                    dot(now, 4.0, rgba(hex | 0xFF).into(), window);
-                }
-                if selected || eq.group.contains(&index) {
-                    dot(at, 15.0, rgba(hex | 0x3A).into(), window);
-                }
-                let alpha = if band.enabled { 0xFF } else { 0x55 };
-                let radius = if selected { 9.5 } else { 6.5 };
-                dot(at, radius, rgba(hex | alpha).into(), window);
-                // Crisp inner dot on selected handle
-                if selected {
-                    dot(at, 3.0, rgba(0x101410CC).into(), window);
-                }
-            }
+            // A cut runs on below the range, and lines end just outside.
+            window.with_content_mask(Some(ContentMask { bounds: graph }), |window| {
+                eq.paint_spectra(graph, palette, window);
+                eq.paint_grid(graph, &plot, palette, window);
+                eq.paint_curves(graph, &plot, palette, window);
+            });
+            eq.paint_bands(&plot, palette, window);
             if let Some((a, b)) = eq.lasso {
                 let area = Bounds::from_corners(
                     point(a.x.min(b.x), a.y.min(b.y)),
                     point(a.x.max(b.x), a.y.max(b.y)),
                 );
-                window.paint_quad(fill(area.intersect(&graph), palette.accent.alpha(0.12)));
+                window.paint_quad(fill(area.intersect(&graph), palette.accent.alpha(0.16)));
             }
         },
     )
     .size_full()
+}
+
+fn paint_dot(at: Point<Pixels>, radius: f32, color: Hsla, window: &mut Window) {
+    let r = px(radius);
+    let around = Bounds::new(point(at.x - r, at.y - r), size(r * 2.0, r * 2.0));
+    window.paint_quad(fill(around, color).corner_radii(r));
+}
+
+/// The size of a band's mark, which has its number in it.
+pub const NODE: f32 = 9.0;
+
+impl EqGraph {
+    /// The sound after the EQ as lit columns, and before it as a mark over
+    /// each. The gaps between segments are drawn over whole columns.
+    fn paint_spectra(&self, graph: Bounds<Pixels>, p: Palette, window: &mut Window) {
+        let (width, height) = (dp(graph.size.width), dp(graph.size.height));
+        let heard = |levels: &&Vec<f32>| levels.len() >= 2;
+        let lit = |levels: &Vec<f32>| segments(levels, self.depth, width, height);
+        let before = self.before.as_ref().filter(heard).map(lit);
+        let after = self.after.as_ref().filter(heard).map(lit);
+        let Some(columns) = after.as_ref().or(before.as_ref()) else {
+            return;
+        };
+        let pitch = width / columns.len() as f32;
+        let column = |index: usize, from: usize, to: usize| {
+            let left = graph.left() + px(index as f32 * pitch);
+            let top = graph.bottom() - px(to as f32 * SEGMENT.0);
+            let tall = px((to - from) as f32 * SEGMENT.0);
+            Bounds::new(point(left, top), size(px(COLUMN.1), tall))
+        };
+        let (body, tip) = if after.is_some() {
+            (p.accent.opacity(0.30), p.accent.opacity(0.85))
+        } else {
+            (p.text_primary.opacity(0.16), p.text_primary.opacity(0.45))
+        };
+        for (index, lit) in columns.iter().enumerate().filter(|(_, lit)| **lit > 0) {
+            window.paint_quad(fill(column(index, 0, lit - 1), body));
+            window.paint_quad(fill(column(index, lit - 1, *lit), tip));
+        }
+        if let Some(before) = before.as_ref().filter(|_| after.is_some()) {
+            for (index, lit) in before.iter().enumerate().filter(|(_, lit)| **lit > 0) {
+                let mark = column(index, lit - 1, *lit);
+                window.paint_quad(fill(mark, p.text_primary.opacity(0.30)));
+            }
+        }
+        let tallest = columns.iter().copied().max().unwrap_or(0);
+        for row in 1..=tallest {
+            let y = graph.bottom() - px(row as f32 * SEGMENT.0);
+            let gap = size(graph.size.width, px(SEGMENT.1));
+            window.paint_quad(fill(Bounds::new(point(graph.left(), y), gap), p.screen_bg));
+        }
+    }
+
+    /// Dots at round frequencies and levels, and a line at 0 dB.
+    fn paint_grid(&self, graph: Bounds<Pixels>, plot: &Plot, p: Palette, window: &mut Window) {
+        // What the sound cannot carry at its rate.
+        let top = self.rate * 0.5;
+        if top < MAX_FREQ {
+            let from = point(plot.x(top), graph.top());
+            let nothing = Bounds::from_corners(from, graph.bottom_right());
+            window.paint_quad(fill(nothing, p.text_primary.opacity(0.05)));
+        }
+        let zero = Bounds::new(
+            point(graph.left(), plot.y(0.0)),
+            size(graph.size.width, px(1.0)),
+        );
+        window.paint_quad(fill(zero, p.text_primary.opacity(0.28)));
+        let round = [10.0, 100.0, 1000.0, 10_000.0]
+            .into_iter()
+            .flat_map(|decade| (1..10).map(move |step| decade * f64::from(step)))
+            .filter(|hz| (MIN_FREQ..=MAX_FREQ).contains(hz));
+        for hz in round {
+            let labelled = GRID_HZ.iter().any(|(label, _)| *label == hz);
+            let x = plot.x(hz);
+            for step in (-6..=6).filter(|step| *step != 0) {
+                let y = plot.y(f64::from(self.range) * f64::from(step) / 6.0);
+                let strong = labelled && step % 2 == 0;
+                let ink = p.text_primary.opacity(if strong { 0.38 } else { 0.15 });
+                paint_dot(point(x, y), if strong { 1.0 } else { 0.75 }, ink, window);
+            }
+        }
+    }
+
+    fn moved(&self, index: usize) -> f32 {
+        self.moved.get(index).copied().unwrap_or(0.0)
+    }
+
+    fn paint_curves(&self, graph: Bounds<Pixels>, plot: &Plot, p: Palette, window: &mut Window) {
+        let light = p.mode == ThemeMode::Light;
+        let width = dp(graph.size.width);
+        // Every other pixel, and exactly at each band, so that a narrow
+        // band keeps its peak. The ends lie just outside.
+        let mut freqs: Vec<f64> = (-2..=(width / 2.0).ceil() as i32 + 2)
+            .map(|i| {
+                let t = f64::from(i) * 2.0 / f64::from(width);
+                MIN_FREQ * (MAX_FREQ / MIN_FREQ).powf(t)
+            })
+            .chain(self.bands.iter().map(|band| f64::from(band.frequency_hz)))
+            .filter(|hz| *hz < self.rate * 0.499)
+            .collect();
+        freqs.sort_by(f64::total_cmp);
+        let tones: Vec<(Pixels, Tone)> = freqs
+            .iter()
+            .map(|&hz| (plot.x(hz), Tone::new(hz, self.rate)))
+            .collect();
+        let far = f64::from(self.range) * 2.0;
+        let curve = |filters: &[Sections]| -> Vec<Point<Pixels>> {
+            tones
+                .iter()
+                .map(|(x, tone)| {
+                    let db = response(filters, *tone).blended(self.wet).db();
+                    point(*x, plot.y(db.clamp(-far, far)))
+                })
+                .collect()
+        };
+
+        // The selected band by itself, and how far it can move.
+        if let Some(band) = self.bands.get(self.selected)
+            && let Some(filter) = band_filter(band, self.moved(self.selected), self.rate)
+        {
+            let color = p.band(self.selected);
+            if band.is_dynamic()
+                && let Some(end) = band_filter(band, band.range_db, self.rate)
+                && let Some(rest) = band_filter(band, 0.0, self.rate)
+            {
+                let (mut area, end) = (curve(&[rest]), curve(&[end]));
+                draw_line(&end, 1.0, color.opacity(0.45), window);
+                area.extend(end.into_iter().rev());
+                fill_shape(&area, color.opacity(0.14), window);
+            }
+            let shape = curve(&[filter]);
+            fill_under(&shape, plot.y(0.0), color.opacity(0.26), window);
+        }
+
+        // What the bands do together: to both sides, and to each side that
+        // has bands of its own.
+        let filters = |keep: &dyn Fn(Placement) -> bool| -> Vec<Sections> {
+            let bands = self.bands.iter().enumerate();
+            bands
+                .filter(|(_, band)| keep(band.placement))
+                .filter_map(|(i, band)| band_filter(band, self.moved(i), self.rate))
+                .collect()
+        };
+        for side in [
+            Placement::Left,
+            Placement::Right,
+            Placement::Mid,
+            Placement::Side,
+        ] {
+            if self.bands.iter().any(|b| b.enabled && b.placement == side) {
+                let shape = curve(&filters(&|p| p == side || p.is_stereo()));
+                draw_line(&shape, 1.5, side_color(side, light).opacity(0.8), window);
+            }
+        }
+        let shape = curve(&filters(&|p| p.is_stereo()));
+        draw_line(&shape, 2.0, p.text_primary, window);
+    }
+
+    /// Each band on a stem from 0 dB. Its number is drawn over it.
+    fn paint_bands(&self, plot: &Plot, p: Palette, window: &mut Window) {
+        if let Some(peak) = self.peak {
+            let y = plot.bounds.top() + plot.bounds.size.height * (-peak.level / self.depth);
+            let at = point(plot.x(f64::from(peak.hz)), y);
+            paint_dot(at, 7.0, p.accent.opacity(0.3), window);
+            paint_dot(at, 3.5, p.accent, window);
+        }
+        let zero = plot.y(0.0);
+        let stem = |x: Pixels, a: Pixels, b: Pixels, color: Hsla, window: &mut Window| {
+            let half = px(0.75);
+            let line = Bounds::from_corners(point(x - half, a.min(b)), point(x + half, a.max(b)));
+            window.paint_quad(fill(line, color));
+        };
+        // The selected one last, over its neighbours.
+        let mut order: Vec<usize> = (0..self.bands.len()).collect();
+        order.sort_by_key(|index| *index == self.selected);
+        for index in order {
+            let band = &self.bands[index];
+            let at = plot.node(band);
+            let color = p.band(index);
+            stem(at.x, zero, at.y, color.opacity(0.7), window);
+            if band.is_dynamic() {
+                // As far as its range, and where it stands now.
+                let y = |db: f32| plot.y(f64::from(db.clamp(-self.range, self.range)));
+                let end = y(band.gain_db + band.range_db);
+                stem(at.x, at.y, end, color.opacity(0.55), window);
+                paint_dot(point(at.x, end), 2.5, color.opacity(0.7), window);
+                let now = point(at.x, y(band.gain_db + self.moved(index)));
+                paint_dot(now, 4.0, color, window);
+            }
+            if index == self.selected || self.group.contains(&index) {
+                paint_dot(at, NODE + 5.0, color.opacity(0.35), window);
+            }
+            paint_dot(at, NODE, p.screen_bg, window);
+            let filled = if band.enabled {
+                color
+            } else {
+                color.opacity(0.35)
+            };
+            paint_dot(at, NODE, filled, window);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -581,14 +602,19 @@ mod tests {
     }
 
     #[test]
-    fn fills_keep_to_the_rounded_corners() {
-        let (graph, corner) = (graph(), gpui::px(CORNER));
-        let bottom_left = inside(point(graph.left(), graph.bottom()), graph);
-        assert_eq!(bottom_left.y, graph.bottom() - corner);
-        let past_corner = point(graph.left() + corner, graph.bottom());
-        assert_eq!(inside(past_corner, graph), past_corner);
-        let outside = inside(point(gpui::px(-50.0), gpui::px(100.0)), graph);
-        assert_eq!(outside.x, graph.left());
+    fn the_spectrum_lights_its_segments() {
+        // Half way down the scale half of the segments are lit.
+        assert_eq!(segments(&[-45.0; 512], 90.0, 60.0, 400.0), [50; 10]);
+        assert_eq!(segments(&[-200.0; 512], 90.0, 60.0, 400.0), [0; 10]);
+        assert_eq!(segments(&[20.0; 512], 90.0, 60.0, 400.0), [100; 10]);
+        // A peak thinner than a column still shows.
+        let mut thin = [-90.0; 512];
+        thin[256] = 0.0;
+        assert!(
+            segments(&thin, 90.0, 600.0, 400.0)
+                .iter()
+                .any(|lit| *lit > 20)
+        );
     }
 
     #[test]
