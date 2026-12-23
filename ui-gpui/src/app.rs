@@ -29,15 +29,16 @@ use crate::ipc::{
     SoundboardState,
 };
 use crate::key_detector::KeyDetector;
+use crate::menu::MenuKind;
 use crate::menu::{Action, Menu, Search};
 use crate::plugin_host::PluginHost;
 use crate::plugins::Library;
 use crate::rows::{RowDrag, Rows, index_after_move};
-use crate::scale::{dp, px};
+use crate::scale::{dense, dp, px};
 use crate::store::{Prefs, Soundboard};
 use crate::strips::{StripDrag, Strips};
 use crate::theme::{BackdropKind, Palette, ThemeMode, Tint, apply_window_backdrop, take_keyboard};
-use crate::ui::{Tip, fade, quiet, text};
+use crate::ui::{Tip, quiet, text};
 use crate::update::{RELEASES, Stage, Updater};
 use crate::values::{QUICK_EQ, ValueId};
 
@@ -111,7 +112,7 @@ impl SettingsTab {
         }
     }
 
-    fn icon(self) -> &'static str {
+    pub fn icon(self) -> &'static str {
         match self {
             Self::Appearance => "icons/appearance.svg",
             Self::Audio => "icons/speaker.svg",
@@ -248,10 +249,10 @@ pub struct YapApp {
 
     pub drag: Option<Drag>,
     pub anchors: Anchors,
-    /// Where each scrolling area is, for the fades at its edges.
+    /// Where each scrolling area is.
     pub scrolls: HashMap<&'static str, ScrollHandle>,
-    /// How much of a page is scrolled away beneath the title bar, 0 to 1.
-    pub under_title: f32,
+    /// The window's width in this frame.
+    pub width: f32,
     pub updater: Updater,
     pub updating: bool,
     pub menu: Option<Menu>,
@@ -393,7 +394,7 @@ impl YapApp {
         }
         let mut app = Self {
             scrolls: HashMap::new(),
-            under_title: 0.0,
+            width: 0.0,
             updater,
             updating: false,
             focus,
@@ -901,7 +902,7 @@ impl YapApp {
                         .request("channels.changed", "channels.list", json!({}));
                 }
             }
-            "sounds" => {
+            "sounds" | "sound.played" => {
                 if let Ok(state) = serde_json::from_value::<SoundboardState>(value) {
                     let before = std::mem::replace(&mut self.playing, state.playing);
                     for sound in &mut self.playing {
@@ -1576,34 +1577,19 @@ impl YapApp {
         self.animating |= id.is_some();
     }
 
-    fn render_tabs(
-        &mut self,
-        cx: &mut Context<Self>,
-        p: Palette,
-        width: f32,
-    ) -> impl IntoElement + use<> {
+    fn render_tabs(&mut self, cx: &mut Context<Self>, p: Palette) -> impl IntoElement + use<> {
         let settings = self.settings_open;
         let active = if settings {
             self.settings_tab as usize
         } else {
             self.tab as usize
         };
-        let names: Vec<(&'static str, &'static str)> = if settings {
-            SettingsTab::ALL
-                .iter()
-                .map(|t| (t.label(), t.icon()))
-                .collect()
+        let names: Vec<&'static str> = if settings {
+            SettingsTab::ALL.iter().map(|t| t.label()).collect()
         } else {
-            MainTab::ALL.iter().map(|t| (t.label(), t.icon())).collect()
+            MainTab::ALL.iter().map(|t| t.label()).collect()
         };
-        let icons_only = width < 760.0;
-        let slot = if icons_only {
-            40.0
-        } else if settings {
-            98.0
-        } else {
-            108.0
-        };
+        let slot = 100.0;
         let position = self.glide(
             if settings { "settings-tab" } else { "main-tab" },
             active as f32,
@@ -1626,7 +1612,7 @@ impl YapApp {
                     .rounded(px(9.0))
                     .bg(p.accent),
             );
-        for (index, (name, glyph)) in names.into_iter().enumerate() {
+        for (index, name) in names.into_iter().enumerate() {
             let on = index == active;
             let ink = if on { p.on_accent } else { p.text_secondary };
             row = row.child(
@@ -1644,13 +1630,7 @@ impl YapApp {
                     .text_color(ink)
                     .when(on, |el| el.font_weight(FontWeight::SEMIBOLD))
                     .when(!on, |el| el.hover(move |s| s.bg(p.quiet_hover_bg)))
-                    .map(|el| {
-                        if icons_only {
-                            el.child(icon(glyph, px(17.0), ink))
-                        } else {
-                            el.child(name)
-                        }
-                    })
+                    .child(name)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if settings {
                             this.show_settings(SettingsTab::ALL[index]);
@@ -1662,6 +1642,41 @@ impl YapApp {
             );
         }
         row
+    }
+
+    /// The page on screen and the way to every other one, for a window too
+    /// narrow for the tabs.
+    fn render_page_picker(
+        &mut self,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> impl IntoElement + use<> {
+        let (name, glyph) = if self.settings_open {
+            (self.settings_tab.label(), self.settings_tab.icon())
+        } else {
+            (self.tab.label(), self.tab.icon())
+        };
+        let open = self.menu.as_ref().is_some_and(|m| m.anchor == "pages");
+        quiet("pages", p)
+            .relative()
+            .occlude()
+            .min_w_0()
+            .px_2()
+            .gap_2()
+            .when(open, |el| el.bg(p.quiet_hover_bg))
+            .child(self.track("pages"))
+            .child(icon(glyph, px(16.0), p.accent))
+            .child(
+                text(name, 14.0, p.text_primary)
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(icon("icons/chevron-down.svg", px(11.0), p.text_secondary))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_menu(MenuKind::Pages, "pages", window);
+                cx.notify();
+            }))
     }
 
     fn render_title_bar(
@@ -1680,10 +1695,13 @@ impl YapApp {
         };
         let update = self.render_update_button(cx, p);
         let updating = update.is_some();
+        // Settings has a tab more.
+        let tabs_fit = width >= if self.settings_open { 830.0 } else { 730.0 };
         let left = div()
             .relative()
             .occlude()
             .flex()
+            .flex_none()
             .items_center()
             .gap_1()
             .pl_2()
@@ -1711,7 +1729,7 @@ impl YapApp {
                         }
                         cx.notify();
                     }))
-                    .when(!updating, |el| {
+                    .when(!updating && !(self.settings_open && width < 460.0), |el| {
                         el.child(
                             div()
                                 .size(px(22.0))
@@ -1724,19 +1742,36 @@ impl YapApp {
                         )
                     })
                     // With the logo giving its place to an update, the name is the way to Settings.
-                    .when(width >= 620.0 || updating, |el| {
+                    .when(tabs_fit || updating, |el| {
                         el.child(
                             text("yap", 16.5, p.text_primary).font_weight(FontWeight::SEMIBOLD),
                         )
                     }),
+            );
+        let settings_open = self.settings_open;
+        let tools = div()
+            .relative()
+            .occlude()
+            .flex()
+            .flex_none()
+            .items_center()
+            .child(
+                quiet("search", p)
+                    .w(px(34.0))
+                    .child(icon("icons/search.svg", px(15.0), p.text_secondary))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_search(window);
+                        cx.notify();
+                    })),
             )
-            .when(width >= 460.0, |el| {
+            // The page menu has Settings in it.
+            .when(tabs_fit && !settings_open, |el| {
                 el.child(
-                    quiet("search", p)
+                    quiet("settings", p)
                         .w(px(34.0))
-                        .child(icon("icons/search.svg", px(15.0), p.text_secondary))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_search(window);
+                        .child(icon("icons/gear.svg", px(16.0), p.text_secondary))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_settings(this.settings_tab);
                             cx.notify();
                         })),
                 )
@@ -1745,7 +1780,7 @@ impl YapApp {
         let caption = |id: &'static str, area, glyph, hover: Hsla| {
             div()
                 .id(id)
-                .w(px(if width < 460.0 { 38.0 } else { 46.0 }))
+                .w(px(if width < 460.0 { 34.0 } else { 46.0 }))
                 .h_full()
                 .flex()
                 .items_center()
@@ -1759,17 +1794,18 @@ impl YapApp {
         } else {
             "icons/win-max.svg"
         };
-        let tabs = self.render_tabs(cx, p, width);
+        let pages = if tabs_fit {
+            self.render_tabs(cx, p).into_any_element()
+        } else {
+            self.render_page_picker(cx, p).into_any_element()
+        };
         div()
-            .h(px(50.0))
-            .when(self.under_title > 0.0, |el| {
-                el.bg(fade(p.window_bg, true, 0.0, self.under_title))
-            })
+            .h(px(if dense() { 42.0 } else { 50.0 }))
             .flex_none()
             .w_full()
             .flex()
             .items_center()
-            .justify_between()
+            .gap_1()
             .relative()
             .child(
                 div()
@@ -1777,23 +1813,12 @@ impl YapApp {
                     .inset_0()
                     .window_control_area(WindowControlArea::Drag),
             )
-            // Centred in the window when there is room, else between its neighbours.
-            .map(|el| {
-                if width >= 760.0 {
-                    el.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(tabs),
-                    )
-                    .child(left)
-                } else {
-                    el.child(left).child(tabs)
-                }
-            })
+            .child(left)
+            .child(
+                // Leaves the rest of the bar to drag the window by.
+                div().flex_1().min_w_0().flex().pl_1().child(pages),
+            )
+            .child(tools)
             .child(
                 div()
                     .relative()
@@ -2041,7 +2066,9 @@ impl Render for YapApp {
         let p = self.palette();
         crate::scale::apply(self.scale_choice(), window);
         let viewport = window.viewport_size();
-        self.compact = dp(viewport.width) < 760.0;
+        self.width = dp(viewport.width);
+        self.compact = self.width < 760.0;
+        crate::scale::set_density(self.prefs.text("Lists"), self.width, dp(viewport.height));
         self.sync_plugin(window);
 
         let t = (self.page_at.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0);
@@ -2049,7 +2076,6 @@ impl Render for YapApp {
         let slide = (1.0 - ease) * 18.0 * self.page_dir;
         self.animating |= t < 1.0 || self.drag.is_some();
 
-        self.under_title = 0.0;
         // Page parts that are gone must not keep their place.
         self.anchors.borrow_mut().remove("plugin");
         let body = if self.settings_open {

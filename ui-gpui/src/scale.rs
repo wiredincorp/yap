@@ -1,14 +1,18 @@
 //! The interface scale. Every length in the window is written for 100 % and
 //! goes through [`px`]; what GPUI measures comes back through [`dp`].
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use gpui::{Pixels, Window};
 
 /// The sizes Settings offers, in percent.
 pub const SCALES: [u32; 4] = [100, 110, 125, 150];
 /// The least room the pages need, before scaling.
-pub const LEAST: (f32, f32) = (380.0, 520.0);
+pub const LEAST: (f32, f32) = (330.0, 340.0);
+/// A window smaller than this either way gets compact lists by itself.
+const ROOMY: (f32, f32) = (600.0, 560.0);
+
+static DENSE: AtomicBool = AtomicBool::new(false);
 
 static SCALE: AtomicU32 = AtomicU32::new(1f32.to_bits());
 
@@ -22,6 +26,32 @@ pub fn px(value: f32) -> Pixels {
 
 pub fn dp(value: Pixels) -> f32 {
     f32::from(value) / scale()
+}
+
+/// How tightly lists are set, as Settings offers it.
+pub const DENSITIES: [&str; 3] = ["Automatic", "Roomy", "Compact"];
+
+/// Whether lists are compact in this frame.
+pub fn dense() -> bool {
+    DENSE.load(Ordering::Relaxed)
+}
+
+/// One of two lengths: for roomy lists, or for compact ones.
+pub fn pick(roomy: f32, compact: f32) -> f32 {
+    if dense() { compact } else { roomy }
+}
+
+/// Sets this frame's lists as chosen, for a window of this size.
+pub fn set_density(choice: Option<&str>, width: f32, height: f32) {
+    DENSE.store(wants_dense(choice, width, height), Ordering::Relaxed);
+}
+
+fn wants_dense(choice: Option<&str>, width: f32, height: f32) -> bool {
+    match choice {
+        Some("Compact") => true,
+        Some("Roomy") => false,
+        _ => width < ROOMY.0 || height < ROOMY.1,
+    }
 }
 
 /// The chosen scale, as far as a window this large has room for it.
@@ -54,8 +84,17 @@ mod tests {
     #[test]
     fn a_small_window_limits_the_scale() {
         assert_eq!(fitting(150, 1240.0, 790.0), 1.5);
-        assert_eq!(fitting(150, 456.0, 790.0), 1.2);
+        assert_eq!(fitting(150, 396.0, 790.0), 1.2);
         assert_eq!(fitting(150, 300.0, 300.0), 1.0);
+    }
+
+    #[test]
+    fn lists_turn_compact_in_a_small_window_unless_told_otherwise() {
+        assert!(!wants_dense(None, 1240.0, 790.0));
+        assert!(wants_dense(None, 480.0, 790.0));
+        assert!(wants_dense(None, 1240.0, 400.0));
+        assert!(wants_dense(Some("Compact"), 1240.0, 790.0));
+        assert!(!wants_dense(Some("Roomy"), 480.0, 400.0));
     }
 
     #[test]

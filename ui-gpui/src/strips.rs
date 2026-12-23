@@ -24,6 +24,8 @@ const EDGE_SPEED: f32 = 900.0;
 /// The mixer's strips as they move.
 #[derive(Default)]
 pub struct Strips {
+    /// Below each other, in a narrow window, rather than side by side.
+    list: bool,
     places: HashMap<String, Spring>,
     lift: HashMap<String, Spring>,
     scroll: ScrollHandle,
@@ -46,11 +48,12 @@ pub struct StripDrag {
 impl StripDrag {
     pub fn follow(&mut self, position: Point<Pixels>) {
         self.at = position;
-        self.held |= dp(position.x - self.start.x).abs() > SLOP;
+        let moved = position - self.start;
+        self.held |= dp(moved.x).abs().max(dp(moved.y).abs()) > SLOP;
     }
 }
 
-/// A strip with its width, ready to be placed.
+/// A strip with its width, or its height in a list, ready to be placed.
 pub struct Placed {
     pub id: String,
     pub width: f32,
@@ -205,8 +208,14 @@ impl YapApp {
         &mut self,
         strips: Vec<Placed>,
         end: AnyElement,
+        list: bool,
     ) -> impl IntoElement + use<> {
         let dt = self.dt;
+        if self.strips.list != list {
+            // Places along the other axis mean nothing here.
+            self.strips.places.clear();
+            self.strips.list = list;
+        }
         let mut order = arrange(
             strips.iter().map(|s| s.id.clone()).collect(),
             &self.saved_order(),
@@ -237,9 +246,15 @@ impl YapApp {
             .flex_1()
             .min_w_0()
             .h_full()
-            .overflow_x_scroll()
             .track_scroll(&self.strips.scroll)
             .flex()
+            .map(|el| {
+                if list {
+                    el.flex_col().overflow_y_scroll()
+                } else {
+                    el.overflow_x_scroll()
+                }
+            })
             .gap(px(GAP));
         let mut x = 0.0;
         for id in order {
@@ -263,10 +278,15 @@ impl YapApp {
             let up = lift.at.clamp(0.0, 1.0);
             let strip = div()
                 .flex_none()
-                .h_full()
-                .w(px(widths[&id]))
                 .relative()
-                .left(px(place.at - x))
+                .map(|el| {
+                    let (length, off) = (px(widths[&id]), px(place.at - x));
+                    if list {
+                        el.w_full().h(length).top(off)
+                    } else {
+                        el.h_full().w(length).left(off)
+                    }
+                })
                 .rounded(px(12.0))
                 .when(up > 0.01, |el| {
                     el.shadow(vec![gpui::BoxShadow {
@@ -293,20 +313,30 @@ impl YapApp {
 impl Strips {
     /// The pointer's place along the strips, however far they are scrolled.
     fn pointer(&self, position: Point<Pixels>) -> f32 {
-        dp(position.x - self.scroll.bounds().origin.x - self.scroll.offset().x)
+        let at = position - self.scroll.bounds().origin - self.scroll.offset();
+        dp(if self.list { at.y } else { at.x })
     }
 
     fn scroll_at_edge(&self, at: Point<Pixels>, dt: f32) -> bool {
         let bounds = self.scroll.bounds();
-        let (left, right) = (dp(at.x - bounds.left()), dp(bounds.right() - at.x));
+        let (left, right) = if self.list {
+            (dp(at.y - bounds.top()), dp(bounds.bottom() - at.y))
+        } else {
+            (dp(at.x - bounds.left()), dp(bounds.right() - at.x))
+        };
         let near = |distance: f32| ((EDGE - distance) / EDGE).clamp(0.0, 1.0);
         let speed = near(left) - near(right);
         let mut offset = self.scroll.offset();
-        let room = dp(self.scroll.max_offset().x).abs();
-        let to = (dp(offset.x) + speed * EDGE_SPEED * dt).clamp(-room, 0.0);
-        let moves = (to - dp(offset.x)).abs() > 0.01;
+        let most = self.scroll.max_offset();
+        let (room, along) = if self.list {
+            (dp(most.y).abs(), &mut offset.y)
+        } else {
+            (dp(most.x).abs(), &mut offset.x)
+        };
+        let to = (dp(*along) + speed * EDGE_SPEED * dt).clamp(-room, 0.0);
+        let moves = (to - dp(*along)).abs() > 0.01;
         if moves {
-            offset.x = px(to);
+            *along = px(to);
             self.scroll.set_offset(offset);
         }
         moves

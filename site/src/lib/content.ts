@@ -71,7 +71,7 @@ export const SPECS: [string, string][] = [
   ['Platform', 'Windows 11 x64'],
   ['Interface', 'Native, drawn on the GPU (GPUI, Rust)'],
   ['Audio engine', 'Rust, separate process'],
-  ['Effects', 'Noise suppression, high-pass, gate, 16-band EQ, compressor, gain, limiter'],
+  ['Effects', 'Noise suppression, high-pass, gate, 16-band EQ, compressor, gain, limiter, pitch'],
   ['Plugins', 'VST3 and VST2, sandboxed before joining the chain'],
   ['Routing', 'VB-CABLE, Virtual Audio Cable, Steam'],
   ['Presets', 'Five starting points, plus your own'],
