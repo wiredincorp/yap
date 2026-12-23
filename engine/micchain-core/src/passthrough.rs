@@ -927,7 +927,12 @@ impl Passthrough {
         let (analysis_tap, analyzer) = crate::analysis::analysis(capture.sample_rate);
         let mut processor = ChainProcessor::new(first.chain.clone(), capture.sample_rate)
             .with_retired(retired_tx)
-            .with_analysis(analysis_tap);
+            .with_analysis(analysis_tap)
+            .with_scope(if config.loopback {
+                crate::eq_scope::HEADPHONES
+            } else {
+                crate::eq_scope::MIC
+            });
         processor.apply(first);
 
         // Hand each thread its end of the ring to start it.

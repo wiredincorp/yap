@@ -16,6 +16,7 @@ use crate::app::{ChainTarget, EVERYTHING, Edit, EditTarget, MainTab, SettingsTab
 use crate::cable_install::{Offer, Purpose};
 use crate::cables;
 use crate::chain_types::{EffectConfig, EffectKind, PluginRef};
+use crate::eq_editor::{EqEdit, EqSetting};
 use crate::footer::Module;
 use crate::hotkeys;
 use crate::icons::icon;
@@ -52,6 +53,11 @@ pub enum MenuKind {
     Footer,
     KeySource,
     ImportEq,
+    /// A band of an EQ: whose, which effect and which band.
+    EqBand(ChainTarget, usize, usize),
+    /// How an EQ's graph shows the sound.
+    EqView,
+    EqRange,
     SecondInput,
     Channel(String),
     Clip(String),
@@ -114,6 +120,8 @@ pub enum Action {
     QuietApps(bool),
     FooterModule(Module),
     FooterLevels(LevelStyle),
+    EqBand(ChainTarget, usize, usize, EqEdit),
+    EqView(EqSetting),
     ArrangeFooter,
     ResetFooter,
     UseCable(String),
@@ -683,6 +691,9 @@ impl YapApp {
                 );
                 items
             }
+            MenuKind::EqBand(target, index, band) => self.eq_band_items(target, *index, *band),
+            MenuKind::EqView => self.eq_view_items(),
+            MenuKind::EqRange => self.eq_range_items(),
             MenuKind::MixerAdd => {
                 let mut items = Vec::new();
                 if self
@@ -1286,6 +1297,13 @@ impl YapApp {
                 self.set_level_style(style);
                 self.menu = menu;
             }
+            Action::EqView(setting) => {
+                self.set_eq_view(setting);
+                if !matches!(setting, EqSetting::Range(_)) {
+                    self.menu = menu;
+                }
+            }
+            Action::EqBand(target, index, band, edit) => self.edit_eq(&target, index, band, edit),
             Action::ArrangeFooter => self.arranging = true,
             Action::ResetFooter => self.reset_footer(),
             Action::UseCable(id) => self.use_cable(&id),

@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, Context, DispatchPhase, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollHandle, SharedString,
-    Subscription, Window, WindowAppearance, WindowControlArea, actions, canvas, div,
+    Bounds, Context, DispatchPhase, FocusHandle, FontWeight, Hsla, KeyDownEvent, Modifiers,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollHandle,
+    SharedString, Subscription, Window, WindowAppearance, WindowControlArea, actions, canvas, div,
     linear_color_stop, linear_gradient, prelude::*, rgb,
 };
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ use crate::cable_install::{CableStatus, Installer};
 use crate::cables::{self, Cable};
 use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, EqBand, EqShape};
 use crate::controls::{Meter, SLIDER_INSET, peak_to_meter};
-use crate::eq_canvas::{x_to_freq, y_to_db};
+use crate::eq_editor::{EqDrag, EqView};
 use crate::footer::Module;
 use crate::guide::Guide;
 use crate::hotkeys;
@@ -151,11 +151,8 @@ pub enum Drag {
         anchor: String,
         vertical: bool,
     },
-    Band {
-        target: ChainTarget,
-        index: usize,
-        band: usize,
-    },
+    /// Something in the graph of an EQ.
+    Eq(EqDrag),
     Trim {
         clip: String,
         end: bool,
@@ -255,6 +252,7 @@ pub struct YapApp {
     editor_at: Instant,
     editor_dir: f32,
     pub selected_band: usize,
+    pub eq: EqView,
     pub compact: bool,
     /// In the compact layout, the editor is open over its list.
     pub detail_open: bool,
@@ -464,6 +462,7 @@ impl YapApp {
             editor_at: long_ago,
             editor_dir: 0.0,
             selected_band: 0,
+            eq: EqView::default(),
             compact: false,
             detail_open: false,
             mixer_fx: None,
@@ -767,6 +766,7 @@ impl YapApp {
             (index as f32 - before as f32).signum() * f32::from(u8::from(index != before));
         self.selected.insert(target.clone(), index);
         self.selected_band = 0;
+        self.eq.group.clear();
         self.edit = None;
     }
 
@@ -910,7 +910,7 @@ impl YapApp {
                     self.hotkeys.refused.clear();
                 } else if !matches!(
                     tag,
-                    "channels" | "levels" | "apps" | "sounds" | "cables" | "routing"
+                    "channels" | "levels" | "apps" | "sounds" | "cables" | "routing" | "eq"
                 ) {
                     self.say(error);
                 }
@@ -924,6 +924,11 @@ impl YapApp {
                 {
                     self.channels = list;
                     self.settle_raised();
+                }
+            }
+            "eq" => {
+                if let Ok(reading) = serde_json::from_value(value) {
+                    self.take_eq(&reading);
                 }
             }
             "levels" => {
@@ -1195,6 +1200,7 @@ impl YapApp {
             let params = json!({ "listen": mixer });
             self.engine.request("apps", "apps.list", params);
         }
+        self.ask_about_eq();
         if mixer && due(&mut self.asked_levels, 40) {
             self.engine.request("levels", "channels.levels", json!({}));
         }
@@ -1331,10 +1337,14 @@ impl YapApp {
 
     // ---- Pointer and keyboard ----
 
-    fn drag_to(&mut self, position: Point<Pixels>, fine: bool) {
+    fn drag_to(&mut self, position: Point<Pixels>, keys: Modifiers) {
         let Some(mut drag) = self.drag.take() else {
             return;
         };
+        let fine = keys.shift;
+        if let Drag::Eq(drag) = drag {
+            return self.drag_eq(drag, position, keys);
+        }
         match &mut drag {
             Drag::Knob {
                 id, y, norm, moved, ..
@@ -1355,31 +1365,6 @@ impl YapApp {
             } => {
                 self.slide_to(id, anchor, *vertical, position);
             }
-            Drag::Band {
-                target,
-                index,
-                band,
-            } => {
-                let slot = self.anchors.borrow().get("eq").copied();
-                if let Some(bounds) = slot {
-                    let (hz, db) = (x_to_freq(position.x, bounds), y_to_db(position.y, bounds));
-                    let band = *band;
-                    self.update_effect(target, *index, |effect| {
-                        if let Some(band) = effect.bands.as_mut().and_then(|b| b.get_mut(band)) {
-                            band.frequency_hz = hz.clamp(20.0, 20_000.0);
-                            if !matches!(
-                                band.shape,
-                                EqShape::LowCut
-                                    | EqShape::HighCut
-                                    | EqShape::Notch
-                                    | EqShape::BandPass
-                            ) {
-                                band.gain_db = if db.abs() < 0.25 { 0.0 } else { db };
-                            }
-                        }
-                    });
-                }
-            }
             Drag::Trim { clip, end } => {
                 let slot = self.anchors.borrow().get("wave").copied();
                 if let Some(bounds) = slot {
@@ -1387,6 +1372,8 @@ impl YapApp {
                     self.trim(clip, *end, f64::from(at.clamp(0.0, 1.0)));
                 }
             }
+            // Taken above.
+            Drag::Eq(_) => {}
             Drag::Row(drag) => Self::drag_row(drag, position),
             Drag::Strip(drag) => drag.follow(position),
             // Trades places as it is drawn.
@@ -2320,7 +2307,7 @@ impl Render for YapApp {
                                 if phase == DispatchPhase::Capture {
                                     moved.update(cx, |this, cx| {
                                         if event.pressed_button.is_some() {
-                                            this.drag_to(event.position, event.modifiers.shift);
+                                            this.drag_to(event.position, event.modifiers);
                                         } else {
                                             this.end_drag();
                                         }

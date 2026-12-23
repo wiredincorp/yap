@@ -66,6 +66,7 @@ struct Shared {
     apps: Arc<crate::sounds::AppAudio>,
     channels: Arc<crate::channels::Channels>,
     hotkeys: Arc<Hotkeys>,
+    eq_scope: std::sync::Mutex<micchain_core::eq_scope::EqScope>,
 }
 
 pub struct Server {
@@ -138,6 +139,7 @@ impl Server {
             shutdown: Notify::new(),
             exit_when_idle: config.exit_when_idle,
             sounds: Arc::new(crate::sounds::Sounds::default()),
+            eq_scope: std::sync::Mutex::default(),
             apps: Arc::new(crate::sounds::AppAudio::open(
                 config
                     .settings_path
@@ -620,7 +622,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol": PROTOCOL_VERSION,
                 "pid": std::process::id(),
-                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "presets.manage.v1", "presets.large.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "channels.listen.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "chain.noiseSuppression.inline.v1", "asio.buffer.v1", "mixes.v1", "mixes.user.v1", "apps.output.v1", "chain.noiseSuppression.highQuality.v1", "hotkeys.v1", "apps.channels.v1", "cables.v1", "routing.v1"],
+                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "presets.manage.v1", "presets.large.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "channels.listen.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "chain.noiseSuppression.inline.v1", "asio.buffer.v1", "mixes.v1", "mixes.user.v1", "apps.output.v1", "chain.noiseSuppression.highQuality.v1", "hotkeys.v1", "apps.channels.v1", "cables.v1", "routing.v1", "eq.scope.v1", "eq.placement.v1"],
             }),
         ),
         method::ENGINE_SHUTDOWN => {
@@ -800,6 +802,10 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 Err(error) => Outgoing::error(Some(id), error_code::DEVICE_ERROR, error),
             }
         }
+        "eq.scope" => match eq_scope(shared, request.params) {
+            Ok(reading) => Outgoing::result(id, reading),
+            Err(error) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, error),
+        },
         "routing.state" | "routing.moveWindows" | "routing.moveApp" => {
             let text = |key: &str| request.params[key].as_str().unwrap_or_default().to_owned();
             let (from, to, exe) = (text("from"), text("to"), text("exe"));
@@ -1116,6 +1122,43 @@ async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) ->
         Ok(Err(message)) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, message),
         Err(error) => Outgoing::error(Some(id), error_code::DEVICE_ERROR, error.to_string()),
     }
+}
+
+/// What one equalizer does now: see [`micchain_core::eq_scope`]. Levels are
+/// in tenths of a dB, which keeps an answer short; it is asked for often.
+fn eq_scope(shared: &Shared, params: Value) -> Result<Value, String> {
+    use micchain_core::eq_scope;
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Look {
+        /// "mic", "headphones" or a mixer channel's ID.
+        chain: String,
+        index: usize,
+        #[serde(default)]
+        detail: eq_scope::Detail,
+        #[serde(default)]
+        speed: eq_scope::Speed,
+    }
+    let look: Look = serde_json::from_value(params).map_err(|error| error.to_string())?;
+    let chain = match look.chain.as_str() {
+        "mic" => eq_scope::MIC,
+        "headphones" => eq_scope::HEADPHONES,
+        id => shared.channels.key_of(id)?,
+    };
+    let reading = shared
+        .eq_scope
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .read(chain, look.index, look.detail, look.speed);
+    let tenths = |levels: &[f32]| -> Vec<i32> {
+        levels.iter().map(|db| (db * 10.0).round() as i32).collect()
+    };
+    Ok(json!({
+        "sampleRate": reading.sample_rate,
+        "before": tenths(&reading.before),
+        "after": tenths(&reading.after),
+        "bands": tenths(&reading.bands),
+    }))
 }
 
 /// The mixer's channels: the soundboard, app groups and the second input.

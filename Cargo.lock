@@ -2853,6 +2853,7 @@ dependencies = [
  "serde_json",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "yap-eq-design",
 ]
 
 [[package]]
@@ -6377,6 +6378,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
 
 [[package]]
+name = "yap-eq-design"
+version = "1.7.0-a"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "yap-gpui"
 version = "1.7.0-a"
 dependencies = [
@@ -6390,6 +6398,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "windows 0.62.2",
+ "yap-eq-design",
 ]
 
 [[package]]

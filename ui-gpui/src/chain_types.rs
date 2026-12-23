@@ -2,6 +2,7 @@
 //! so `yap-gpui` stays lean without linking `tract-onnx` / `deep-filter-rt`.
 
 use serde::{Deserialize, Serialize};
+pub use yap_eq_design::{EqShape, Placement};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,20 +18,6 @@ pub enum EffectKind {
     Pitch,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum EqShape {
-    #[default]
-    Bell,
-    LowShelf,
-    HighShelf,
-    LowCut,
-    HighCut,
-    Notch,
-    BandPass,
-    TiltShelf,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EqBand {
@@ -42,6 +29,15 @@ pub struct EqBand {
     pub slope_db: f32,
     pub range_db: f32,
     pub threshold_db: f32,
+    #[serde(skip_serializing_if = "Placement::is_stereo")]
+    pub placement: Placement,
+}
+
+impl EqBand {
+    /// Whether its gain follows the level.
+    pub fn is_dynamic(&self) -> bool {
+        self.range_db != 0.0 && self.shape.can_be_dynamic()
+    }
 }
 
 impl Default for EqBand {
@@ -55,6 +51,7 @@ impl Default for EqBand {
             slope_db: 12.0,
             range_db: 0.0,
             threshold_db: -30.0,
+            placement: Placement::Stereo,
         }
     }
 }

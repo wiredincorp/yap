@@ -28,8 +28,21 @@ Press `Ctrl+1` for **Mic**. Open **Presets** and pick a starting point such as *
 - **Reorder:** drag an effect up or down.
 - **Remove:** pull it sideways.
 - **Set the amount:** point at the effect's icon and scroll. With `Ctrl` held, scrolling works anywhere on the effect.
-- **Edit:** click it. In the EQ, drag the dots, and use **Band** to add up to sixteen.
+- **Edit:** click it. In the EQ, drag the dots, and use **Band** to add up to sixteen. More on that below.
 - **Change your pitch:** add **Pitch** and turn the knob, or pick an octave up or down. It adds about 10 ms of delay.
+
+### The EQ
+
+The gray area is the sound before the EQ and the green line is the sound after it. Its levels are on the right, the curve's are on the left.
+
+- **Add a band:** double-click, or drag the curve or a peak of the spectrum.
+- **Change it:** drag its dot. While you drag, hold `Shift` for fine steps, `Alt` to keep to one direction, or `Ctrl` for the width.
+- **Width or slope:** scroll over a dot. With `Ctrl` it changes the gain, with `Alt` how far a dynamic band moves.
+- **Several at once:** drag a rectangle around the dots, or `Ctrl`-click them.
+- **Only when it's loud:** turn **Dynamic**, then set the level where it starts with **Threshold**.
+- **Left, right, mid or side:** in Headphones and the Mixer, a band can work on one part of the sound.
+
+`Alt`-click a dot to turn it off, and right-click it for its shape and more. **Spectrum** sets how the analyzer looks.
 
 Choose **Save** beside the preset name to keep your changes. The preset menu can also rename, duplicate, import and export your presets.
 

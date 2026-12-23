@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::app::{ChainTarget, YapApp};
 use crate::chain_types::{EffectConfig, EffectKind};
-use crate::eq_canvas::{format_freq, freq_to_note};
+use crate::eq_canvas::{format_freq, freq_to_note, note_to_freq};
 use crate::idle_apps::idle_app;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -32,6 +32,9 @@ pub enum BandParam {
     Frequency,
     Gain,
     Q,
+    /// How far a dynamic band's gain moves, and above which level.
+    Range,
+    Threshold,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -167,6 +170,11 @@ impl Spec {
             .to_lowercase()
             .replace('\u{2212}', "-")
             .replace(',', ".");
+        if self.unit == Unit::Hz
+            && let Some(hz) = note_to_freq(&text)
+        {
+            return Some(hz.clamp(self.min, self.max));
+        }
         let split = text
             .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+')))
             .unwrap_or(text.len());
@@ -258,6 +266,8 @@ impl YapApp {
             ValueId::Band(_, _, _, BandParam::Frequency) => log(20.0, 20_000.0, 1000.0, Unit::Hz),
             ValueId::Band(_, _, _, BandParam::Gain) => bipolar(30.0),
             ValueId::Band(_, _, _, BandParam::Q) => log(0.1, 40.0, 1.0, Unit::Plain),
+            ValueId::Band(_, _, _, BandParam::Range) => bipolar(30.0),
+            ValueId::Band(_, _, _, BandParam::Threshold) => linear(-80.0, 0.0, -30.0, Unit::Db),
             ValueId::QuickEq(_) => bipolar(12.0),
             ValueId::InputGain | ValueId::HeadphoneGain => bipolar(24.0),
             ValueId::Fader(..) | ValueId::MixLevel(..) => linear(0.0, 1.0, 1.0, Unit::Fraction),
@@ -282,6 +292,8 @@ impl YapApp {
                     BandParam::Frequency => band.frequency_hz,
                     BandParam::Gain => band.gain_db,
                     BandParam::Q => band.q,
+                    BandParam::Range => band.range_db,
+                    BandParam::Threshold => band.threshold_db,
                 }),
             ValueId::QuickEq(band) => self
                 .quick_eq_index()
@@ -341,6 +353,8 @@ impl YapApp {
                         BandParam::Frequency => band.frequency_hz = value,
                         BandParam::Gain => band.gain_db = value,
                         BandParam::Q => band.q = value,
+                        BandParam::Range => band.range_db = value,
+                        BandParam::Threshold => band.threshold_db = value,
                     }
                 }
                 self.chain_changed(target);
@@ -457,6 +471,7 @@ mod tests {
         let hz = log(20.0, 20_000.0, 80.0, Unit::Hz);
         assert_eq!(hz.parse("3.5k"), Some(3500.0));
         assert_eq!(hz.parse("5"), Some(20.0));
+        assert_eq!(hz.parse("A4"), Some(440.0));
         assert_eq!(bipolar(24.0).parse("−6,5 dB"), Some(-6.5));
         assert_eq!(
             linear(0.0, 1.0, 1.0, Unit::Fraction).parse("40%"),
