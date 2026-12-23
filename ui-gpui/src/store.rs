@@ -31,7 +31,11 @@ fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     }
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");
-    fs::write(&temporary, text)?;
+    let mut file = fs::File::create(&temporary)?;
+    io::Write::write_all(&mut file, text.as_bytes())?;
+    // On disk before the name is, so a power cut leaves one of the two whole.
+    file.sync_all()?;
+    drop(file);
     fs::rename(&temporary, path)
 }
 

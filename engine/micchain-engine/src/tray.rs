@@ -9,8 +9,9 @@
 //! what the user picks comes back as a [`TrayEvent`].
 
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use windows::Win32::Foundation::COLORREF;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -40,7 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MIIM_SUBMENU, MIM_STYLE, MNS_CHECKORBMP, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
     RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow, SetMenuInfo,
     TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
+    TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION,
     WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
 };
 use windows::core::{PCSTR, PWSTR, w};
@@ -54,6 +55,29 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_TRAY_STATUS: u32 = WM_APP + 2;
 /// Posted by the flyout when it loses focus: close it outside its own messages.
 const WM_TRAY_CLOSE_FLYOUT: u32 = WM_APP + 3;
+
+/// Windows ends a process that takes more than 5 s to answer.
+const END_SESSION_WAIT: Duration = Duration::from_millis(4500);
+
+static STOPPED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// Audio has stopped and everything is saved, so Windows may end the engine.
+/// Call it before dropping the [`Tray`].
+pub fn engine_stopped() {
+    *STOPPED.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    STOPPED.1.notify_all();
+}
+
+/// Windows is shutting down or signing out, or an installer is replacing yap:
+/// stop as Exit does. Ending the process under loaded plugins would look like
+/// a crash at the next start, and plugins would come up paused.
+fn end_session() {
+    emit(TrayEvent::Exit);
+    let stopped = STOPPED.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ = STOPPED
+        .1
+        .wait_timeout_while(stopped, END_SESSION_WAIT, |stopped| !*stopped);
+}
 
 /// A recording or playback endpoint the menu can switch to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -682,6 +706,11 @@ unsafe extern "system" fn window_proc(
                 let _ = Shell_NotifyIconW(NIM_MODIFY, &icon_data(window));
             }
             flyout::status_changed();
+            LRESULT(0)
+        }
+        // `wparam` is false when another program cancelled the shutdown.
+        WM_ENDSESSION if wparam.0 != 0 => {
+            end_session();
             LRESULT(0)
         }
         WM_TRAY_CLOSE_FLYOUT => {

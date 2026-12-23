@@ -8,7 +8,6 @@ use gpui::{AnyElement, Context, Div, FontWeight, Hsla, MouseButton, Window, div,
 use serde_json::json;
 
 use crate::app::YapApp;
-use crate::cables;
 use crate::controls::render_studio_meter;
 use crate::icons::icon;
 use crate::ipc::{LevelReading, SoundCheck};
@@ -630,11 +629,15 @@ impl YapApp {
 
     fn guide_apps(&mut self, cx: &mut Context<Self>, p: Palette) -> AnyElement {
         let used = self.cable_in_use();
-        let found = cables::find(&self.devices);
+        let choices = self.cable_choices();
+        let explain = if choices.is_empty() {
+            "Other apps hear yap through a virtual cable, a small driver. Get one here and yap sets it up."
+        } else {
+            "Other apps hear yap through a virtual cable. Pick the one to use."
+        };
         let mut list = div().flex().flex_col().gap_2();
-        for cable in &found {
-            let on = used.as_ref() == Some(cable);
-            let device = cable.playback_id.clone();
+        for cable in choices {
+            let (on, device) = (cable.on, cable.playback_id.clone());
             list = list.child(
                 div()
                     .id(id(format!("guide cable {}", cable.playback_id)))
@@ -649,11 +652,15 @@ impl YapApp {
                     .gap_3()
                     .child(icon("icons/cable.svg", px(16.0), p.text_secondary))
                     .child(
-                        text(cable.name.clone(), 13.5, p.text_primary)
+                        div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD),
+                            .child(
+                                text(cable.name, 13.5, p.text_primary)
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(text(cable.detail, 11.5, p.text_secondary).truncate()),
                     )
                     .when(on, |el| {
                         el.child(icon("icons/check.svg", px(16.0), p.accent))
@@ -664,26 +671,13 @@ impl YapApp {
                     })),
             );
         }
-        let explain = if found.is_empty() {
-            "Other apps hear yap through a virtual cable, a small free driver. Install it, restart Windows, and come back here."
-        } else {
-            "Other apps hear yap through a virtual cable. Pick the one to use."
-        };
         div()
             .flex()
             .flex_col()
             .gap_4()
             .child(text(explain, 13.0, p.text_secondary))
             .child(list)
-            .when(found.is_empty(), |el| {
-                el.child(
-                    button("guide-cable", p)
-                        .h(px(44.0))
-                        .child(icon("icons/popout.svg", px(14.0), p.accent))
-                        .child("Get VB-Audio Cable")
-                        .on_click(|_, _, cx| cx.open_url("https://vb-audio.com/Cable/")),
-                )
-            })
+            .children(self.render_cable_problem(cx, p))
             .children(used.map(|cable| {
                 div()
                     .p_4()
@@ -696,6 +690,7 @@ impl YapApp {
                     ))
                     .child(title(cable.recording_name, 14.0, p).pt_1())
             }))
+            .children(self.render_cable_offers(cx, p))
             .into_any_element()
     }
 

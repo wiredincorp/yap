@@ -13,6 +13,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::app::{ChainTarget, Edit, EditTarget, MainTab, SettingsTab, YapApp};
+use crate::cable_install::{Offer, Purpose};
 use crate::cables;
 use crate::chain_types::{EffectConfig, EffectKind, PluginRef};
 use crate::hotkeys;
@@ -93,6 +94,8 @@ pub enum Action {
     Channel(Value),
     App(Value),
     UseCable(String),
+    GetCable(Offer),
+    FixCable,
     StopCable,
     LoadPreset(String),
     LoadStarter(usize),
@@ -337,31 +340,28 @@ impl YapApp {
     fn cable_items(&self) -> Vec<Item> {
         const SECTION: &str = "Virtual mic";
         let used = self.cable_in_use();
-        let mut items: Vec<Item> = cables::find(&self.devices)
+        let mut items: Vec<Item> = self
+            .cable_choices()
             .into_iter()
             .map(|cable| {
-                let on = used.as_ref() == Some(&cable);
-                item(
-                    SECTION,
-                    cable.name.clone(),
-                    Action::UseCable(cable.playback_id),
-                )
-                .detail(format!("Other apps pick “{}”", cable.recording_name))
-                .checked(on)
-                .icon("icons/cable.svg")
+                item(SECTION, cable.name, Action::UseCable(cable.playback_id))
+                    .detail(cable.detail)
+                    .checked(cable.on)
+                    .icon("icons/cable.svg")
             })
             .collect();
-        if items.is_empty() {
+        for offer in self.cable_offers() {
             items.push(
                 item(
                     SECTION,
-                    "Get VB-Audio Cable",
-                    Action::OpenUrl("https://vb-audio.com/Cable/"),
+                    format!("Get {}", offer.name()),
+                    Action::GetCable(offer),
                 )
-                .detail("Free. Install it, then restart Windows")
+                .detail(self.offer_detail(offer))
                 .icon("icons/popout.svg"),
             );
-        } else if used.is_some() {
+        }
+        if used.is_some() {
             items.push(
                 item(SECTION, "Stop sending to it", Action::StopCable)
                     .detail("yap plays to your normal output again")
@@ -1110,6 +1110,8 @@ impl YapApp {
             }
             Action::App(patch) => self.engine.request("apps", "apps.set", patch),
             Action::UseCable(id) => self.use_cable(&id),
+            Action::GetCable(offer) => self.get_cable(offer, Purpose::Microphone, cx),
+            Action::FixCable => self.fix_cable(),
             Action::StopCable => self.stop_cable(),
             Action::LoadPreset(name) => {
                 self.engine

@@ -721,9 +721,19 @@ fn connect_or_start(
     if ephemeral {
         cmd.arg("--ephemeral");
     }
-    let _child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|err| format!("failed to launch {}: {err}", exe.display()))?;
+    if !ephemeral {
+        // Nothing else knows how an engine ended that could not say so itself.
+        thread::spawn(move || {
+            if let Ok(status) = child.wait()
+                && !status.success()
+            {
+                note_engine_exit(child.id(), status.code().unwrap_or_default());
+            }
+        });
+    }
 
     let deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < deadline {
@@ -733,6 +743,31 @@ fn connect_or_start(
         thread::sleep(Duration::from_millis(60));
     }
     Err(format!("timed out connecting to {pipe_name}"))
+}
+
+/// Adds a line about an engine that ended with an error to
+/// `%LOCALAPPDATA%\MicChain\logs\engine-exits.log`.
+fn note_engine_exit(pid: u32, code: i32) {
+    use std::io::Write;
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let folder = PathBuf::from(local).join("MicChain").join("logs");
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs());
+    let _ = std::fs::create_dir_all(&folder);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(folder.join("engine-exits.log"))
+    {
+        let _ = writeln!(
+            file,
+            "unix {at}: engine {}, process {pid}, ended with code {code:#010x}",
+            crate::update::VERSION
+        );
+    }
 }
 
 impl EngineClient {
@@ -761,16 +796,21 @@ impl EngineClient {
             .name("yap-gpui-ipc".into())
             .spawn(move || {
                 // The engine can go away (an update, a crash); reconnect until the window closes.
+                let mut session = Instant::now();
                 while !run_session(&pipe_name, engine_path.clone(), ephemeral, &rx, &shared) {
                     shared.connected.store(false, Ordering::Relaxed);
                     *shared.meters.lock().unwrap() = None;
                     *shared.analysis.lock().unwrap() = None;
                     *shared.headphone_analysis.lock().unwrap() = None;
                     *shared.mixer_analysis.lock().unwrap() = None;
-                    thread::sleep(Duration::from_millis(1200));
+                    // At once after a session that worked, as the user is silent
+                    // until then; slower when the engine ends again and again.
+                    let worked = session.elapsed() > Duration::from_secs(20);
+                    thread::sleep(Duration::from_millis(if worked { 200 } else { 1200 }));
                     if shared.closing.load(Ordering::Relaxed) {
                         break;
                     }
+                    session = Instant::now();
                 }
             })
             .expect("spawn ipc thread");

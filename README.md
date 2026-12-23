@@ -157,7 +157,8 @@ yap's earlier name so existing setups carry over.
 
 ## Known limitations
 
-- yap needs a virtual cable that is already installed. An unsigned driver of its
+- yap needs a virtual cable. The setup guide gets VB-CABLE by VB-Audio
+  (donationware, www.vb-cable.com) or uses one you have. An unsigned driver of its
   own ([driver/](driver/README.md)) is in the repository but not in this release.
 - Plugin latency is shown but not compensated.
 - The installer and programs are not code-signed.

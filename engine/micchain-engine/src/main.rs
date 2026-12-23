@@ -413,6 +413,7 @@ fn serve(options: ServeOptions) -> io::Result<()> {
         };
 
         let result = server.run(exit.notified()).await;
+        micchain_engine::tray::engine_stopped();
         drop(tray);
         info!("engine stopped");
         result

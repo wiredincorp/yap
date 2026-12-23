@@ -64,6 +64,10 @@ use crate::pcm::SampleFormat;
 use crate::resample::{DriftResampler, TAPS};
 
 mod cable_output;
+pub mod trials;
+
+pub(crate) use cable_output::device_format;
+use trials::Verdict;
 
 /// How long a stream thread waits on its endpoint event before re-checking the
 /// stop flag. Also bounds how long stopping a stream takes.
@@ -1682,6 +1686,16 @@ fn exclusive_periods(minimum: i64) -> impl Iterator<Item = i64> {
     })
 }
 
+/// [`exclusive_periods`], or just the longest of them.
+fn periods(minimum: i64, only_longest: bool) -> impl Iterator<Item = i64> {
+    let skipped = if only_longest {
+        exclusive_periods(minimum).count() - 1
+    } else {
+        0
+    };
+    exclusive_periods(minimum).skip(skipped)
+}
+
 /// How long a period is tried before it is trusted.
 const TRIAL: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -1694,15 +1708,18 @@ const TRIAL: std::time::Duration = std::time::Duration::from_millis(500);
 /// but takes a buffer only every 10 ms, so most of the audio would be lost; a
 /// USB interface offers 3 ms but then flags gaps in some runs. Each
 /// period is therefore run for a moment, playing silence, before it is used.
+/// What that found is remembered (see [`trials`]), so later starts are quick.
+///
+/// `only_longest` skips the shorter periods, for a cable known not to keep them.
 ///
 /// # Safety
 /// COM must be initialized, and `mix` must point to a valid mix format.
 unsafe fn open_exclusive(
-    device: &IMMDevice,
+    (device, id): (&IMMDevice, &str),
     flow: EDataFlow,
     mix: *const WAVEFORMATEX,
     sample_rate: u32,
-    required_sample: Option<SampleFormat>,
+    (required_sample, only_longest): (Option<SampleFormat>, bool),
     event: &StreamEvent,
 ) -> Option<Exclusive> {
     // SAFETY: guaranteed by the caller; every format outlives its calls.
@@ -1726,7 +1743,26 @@ unsafe fn open_exclusive(
                 continue;
             }
             let mut tried_period = false;
-            for period in exclusive_periods(minimum) {
+            let layout = format!("{sample_rate} {sample:?}");
+            let periods: Vec<i64> = periods(minimum, only_longest).collect();
+            for &period in &periods {
+                let longest = Some(&period) == periods.last();
+                match trials::verdict(id, &layout, period, longest) {
+                    Verdict::DoesNot => {
+                        tried_period = true;
+                        continue;
+                    }
+                    Verdict::Keeps => {
+                        if let Some((client, frames)) =
+                            initialize_exclusive(device, &format, sample_rate, period)
+                            && client.SetEventHandle(event.0).is_ok()
+                        {
+                            return Some((client, sample, frames));
+                        }
+                        trials::forget(id);
+                    }
+                    Verdict::Unknown => {}
+                }
                 // Each client can be initialized only once, so the trial has its own.
                 let Some((trial, frames)) =
                     initialize_exclusive(device, &format, sample_rate, period)
@@ -1736,6 +1772,7 @@ unsafe fn open_exclusive(
                 tried_period = true;
                 let keeps_up = keeps_its_period(&trial, flow, frames, sample_rate);
                 drop(trial);
+                trials::record(id, &layout, period, keeps_up);
                 if keeps_up {
                     let Some((client, frames)) =
                         initialize_exclusive(device, &format, sample_rate, period)
@@ -1951,8 +1988,16 @@ fn open_stream(
             mix_format.sample_rate,
             |plan| {
                 let sample = plan.check(&device, &device_id, &mix_format)?;
-                open_exclusive(&device, flow, mix, mix_format.sample_rate, sample, &event)
-                    .ok_or("the device was busy or could not sustain exclusive audio")
+                let steam = flow == eRender && cable::copies_raw(cable::split_name(&device_name).1);
+                open_exclusive(
+                    (&device, &device_id),
+                    flow,
+                    mix,
+                    mix_format.sample_rate,
+                    (sample, steam),
+                    &event,
+                )
+                .ok_or("the device was busy or could not sustain exclusive audio")
             },
         );
 
@@ -3166,6 +3211,9 @@ fn render_thread(
         let _ = stream.client.Stop();
     }
     if let Err(error) = result {
+        if stream.info.exclusive && error.to_string().ends_with("stopped responding") {
+            trials::forget(&stream.info.device_id);
+        }
         fail(&shared, &on_failure, error);
     }
 }
@@ -4883,6 +4931,13 @@ mod tests {
         let all: Vec<f32> = std::iter::from_fn(|| consumer.pop().ok()).collect();
         assert_eq!(all, [3.0, 3.0, 4.0, 4.0]);
         assert_eq!(shared.dropped_frames.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_cable_known_to_take_ten_milliseconds_is_not_tried_shorter() {
+        assert_eq!(periods(30_000, true).collect::<Vec<_>>(), [100_000]);
+        assert_eq!(periods(200_000, true).collect::<Vec<_>>(), [200_000]);
+        assert_eq!(periods(30_000, false).count(), 2);
     }
 
     #[test]

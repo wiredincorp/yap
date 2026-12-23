@@ -9,7 +9,8 @@
 //!    node bypasses it from then on, and it is quarantined here while the rest
 //!    of the chain keeps running (see [`crate::host::crash`]).
 //! 3. A marker file exists while plugins are loaded. If the engine finds it at
-//!    startup, the previous engine died with plugins loaded. When the crash
+//!    startup, the previous engine died with plugins loaded (unless the whole
+//!    PC restarted since, which is not a plugin's doing). When the crash
 //!    site names the instance that was being called, only that instance is
 //!    quarantined. Otherwise every plugin stays paused until the user resumes
 //!    them. Either way a crashing plugin cannot put the engine into a crash loop.
@@ -39,6 +40,41 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 const MARKER_FILE: &str = "plugins-active.marker";
 const VERIFIED_FILE: &str = "plugins-verified.json";
 const QUARANTINE_FILE: &str = "plugins-quarantined.json";
+
+const BOOT_PREFIX: &str = "boot ";
+
+/// Counts the times Windows started. `None` when it cannot be read.
+fn boot_id() -> Option<u32> {
+    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::core::w;
+    let (mut id, mut size) = (0u32, 4u32);
+    // SAFETY: `id` has room for the `size` bytes a DWORD takes.
+    unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(
+                "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters"
+            ),
+            w!("BootId"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut id).cast()),
+            Some(&mut size),
+        )
+    }
+    .is_ok()
+    .then_some(id)
+}
+
+/// Whether a marker was written before Windows last started: then a power cut
+/// or a restart ended the engine, and no plugin is to blame. A marker from an
+/// engine that did not note it counts as this one.
+fn from_another_boot(marker: &str, now: Option<u32>) -> bool {
+    let written: Option<u32> = marker
+        .lines()
+        .find_map(|line| line.strip_prefix(BOOT_PREFIX)?.trim().parse().ok());
+    matches!((written, now), (Some(written), Some(now)) if written != now)
+}
 
 pub const SUSPENDED_MESSAGE: &str = "yap stopped unexpectedly while plugins were loaded, so plugins are paused and audio runs without them. Resume plugins when you're ready.";
 
@@ -81,10 +117,21 @@ impl PluginManager {
     /// `folder` holds the marker and verification cache (none: in memory only).
     /// `probe` is the engine executable used for the isolated check (none: skip it).
     pub fn new(host: PluginHost, folder: Option<PathBuf>, probe: Option<PathBuf>) -> Self {
-        let suspended = folder
+        let marker = folder.as_ref().map(|folder| folder.join(MARKER_FILE));
+        let marked = marker
             .as_ref()
-            .filter(|folder| folder.join(MARKER_FILE).exists())
-            .map(|_| SUSPENDED_MESSAGE.to_owned());
+            .and_then(|marker| std::fs::read_to_string(marker).ok());
+        let pc_restarted = marked
+            .as_deref()
+            .is_some_and(|text| from_another_boot(text, boot_id()));
+        if pc_restarted {
+            info!("the PC restarted while plugins were loaded; loading them again");
+            if let Some(marker) = &marker {
+                let _ = std::fs::remove_file(marker);
+            }
+        }
+        let suspended =
+            (marker.is_some_and(|marker| marker.exists())).then(|| SUSPENDED_MESSAGE.to_owned());
         if suspended.is_some() {
             warn!("previous engine exited with plugins loaded; plugins are paused");
         }
@@ -614,7 +661,8 @@ impl PluginManager {
     fn write_marker(&self) {
         if let Some(folder) = &self.folder {
             let _ = std::fs::create_dir_all(folder);
-            let _ = std::fs::write(folder.join(MARKER_FILE), b"plugins loaded\n");
+            let boot = boot_id().map_or_else(String::new, |id| format!("{BOOT_PREFIX}{id}\n"));
+            let _ = std::fs::write(folder.join(MARKER_FILE), format!("plugins loaded\n{boot}"));
         }
     }
 
@@ -777,6 +825,16 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn a_restart_of_the_pc_is_not_a_plugin_crash() {
+        assert!(from_another_boot("plugins loaded\nboot 7\n", Some(8)));
+        assert!(!from_another_boot("plugins loaded\nboot 8\n", Some(8)));
+        // Not known: treat it as a crash, as before.
+        assert!(!from_another_boot("plugins loaded\n", Some(8)));
+        assert!(!from_another_boot("plugins loaded\nboot 7\n", None));
+        assert!(boot_id().is_some());
     }
 
     #[test]

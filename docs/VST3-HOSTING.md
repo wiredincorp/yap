@@ -137,6 +137,10 @@
    crash in the engine's own code or on an untracked plugin thread), plugins
    stay paused as before. Audio runs without them, and the app offers
    **Resume plugins**.
+   The marker holds the number of times Windows has started, so a power cut or
+   a PC that restarted does not count as a crash. Shutting Windows down and
+   installers end the engine cleanly (`WM_ENDSESSION`). Resumed plugins load
+   while audio keeps running and are then faded in.
 5. Modules load from plain drive paths. Rust's verbatim `\\?\C:\...` form made
    RC-20 show a "wrong binary location" dialog.
 

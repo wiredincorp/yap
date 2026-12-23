@@ -16,6 +16,7 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
+use crate::cable_install::{CableStatus, Installer};
 use crate::cables::{self, Cable};
 use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, EqBand, EqShape};
 use crate::controls::{Meter, SLIDER_INSET, peak_to_meter};
@@ -279,6 +280,10 @@ pub struct YapApp {
     pub hotkeys: hotkeys::Hotkeys,
     pub strips: Strips,
     pub guide: Option<Guide>,
+    pub cable_installer: Installer,
+    /// The installed cables and what is wrong with them.
+    pub cable_states: Vec<CableStatus>,
+    asked_cables: Instant,
     pub sound_check: SoundCheck,
     pub level_check: LevelReading,
     asked_checks: Instant,
@@ -458,6 +463,9 @@ impl YapApp {
             hotkeys: hotkeys::Hotkeys::new(!launch.ephemeral),
             strips: Strips::default(),
             guide: None,
+            cable_installer: Installer::default(),
+            cable_states: Vec::new(),
+            asked_cables: long_ago,
             sound_check: SoundCheck::default(),
             level_check: LevelReading::default(),
             asked_checks: long_ago,
@@ -858,7 +866,7 @@ impl YapApp {
                 if tag == "hotkeys" {
                     // An engine from before it took them over.
                     self.hotkeys.refused.clear();
-                } else if !matches!(tag, "channels" | "levels" | "apps" | "sounds") {
+                } else if !matches!(tag, "channels" | "levels" | "apps" | "sounds" | "cables") {
                     self.say(error);
                 }
                 return;
@@ -921,6 +929,13 @@ impl YapApp {
                     self.level_check = reading;
                 }
             }
+            "cables" => {
+                self.cable_states =
+                    serde_json::from_value(value["cables"].clone()).unwrap_or_default();
+            }
+            "cable.prepared" => {
+                self.engine.request("cables", "cables.list", json!({}));
+            }
             "preset.load" => {
                 if let Ok(state) = serde_json::from_value(value) {
                     self.last_edit -= EDIT_SETTLE;
@@ -959,6 +974,8 @@ impl YapApp {
                     self.engine.request("presets", "presets.list", json!({}));
                     let volume = json!({ "volume": self.board.volume });
                     self.engine.send_fire_and_forget("sounds.volume", volume);
+                    self.engine.request("cables", "cables.list", json!({}));
+                    self.take_new_cable();
                 }
                 EngineEvent::Disconnected(reason) => {
                     self.link = reason;
@@ -968,7 +985,11 @@ impl YapApp {
                     self.plugin_host.forget();
                 }
                 EngineEvent::AudioState(state) => self.take_state(state),
-                EngineEvent::DevicesChanged(devices) => self.devices = devices,
+                EngineEvent::DevicesChanged(devices) => {
+                    self.devices = devices;
+                    self.engine.request("cables", "cables.list", json!({}));
+                    self.take_new_cable();
+                }
                 EngineEvent::PluginEditorSize { id, width, height } => {
                     self.plugin_host.resized(&id, width, height);
                 }
@@ -986,6 +1007,7 @@ impl YapApp {
             }
         }
         changed |= self.updater.poll();
+        changed |= self.poll_cables();
         if self
             .toast
             .as_ref()
@@ -1093,6 +1115,11 @@ impl YapApp {
                 self.engine.request("levelCheck", "level.check", json!({}));
             }
         }
+        // Windows does not say when someone moves a cable's level.
+        let watched = self.guide.is_some() || self.cable_problem().is_some();
+        if due(&mut self.asked_cables, if watched { 3_000 } else { 60_000 }) {
+            self.engine.request("cables", "cables.list", json!({}));
+        }
         let board = self.tab == MainTab::Soundboard && !self.settings_open;
         if due(
             &mut self.asked_sounds,
@@ -1153,8 +1180,18 @@ impl YapApp {
             .find(|c| c.playback_id.eq_ignore_ascii_case(&id))
     }
 
-    /// Feeds a cable, and keeps the output used until now for listening.
+    /// Sets a cable up, only where it needs it, and feeds it.
     pub fn use_cable(&mut self, playback_id: &str) {
+        self.engine.request(
+            "cable.prepared",
+            "cables.prepare",
+            json!({ "playbackId": playback_id }),
+        );
+        self.route_to_cable(playback_id);
+    }
+
+    /// Feeds a cable, and keeps the output used until now for listening.
+    pub fn route_to_cable(&mut self, playback_id: &str) {
         let cables = cables::find(&self.devices);
         let is_cable = |id: &str| {
             cables
@@ -1917,6 +1954,8 @@ impl YapApp {
                 let why =
                     "Plugins are paused because yap closed unexpectedly last time.".to_owned();
                 (why, Some(("Resume plugins", Action::ResumePlugins(None))))
+            } else if let (None, Some(problem)) = (&self.audio.error, self.cable_problem()) {
+                (format!("{problem}."), Some(("Fix", Action::FixCable)))
             } else {
                 let error = self.audio.error.clone()?;
                 (

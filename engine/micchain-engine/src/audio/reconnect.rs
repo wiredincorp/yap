@@ -4,8 +4,9 @@
 //! driver is reinstalled, can come back as a new endpoint with the same
 //! friendly name. Windows sometimes adds a "2- " in front of the device part
 //! of the name ("Analogue 1 + 2 (2- Focusrite USB Audio)") while the old
-//! endpoint's entry lingers. The saved ID is tried first, then the saved name,
-//! and only then the Windows default.
+//! endpoint's entry lingers. The saved ID is tried first, then the saved name.
+//! yap never guesses another device: without either it waits for the one the
+//! user chose.
 
 use micchain_core::devices::{AudioDevice, DataFlow};
 use serde::Serialize;
@@ -88,8 +89,7 @@ fn normalize(name: &str) -> String {
         .to_lowercase()
 }
 
-/// A saved device that is not the one in use, shown so a silent switch to
-/// another microphone does not go unnoticed.
+/// A chosen device yap cannot find. It waits for that one and uses no other.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceFallback {
@@ -116,10 +116,10 @@ impl DeviceFallback {
         );
         let message = match ambiguous {
             Some(count) => format!(
-                "{device} came back as {count} devices with the same name, so yap is using the Windows default {what} instead. Choose one in Audio settings."
+                "{device} came back as {count} devices with the same name. Choose the {what} you want."
             ),
             None => format!(
-                "{device} is not connected, so yap is using the Windows default {what}. It switches back when the device returns."
+                "{device} is not connected. yap is waiting for it and starts again by itself when it returns."
             ),
         };
         Self {
@@ -311,7 +311,7 @@ mod tests {
             None,
         );
         assert!(notice.message.contains("Focusrite"));
-        assert!(notice.message.contains("default input"));
+        assert!(notice.message.contains("waiting for it"));
         let notice = DeviceFallback::new("render", None, Some(2));
         assert!(notice.ambiguous);
         assert!(notice.message.contains("2 devices"));

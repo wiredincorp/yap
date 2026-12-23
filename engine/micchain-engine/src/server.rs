@@ -586,7 +586,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol": PROTOCOL_VERSION,
                 "pid": std::process::id(),
-                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "presets.manage.v1", "presets.large.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "channels.listen.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "chain.noiseSuppression.inline.v1", "asio.buffer.v1", "mixes.v1", "mixes.user.v1", "apps.output.v1", "chain.noiseSuppression.highQuality.v1", "hotkeys.v1", "apps.channels.v1"],
+                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "presets.manage.v1", "presets.large.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "channels.listen.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "chain.noiseSuppression.inline.v1", "asio.buffer.v1", "mixes.v1", "mixes.user.v1", "apps.output.v1", "chain.noiseSuppression.highQuality.v1", "hotkeys.v1", "apps.channels.v1", "cables.v1"],
             }),
         ),
         method::ENGINE_SHUTDOWN => {
@@ -738,6 +738,34 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
             Some(Err(error)) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, error),
             None => stopping(),
         },
+        "cables.list" | "cables.prepare" => {
+            use micchain_core::cable_setup;
+            let playback = (request.method == "cables.prepare").then(|| {
+                let id = request.params["playbackId"].as_str().unwrap_or_default();
+                let keep: Vec<String> =
+                    serde_json::from_value(request.params["keepDefaults"].clone())
+                        .unwrap_or_default();
+                (id.to_owned(), keep)
+            });
+            // Both block on Windows' audio service.
+            let result = tokio::task::spawn_blocking(move || match playback {
+                Some((id, keep)) => {
+                    let result = cable_setup::prepare(&id, &keep);
+                    match &result {
+                        Ok(cable) => info!("set up the cable '{}'", cable.name),
+                        Err(error) => crate::warn!("could not set up the cable: {error}"),
+                    }
+                    result.map(|cable| json!(cable))
+                }
+                None => cable_setup::list().map(|cables| json!({ "cables": cables })),
+            })
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()));
+            match result {
+                Ok(result) => Outgoing::result(id, result),
+                Err(error) => Outgoing::error(Some(id), error_code::DEVICE_ERROR, error),
+            }
+        }
         "audio.delay" => match shared.audio.delay().await {
             Some(Ok(delay)) => Outgoing::result(id, json!(delay)),
             Some(Err(error)) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, error),

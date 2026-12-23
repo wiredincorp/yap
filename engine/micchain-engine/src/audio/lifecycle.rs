@@ -4,6 +4,17 @@ use tokio::time::Instant;
 use super::AudioSettings;
 
 pub(super) const RETRY_INTERVAL: Duration = Duration::from_secs(2);
+/// What stopped audio is often over in a moment, such as an ASIO driver that
+/// changed its settings and asks for a restart: the first tries come quickly.
+/// After these it is every [`RETRY_INTERVAL`].
+pub(super) const FIRST_RETRIES: [Duration; 3] = [
+    Duration::from_millis(100),
+    Duration::from_millis(400),
+    Duration::from_secs(1),
+];
+/// While a chosen device is not connected. Its return raises a device change,
+/// which starts audio at once; this covers a change Windows did not report.
+pub(super) const WAITING_INTERVAL: Duration = Duration::from_secs(10);
 /// A device that stops responding this many times in a row, each time soon
 /// after it started, is stuck: its driver is wedged, and only unplugging it
 /// or switching it off and on brings it back. Any driver can get there.
@@ -115,6 +126,8 @@ pub(super) struct Lifecycle {
     pub monitor_error: Option<String>,
     monitor_retry_at: Option<Instant>,
     started_at: Option<Instant>,
+    /// Failures since audio last ran for [`STUCK_WINDOW`].
+    failures: usize,
     /// Stalls in a row, each within [`STUCK_WINDOW`] of starting.
     stalls: u32,
     /// The error names a stuck device, and stays until a run proves it works.
@@ -166,9 +179,30 @@ impl Lifecycle {
             }
             _ => {
                 self.error = Some(error);
-                self.retry_at = Some(now + RETRY_INTERVAL);
+                let wait = match stalled {
+                    // A stalled driver gets time to settle.
+                    Some(_) => RETRY_INTERVAL,
+                    None => FIRST_RETRIES
+                        .get(self.failures)
+                        .copied()
+                        .unwrap_or(RETRY_INTERVAL),
+                };
+                self.retry_at = Some(now + wait);
             }
         }
+        self.failures += 1;
+    }
+
+    /// Audio cannot start until a chosen device is back; `reason` says which.
+    pub fn waiting(&mut self, reason: String, now: Instant) {
+        self.active_generation = None;
+        self.started_at = None;
+        self.error = Some(reason);
+        self.retry_at = Some(now + WAITING_INTERVAL);
+        // It is a fresh start once the device is there.
+        self.failures = 0;
+        self.stalls = 0;
+        self.stuck = false;
     }
 
     /// Called while audio runs. Once a run outlasts [`STUCK_WINDOW`], its
@@ -181,6 +215,7 @@ impl Lifecycle {
             return false;
         }
         self.stalls = 0;
+        self.failures = 0;
         if !std::mem::take(&mut self.stuck) {
             return false;
         }
@@ -208,6 +243,7 @@ impl Lifecycle {
         self.error = None;
         self.retry_at = None;
         self.started_at = None;
+        self.failures = 0;
         self.stalls = 0;
         self.stuck = false;
         self.clear_monitor_error();
@@ -457,6 +493,41 @@ mod tests {
     }
 
     #[test]
+    fn the_first_retries_are_quick_and_a_healthy_run_makes_them_quick_again() {
+        let mut lifecycle = Lifecycle::default();
+        let mut now = Instant::now();
+        let mut waits = Vec::new();
+        for _ in 0..5 {
+            lifecycle.failed("cannot open the device".into(), None, now);
+            waits.push(lifecycle.retry_at.unwrap() - now);
+            now = lifecycle.retry_at.unwrap();
+        }
+        assert_eq!(waits[..3], FIRST_RETRIES);
+        assert_eq!(waits[3..], [RETRY_INTERVAL; 2]);
+        let generation = lifecycle.begin_start();
+        lifecycle.started(generation, now);
+        lifecycle.healthy(now + STUCK_WINDOW);
+        now += STUCK_WINDOW;
+        lifecycle.failed("the ASIO driver's settings changed".into(), None, now);
+        assert_eq!(lifecycle.retry_at, Some(now + FIRST_RETRIES[0]));
+    }
+
+    #[test]
+    fn a_missing_device_is_waited_for_and_then_starts_afresh() {
+        let mut lifecycle = Lifecycle::default();
+        let now = Instant::now();
+        let generation = lifecycle.begin_start();
+        lifecycle.started(generation, now);
+        lifecycle.waiting("\"Mic\" is not connected".into(), now);
+        assert!(!lifecycle.accepts_failure(generation));
+        assert_eq!(lifecycle.error.as_deref(), Some("\"Mic\" is not connected"));
+        assert_eq!(lifecycle.retry_at, Some(now + WAITING_INTERVAL));
+        let generation = lifecycle.begin_start();
+        lifecycle.started(generation, now);
+        assert!(lifecycle.error.is_none() && lifecycle.retry_at.is_none());
+    }
+
+    #[test]
     fn turning_audio_off_forgets_a_stuck_device() {
         let mut lifecycle = Lifecycle::default();
         let mut now = Instant::now();
@@ -495,9 +566,10 @@ mod tests {
 
         lifecycle.failed("device unplugged".into(), None, now);
         assert!(!lifecycle.accepts_failure(first));
-        assert!(!lifecycle.retry_due(true, now + RETRY_INTERVAL - Duration::from_millis(1)));
-        assert!(lifecycle.retry_due(true, now + RETRY_INTERVAL));
-        assert!(!lifecycle.retry_due(true, now + RETRY_INTERVAL));
+        let first_retry = now + FIRST_RETRIES[0];
+        assert!(!lifecycle.retry_due(true, first_retry - Duration::from_millis(1)));
+        assert!(lifecycle.retry_due(true, first_retry));
+        assert!(!lifecycle.retry_due(true, first_retry));
 
         let second = lifecycle.begin_start();
         lifecycle.started(second, now);

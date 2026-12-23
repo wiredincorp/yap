@@ -4,6 +4,7 @@ mod app;
 mod app_icons;
 mod autoeq;
 mod backdrop;
+mod cable_install;
 mod cables;
 mod chain_types;
 mod controls;

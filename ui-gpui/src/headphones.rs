@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::app::{ChainTarget, YapApp};
 use crate::autoeq;
+use crate::cable_install::{Offer, Purpose};
 use crate::cables::{self, Route};
 use crate::chain_types::{EffectConfig, EffectKind, EqBand, EqShape};
 use crate::icons::icon;
@@ -435,7 +436,15 @@ impl YapApp {
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.headphone_route().is_err() {
-                            cx.open_url("https://vb-audio.com/Cable/");
+                            let offers = this.cable_offers();
+                            let offer = offers.first().copied().unwrap_or(Offer::VbCableMore);
+                            this.get_cable(offer, Purpose::Headphones, cx);
+                            this.say(match offer {
+                                Offer::VbCable => {
+                                    "yap opens VB-CABLE's setup next. It is a donationware by VB-Audio, www.vb-cable.com."
+                                }
+                                _ => "yap picks the cable up once it is installed.",
+                            });
                         } else if astray {
                             this.use_headphone_route();
                         } else {

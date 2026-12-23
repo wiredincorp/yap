@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Fewer dropouts
+
+- **Your mic only**: yap uses the mic you picked and no other. If it disconnects, yap says so, waits, and carries on when it returns.
+- **No more second of silence**: starting or changing devices with a virtual cable no longer goes quiet while yap tests the cable each time.
+- **Faster recovery**: after a hiccup, audio is tried again in a tenth of a second instead of two.
+- **Resume plugins without a gap**: your mic keeps going while they load.
+- **Fewer false alarms**: restarting, shutting down or losing power no longer pauses your plugins.
+- **Settings survive**: one value yap can't read no longer resets all the others.
+
+### Virtual cables
+
+- **Get one from the guide**: press VB-CABLE and yap downloads it, opens its setup, picks it when it's ready and tells you which mic to choose.
+- **Set up for you**: yap turns the cable on, matches both sides and fixes its level. If something changes later, there's a **Fix** button.
+
 ## 1.6.0-a
 
 yap has a new app. It opens about twice as fast, looks simpler and keeps your
