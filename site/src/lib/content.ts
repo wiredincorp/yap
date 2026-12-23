@@ -2,7 +2,7 @@
 
 // Shown until GitHub says which release is newest (see release.ts), and whenever it can't.
 // It must name a published release, so its installer link works.
-export const VERSION = '1.6.0-a';
+export const VERSION = '1.7.0-a';
 
 export const WIREDIN_URL = 'https://wiredin.dev';
 
@@ -25,7 +25,7 @@ export type Effect = {
   name: string;
   value: string;
   body: string;
-  viz: 'noise' | 'highpass' | 'gate' | 'eq' | 'comp' | 'gain' | 'limit';
+  viz: 'noise' | 'highpass' | 'gate' | 'eq' | 'comp' | 'gain' | 'limit' | 'pitch';
 };
 
 export const EFFECTS: Effect[] = [
@@ -41,6 +41,7 @@ export const EFFECTS: Effect[] = [
   { name: 'Compressor', value: '3:1 · −20 dB', body: 'Loud and quiet, brought closer together.', viz: 'comp' },
   { name: 'Gain', value: '+4 dB', body: 'Make-up gain, set to the tenth of a decibel.', viz: 'gain' },
   { name: 'Limiter', value: '−1 dB ceiling', body: 'Sample-peak limiting. Nothing clips.', viz: 'limit' },
+  { name: 'Pitch', value: '±2 octaves', body: 'A higher or lower voice, about 10 ms later.', viz: 'pitch' },
 ];
 
 export const TOUR = [
