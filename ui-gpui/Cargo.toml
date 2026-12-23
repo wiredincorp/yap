@@ -22,7 +22,7 @@ raw-window-handle = "0.6"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.3"
-yap-eq-design = { path = "../engine/eq-design", version = "1.8.5-a" }
+yap-eq-design = { path = "../engine/eq-design", version = "1.8.6-a" }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

@@ -268,7 +268,8 @@ impl YapApp {
         self.engine.request("eq", "eq.scope", params);
     }
 
-    pub fn take_eq(&mut self, reading: &EqReading) {
+    /// Takes what the engine says of an EQ, and tells whether that is new.
+    pub fn take_eq(&mut self, reading: &EqReading) -> bool {
         // The curve leaves out the EQ level, so the spectrum after it does too.
         // Otherwise a cut would seem to be where the curve shows a boost.
         let level = self.eq.shown.as_ref().and_then(|(target, index)| {
@@ -277,36 +278,40 @@ impl YapApp {
         });
         let level = level.unwrap_or(0.0);
         let eq = &mut self.eq;
-        if eq.heard != eq.shown {
+        let mut new_here = eq.heard != eq.shown;
+        if new_here {
             eq.heard = eq.shown.clone();
             eq.before.clear();
             eq.after.clear();
         }
         // It says 0 for an EQ that no sound has gone through yet.
-        eq.rate = if reading.sample_rate >= 8000.0 {
+        let rate = if reading.sample_rate >= 8000.0 {
             reading.sample_rate
         } else {
             USUAL_RATE
         };
         let db = |tenths: &i32| *tenths as f32 / 10.0;
-        eq.moved = reading.bands.iter().map(db).collect();
+        let moved: Vec<f32> = reading.bands.iter().map(db).collect();
+        new_here |= eq.rate != rate || eq.moved != moved;
+        (eq.rate, eq.moved) = (rate, moved);
         // A grabbed peak must stay where it was taken.
         if matches!(self.drag, Some(Drag::Eq(EqDrag::New { .. }))) {
-            return;
+            return new_here;
         }
         for (shown, new, level) in [
             (&mut eq.before, &reading.before, 0.0),
             (&mut eq.after, &reading.after, level),
         ] {
-            let db = |tenths| db(tenths) - level;
-            if eq.frozen && shown.len() == new.len() {
-                for (shown, new) in shown.iter_mut().zip(new) {
-                    *shown = shown.max(db(new));
-                }
-            } else {
-                *shown = new.iter().map(db).collect();
+            new_here |= shown.len() != new.len();
+            shown.resize(new.len(), f32::NEG_INFINITY);
+            for (shown, new) in shown.iter_mut().zip(new) {
+                let level = db(new) - level;
+                let level = if eq.frozen { shown.max(level) } else { level };
+                new_here |= *shown != level;
+                *shown = level;
             }
         }
+        new_here
     }
 
     // ---- Settings of the graph ----

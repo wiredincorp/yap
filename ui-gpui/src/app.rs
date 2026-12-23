@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use gpui::{
     Bounds, Context, DispatchPhase, FocusHandle, FontWeight, Hsla, KeyDownEvent, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, RenderImage,
-    ScrollHandle, SharedString, Subscription, Window, WindowAppearance, WindowControlArea, actions,
-    canvas, div, linear_color_stop, linear_gradient, prelude::*, rgb, size,
+    ScrollHandle, SharedString, Subscription, WeakEntity, Window, WindowAppearance,
+    WindowControlArea, actions, canvas, div, linear_color_stop, linear_gradient, prelude::*, rgb,
+    size,
 };
 use serde_json::{Value, json};
 
@@ -234,7 +235,13 @@ pub struct YapApp {
     /// Values on their way to a target: pills, switches.
     glides: HashMap<String, f32>,
     pub dt: f32,
+    /// Something is on its way to its place: every frame the screen has room
+    /// for is drawn.
     pub animating: bool,
+    /// Only levels move, which needs fewer frames: see [`LIVE_FRAME`].
+    live: bool,
+    /// The next frame of `live` is on its way.
+    paced: bool,
     last_frame: Instant,
 
     pub prefs: Prefs,
@@ -478,6 +485,8 @@ impl YapApp {
             glides: HashMap::new(),
             dt: 0.016,
             animating: false,
+            live: false,
+            paced: false,
             last_frame: Instant::now(),
             theme_choice,
             mode: ThemeMode::Dark,
@@ -953,7 +962,8 @@ impl YapApp {
         self.audio = state;
     }
 
-    fn take_reply(&mut self, tag: &str, result: Result<Value, String>) {
+    /// Takes an answer, and tells whether there is something new to draw.
+    fn take_reply(&mut self, tag: &str, result: Result<Value, String>) -> bool {
         let value = match result {
             Ok(value) => value,
             Err(error) => {
@@ -970,7 +980,7 @@ impl YapApp {
                 ) {
                     self.say(error);
                 }
-                return;
+                return true;
             }
         };
         match tag {
@@ -983,9 +993,7 @@ impl YapApp {
                 }
             }
             "eq" => {
-                if let Ok(reading) = serde_json::from_value(value) {
-                    self.take_eq(&reading);
-                }
+                return serde_json::from_value(value).is_ok_and(|reading| self.take_eq(&reading));
             }
             "levels" => {
                 for (id, peak) in value["levels"].as_object().into_iter().flatten() {
@@ -1070,13 +1078,14 @@ impl YapApp {
             }
             _ => {}
         }
+        true
     }
 
     /// Runs many times a second, also while nothing is drawn.
     fn poll(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
         for event in self.engine.drain_events() {
-            changed = true;
+            changed |= !matches!(event, EngineEvent::Reply { .. });
             match event {
                 EngineEvent::Connected {
                     info,
@@ -1117,7 +1126,12 @@ impl YapApp {
                     self.plugin_host.resized(&id, width, height);
                 }
                 EngineEvent::Hotkey(action, error) => self.hotkey_used(action, error),
-                EngineEvent::Reply { tag, result } => self.take_reply(tag, result),
+                EngineEvent::Reply { tag, result } => {
+                    // These come many times a second, and are drawn with the
+                    // levels while those move.
+                    let steady = self.live && matches!(tag, "eq" | "levels" | "sounds");
+                    changed |= self.take_reply(tag, result) && !steady;
+                }
                 EngineEvent::Error(error) => self.say(error),
             }
         }
@@ -1158,7 +1172,10 @@ impl YapApp {
         changed |= self.poll_store(cx);
         self.follow_popup(cx);
         self.meters = self.engine.read_meters();
-        if changed || self.capturing.is_some() || self.meters.running || self.hears_headphones() {
+        // The frames follow each other by themselves once they began.
+        let moves = self.meters.running || self.hears_headphones();
+        let stuck = self.last_frame.elapsed() > Duration::from_millis(250);
+        if changed || self.capturing.is_some() || moves && (!self.live || stuck) {
             cx.notify();
         }
     }
@@ -1265,7 +1282,9 @@ impl YapApp {
             self.engine.request("apps", "apps.list", params);
         }
         self.ask_about_eq();
-        if mixer && due(&mut self.asked_levels, 40) {
+        // While nothing runs they only tell which apps are heard.
+        let every = if self.meters.running { 40 } else { 250 };
+        if mixer && due(&mut self.asked_levels, every) {
             self.engine.request("levels", "channels.levels", json!({}));
         }
         if (self.sound_check.is_active() || self.level_check.measuring)
@@ -1679,7 +1698,8 @@ impl YapApp {
         self.dt = (now - self.last_frame).as_secs_f32().clamp(0.001, 0.1);
         self.last_frame = now;
         let dt = self.dt;
-        self.animating = self.meters.running || self.hears_headphones();
+        self.animating = false;
+        self.live = self.meters.running || self.hears_headphones();
         let live = |peak: f32| {
             if self.meters.running {
                 peak_to_meter(peak)
@@ -1690,7 +1710,7 @@ impl YapApp {
         let (input, output) = (live(self.meters.input_peak), live(self.meters.output_peak));
         self.in_meter.advance(input, dt);
         self.out_meter.advance(output, dt);
-        self.animating |= !self.in_meter.is_resting() || !self.out_meter.is_resting();
+        self.live |= !self.in_meter.is_resting() || !self.out_meter.is_resting();
         for (peak, meter) in self.strip_meters.values_mut() {
             meter.advance(
                 if self.meters.running {
@@ -1729,7 +1749,7 @@ impl YapApp {
                 .advance(input, frame.map(|f| f.input.as_slice()), dt);
             self.out_trace
                 .advance(output, frame.map(|f| f.output.as_slice()), dt);
-            self.animating |= !self.in_trace.is_resting() || !self.out_trace.is_resting();
+            self.live |= !self.in_trace.is_resting() || !self.out_trace.is_resting();
         }
         let headphones = self.tab == MainTab::Headphones;
         if headphones {
@@ -2323,6 +2343,27 @@ impl Drop for YapApp {
     }
 }
 
+/// The least time between frames in which only levels move: every frame of a
+/// 60 Hz screen, and every second one of a 144 Hz screen, which looks the same.
+const LIVE_FRAME: Duration = Duration::from_micros(10_500);
+
+/// Draws on the first frame of the screen after [`LIVE_FRAME`].
+fn draw_when_due(app: WeakEntity<YapApp>, window: &Window) {
+    window.on_next_frame(move |window, cx| {
+        let due = app.update(cx, |app, cx| {
+            let due = app.last_frame.elapsed() >= LIVE_FRAME;
+            if due {
+                app.paced = false;
+                cx.notify();
+            }
+            due
+        });
+        if due.is_ok_and(|due| !due) {
+            draw_when_due(app, window);
+        }
+    });
+}
+
 impl Render for YapApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.step();
@@ -2499,6 +2540,9 @@ impl Render for YapApp {
                 .children(search);
         if self.animating {
             window.request_animation_frame();
+        } else if self.live && !self.paced {
+            self.paced = true;
+            draw_when_due(cx.weak_entity(), window);
         }
         root
     }

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.8.6-a
+
+yap's window uses much less of your processor. Nothing looks or works differently, and
+yap is still an alpha.
+
+### Lighter
+
+- **Moving levels cost less.** On fast screens yap drew its whole window for every refresh,
+  up to 240 times a second. Levels and spectra now move at a steady 50 to 95 frames a
+  second. Dragging and sliding still use every frame of your screen.
+- **Rest when nothing plays.** An open equalizer no longer keeps drawing while the sound
+  is stopped.
+- **Soundboards with pictures.** A full one kept a whole processor core busy while sound ran.
+  It now takes about a quarter of that. The themes in **Settings › Appearance** are lighter too.
+
 ## 1.8.5-a
 
 yap takes any colours you like, the soundboard gets sounds from links and pictures, and
