@@ -74,7 +74,7 @@ Set these in **Settings › Hotkeys**. Choose **Add**, then press the keys or a 
 - **Voice:** mute, push to talk, hear yourself, mic effects and headphone effects.
 - **Soundboard:** stop all sounds, and one for each sound.
 
-Inside yap, `Ctrl+1` to `Ctrl+4` switch tabs, `Ctrl+K` searches everything, `Ctrl+,` the gear or a click on the yap logo opens Settings, and `Esc` goes back. `Ctrl +` and `Ctrl -` change the size of everything, up to 150%.
+Inside yap, `Ctrl+1` to `Ctrl+4` switch tabs, `Ctrl+K` searches everything, `Ctrl+,`, the gear or a click on the yap logo opens Settings, and `Esc` goes back. `Ctrl +` and `Ctrl -` change the size of everything, up to 150%.
 
 In a small window the tabs become a menu at the top left. To fit more on screen at any size, set **Settings › Appearance › Lists** to **Compact**.
 

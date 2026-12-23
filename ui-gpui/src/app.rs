@@ -1837,11 +1837,23 @@ impl YapApp {
         } else {
             "icons/win-max.svg"
         };
-        let pages = if tabs_fit {
-            self.render_tabs(cx, p).into_any_element()
-        } else {
-            self.render_page_picker(cx, p).into_any_element()
-        };
+        let tabs = tabs_fit.then(|| {
+            // In the middle of the window, or as near to it as the buttons at the right allow.
+            let (all, buttons) = if settings_open {
+                (100.0 * SettingsTab::ALL.len() as f32, 184.0)
+            } else {
+                (100.0 * MainTab::ALL.len() as f32, 218.0)
+            };
+            div()
+                .absolute()
+                .top_0()
+                .left(px(((width - all) / 2.0).min(width - buttons - all)))
+                .h_full()
+                .flex()
+                .items_center()
+                .child(self.render_tabs(cx, p))
+        });
+        let menu = (!tabs_fit).then(|| self.render_page_picker(cx, p));
         div()
             .h(px(if dense() { 42.0 } else { 50.0 }))
             .flex_none()
@@ -1859,8 +1871,9 @@ impl YapApp {
             .child(left)
             .child(
                 // Leaves the rest of the bar to drag the window by.
-                div().flex_1().min_w_0().flex().pl_1().child(pages),
+                div().flex_1().min_w_0().flex().pl_1().children(menu),
             )
+            .children(tabs)
             .child(tools)
             .child(
                 div()

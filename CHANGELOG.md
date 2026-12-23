@@ -43,7 +43,7 @@ much smaller windows. yap is still an alpha.
   and the mixer turns into a list.
 - **Compact lists.** Effects, sounds, plugins, menus and mixer strips take less room in
   a small window. **Settings › Appearance › Lists** turns that on or off for good.
-- **Tidier title bar.** The tabs start at the left, and Settings has its own button.
+- **Tidier title bar.** Search and Settings are buttons at the right.
 - **Sounds play when the mouse moves a little during a click.** If a sound can't play,
   yap now says why.
 - The faded edges on lists are gone.
