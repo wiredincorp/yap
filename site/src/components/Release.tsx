@@ -3,9 +3,9 @@ import { m } from 'motion/react';
 const EASE = [0.16, 1, 0.3, 1] as const;
 
 const POINTS = [
-  { value: '0.1 s', label: 'Tries again sooner', note: 'After an audio hiccup, down from 2 s' },
-  { value: '±2 oct', label: 'New pitch effect', note: 'Make your voice higher or lower' },
-  { value: '330 px', label: 'Fits small windows', note: 'With compact lists and one page menu' },
+  { value: '96 dB', label: 'Steeper cuts', note: 'Per octave, in a rebuilt equalizer' },
+  { value: '±30 dB', label: 'More room on the graph', note: 'With a spectrum from before and after the EQ' },
+  { value: '3 styles', label: 'Your footer', note: 'Bars, waves or blocks, in the order you like' },
 ];
 
 /** What the newest version changed: three facts and the rest, with the short film about the app. */
@@ -13,11 +13,11 @@ export function Release() {
   return (
     <section id="new" className="bg-paper px-5 py-24 md:px-10 md:py-40">
       <div className="mx-auto max-w-[1400px]">
-        <p className="label text-ink/60">02 · New in 1.7</p>
+        <p className="label text-ink/60">02 · New in 1.8</p>
         <h2 className="display mt-5 text-[16vw] md:text-[7vw] lg:text-[6.5rem]">
-          Fewer
+          A better
           <br />
-          <span className="text-ink/50">dropouts.</span>
+          <span className="text-ink/50">equalizer.</span>
         </h2>
 
         <m.video
@@ -47,9 +47,9 @@ export function Release() {
         </dl>
 
         <p className="mt-10 max-w-2xl text-[17px] leading-snug text-ink/70 md:text-[20px]">
-          A stuck plugin or driver no longer stops yap. It gets a virtual cable and sets it up for you, asks before
-          using a new mic, and shows every app that plays sound in the mixer. The film is from 1.6, when yap got its new
-          app. yap is still an alpha, so expect rough edges and changes between builds.
+          Bands can move only when it gets loud, and can work on the left, right, middle or sides of the sound. The mixer
+          shows only apps you can hear, and yap warns you before people on a call hear themselves. The film is from 1.6,
+          when yap got its new app. yap is still an alpha, so expect rough edges and changes between builds.
         </p>
       </div>
     </section>

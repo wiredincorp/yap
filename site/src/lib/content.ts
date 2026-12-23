@@ -2,7 +2,7 @@
 
 // Shown until GitHub says which release is newest (see release.ts), and whenever it can't.
 // It must name a published release, so its installer link works.
-export const VERSION = '1.7.0-a';
+export const VERSION = '1.8.0-a';
 
 export const WIREDIN_URL = 'https://wiredin.dev';
 
@@ -37,7 +37,7 @@ export const EFFECTS: Effect[] = [
   },
   { name: 'High-pass', value: '80 Hz', body: 'Cuts rumble, desk thumps and fan hum below your voice.', viz: 'highpass' },
   { name: 'Gate', value: '−50 dB', body: 'The space between words stays silent.', viz: 'gate' },
-  { name: 'Parametric EQ', value: '16 bands', body: 'Drag up to sixteen bands right on the curve.', viz: 'eq' },
+  { name: 'Parametric EQ', value: '16 bands', body: 'Drag up to sixteen bands, and let them move only when it gets loud.', viz: 'eq' },
   { name: 'Compressor', value: '3:1 · −20 dB', body: 'Loud and quiet, brought closer together.', viz: 'comp' },
   { name: 'Gain', value: '+4 dB', body: 'Make-up gain, set to the tenth of a decibel.', viz: 'gain' },
   { name: 'Limiter', value: '−1 dB ceiling', body: 'Sample-peak limiting. Nothing clips.', viz: 'limit' },
