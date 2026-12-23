@@ -26,7 +26,7 @@ for Windows 11.
 
 - **A new app.** Same yap underneath, with your settings, presets and sounds.
 - **Opens about twice as fast**: 0.25 seconds instead of 0.57 on the same PC.
-- **Smaller and simpler to install**: about 45 MB instead of 223 MB, and no .NET.
+- **Smaller and simpler to install**: about 47 MB instead of 212 MB, and no .NET.
 - **Tabs at the top** for Mic, Headphones, Mixer and Soundboard.
 - **Long effect lists scroll**, and the wheel over an effect's icon sets its amount.
 
@@ -73,7 +73,8 @@ changelog.
 
 - Every sound has two sliders: **Others** for your call or stream, **You** for
   your own ears.
-- Share music, a game or a browser. Each app gets its own strip.
+- Music, games and browsers show up by themselves, each with its own strip. Nobody
+  else hears an app until you raise its slider.
 - Add a second mic or instrument.
 - Hold a strip and drag it to put them in your order.
 - **Extra mixes** send their own levels to a recorder or a second app.
