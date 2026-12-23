@@ -12,6 +12,7 @@ const VIZ: Record<Effect['viz'], string> = {
   eq: 'M4 28 C 20 28, 26 32, 38 32 S 56 26, 66 14 S 84 30, 96 26 S 110 24, 116 24',
   comp: 'M4 44 L 62 16 L 116 8',
   gain: 'M4 34 H 116',
+  pitch: 'M4 38 H 32 V 26 H 60 V 14 H 88 V 8 H 116',
   limit: 'M4 40 C 30 40, 50 12, 72 10 H 116',
 };
 
@@ -73,7 +74,7 @@ function Module({ fx, i }: { fx: Effect; i: number }) {
       transition={{ duration: 0.9, ease: EASE, delay: (i % 3) * 0.08 }}
       className={`flex flex-col gap-5 rounded-2xl p-5 transition-colors duration-300 md:p-6 ${
         on ? 'bg-ink/5' : 'bg-ink/3'
-      } ${i === 0 ? 'sm:col-span-2 lg:col-span-3' : ''}`}
+      } ${i === 0 ? 'lg:col-span-2' : ''}`}
     >
       <div className="flex items-start justify-between gap-4">
         <div>
@@ -99,7 +100,7 @@ export function Chain() {
           <div>
             <p className="label text-ink/60">03 · Effects</p>
             <h2 className="display mt-5 text-[16vw] md:text-[7vw] lg:text-[6.5rem]">
-              Seven effects.
+              Eight effects.
               <br />
               <span className="text-ink/50">In order.</span>
             </h2>
