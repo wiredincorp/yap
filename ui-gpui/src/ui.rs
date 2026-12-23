@@ -28,6 +28,12 @@ pub fn title(content: impl Into<SharedString>, size: f32, p: Palette) -> Div {
 
 /// A button without a resting background.
 pub fn quiet(id: impl Into<ElementId>, p: Palette) -> Stateful<Div> {
+    hover_button(id, p.quiet_hover_bg)
+}
+
+/// A quiet button with its own color under the pointer. An element takes one
+/// hover style, so it can't be changed afterwards.
+pub fn hover_button(id: impl Into<ElementId>, hover: Hsla) -> Stateful<Div> {
     div()
         .id(id)
         .h(px(34.0))
@@ -36,16 +42,34 @@ pub fn quiet(id: impl Into<ElementId>, p: Palette) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(move |s| s.bg(p.quiet_hover_bg))
+        .hover(move |s| s.bg(hover))
 }
 
 pub fn button(id: impl Into<ElementId>, p: Palette) -> Stateful<Div> {
+    lit_button(id, false, p)
+}
+
+/// A button filled with the warm color while `lit`, such as one that mutes.
+pub fn lit_button(id: impl Into<ElementId>, lit: bool, p: Palette) -> Stateful<Div> {
+    if lit {
+        filled_button(id, p.warm, p.warm, p.on_warm)
+    } else {
+        filled_button(id, p.button_bg, p.button_hover_bg, p.text_primary)
+    }
+}
+
+/// A button in the accent color, for what a page leads to.
+pub fn accent_button(id: impl Into<ElementId>, p: Palette) -> Stateful<Div> {
+    filled_button(id, p.accent, p.accent.opacity(0.88), p.on_accent)
+}
+
+fn filled_button(id: impl Into<ElementId>, fill: Hsla, hover: Hsla, ink: Hsla) -> Stateful<Div> {
     div()
         .id(id)
         .h(px(34.0))
         .px_3()
         .rounded(px(8.0))
-        .bg(p.button_bg)
+        .bg(fill)
         .flex()
         .flex_none()
         .items_center()
@@ -53,8 +77,8 @@ pub fn button(id: impl Into<ElementId>, p: Palette) -> Stateful<Div> {
         .gap_2()
         .cursor_pointer()
         .text_size(px(12.5))
-        .text_color(p.text_primary)
-        .hover(move |s| s.bg(p.button_hover_bg))
+        .text_color(ink)
+        .hover(move |s| s.bg(hover))
 }
 
 pub fn icon_button(

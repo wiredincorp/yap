@@ -15,6 +15,7 @@ mod headphones;
 mod hotkey_page;
 mod hotkeys;
 mod icons;
+mod idle_apps;
 mod instance;
 mod ipc;
 mod key_detector;

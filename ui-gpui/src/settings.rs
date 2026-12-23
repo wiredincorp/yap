@@ -15,7 +15,7 @@ use crate::menu::MenuKind;
 use crate::scale::{SCALES, px};
 use crate::store::scan_plugins;
 use crate::theme::{BackdropKind, Palette, TINTS};
-use crate::ui::{button, card, quiet, text, title};
+use crate::ui::{accent_button, button, card, quiet, text, title};
 use crate::update::{Note, RELEASES, Stage, VERSION, whats_new};
 use crate::values::ValueId;
 
@@ -489,12 +489,8 @@ impl YapApp {
         };
         let news = matches!(stage, Stage::Ready(..) | Stage::Available(_));
         let action = label.map(|label| {
+            let button = if news { accent_button } else { button };
             button("check-updates", p)
-                .when(news, |el| {
-                    el.bg(p.accent)
-                        .text_color(p.on_accent)
-                        .hover(move |s| s.bg(p.accent.opacity(0.88)))
-                })
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if news {

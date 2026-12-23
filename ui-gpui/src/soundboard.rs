@@ -17,7 +17,7 @@ use crate::menu::{Action, MenuKind};
 use crate::scale::{dp, px};
 use crate::store::{MAX_SOUNDS, PAD_COLORS, SOUND_EXTENSIONS, SoundClip, import_sound, wave_peaks};
 use crate::theme::Palette;
-use crate::ui::{button, card, icon_button, id, text, title};
+use crate::ui::{accent_button, button, card, icon_button, id, lit_button, text, title};
 use crate::values::ValueId;
 
 const VIEWS: [&str; 4] = ["Small", "Medium", "Large", "List"];
@@ -175,12 +175,7 @@ impl YapApp {
                     })),
             )
             .child(
-                button("stop-sounds", p)
-                    .when(playing, |el| {
-                        el.bg(p.warm)
-                            .text_color(p.on_warm)
-                            .hover(move |s| s.bg(p.warm))
-                    })
+                lit_button("stop-sounds", playing, p)
                     .child(icon(
                         "icons/stop.svg",
                         px(13.0),
@@ -594,12 +589,10 @@ impl YapApp {
                 .items_center()
                 .gap_3()
                 .child(
-                    button("play-clip", p)
+                    accent_button("play-clip", p)
                         .px_0()
                         .size(px(44.0))
                         .rounded(px(12.0))
-                        .bg(p.accent)
-                        .hover(move |s| s.bg(p.accent.opacity(0.85)))
                         .child(icon(
                             if playing {
                                 "icons/stop.svg"

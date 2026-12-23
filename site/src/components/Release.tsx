@@ -4,7 +4,7 @@ const EASE = [0.16, 1, 0.3, 1] as const;
 
 const POINTS = [
   { value: '2×', label: 'Opens about twice as fast', note: '0.25 s instead of 0.57 s on the same PC' },
-  { value: '45 MB', label: 'Smaller install', note: 'Down from 223 MB, and no .NET' },
+  { value: '47 MB', label: 'Smaller install', note: 'Down from 212 MB, and no .NET' },
   { value: '4 tabs', label: 'Easier to find things', note: 'Mic, Headphones, Mixer, Soundboard' },
 ];
 

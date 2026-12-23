@@ -27,6 +27,8 @@ pub struct Strips {
     places: HashMap<String, Spring>,
     lift: HashMap<String, Spring>,
     scroll: ScrollHandle,
+    /// As last drawn, from left to right.
+    order: Vec<String>,
 }
 
 /// A strip that is pressed or dragged.
@@ -155,18 +157,40 @@ impl YapApp {
     }
 
     pub fn drop_strip(&mut self, drag: StripDrag) {
-        if !drag.held || drag.order.is_empty() {
+        if drag.held && !drag.order.is_empty() {
+            self.keep_order(drag.order);
+        }
+    }
+
+    /// An app's strip has another ID now that it is shared, or no longer is:
+    /// it stays where it was.
+    pub fn rename_strip(&mut self, from: &str, to: &str) {
+        let mut order = self.strips.order.clone();
+        if order.iter().any(|id| id == to) {
             return;
         }
+        let Some(at) = order.iter().position(|id| id == from) else {
+            return;
+        };
+        to.clone_into(&mut order[at]);
+        if let Some(place) = self.strips.places.remove(from) {
+            self.strips.places.insert(to.to_owned(), place);
+        }
+        self.strips.order.clone_from(&order);
+        self.keep_order(order);
+    }
+
+    /// Saves the order of the strips on screen.
+    fn keep_order(&mut self, shown: Vec<String>) {
         // Strips that are away, such as an app not shared now, keep their place.
         let mut order = self.saved_order();
         let away: Vec<(Option<String>, String)> = order
             .iter()
             .enumerate()
-            .filter(|(_, id)| !drag.order.contains(id))
+            .filter(|(_, id)| !shown.contains(id))
             .map(|(i, id)| (i.checked_sub(1).map(|i| order[i].clone()), id.clone()))
             .collect();
-        order = drag.order;
+        order = shown;
         for (before, id) in away {
             let at = before
                 .and_then(|b| order.iter().position(|o| *o == b))
@@ -202,6 +226,7 @@ impl YapApp {
             drag.order.clone_from(&order);
             held = Some((drag.id.clone(), left));
         }
+        self.strips.order.clone_from(&order);
         self.strips.places.retain(|id, _| widths.contains_key(id));
         self.strips.lift.retain(|id, _| widths.contains_key(id));
 

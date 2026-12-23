@@ -11,7 +11,7 @@ use crate::icons::icon;
 use crate::menu::MenuKind;
 use crate::scale::px;
 use crate::theme::Palette;
-use crate::ui::{id, quiet, text};
+use crate::ui::{hover_button, id, text};
 
 fn level_text(db: Option<f32>, running: bool) -> String {
     db.filter(|_| running)
@@ -64,13 +64,12 @@ impl YapApp {
 
         let toggle = |key: &'static str, glyph: &'static str, on: Option<(Hsla, Hsla)>| {
             let (fill, ink) = on.unwrap_or((gpui::transparent_black(), p.text_primary));
-            quiet(key, p)
+            let hover = on.map_or(p.quiet_hover_bg, |_| fill.opacity(0.85));
+            hover_button(key, hover)
                 .size(px(44.0))
                 .flex_none()
                 .rounded(px(12.0))
-                .when(on.is_some(), |el| {
-                    el.bg(fill).hover(move |s| s.bg(fill.opacity(0.85)))
-                })
+                .bg(fill)
                 .child(icon(glyph, px(18.0), ink))
         };
         let mute = toggle(

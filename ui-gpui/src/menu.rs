@@ -17,6 +17,7 @@ use crate::cables;
 use crate::chain_types::{EffectConfig, EffectKind, PluginRef};
 use crate::hotkeys;
 use crate::icons::icon;
+use crate::idle_apps::idle_app;
 use crate::ipc::AudioDeviceInfo;
 use crate::plugins::{Field, PluginGroup, View};
 use crate::presets::{STARTERS, new_effect, starter};
@@ -35,7 +36,8 @@ pub enum MenuKind {
     MonitorDevice,
     HeadphoneSource,
     HeadphoneOutput,
-    AddApp,
+    /// Apps kept out of the mixer.
+    HiddenApps,
     KeySource,
     ImportEq,
     SecondInput,
@@ -92,6 +94,8 @@ pub enum Action {
     HeadphoneRouting(bool),
     Channel(Value),
     App(Value),
+    /// Shows an app in the mixer or hides it.
+    ShowApp(String, bool),
     UseCable(String),
     StopCable,
     LoadPreset(String),
@@ -587,24 +591,18 @@ impl YapApp {
                     })
                     .collect()
             }
-            MenuKind::AddApp => self
-                .apps
-                .iter()
-                .filter(|app| !app.enabled)
+            MenuKind::HiddenApps => self
+                .hidden_apps()
                 .map(|app| {
                     let status = if app.active {
                         "Playing sound now"
                     } else {
                         "Not playing"
                     };
-                    item(
-                        "",
-                        app.name.clone(),
-                        Action::App(json!({ "exe": app.exe, "name": app.name, "enabled": true })),
-                    )
-                    .detail(status)
-                    .icon("icons/app.svg")
-                    .image(self.app_icon(app.path.as_deref()))
+                    item("", app.name.clone(), Action::ShowApp(app.exe.clone(), true))
+                        .detail(status)
+                        .icon("icons/app.svg")
+                        .image(self.app_icon(app.path.as_deref()))
                 })
                 .collect(),
             MenuKind::LibraryView => {
@@ -834,6 +832,16 @@ impl YapApp {
     }
 
     fn channel_items(&self, channel: &str) -> Vec<Item> {
+        if let Some(exe) = idle_app(channel) {
+            return vec![
+                item(
+                    "App",
+                    "Hide from the mixer",
+                    Action::ShowApp(exe.into(), false),
+                )
+                .icon("icons/close.svg"),
+            ];
+        }
         let mut items = Vec::new();
         if channel != "soundboard" && channel != "input2" {
             items.extend(self.speaker_items(channel));
@@ -1109,6 +1117,7 @@ impl YapApp {
                     .request("channels.changed", "channels.set", patch)
             }
             Action::App(patch) => self.engine.request("apps", "apps.set", patch),
+            Action::ShowApp(exe, on) => self.show_app(&exe, on),
             Action::UseCable(id) => self.use_cable(&id),
             Action::StopCable => self.stop_cable(),
             Action::LoadPreset(name) => {
@@ -1552,7 +1561,7 @@ impl YapApp {
         }
         if items.is_empty() {
             let empty = match menu.kind {
-                MenuKind::AddApp => "No apps are playing sound",
+                MenuKind::HiddenApps => "No hidden apps",
                 MenuKind::SecondInput => "No other inputs",
                 MenuKind::QuietOutput => "No spare output. A virtual cable gives you one",
                 _ => "Nothing found",

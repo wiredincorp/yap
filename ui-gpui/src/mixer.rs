@@ -1,5 +1,5 @@
-//! The Mixer page: a strip for the microphone, the soundboard, each shared app
-//! and a second input, with their levels in the stream (what other apps
+//! The Mixer page: a strip for the microphone, the soundboard, each app that
+//! runs and a second input, with their levels in the stream (what other apps
 //! hear) and in the monitor (what you hear).
 
 use std::sync::Arc;
@@ -10,6 +10,7 @@ use serde_json::json;
 use crate::app::{ChainTarget, EditTarget, MainTab, YapApp};
 use crate::controls::render_master_meter;
 use crate::icons::icon;
+use crate::idle_apps::idle_strip;
 use crate::ipc::AppInfo;
 use crate::key_detector::Key;
 use crate::menu::{Action, MenuKind};
@@ -17,7 +18,7 @@ use crate::mixes::MAX_MIXES;
 use crate::scale::px;
 use crate::strips::{Placed, keep_strip};
 use crate::theme::Palette;
-use crate::ui::{button, card, icon_button, id, quiet, text, title};
+use crate::ui::{button, card, icon_button, id, lit_button, quiet, text, title};
 use crate::values::ValueId;
 
 pub fn strip_icon(id: &str) -> &'static str {
@@ -34,7 +35,7 @@ const STRIP_WIDTH: f32 = 138.0;
 const MIX_WIDTH: f32 = 190.0;
 
 /// What a strip says about its app.
-fn app_status(app: &AppInfo) -> String {
+pub fn app_status(app: &AppInfo) -> String {
     if let Some(error) = &app.error {
         return error.clone();
     }
@@ -61,6 +62,8 @@ struct Strip {
     muted: bool,
     effects: usize,
     signal: f32,
+    /// An app that runs but is not shared: its executable.
+    idle: Option<String>,
 }
 
 /// "A" over "minor", or a dash while none is known.
@@ -84,6 +87,7 @@ impl YapApp {
         if let Some(channel) = self.mixer_fx.clone() {
             return self.render_channel_effects(&channel, cx, p);
         }
+        self.follow_apps();
         let mut strips = Vec::new();
         let mic = Strip {
             id: "mic".into(),
@@ -98,9 +102,14 @@ impl YapApp {
                 self.mic_chain.effects.iter().filter(|e| e.enabled).count()
             },
             signal: self.out_meter.level,
+            idle: None,
         };
         strips.push(self.place(mic, cx, p));
         for channel in self.shown_channels() {
+            // Its app is still being raised in the strip it had.
+            if self.held_idle(&channel.id) {
+                continue;
+            }
             let mut icons = Vec::new();
             let glyph = strip_icon(&channel.id);
             let detail = match channel.id.as_str() {
@@ -145,6 +154,21 @@ impl YapApp {
                 icon: glyph,
                 muted: channel.muted,
                 signal: if channel.muted { 0.0 } else { signal },
+                idle: None,
+            };
+            strips.push(self.place(strip, cx, p));
+        }
+        for app in self.idle_apps() {
+            let strip = Strip {
+                id: idle_strip(&app.exe),
+                name: app.name.clone(),
+                detail: app_status(&app),
+                apps: vec![self.app_icon(app.path.as_deref())],
+                icon: "icons/app.svg",
+                muted: false,
+                effects: 0,
+                signal: 0.0,
+                idle: Some(app.exe),
             };
             strips.push(self.place(strip, cx, p));
         }
@@ -221,6 +245,7 @@ impl YapApp {
             anchor.clone(),
         );
         let muted = strip.muted;
+        let idle = strip.idle;
         // An app alone in its strip shows its own icon there.
         let mut apps = strip.apps;
         let face = if apps.len() == 1 {
@@ -250,12 +275,16 @@ impl YapApp {
                         Some(face) => img(face)
                             .size(px(18.0))
                             .flex_none()
-                            .when(muted, |el| el.opacity(0.5))
+                            .when(muted || idle.is_some(), |el| el.opacity(0.5))
                             .into_any_element(),
                         None => icon(
                             strip.icon,
                             px(16.0),
-                            if muted { p.text_tertiary } else { p.accent },
+                            if muted || idle.is_some() {
+                                p.text_tertiary
+                            } else {
+                                p.accent
+                            },
                         )
                         .into_any_element(),
                     })
@@ -325,58 +354,75 @@ impl YapApp {
                     .flex()
                     .gap_1()
                     .on_mouse_down(MouseButton::Left, keep_strip)
-                    .child(
-                        button(id(format!("mute {}", strip.id)), p)
-                            .flex_1()
-                            .px_0()
-                            .h(px(30.0))
-                            .when(muted, |el| {
-                                el.bg(p.warm)
-                                    .text_color(p.on_warm)
-                                    .hover(move |s| s.bg(p.warm))
-                            })
-                            .child(if muted { "Muted" } else { "Mute" })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if mute_id == "mic" {
-                                    this.set_muted(!muted);
-                                } else {
-                                    if let Some(c) =
-                                        this.channels.channels.iter_mut().find(|c| c.id == mute_id)
-                                    {
-                                        c.muted = !muted;
+                    .when_some(idle.clone(), |el, exe| {
+                        el.child(
+                            button(id(format!("share {}", strip.id)), p)
+                                .flex_1()
+                                .px_0()
+                                .h(px(30.0))
+                                .child("Share")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.share_app(&exe);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when(idle.is_none(), |el| {
+                        el.child(
+                            lit_button(id(format!("mute {}", strip.id)), muted, p)
+                                .flex_1()
+                                .px_0()
+                                .h(px(30.0))
+                                .child(if muted { "Muted" } else { "Mute" })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if mute_id == "mic" {
+                                        this.set_muted(!muted);
+                                    } else {
+                                        if let Some(c) = this
+                                            .channels
+                                            .channels
+                                            .iter_mut()
+                                            .find(|c| c.id == mute_id)
+                                        {
+                                            c.muted = !muted;
+                                        }
+                                        let patch = json!({ "id": mute_id, "muted": !muted });
+                                        this.engine.request(
+                                            "channels.changed",
+                                            "channels.set",
+                                            patch,
+                                        );
                                     }
-                                    let patch = json!({ "id": mute_id, "muted": !muted });
-                                    this.engine
-                                        .request("channels.changed", "channels.set", patch);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        button(id(format!("fx {}", strip.id)), p)
-                            .flex_1()
-                            .px_0()
-                            .h(px(30.0))
-                            .when(strip.effects > 0, |el| el.text_color(p.accent))
-                            .child(if strip.effects > 0 {
-                                format!("FX {}", strip.effects)
-                            } else {
-                                "FX".into()
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if fx_id == "mic" {
-                                    this.show_tab(MainTab::Mic);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            button(id(format!("fx {}", strip.id)), p)
+                                .flex_1()
+                                .px_0()
+                                .h(px(30.0))
+                                .when(strip.effects > 0, |el| el.text_color(p.accent))
+                                .child(if strip.effects > 0 {
+                                    format!("FX {}", strip.effects)
                                 } else {
-                                    this.open_channel_effects(&fx_id);
-                                }
-                                cx.notify();
-                            })),
-                    ),
+                                    "FX".into()
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if fx_id == "mic" {
+                                        this.show_tab(MainTab::Mic);
+                                    } else {
+                                        this.open_channel_effects(&fx_id);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
     }
 
     /// What else can be mixed in.
     fn render_additions(&mut self, cx: &mut Context<Self>, p: Palette) -> impl IntoElement + use<> {
+        let hidden = self.hidden_apps().next().is_some();
         let second = self
             .channel("input2")
             .is_some_and(|c| c.enabled != Some(true));
@@ -416,7 +462,15 @@ impl YapApp {
             .flex()
             .flex_col()
             .gap_1()
-            .child(add(self, "add-app", "Share an app", MenuKind::AddApp, cx))
+            .when(hidden, |el| {
+                el.child(add(
+                    self,
+                    "add-app",
+                    "Hidden apps",
+                    MenuKind::HiddenApps,
+                    cx,
+                ))
+            })
             .when(second, |el| {
                 el.child(add(self, "add-input", "Input 2", MenuKind::SecondInput, cx))
             })

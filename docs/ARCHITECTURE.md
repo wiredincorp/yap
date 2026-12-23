@@ -393,7 +393,10 @@ docs/                      This document
 - One channel per app (`apps.channels.v1`): `app_strips` gives every shared
   app a channel of its own at startup and whenever sharing changes. An app
   that came from a group starts out with that group's levels and effects. The
-  order of the strips belongs to the app (ui.json `MixerOrder`).
+  order of the strips belongs to the app (ui.json `MixerOrder`). Apps that are
+  not shared have strips too, drawn by the app alone: nothing is recorded from
+  them until a level is raised (`idle_apps.rs`; ui.json `MixerApps` has the ones
+  the user hid or showed).
 - Apps off the speakers (engines with `apps.output.v1`, roadmap F8): process
   loopback hears an app on any output, so the app also keeps playing on its
   own. With `apps.setOutput {enabled, deviceId, deviceName}` (off by default,
