@@ -17,9 +17,10 @@ use windows::Win32::Media::MediaFoundation::{
     MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READERF_ENDOFSTREAM, MFAudioFormat_PCM,
     MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Audio, MFSTARTUP_FULL, MFStartup,
 };
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
-use windows::core::HSTRING;
+use windows::core::{GUID, HSTRING};
 
 pub fn data_folder() -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("MicChain")
@@ -278,14 +279,15 @@ impl Soundboard {
         };
         let clip = self.clips.remove(index);
         self.save();
-        // Only files inside the folder are ours to delete.
         for file in [Some(clip.file), clip.image].into_iter().flatten() {
-            if Path::new(&file)
-                .file_name()
-                .is_some_and(|name| name == file.as_str())
-            {
-                let _ = fs::remove_file(self.folder.join(file));
-            }
+            self.discard(&file);
+        }
+    }
+
+    /// Deletes a file of a sound. Only those inside the folder are ours.
+    pub fn discard(&self, file: &str) {
+        if Path::new(file).file_name().is_some_and(|name| name == file) {
+            let _ = fs::remove_file(self.folder.join(file));
         }
     }
 
@@ -328,39 +330,114 @@ fn name_for(path: &Path) -> String {
 /// Converts any audio or video file Windows can decode to a 16-bit WAV in
 /// `folder`. Slow: run it off the UI thread.
 pub fn import_sound(folder: &Path, source: &Path) -> Result<SoundClip, String> {
+    import_part(folder, source, 0.0, None)
+}
+
+/// Writes 16-bit or float samples as a WAV. `format` is the body of its "fmt "
+/// chunk, 16 bytes long.
+fn wav(format: &[u8; 16], samples: &[u8]) -> Vec<u8> {
+    let mut wav = Vec::with_capacity(samples.len() + 44);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(samples.len() as u32 + 36).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(format);
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+    wav.extend_from_slice(samples);
+    wav
+}
+
+/// The format and the samples of a WAV.
+fn read_wav(bytes: &[u8]) -> Option<([u8; 16], &[u8])> {
+    let mut format = None;
+    let mut at = 12;
+    loop {
+        let size = u32::from_le_bytes(bytes.get(at + 4..at + 8)?.try_into().ok()?) as usize;
+        let body = at + 8;
+        match &bytes[at..at + 4] {
+            b"fmt " => format = Some(bytes.get(body..body + 16)?.try_into().ok()?),
+            b"data" => {
+                let end = bytes.len().min(body.saturating_add(size));
+                return Some((format?, &bytes[body..end]));
+            }
+            _ => {}
+        }
+        at = body.checked_add(size)?.checked_add(size & 1)?;
+    }
+}
+
+/// Keeps only the part of a sound that plays, in a new file. Gives that file
+/// and how long it is. Slow for a long one: run it off the UI thread.
+pub fn cut_sound(folder: &Path, clip: &SoundClip) -> Result<(String, f64), String> {
+    let bytes = fs::read(folder.join(&clip.file)).map_err(|error| error.to_string())?;
+    let unreadable = || format!("yap can't cut {}.", clip.name);
+    let (format, samples) = read_wav(&bytes).ok_or_else(unreadable)?;
+    let rate = u32::from_le_bytes([format[4], format[5], format[6], format[7]]);
+    let frame = usize::from(u16::from_le_bytes([format[12], format[13]]));
+    if rate == 0 || frame == 0 {
+        return Err(unreadable());
+    }
+    let place = |ms: f64| {
+        let frames = (ms / 1000.0 * f64::from(rate)).round() as usize;
+        (frames * frame).min(samples.len() / frame * frame)
+    };
+    let part = &samples[place(clip.start_ms)..place(clip.end()).max(place(clip.start_ms))];
+    if part.is_empty() {
+        return Err(unreadable());
+    }
+    let file = format!("{}.wav", new_id());
+    fs::write(folder.join(&file), wav(&format, part)).map_err(|error| error.to_string())?;
+    let length = (part.len() / frame) as f64 * 1000.0 / f64::from(rate);
+    Ok((file, length))
+}
+
+/// [`import_sound`], from `from` seconds on, with a name of its own unless it
+/// is empty. Ten minutes are the most that is kept.
+pub fn import_part(
+    folder: &Path,
+    source: &Path,
+    from: f64,
+    name: Option<&str>,
+) -> Result<SoundClip, String> {
     let shown = source
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let (rate, channels, pcm) =
-        decode(source).map_err(|_| format!("Windows can't read {shown}."))?;
+    let (rate, channels, pcm) = decode(source, from).map_err(|_| {
+        if from > 0.0 {
+            "There is no sound from there on.".into()
+        } else {
+            format!("Windows can't read {shown}.")
+        }
+    })?;
     let frame = usize::from(channels) * 2;
     if frame == 0 || pcm.len() < frame {
-        return Err(format!("{shown} has no sound."));
+        return Err(if from > 0.0 {
+            "There is no sound from there on.".into()
+        } else {
+            format!("{shown} has no sound.")
+        });
     }
     let id = new_id();
     let file = format!("{id}.wav");
-    let mut wav = Vec::with_capacity(pcm.len() + 44);
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(pcm.len() as u32 + 36).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&channels.to_le_bytes());
-    wav.extend_from_slice(&rate.to_le_bytes());
-    wav.extend_from_slice(&(rate * frame as u32).to_le_bytes());
-    wav.extend_from_slice(&(frame as u16).to_le_bytes());
-    wav.extend_from_slice(&16u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
-    wav.extend_from_slice(&pcm);
+    let mut format = [0; 16];
+    format[0..2].copy_from_slice(&1u16.to_le_bytes());
+    format[2..4].copy_from_slice(&channels.to_le_bytes());
+    format[4..8].copy_from_slice(&rate.to_le_bytes());
+    format[8..12].copy_from_slice(&(rate * frame as u32).to_le_bytes());
+    format[12..14].copy_from_slice(&(frame as u16).to_le_bytes());
+    format[14..16].copy_from_slice(&16u16.to_le_bytes());
     fs::create_dir_all(folder)
-        .and_then(|()| fs::write(folder.join(&file), wav))
+        .and_then(|()| fs::write(folder.join(&file), wav(&format, &pcm)))
         .map_err(|error| format!("Couldn't save {shown}: {error}"))?;
     Ok(SoundClip {
         id,
-        name: name_for(source),
+        name: match name.map(str::trim).filter(|name| !name.is_empty()) {
+            Some(name) => name.chars().take(80).collect(),
+            None => name_for(source),
+        },
         file,
         duration_ms: (pcm.len() / frame) as f64 * 1000.0 / f64::from(rate),
         start_ms: 0.0,
@@ -371,8 +448,9 @@ pub fn import_sound(folder: &Path, source: &Path) -> Result<SoundClip, String> {
     })
 }
 
-/// Decodes the first audio track to 16-bit PCM with Media Foundation.
-fn decode(source: &Path) -> windows::core::Result<(u32, u16, Vec<u8>)> {
+/// Decodes the first audio track to 16-bit PCM with Media Foundation, from
+/// `from` seconds on.
+fn decode(source: &Path, from: f64) -> windows::core::Result<(u32, u16, Vec<u8>)> {
     // Ten minutes of 48 kHz stereo; a pad needs far less.
     const LIMIT: usize = 48_000 * 4 * 600;
     let audio = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
@@ -393,6 +471,11 @@ fn decode(source: &Path) -> windows::core::Result<(u32, u16, Vec<u8>)> {
         let actual = reader.GetCurrentMediaType(audio)?;
         let rate = actual.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?;
         let channels = actual.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)? as u16;
+        if from > 0.0 {
+            // In steps of 100 ns.
+            let place = PROPVARIANT::from((from * 1e7) as i64);
+            reader.SetCurrentPosition(&GUID::zeroed(), &place)?;
+        }
         let mut pcm = Vec::new();
         while pcm.len() < LIMIT {
             let mut flags = 0u32;
@@ -414,41 +497,27 @@ fn decode(source: &Path) -> windows::core::Result<(u32, u16, Vec<u8>)> {
     }
 }
 
-/// The loudest sample in each of `buckets` slices of a 16-bit or float WAV, 0 to 1.
+/// The loudest sample in each of `buckets` slices of a 16-bit or float WAV, 0
+/// to 1. Slow for a long one.
 pub fn wave_peaks(path: &Path, buckets: usize) -> Vec<f32> {
     let bytes = fs::read(path).unwrap_or_default();
-    let word = |at: usize| {
-        bytes
-            .get(at..at + 4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
-    };
     let mut peaks = vec![0.0f32; buckets];
-    let (mut at, mut bits) = (12, 16);
-    while let Some(size) = word(at + 4) {
-        let body = at + 8;
-        match &bytes[at..at + 4] {
-            b"fmt " => bits = word(body + 12).map_or(16, |w| w >> 16),
-            b"data" => {
-                let data = &bytes[body..bytes.len().min(body + size)];
-                let width = bits / 8;
-                if !matches!(bits, 16 | 32) || data.len() < width {
-                    return peaks;
-                }
-                let count = data.len() / width;
-                for (i, sample) in data.chunks_exact(width).enumerate() {
-                    let value = if bits == 16 {
-                        f32::from(i16::from_le_bytes([sample[0], sample[1]])) / 32768.0
-                    } else {
-                        f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]])
-                    };
-                    let slot = &mut peaks[(i * buckets / count).min(buckets - 1)];
-                    *slot = slot.max(value.abs().min(1.0));
-                }
-                return peaks;
-            }
-            _ => {}
-        }
-        at = body + size + (size & 1);
+    let Some((format, samples)) = read_wav(&bytes) else {
+        return peaks;
+    };
+    let width = usize::from(u16::from_le_bytes([format[14], format[15]]) / 8);
+    if !matches!(width, 2 | 4) || samples.len() < width {
+        return peaks;
+    }
+    let count = samples.len() / width;
+    for (i, sample) in samples.chunks_exact(width).enumerate() {
+        let value = if width == 2 {
+            f32::from(i16::from_le_bytes([sample[0], sample[1]])) / 32768.0
+        } else {
+            f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]])
+        };
+        let slot = &mut peaks[(i * buckets / count).min(buckets - 1)];
+        *slot = slot.max(value.abs().min(1.0));
     }
     peaks
 }
@@ -483,6 +552,10 @@ pub fn read_data<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
 
 pub fn write_data(name: &str, value: &Value) {
     write_soon(data_folder().join(name), format!("{value:#}"));
+}
+
+pub fn write_theme_file(path: PathBuf, text: String) {
+    write_soon(path, text);
 }
 
 pub fn plugin_folders(extra: &str) -> Vec<PathBuf> {
@@ -724,6 +797,26 @@ mod tests {
             "{peaks:?}"
         );
         assert!(import_sound(&folder, &folder.join("missing.mp3")).is_err());
+
+        // Only its second half, under a name of its own.
+        let late = import_part(&folder, &source, 0.25, Some(" Loud ")).unwrap();
+        assert_eq!(late.name, "Loud");
+        assert!((late.duration_ms - 250.0).abs() < 20.0, "{late:?}");
+        assert!(import_part(&folder, &source, 9.0, None).is_err());
+
+        // Cut to what plays of it.
+        let part = SoundClip {
+            start_ms: 200.0,
+            end_ms: Some(300.0),
+            ..clip
+        };
+        let (file, length) = cut_sound(&folder, &part).unwrap();
+        assert!((length - 100.0).abs() < 0.1, "{length}");
+        let peaks = wave_peaks(&folder.join(file), 2);
+        assert!(
+            peaks[0] < 0.01 && (peaks[1] - 0.5).abs() < 0.01,
+            "{peaks:?}"
+        );
         fs::remove_dir_all(folder).unwrap();
     }
 }

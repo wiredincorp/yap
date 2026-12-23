@@ -146,11 +146,14 @@ impl Speed {
 const RISE: f32 = 0.025;
 /// Without audio for this long, the spectra fall.
 const QUIET_S: f32 = 0.15;
+/// Taken for the rate of an effect that has not run yet.
+const USUAL_RATE: u32 = 48_000;
 
 /// Levels in dB at [`POINTS`] frequencies, 0 dB for a full-scale tone in both
 /// channels. No display tilt is applied.
 #[derive(Debug, Clone)]
 pub struct Reading {
+    /// The rate the effect runs at, or 0 while it has not run.
     pub sample_rate: u32,
     pub before: Vec<f32>,
     pub after: Vec<f32>,
@@ -281,6 +284,9 @@ impl EqScope {
     pub fn read(&mut self, chain: u64, stage: usize, detail: Detail, speed: Speed) -> Reading {
         let now = Instant::now();
         if self.looked_at != (chain, stage) {
+            if self.looked_at.0 != chain {
+                PROBE.rate.store(0, Ordering::Relaxed);
+            }
             self.looked_at = (chain, stage);
             PROBE.stage.store(stage, Ordering::Relaxed);
             PROBE.chain.store(chain, Ordering::Relaxed);
@@ -295,7 +301,12 @@ impl EqScope {
         if self.plan.detail != detail {
             self.plan = Plan::new(detail);
         }
-        let rate = PROBE.rate.load(Ordering::Relaxed).max(8_000);
+        let sample_rate = PROBE.rate.load(Ordering::Relaxed);
+        let rate = if sample_rate == 0 {
+            USUAL_RATE
+        } else {
+            sample_rate
+        };
         PROBE.left.store(rate as usize, Ordering::Relaxed);
         let end = PROBE.written.load(Ordering::Acquire);
         let passed = now.duration_since(self.at).as_secs_f32().min(1.0);
@@ -321,7 +332,7 @@ impl EqScope {
             }
         }
         Reading {
-            sample_rate: rate,
+            sample_rate,
             before: self.before.clone(),
             after: self.after.clone(),
             bands: std::array::from_fn(|band| {
@@ -367,6 +378,8 @@ mod tests {
         let mut phase = 0usize;
         let mut reading = scope.read(77, 1, Detail::High, Speed::Fast);
         assert!(reading.before.iter().all(|level| *level <= FLOOR_DB + 1.0));
+        // Nothing has run, so nothing is known of its rate.
+        assert_eq!(reading.sample_rate, 0);
         for _ in 0..90 {
             let mut block: Vec<f32> = (0..RATE as usize / 50)
                 .flat_map(|_| {
@@ -391,6 +404,7 @@ mod tests {
             let level = at(levels, hz);
             assert!((level - want).abs() < 1.0, "{hz} Hz: {level}, not {want}");
         };
+        assert_eq!(reading.sample_rate, RATE);
         about(&reading.before, 1000.0, -14.0);
         about(&reading.after, 1000.0, -26.0);
         about(&reading.after, 4000.0, -23.0);
@@ -409,5 +423,8 @@ mod tests {
         let written = PROBE.written.load(Ordering::Relaxed);
         chain.process(&mut [0.5; 512]);
         assert_eq!(PROBE.written.load(Ordering::Relaxed), written);
+        // The rate of one chain is not taken for that of the next.
+        let next = scope.read(79, 0, Detail::High, Speed::Fast);
+        assert_eq!(next.sample_rate, 0);
     }
 }

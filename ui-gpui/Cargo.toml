@@ -14,14 +14,15 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0"
+flate2 = "1.1"
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 raw-window-handle = "0.6"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.3"
-yap-eq-design = { path = "../engine/eq-design", version = "1.8.0-a" }
+yap-eq-design = { path = "../engine/eq-design", version = "1.8.5-a" }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
@@ -31,6 +32,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_IO",
+    "Win32_System_JobObjects",
     "Win32_System_Memory",
     "Win32_System_Pipes",
     "Win32_System_Registry",

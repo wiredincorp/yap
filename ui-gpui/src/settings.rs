@@ -3,8 +3,8 @@
 use std::sync::LazyLock;
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, FontWeight, MouseButton, SharedString, Window, div,
-    prelude::*, rgb,
+    AnyElement, ClipboardItem, Context, Div, ExternalPaths, FontWeight, MouseButton, SharedString,
+    Window, div, prelude::*, rgb,
 };
 use serde_json::{Value, json};
 
@@ -16,7 +16,8 @@ use crate::menu::MenuKind;
 use crate::scale::{DENSITIES, SCALES, px};
 use crate::store::scan_plugins;
 use crate::theme::{BackdropKind, Palette, TINTS};
-use crate::ui::{accent_button, button, card, quiet, text, title};
+use crate::themes::OWN;
+use crate::ui::{accent_button, button, card, quiet, source_link, text, title};
 use crate::update::{Note, RELEASES, Stage, VERSION, whats_new};
 use crate::values::ValueId;
 
@@ -25,6 +26,73 @@ const THEMES: [&str; 3] = ["System", "Light", "Dark"];
 /// Extra buffering for the Custom engine: shorter is quicker, longer rides
 /// out a busy computer.
 const MARGINS: [(f32, &str); 4] = [(1.0, "1 ms"), (3.0, "3 ms"), (6.0, "6 ms"), (12.0, "12 ms")];
+
+/// The work of others in yap, or that it gets from the web.
+const CREDITS: [(&str, &str, &str); 9] = [
+    (
+        "GPUI",
+        "draws the window",
+        "https://github.com/zed-industries/zed",
+    ),
+    (
+        "DeepFilterNet",
+        "removes noise",
+        "https://github.com/Rikorose/DeepFilterNet",
+    ),
+    (
+        "RNNoise",
+        "removes noise at once",
+        "https://github.com/xiph/rnnoise",
+    ),
+    (
+        "nnnoiseless",
+        "RNNoise in Rust",
+        "https://github.com/jneem/nnnoiseless",
+    ),
+    (
+        "vst3-rs",
+        "runs VST3 plugins",
+        "https://github.com/coupler-rs/vst3-rs",
+    ),
+    (
+        "AutoEq",
+        "headphone tunings",
+        "https://github.com/jaakkopasanen/AutoEq",
+    ),
+    ("yt-dlp", "sounds from links", crate::links::HOME),
+    (
+        "Open VSX",
+        "themes",
+        "https://github.com/eclipse-openvsx/openvsx",
+    ),
+    ("VB-CABLE", "virtual cable", "https://vb-audio.com/Cable/"),
+];
+
+fn render_credits(p: Palette) -> Div {
+    let every = CREDITS.iter().map(|&(name, does, page)| {
+        div()
+            .flex()
+            .items_center()
+            .child(source_link(name, page.into(), p))
+            .child(text(does, 11.5, p.text_tertiary))
+    });
+    card(p)
+        .flex_none()
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(title("Made with", 14.5, p))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .ml(px(-6.0))
+                .gap_x_3()
+                .gap_y_1()
+                .children(every),
+        )
+}
 
 fn section(name: &'static str, p: Palette) -> Div {
     card(p)
@@ -95,10 +163,13 @@ impl YapApp {
 
     fn render_appearance(&mut self, cx: &mut Context<Self>, p: Palette) -> AnyElement {
         let theme = THEMES.iter().position(|t| *t == self.theme_choice);
-        let themes = self.choices("theme", &THEMES, theme, cx, p, |this, choice| {
-            this.theme_choice = THEMES[choice].into();
-            this.prefs.set("Theme", json!(THEMES[choice]));
+        let modes = self.choices("theme", &THEMES, theme, cx, p, |this, choice| {
+            this.set_theme_choice(THEMES[choice]);
         });
+        let themes = self.render_themes(cx, p);
+        let tools = self.render_theme_tools(cx, p);
+        // The tint is for yap's own theme; others bring their colours.
+        let tinted = self.theme().id == OWN;
         let size = SCALES.iter().position(|s| *s == self.scale_choice());
         let labels = SCALES.map(|percent| format!("{percent}%"));
         let sizes = self.choices("size", &labels, size, cx, p, |this, choice| {
@@ -155,7 +226,32 @@ impl YapApp {
             .gap_1()
             .child(self.slider(ValueId::TintStrength, cx, p).w(px(190.0)))
             .child(self.value_chip(&ValueId::TintStrength, 12.0, cx, p));
-        section("Window", p)
+        let look = section("Theme", p)
+            .gap_3()
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(p.accent.opacity(0.10)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.import_themes(paths.paths());
+                cx.notify();
+            }))
+            .child(row(
+                "Light or dark",
+                "Each has a theme of its own. System follows Windows.",
+                modes,
+                p,
+            ))
+            .when(tinted, |el| {
+                el.child(row("Tint", "", swatches, p))
+                    .child(row("Tint strength", "", strength, p))
+            })
+            .child(tools)
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(self.track("themes"))
+                    .child(themes),
+            );
+        let window = section("Window", p)
             // The title bar and backdrop belong to Windows; tell it once chosen.
             .on_mouse_up(
                 MouseButton::Left,
@@ -166,7 +262,6 @@ impl YapApp {
                     });
                 }),
             )
-            .child(row("Theme", "", themes, p))
             .child(row(
                 "Interface size",
                 "Ctrl + and Ctrl − change it too.",
@@ -187,12 +282,17 @@ impl YapApp {
             ))
             .child(row(
                 "Levels",
-                "Right-click the bar at the bottom for this, and to change what is in it.",
+                "Right-click the bar at the bottom to change what is in it, and drag its parts to move them.",
                 levels,
                 p,
             ))
-            .child(row("Tint", "", swatches, p))
-            .child(row("Tint strength", "", strength, p))
+            ;
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(look)
+            .child(window)
             .into_any_element()
     }
 
@@ -691,11 +791,17 @@ impl YapApp {
                 Note::Heading(name) => text(name.clone(), 12.0, p.accent)
                     .font_weight(FontWeight::SEMIBOLD)
                     .pt_2(),
-                Note::Change(name, rest) => div()
+                Note::Change(name, rest, links) => div()
                     .when(!name.is_empty(), |el| {
                         el.child(title(name.clone(), 13.0, p))
                     })
-                    .child(text(rest.clone(), 12.0, p.text_secondary)),
+                    .child(text(rest.clone(), 12.0, p.text_secondary))
+                    .when(!links.is_empty(), |el| {
+                        let links = links
+                            .iter()
+                            .map(|(says, page)| source_link(says.clone(), page.clone(), p));
+                        el.child(div().flex().flex_wrap().ml(px(-6.0)).children(links))
+                    }),
             });
         }
         div()
@@ -705,6 +811,7 @@ impl YapApp {
             .child(hero)
             .child(self.render_updates(cx, p))
             .child(news)
+            .child(render_credits(p))
             .child(div().flex().justify_center().py_2().child(text(
                 "2026 · MIT / Apache-2.0",
                 11.5,

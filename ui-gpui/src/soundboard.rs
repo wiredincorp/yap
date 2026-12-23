@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, ClickEvent, Context, ExternalPaths, Hsla, MouseButton, ObjectFit,
-    PathPromptOptions, Pixels, Point, Window, canvas, div, fill, img, linear_color_stop,
-    linear_gradient, point, prelude::*, rgb, size,
+    PathPromptOptions, Pixels, Point, ScrollEvent, Window, canvas, div, fill, img,
+    linear_color_stop, linear_gradient, point, prelude::*, relative, rgb, size,
 };
 use serde_json::{Value, json};
 
@@ -14,14 +14,24 @@ use crate::app::{Drag, EditTarget, Ghost, YapApp};
 use crate::hotkeys;
 use crate::icons::icon;
 use crate::menu::{Action, MenuKind};
+use crate::pictures::{is_picture, keep_picture};
 use crate::scale::{dense, dp, px};
-use crate::store::{MAX_SOUNDS, PAD_COLORS, SOUND_EXTENSIONS, SoundClip, import_sound, wave_peaks};
+use crate::store::{
+    MAX_SOUNDS, PAD_COLORS, SOUND_EXTENSIONS, SoundClip, cut_sound, import_sound, wave_peaks,
+};
 use crate::theme::Palette;
-use crate::ui::{accent_button, button, card, icon_button, id, lit_button, text, title};
+use crate::ui::{
+    Tip, accent_button, button, card, hover_button, icon_button, id, lit_button, quiet, text, title,
+};
 use crate::values::ValueId;
 
 pub const VIEWS: [&str; 4] = ["Small", "Medium", "Large", "List"];
-const WAVE_BARS: usize = 220;
+/// How finely a sound's wave is known, for a close look at a long one.
+const WAVE_POINTS: usize = 12_000;
+/// From one bar of the wave to the next, and how wide one is.
+const BAR: (f32, f32) = (3.0, 2.0);
+/// The closest look at a wave, in milliseconds.
+const CLOSEST: f64 = 250.0;
 
 #[derive(Clone)]
 struct DraggedSound(usize);
@@ -33,6 +43,28 @@ fn seconds(ms: f64) -> String {
     } else {
         format!("{seconds:.1} s")
     }
+}
+
+/// The part of a wave that shows once it is `closer` times as close, with what
+/// is at `at` (a share of what shows) staying where it is.
+fn zoomed(view: (f64, f64), at: f64, closer: f64, least: f64) -> (f64, f64) {
+    let wide = view.1 - view.0;
+    let next = (wide / closer).clamp(least.min(1.0), 1.0);
+    let from = (view.0 + at * (wide - next)).clamp(0.0, 1.0 - next);
+    (from, from + next)
+}
+
+/// The loudest of `peaks` in each of `count` equal parts of `view`.
+fn bars(peaks: &[f32], view: (f64, f64), count: usize) -> Vec<f32> {
+    let place = |share: f64| (share * peaks.len() as f64) as usize;
+    (0..count)
+        .map(|bar| {
+            let at = |bar: usize| view.0 + (view.1 - view.0) * bar as f64 / count as f64;
+            let from = place(at(bar)).min(peaks.len());
+            let to = place(at(bar + 1)).max(from + 1).min(peaks.len());
+            peaks[from..to].iter().copied().fold(0.0, f32::max)
+        })
+        .collect()
 }
 
 impl YapApp {
@@ -65,23 +97,52 @@ impl YapApp {
         params
     }
 
-    pub fn edit_sound(&mut self, clip: &str) {
-        self.selected_clip = Some(clip.to_owned());
-        if let Some(sound) = self
-            .board
-            .clip(clip)
-            .filter(|_| !self.waves.contains_key(clip))
-        {
-            let peaks = wave_peaks(&self.board.path_of(sound), WAVE_BARS);
-            self.waves.insert(clip.to_owned(), peaks);
+    pub fn edit_sound(&mut self, clip: &str, cx: &mut Context<Self>) {
+        if self.selected_clip.as_deref() != Some(clip) {
+            self.wave_view = (0.0, 1.0);
         }
+        self.selected_clip = Some(clip.to_owned());
+        if !self.waves.contains_key(clip) {
+            self.read_wave(clip, cx);
+        }
+    }
+
+    fn read_wave(&mut self, clip: &str, cx: &mut Context<Self>) {
+        let Some(sound) = self.board.clip(clip) else {
+            return;
+        };
+        let (id, file, path) = (
+            clip.to_owned(),
+            sound.file.clone(),
+            self.board.path_of(sound),
+        );
+        let work = cx
+            .background_executor()
+            .spawn(async move { wave_peaks(&path, WAVE_POINTS) });
+        cx.spawn(async move |this, cx| {
+            let peaks = work.await;
+            let _ = this.update(cx, |this, cx| {
+                // It can have been cut meanwhile.
+                if this.board.clip(&id).is_some_and(|clip| clip.file == file) {
+                    this.waves.insert(id, peaks);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Moves an end of the part that plays to `at`, a share of the whole sound.
     pub fn trim(&mut self, clip: &str, end: bool, at: f64) {
+        if let Some(length) = self.board.clip(clip).map(|clip| clip.duration_ms) {
+            self.trim_to(clip, end, at * length);
+        }
+    }
+
+    /// Moves an end of the part that plays to `ms` from the sound's start.
+    pub fn trim_to(&mut self, clip: &str, end: bool, ms: f64) {
         const SHORTEST: f64 = 50.0;
         if let Some(clip) = self.board.clip_mut(clip) {
-            let ms = at * clip.duration_ms;
             if end {
                 let ms = ms.max(clip.start_ms + SHORTEST).min(clip.duration_ms);
                 clip.end_ms = (ms < clip.duration_ms - 1.0).then_some(ms);
@@ -89,6 +150,150 @@ impl YapApp {
                 clip.start_ms = ms.min(clip.end() - SHORTEST).max(0.0);
             }
             self.save_board = true;
+        }
+    }
+
+    /// Where the pointer is in the whole sound that is edited, as a share.
+    pub fn wave_share(&self, at: Point<Pixels>) -> Option<f64> {
+        let bounds = self.anchors.borrow().get("wave").copied()?;
+        let share = dp(at.x - bounds.origin.x) / dp(bounds.size.width).max(1.0);
+        let (from, to) = self.wave_view;
+        Some(from + f64::from(share.clamp(0.0, 1.0)) * (to - from))
+    }
+
+    /// The wheel looks closer at the wave, or moves along it with Shift.
+    fn wheel_wave(&mut self, length: f64, event: &ScrollEvent) {
+        let Some(bounds) = self.anchors.borrow().get("wave").copied() else {
+            return;
+        };
+        let delta = event.delta.pixel_delta(px(1.0));
+        let (x, y) = (f64::from(dp(delta.x)), f64::from(dp(delta.y)));
+        let step = |delta: f64| {
+            if event.delta.precise() {
+                (delta / 40.0).clamp(-1.0, 1.0)
+            } else {
+                delta.signum() * f64::from(u8::from(delta != 0.0))
+            }
+        };
+        let (from, to) = self.wave_view;
+        // Windows turns the wheel sideways while Shift is down.
+        if x != 0.0 || event.modifiers.shift {
+            let turn = if x == 0.0 { y } else { x };
+            let wide = to - from;
+            let next = (from - step(turn) * wide * 0.15).clamp(0.0, 1.0 - wide);
+            self.wave_view = (next, next + wide);
+        } else {
+            let at = dp(event.position.x - bounds.origin.x) / dp(bounds.size.width).max(1.0);
+            let at = f64::from(at.clamp(0.0, 1.0));
+            let least = CLOSEST / length.max(1.0);
+            self.wave_view = zoomed(self.wave_view, at, 1.35f64.powf(step(y)), least);
+        }
+    }
+
+    /// Keeps only the part of a sound that plays.
+    fn cut_clip(&mut self, clip: &str, cx: &mut Context<Self>) {
+        let Some(sound) = self.board.clip(clip).cloned() else {
+            return;
+        };
+        self.engine
+            .request("sounds", "sounds.stop", json!({ "id": clip }));
+        let folder = self.board.folder.clone();
+        let before = sound.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { cut_sound(&folder, &sound) });
+        cx.spawn(async move |this, cx| {
+            let cut = work.await;
+            let _ = this.update(cx, |this, cx| {
+                match cut {
+                    Ok((file, length)) => {
+                        let old = this.board.clip_mut(&before.id).filter(|clip| {
+                            // Unless it was cut or deleted meanwhile.
+                            clip.file == before.file
+                        });
+                        let Some(clip) = old else {
+                            return this.board.discard(&file);
+                        };
+                        clip.file = file;
+                        clip.duration_ms = length;
+                        // An end that was moved meanwhile stays where it was put.
+                        clip.start_ms = (clip.start_ms - before.start_ms).max(0.0);
+                        clip.end_ms = clip
+                            .end_ms
+                            .map(|end| end - before.start_ms)
+                            .filter(|end| *end > clip.start_ms && *end < length - 1.0);
+                        this.board.save();
+                        this.board.discard(&before.file);
+                        this.waves.remove(&before.id);
+                        this.wave_view = (0.0, 1.0);
+                        this.read_wave(&before.id, cx);
+                    }
+                    Err(problem) => this.say(problem),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn choose_picture(&mut self, clip: String, cx: &mut Context<Self>) {
+        let answer = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use as picture".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = answer.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| this.take_picture(clip, path, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Gives a sound the picture in a file.
+    fn take_picture(&mut self, clip: String, path: PathBuf, cx: &mut Context<Self>) {
+        if !is_picture(&path) {
+            self.say("Choose a picture, such as a PNG, JPG, WEBP or GIF.");
+            return;
+        }
+        let folder = self.board.folder.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { keep_picture(&folder, &path) });
+        cx.spawn(async move |this, cx| {
+            let kept = work.await;
+            let _ = this.update(cx, |this, cx| {
+                match kept {
+                    Ok(file) => this.set_picture(&clip, Some(file)),
+                    Err(problem) => this.say(problem),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Puts a picture from the soundboard's folder on a sound, or takes it off.
+    pub fn set_picture(&mut self, clip: &str, file: Option<String>) {
+        let old = match self.board.clip_mut(clip) {
+            Some(clip) => std::mem::replace(&mut clip.image, file),
+            // Deleted while the picture was read.
+            None => file,
+        };
+        self.board.save();
+        if let Some(old) = old {
+            self.board.discard(&old);
+        }
+    }
+
+    /// Files dropped on a sound: a picture is for it, sounds are new ones.
+    fn drop_on_pad(&mut self, clip: &str, paths: &[PathBuf], cx: &mut Context<Self>) {
+        match paths.iter().find(|path| is_picture(path)) {
+            Some(picture) => self.take_picture(clip.to_owned(), picture.clone(), cx),
+            None => self.import_sounds(paths.to_vec(), cx),
         }
     }
 
@@ -109,6 +314,7 @@ impl YapApp {
 
     pub fn import_sounds(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let room = MAX_SOUNDS.saturating_sub(self.board.clips.len() + self.importing);
+        let pictures = paths.iter().any(|path| is_picture(path));
         let sounds: Vec<PathBuf> = paths
             .into_iter()
             .filter(|path| {
@@ -120,7 +326,9 @@ impl YapApp {
                 SOUND_EXTENSIONS.contains(&extension.as_str())
             })
             .collect();
-        if sounds.is_empty() {
+        if sounds.is_empty() && pictures {
+            self.say("Drop a picture on a sound to put it there.");
+        } else if sounds.is_empty() {
             self.say("Choose audio or video files, such as MP3, WAV or MP4.");
         } else if sounds.len() > room {
             self.say(format!("The soundboard holds up to {MAX_SOUNDS} sounds."));
@@ -177,6 +385,18 @@ impl YapApp {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.run(Action::ImportSounds, window, cx)
                     })),
+            )
+            .child(
+                button("link-sound", p)
+                    .child(icon("icons/link.svg", px(14.0), p.accent))
+                    .when(!compact, |el| el.child("From a link"))
+                    .tooltip(move |_, cx| {
+                        let says = "Get the sound of a video or a song from the web";
+                        cx.new(|_| Tip(says.into(), p)).into()
+                    })
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.run(Action::SoundLink, window, cx)),
+                    ),
             )
             .child(
                 lit_button("stop-sounds", playing, p)
@@ -286,6 +506,16 @@ impl YapApp {
                                     14.0,
                                     p.text_secondary,
                                 ))
+                                .child(
+                                    quiet("empty-link", p)
+                                        .px_3()
+                                        .child(icon("icons/link.svg", px(14.0), p.accent))
+                                        .child(text("Get one from a link", 13.0, p.accent))
+                                        .gap_2()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.run(Action::SoundLink, window, cx);
+                                        })),
+                                )
                         } else {
                             el.child(pads)
                         }
@@ -294,6 +524,12 @@ impl YapApp {
                 .flex_1(),
             )
             .children(editor)
+    }
+
+    /// The file with a sound's picture, while it is there.
+    fn picture_of(&self, clip: &SoundClip) -> Option<PathBuf> {
+        let file = self.board.folder.join(clip.image.as_ref()?);
+        file.is_file().then_some(file)
     }
 
     fn render_pad(
@@ -331,12 +567,10 @@ impl YapApp {
             .color
             .as_deref()
             .and_then(|name| PAD_COLORS.iter().find(|c| c.0.eq_ignore_ascii_case(name)));
-        let image = clip
-            .image
-            .as_ref()
-            .filter(|_| !list)
-            .map(|file| self.board.folder.join(file))
-            .filter(|f| f.is_file());
+        let picture = self.picture_of(clip);
+        // A row has it beside its name, any other pad behind it.
+        let beside = picture.clone().filter(|_| list);
+        let image = picture.filter(|_| !list);
         // White text reads on every pad colour and over the darkened picture.
         let tinted = image.is_some() || colors.is_some();
         let ink = if tinted {
@@ -359,6 +593,7 @@ impl YapApp {
             anchor.clone(),
         );
         let (ghost, dropped) = (clip.name.clone(), clip.id.clone());
+        let pictured = clip.id.clone();
         let action = hotkeys::pad(&clip.id);
         let capturing = self.capturing.as_ref() == Some(&action);
         let hotkey = if capturing {
@@ -420,6 +655,11 @@ impl YapApp {
                 }
                 cx.notify();
             }))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(p.accent.opacity(0.3)))
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                this.drop_on_pad(&pictured, paths.paths(), cx);
+                cx.notify();
+            }))
             .when_some(image, |el, image| {
                 el.child(
                     img(image)
@@ -429,13 +669,27 @@ impl YapApp {
                         .object_fit(ObjectFit::Cover)
                         .rounded(px(12.0)),
                 )
-                .child(
+                // Dark where the words are, clear between them.
+                .children([(180.0, true), (0.0, false)].map(|(angle, upper)| {
+                    let dark = |alpha: f32| gpui::black().opacity(alpha);
                     div()
                         .absolute()
-                        .inset_0()
-                        .rounded(px(12.0))
-                        .bg(gpui::rgba(0x00000066)),
-                )
+                        .left_0()
+                        .right_0()
+                        .h(relative(0.5))
+                        .map(|el| {
+                            if upper {
+                                el.top_0().rounded_t(px(12.0))
+                            } else {
+                                el.bottom_0().rounded_b(px(12.0))
+                            }
+                        })
+                        .bg(linear_gradient(
+                            angle,
+                            linear_color_stop(dark(0.78), 0.0),
+                            linear_color_stop(dark(0.22), 1.0),
+                        ))
+                }))
             })
             .when_some(progress, |el, progress| {
                 let sweep: Hsla = if tinted {
@@ -475,6 +729,15 @@ impl YapApp {
                             el.flex_col().justify_between()
                         }
                     })
+                    .children(beside.map(|picture| {
+                        let side = px(height - 12.0);
+                        img(picture)
+                            .size(side)
+                            .flex_none()
+                            .ml(px(-6.0))
+                            .object_fit(ObjectFit::Cover)
+                            .rounded(px(7.0))
+                    }))
                     // A row leaves room for the "···" that comes up under the pointer.
                     .child(
                         div()
@@ -540,158 +803,309 @@ impl YapApp {
         p: Palette,
     ) -> Option<AnyElement> {
         let clip = self.board.clip(clip_id)?.clone();
-        let peaks = self.waves.get(clip_id).cloned().unwrap_or_default();
-        let share = |ms: f64| (ms / clip.duration_ms.max(1.0)) as f32;
-        let (start, end) = (share(clip.start_ms), share(clip.end()));
+        let playing = self.playing.iter().any(|s| s.id == clip.id);
+        let (play, reset, cut, choose) = (
+            clip.id.clone(),
+            clip.id.clone(),
+            clip.id.clone(),
+            clip.id.clone(),
+        );
+        let trimmed = clip.length_ms() < clip.duration_ms - 1.0;
+        let hint = move |says: &'static str| {
+            move |_: &mut Window, cx: &mut gpui::App| cx.new(|_| Tip(says.into(), p)).into()
+        };
+        let picture = hover_button("clip-picture", p.button_hover_bg)
+            .size(px(44.0))
+            .flex_none()
+            .rounded(px(10.0))
+            .overflow_hidden()
+            .bg(p.button_bg)
+            .map(|el| match self.picture_of(&clip) {
+                Some(picture) => el.child(
+                    img(picture)
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .rounded(px(10.0)),
+                ),
+                None => el.child(icon("icons/image.svg", px(17.0), p.text_secondary)),
+            })
+            .tooltip(hint("Choose a picture"))
+            .on_click(cx.listener(move |this, _, _, cx| this.choose_picture(choose.clone(), cx)));
+        let volume = ValueId::ClipVolume(clip.id.clone());
+        let time = |app: &Self, label: &'static str, value: ValueId, cx: &mut Context<Self>| {
+            div()
+                .flex()
+                .items_center()
+                .child(text(label, 12.0, p.text_secondary))
+                .child(app.value_chip(&value, 12.5, cx, p))
+        };
+        let head = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .child(
+                accent_button("play-clip", p)
+                    .px_0()
+                    .size(px(44.0))
+                    .rounded(px(12.0))
+                    .child(icon(
+                        if playing {
+                            "icons/stop.svg"
+                        } else {
+                            "icons/play.svg"
+                        },
+                        px(17.0),
+                        p.on_accent,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.play_sound(&play);
+                        cx.notify();
+                    })),
+            )
+            .child(picture)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(110.0))
+                    .child(title(clip.name.clone(), 14.0, p).truncate())
+                    .child(text(
+                        format!(
+                            "{} of {}",
+                            seconds(clip.length_ms()),
+                            seconds(clip.duration_ms)
+                        ),
+                        11.5,
+                        p.text_secondary,
+                    )),
+            )
+            .child(time(self, "Start", ValueId::ClipStart(clip.id.clone()), cx))
+            .child(time(self, "End", ValueId::ClipEnd(clip.id.clone()), cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(icon("icons/speaker.svg", px(15.0), p.text_secondary))
+                    .child(self.slider(volume.clone(), cx, p).w(px(110.0)))
+                    .child(self.value_chip(&volume, 12.0, cx, p)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .when(trimmed, |el| {
+                        el.child(
+                            icon_button("cut-clip", "icons/scissors.svg", p.text_secondary, p)
+                                .tooltip(hint("Keep only this part, for good"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.cut_clip(&cut, cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            icon_button("reset-trim", "icons/reset.svg", p.text_secondary, p)
+                                .tooltip(hint("Play all of it again"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.trim(&reset, false, 0.0);
+                                    this.trim(&reset, true, 1.0);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        icon_button("close-clip", "icons/close.svg", p.text_secondary, p).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.selected_clip = None;
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            );
+        Some(
+            card(p)
+                .flex_none()
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(head)
+                .child(self.render_wave(&clip, cx, p))
+                .into_any_element(),
+        )
+    }
+
+    /// The wave of a sound, with the ends of the part that plays.
+    fn render_wave(
+        &self,
+        clip: &SoundClip,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> gpui::Stateful<gpui::Div> {
+        let peaks = self.waves.get(&clip.id).cloned();
+        let waiting = peaks.is_none();
+        let length = clip.duration_ms.max(1.0);
+        let (from, to) = self.wave_view;
+        // Of what shows: 0 at the left, 1 at the right.
+        let place = move |ms: f64| ((ms / length - from) / (to - from)) as f32;
+        let (start, end) = (place(clip.start_ms), place(clip.end()));
         let progress = self
             .playing
             .iter()
             .find(|s| s.id == clip.id)
             .map(|s| start + (end - start) * s.progress);
-        let (press, play, reset) = (clip.id.clone(), clip.id.clone(), clip.id.clone());
-        let playing = progress.is_some();
-        let wave = div()
+        let press = clip.id.clone();
+        let label = |ms: f64| {
+            text(seconds(ms), 10.0, p.text_tertiary)
+                .absolute()
+                .bottom(px(2.0))
+        };
+        div()
             .id("wave-area")
             .relative()
-            .flex_1()
-            .min_w(px(220.0))
-            .h(px(64.0))
+            .w_full()
+            .h(px(if self.compact { 72.0 } else { 104.0 }))
             .rounded(px(10.0))
-            .bg(p.track_bg)
+            .bg(p.screen_bg)
             .overflow_hidden()
             .cursor_ew_resize()
             .child(self.track("wave"))
             .child(
                 canvas(
                     |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        let width = dp(bounds.size.width);
-                        let height = dp(bounds.size.height);
-                        let step = width / peaks.len().max(1) as f32;
-                        for (i, peak) in peaks.iter().enumerate() {
-                            let at = i as f32 / peaks.len() as f32;
-                            let inside = at >= start && at <= end;
-                            let bar = (peak * (height - 10.0)).max(2.0);
+                    move |bounds, (), window, _| {
+                        let (width, height) = (dp(bounds.size.width), dp(bounds.size.height));
+                        let middle = (height - 14.0) / 2.0;
+                        let count = (width / BAR.0).max(1.0) as usize;
+                        let block = |x: f32, y: f32, wide: f32, tall: f32| {
+                            let at = point(bounds.origin.x + px(x), bounds.origin.y + px(y));
+                            gpui::Bounds::new(at, size(px(wide), px(tall)))
+                        };
+                        let (left, right) = (start.max(0.0) * width, end.min(1.0) * width);
+                        if right > left {
+                            let part = block(left, 0.0, right - left, height);
+                            // Round where the display is.
+                            let round = |is_end: bool| px(if is_end { 10.0 } else { 0.0 });
+                            let (first, last) = (round(left <= 0.0), round(right >= width));
+                            let corners = gpui::Corners {
+                                top_left: first,
+                                bottom_left: first,
+                                top_right: last,
+                                bottom_right: last,
+                            };
+                            let tint = p.accent.opacity(0.10);
+                            window.paint_quad(fill(part, tint).corner_radii(corners));
+                        }
+                        let peaks = peaks.unwrap_or_default();
+                        // A quiet sound is drawn as high as a loud one.
+                        let loudest = peaks.iter().copied().fold(0.02, f32::max);
+                        let bars = bars(&peaks, (from, to), count);
+                        for (i, peak) in bars.into_iter().enumerate() {
+                            let x = i as f32 * BAR.0;
+                            let inside = x + BAR.0 / 2.0 >= left && x + BAR.0 / 2.0 <= right;
+                            let tall = (peak / loudest * (middle - 4.0) * 2.0).max(1.5);
                             window.paint_quad(fill(
-                                gpui::Bounds::new(
-                                    point(
-                                        bounds.origin.x + px(i as f32 * step),
-                                        bounds.origin.y + px((height - bar) / 2.0),
-                                    ),
-                                    size(px((step - 1.0).max(1.0)), px(bar)),
-                                ),
+                                block(x, middle - tall / 2.0, BAR.1, tall),
                                 if inside { p.accent } else { p.rail },
                             ));
                         }
-                        for (at, wide, color) in [
-                            (Some(start), 4.0, p.text_primary),
-                            (Some(end), 4.0, p.text_primary),
-                            (progress, 2.0, p.monitor),
-                        ] {
-                            if let Some(at) = at {
-                                let x = (at * width).clamp(0.0, width - wide);
-                                window.paint_quad(fill(
-                                    gpui::Bounds::new(
-                                        point(bounds.origin.x + px(x), bounds.origin.y),
-                                        size(px(wide), bounds.size.height),
-                                    ),
-                                    color,
-                                ));
+                        for at in [start, end] {
+                            if (-0.001..=1.001).contains(&at) {
+                                let x = (at * width - 1.5).clamp(0.0, width - 3.0);
+                                window.paint_quad(fill(block(x, 0.0, 3.0, height), p.text_primary));
+                                // A grip that is seen, whichever end it is.
+                                let grip = (at * width - 5.0).clamp(0.0, width - 10.0);
+                                window.paint_quad(
+                                    fill(block(grip, middle - 11.0, 10.0, 22.0), p.text_primary)
+                                        .corner_radii(px(4.0)),
+                                );
                             }
+                        }
+                        if let Some(at) = progress.filter(|at| (0.0..=1.0).contains(at)) {
+                            window.paint_quad(fill(block(at * width, 0.0, 2.0, height), p.monitor));
+                        }
+                        if to - from < 0.999 {
+                            // Which part of the whole shows.
+                            let part = block(
+                                from as f32 * width,
+                                height - 3.0,
+                                ((to - from) as f32 * width).max(8.0),
+                                3.0,
+                            );
+                            window.paint_quad(fill(part, p.text_tertiary));
                         }
                     },
                 )
                 .size_full(),
             )
+            .child(label(from * length).left(px(6.0)))
+            .child(label(to * length).right(px(6.0)))
+            .when(waiting, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(text("Reading the sound…", 12.0, p.text_tertiary)),
+                )
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    let Some(bounds) = this.anchors.borrow().get("wave").copied() else {
+                    let Some(at) = this.wave_share(event.position) else {
                         return;
                     };
-                    let at =
-                        dp(event.position.x - bounds.origin.x) / dp(bounds.size.width).max(1.0);
+                    let (from, to) = this.wave_view;
+                    let shown = ((at - from) / (to - from)) as f32;
                     // The nearer end follows the pointer.
-                    let last = (at - end).abs() < (at - start).abs();
-                    this.trim(&press, last, f64::from(at.clamp(0.0, 1.0)));
+                    let last = (shown - end).abs() < (shown - start).abs();
+                    this.trim(&press, last, at);
                     this.drag = Some(Drag::Trim {
                         clip: press.clone(),
                         end: last,
                     });
                     cx.notify();
                 }),
+            )
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
+                cx.stop_propagation();
+                this.wheel_wave(length, event);
+                cx.notify();
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closer_look_keeps_what_is_under_the_pointer() {
+        let near = |a: (f64, f64), b: (f64, f64)| {
+            assert!(
+                (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9,
+                "{a:?} {b:?}"
             );
-        let volume = ValueId::ClipVolume(clip.id.clone());
-        Some(
-            card(p)
-                .flex_none()
-                .p_3()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_3()
-                .child(
-                    accent_button("play-clip", p)
-                        .px_0()
-                        .size(px(44.0))
-                        .rounded(px(12.0))
-                        .child(icon(
-                            if playing {
-                                "icons/stop.svg"
-                            } else {
-                                "icons/play.svg"
-                            },
-                            px(17.0),
-                            p.on_accent,
-                        ))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.play_sound(&play);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    div()
-                        .w(px(150.0))
-                        .min_w_0()
-                        .child(title(clip.name.clone(), 14.0, p).truncate())
-                        .child(text(
-                            format!(
-                                "{} of {}",
-                                seconds(clip.length_ms()),
-                                seconds(clip.duration_ms)
-                            ),
-                            11.5,
-                            p.text_secondary,
-                        )),
-                )
-                .child(wave)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(icon("icons/speaker.svg", px(15.0), p.text_secondary))
-                        .child(self.slider(volume.clone(), cx, p).w(px(110.0)))
-                        .child(self.value_chip(&volume, 12.0, cx, p)),
-                )
-                .child(
-                    icon_button("reset-trim", "icons/reset.svg", p.text_secondary, p).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.trim(&reset, false, 0.0);
-                            this.trim(&reset, true, 1.0);
-                            cx.notify();
-                        }),
-                    ),
-                )
-                .child(
-                    icon_button("close-clip", "icons/close.svg", p.text_secondary, p).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.selected_clip = None;
-                            cx.notify();
-                        }),
-                    ),
-                )
-                .into_any_element(),
-        )
+        };
+        near(zoomed((0.0, 1.0), 0.5, 2.0, 0.01), (0.25, 0.75));
+        near(zoomed((0.0, 1.0), 0.0, 4.0, 0.01), (0.0, 0.25));
+        // Back out it never shows more than all of it.
+        near(zoomed((0.25, 0.75), 0.9, 0.1, 0.01), (0.0, 1.0));
+        near(zoomed((0.0, 1.0), 1.0, 1e6, 0.1), (0.9, 1.0));
+        // A sound shorter than the closest look.
+        near(zoomed((0.0, 1.0), 0.5, 2.0, 5.0), (0.0, 1.0));
+    }
+
+    #[test]
+    fn bars_show_the_loudest_of_their_part() {
+        let mut peaks = vec![0.1; 1000];
+        peaks[505] = 0.9;
+        let all = bars(&peaks, (0.0, 1.0), 10);
+        assert_eq!((all[5], all[4]), (0.9, 0.1));
+        assert_eq!(bars(&peaks, (0.5, 0.51), 10)[5], 0.9);
+        // More bars than there are points, and nothing to show yet.
+        assert_eq!(bars(&peaks, (0.0, 0.001), 40), [0.1; 40]);
+        assert_eq!(bars(&[], (0.0, 1.0), 3), [0.0; 3]);
     }
 }

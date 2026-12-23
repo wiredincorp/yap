@@ -36,13 +36,13 @@ fn free_name(name: &str, taken: &[String]) -> String {
 }
 
 /// Where the file dialogs open.
-fn documents() -> PathBuf {
+pub fn documents() -> PathBuf {
     let home = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default());
     let documents = home.join("Documents");
     if documents.is_dir() { documents } else { home }
 }
 
-fn file_name(path: &Path) -> String {
+pub fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or_default()
         .to_string_lossy()

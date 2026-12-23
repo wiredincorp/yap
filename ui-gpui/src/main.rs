@@ -22,10 +22,14 @@ mod instance;
 mod ipc;
 mod key_detector;
 mod levels;
+mod link_page;
+mod links;
 mod menu;
 mod mixer;
 mod mixes;
 mod new_input;
+mod open_vsx;
+mod pictures;
 mod plugin_host;
 mod plugins;
 mod preset_files;
@@ -38,6 +42,9 @@ mod soundboard;
 mod store;
 mod strips;
 mod theme;
+mod theme_editor;
+mod theme_page;
+mod themes;
 mod ui;
 mod update;
 mod values;
@@ -66,6 +73,7 @@ fn parse_args() -> (Launch, Option<(f32, f32)>) {
         engine: None,
         ephemeral: false,
         theme: None,
+        theme_id: None,
         tab: MainTab::Mic,
         settings: None,
         guide: None,
@@ -99,6 +107,7 @@ fn parse_args() -> (Launch, Option<(f32, f32)>) {
             }
             "--ephemeral" => launch.ephemeral = true,
             "--light" => launch.theme = Some(ThemeMode::Light),
+            "--theme" => launch.theme_id = args.next(),
             "--dark" => launch.theme = Some(ThemeMode::Dark),
             "--size" => {
                 window = args.next().and_then(|text| {

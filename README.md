@@ -16,11 +16,21 @@ yap cleans up your mic before anyone hears it. Pick your mic, add effects or
 your own plugins, and Discord, OBS and your games hear the result. It is free,
 for Windows 11.
 
-**Version 1.8.0-a** · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
+**Version 1.8.5-a** · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
 
 > [!NOTE]
 > yap is in **alpha**. It works day to day, but expect rough edges and changes
 > between builds. Please [report bugs and ideas](https://github.com/wiredincorp/yap/issues).
+
+## New in 1.8.5
+
+- **Themes.** Pick a ready-made look, install one from the [Open VSX](https://open-vsx.org)
+  store, or set the colour of every layer yourself.
+- **Sounds from links.** With the optional [yt-dlp](https://github.com/yt-dlp/yt-dlp) add-on, the
+  soundboard takes a sound from a link, with its picture, and opens it for trimming.
+- **Pictures on sounds.** Any picture from your PC works too.
+- **A new equalizer display**, a mixer that fills its window the way you choose, and a
+  footer whose parts you simply drag.
 
 ## New in 1.8
 
@@ -67,8 +77,8 @@ changelog.
 ![The Headphones tab with a seven-band equalizer](assets/screenshots/yap-headphones.png)
 
 - Tune everything you hear: music, games, calls and your own voice.
-- Use five simple sliders, the full equalizer, or an AutoEq tuning made for your
-  headphones.
+- Use five simple sliders, the full equalizer, or an
+  [AutoEq](https://github.com/jaakkopasanen/AutoEq) tuning made for your headphones.
 - Needs a spare virtual cable. yap picks the route and says when something is off.
 
 ### Mixer
@@ -123,7 +133,7 @@ The screenshots use sample data.
 
 ## Install
 
-1. Get `yap-setup-1.8.0-a-x64-unsigned.exe` from
+1. Get `yap-setup-1.8.5-a-x64-unsigned.exe` from
    [Releases](https://github.com/wiredincorp/yap/releases).
 2. Run it. It installs for your account only, with no admin prompt.
 3. Windows may ask you to confirm, because the installer is not code-signed yet.

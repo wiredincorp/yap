@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub const REPOSITORY: &str = "https://github.com/wiredincorp/yap";
+pub const ISSUES: &str = "https://github.com/wiredincorp/yap/issues";
 pub const RELEASES: &str = "https://github.com/wiredincorp/yap/releases";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const FEED: &str = "https://api.github.com/repos/wiredincorp/yap/releases?per_page=30";
@@ -439,7 +441,35 @@ fn download(release: &Release, partial: &Path) -> Result<PathBuf, String> {
 #[derive(Debug, PartialEq)]
 pub enum Note {
     Heading(String),
-    Change(String, String),
+    /// Its name, what it says, and the pages it links to.
+    Change(String, String, Vec<(String, String)>),
+}
+
+/// Takes the links out of a line of Markdown, leaving what they say.
+fn without_links(line: &str) -> (String, Vec<(String, String)>) {
+    let (mut text, mut links, mut rest) = (String::new(), Vec::new(), line);
+    while let Some((before, after)) = rest.split_once('[') {
+        text += before;
+        let link = after
+            .split_once("](")
+            .and_then(|(says, after)| {
+                after
+                    .split_once(')')
+                    .map(|(page, after)| (says, page, after))
+            })
+            .filter(|(says, ..)| !says.contains('['));
+        if let Some((says, page, after)) = link {
+            text += says;
+            if page.starts_with("https://") {
+                links.push((says.to_owned(), page.to_owned()));
+            }
+            rest = after;
+        } else {
+            text.push('[');
+            rest = after;
+        }
+    }
+    (text + rest, links)
 }
 
 /// The newest version with notes in the changelog, and what they say.
@@ -451,6 +481,7 @@ pub fn whats_new(changelog: &str) -> (String, Vec<Note>) {
         let mut change: Option<String> = None;
         let finish = |change: &mut Option<String>, notes: &mut Vec<Note>| {
             if let Some(text) = change.take() {
+                let (text, links) = without_links(&text);
                 let (name, rest) = match text.strip_prefix("**").and_then(|t| t.split_once("**")) {
                     Some((name, rest)) => (clean(name), rest.trim_start_matches([':', '.', ' '])),
                     None => (String::new(), text.as_str()),
@@ -463,6 +494,7 @@ pub fn whats_new(changelog: &str) -> (String, Vec<Note>) {
                 notes.push(Note::Change(
                     name.trim_end_matches(['.', ':']).to_owned(),
                     rest.into_iter().collect(),
+                    links,
                 ));
             }
         };
@@ -593,10 +625,17 @@ mod tests {
             notes,
             [
                 Note::Heading("Mixer".into()),
-                Note::Change("Pads".into(), "A png works.".into()),
-                Note::Change(String::new(), "Plain".into()),
+                Note::Change("Pads".into(), "A png works.".into(), Vec::new()),
+                Note::Change(String::new(), "Plain".into(), Vec::new()),
             ]
         );
         assert!(!whats_new(crate::settings::CHANGELOG).1.is_empty());
+    }
+
+    #[test]
+    fn links_in_the_notes_can_be_opened() {
+        let (says, links) = without_links("Uses [a tool](https://a.b/c), [1] and [this](x.md).");
+        assert_eq!(says, "Uses a tool, [1] and this.");
+        assert_eq!(links, [("a tool".to_owned(), "https://a.b/c".to_owned())]);
     }
 }

@@ -69,16 +69,11 @@ pub fn render_rotary_knob(
                 paint_arc(window, cx, cy, arc_r, start_deg, val_deg, stroke, accent);
             }
 
-            let dial_bg: Hsla = if palette.mode == ThemeMode::Light {
-                rgba(0xFFFFFFFF).into()
-            } else {
-                rgba(0x00000040).into()
-            };
-            let dial_rim: Hsla = if palette.mode == ThemeMode::Light {
-                rgba(0x0F172A18).into()
-            } else {
-                rgba(0xFFFFFF0A).into()
-            };
+            let dial_bg = palette.dial;
+            let light = palette.mode == ThemeMode::Light;
+            let dial_rim = palette
+                .text_primary
+                .opacity(if light { 0.09 } else { 0.04 });
             let rim_r = px(body_r + 1.2);
             window.paint_quad(
                 fill(
@@ -113,6 +108,47 @@ pub fn render_rotary_knob(
             ));
             if let Ok(path) = needle.build() {
                 window.paint_path(path, accent);
+            }
+        },
+    )
+    .size_full()
+}
+
+/// Draws a flat knob: a disk with a line, in a ring of dots that are lit
+/// between `from` and its value.
+pub fn render_encoder(norm: f32, from: f32, color: Hsla, palette: Palette) -> impl IntoElement {
+    const DOTS: i32 = 24;
+    let norm = norm.clamp(0.0, 1.0);
+    canvas(
+        |bounds, _, _| bounds,
+        move |bounds, _, window: &mut Window, _| {
+            let center = bounds.center();
+            let radius = dp(bounds.size.width.min(bounds.size.height)) * 0.5;
+            let on_ring = |share: f32, away: f32| {
+                let angle = (135.0 + 270.0 * share).to_radians();
+                let (x, y) = (angle.cos() * away, angle.sin() * away);
+                point(center.x + px(x), center.y + px(y))
+            };
+            let disk = |at: gpui::Point<Pixels>, r: f32, color: Hsla| {
+                let r = px(r);
+                let around = Bounds::new(point(at.x - r, at.y - r), size(r * 2.0, r * 2.0));
+                fill(around, color).corner_radii(r)
+            };
+            let half = 0.5 / DOTS as f32;
+            for dot in 0..=DOTS {
+                let share = dot as f32 / DOTS as f32;
+                let lit = share > from.min(norm) - half && share < from.max(norm) + half;
+                let ink = if lit { color } else { palette.rail };
+                let size = if lit { 1.6 } else { 1.3 };
+                window.paint_quad(disk(on_ring(share, radius - 2.0), size, ink));
+            }
+            let body = radius * 0.74;
+            window.paint_quad(disk(center, body, color));
+            let mut line = round_stroke(px((radius * 0.09).max(2.0)));
+            line.move_to(on_ring(norm, body * 0.35));
+            line.line_to(on_ring(norm, body * 0.82));
+            if let Ok(path) = line.build() {
+                window.paint_path(path, palette.ink_on(color));
             }
         },
     )
@@ -214,11 +250,7 @@ pub fn render_studio_meter(level: f32, peak_hold: f32, palette: Palette) -> impl
             window.paint_quad(fill(bounds, palette.rail).corner_radii(r));
 
             // Subtle scale ticks at -48, -36, -24, -12, -6 dB
-            let tick_bg: Hsla = if palette.mode == ThemeMode::Light {
-                rgba(0x0F172A18).into()
-            } else {
-                rgba(0xFFFFFF14).into()
-            };
+            let tick_bg = palette.text_primary.opacity(0.08);
             for frac in [0.20f32, 0.40, 0.60, 0.80, 0.90] {
                 let tx = bounds.origin.x + px(w * frac);
                 window.paint_quad(fill(
@@ -318,11 +350,7 @@ pub fn render_vertical_fader(
             );
 
             // Subtle scale ticks inside the channel at 25%, 50%, 75%
-            let tick: Hsla = if palette.mode == ThemeMode::Light {
-                rgba(0x0F172A18).into()
-            } else {
-                rgba(0xFFFFFF14).into()
-            };
+            let tick = palette.text_primary.opacity(0.08);
             for frac in [0.25f32, 0.50, 0.75] {
                 let ty = bottom - rail_h * frac;
                 window.paint_quad(fill(
@@ -377,11 +405,7 @@ pub fn render_vertical_fader(
             // Wide machined fader cap + glowing center indicator
             let cap_w = 32.0f32;
             let cap_h = 15.0f32;
-            let cap_bg: Hsla = if palette.mode == ThemeMode::Light {
-                rgba(0xFFFFFFFF).into()
-            } else {
-                rgba(0x5A5F65FF).into()
-            };
+            let cap_bg = palette.cap;
             let cap_shadow: Hsla = rgba(0x00000055).into();
             window.paint_quad(
                 fill(

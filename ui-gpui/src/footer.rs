@@ -1,45 +1,57 @@
 //! The bar under every page. It is made of modules: the microphone and where
-//! other apps hear it, the key of what plays, the levels, and what is used
-//! most: mute, listening to yourself, and audio on or off. A right-click picks
-//! which ones it has and how it shows the levels; they are arranged by hand.
+//! other apps hear it, the key of what plays, the levels, how far behind the
+//! sound is, and what is used most: mute, listening to yourself, and audio on
+//! or off. Each stands at the left, in the middle or at the right, and is
+//! dragged to wherever it should be; the others make room. A right-click picks
+//! which ones there are and how the levels look.
+
+use std::collections::HashMap;
 
 use gpui::{
     AnyElement, Bounds, Context, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, Point, div,
     prelude::*, size,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::app::{Drag, YapApp};
+use crate::app::{Drag, SettingsTab, YapApp};
 use crate::cables;
 use crate::controls::{Meter, render_studio_meter};
 use crate::icons::icon;
 use crate::levels::{LevelStyle, Trace, render_classic, render_wave};
-use crate::menu::MenuKind;
+use crate::menu::{Action, MenuKind};
+use crate::rows::Spring;
 use crate::scale::{dp, pick, px};
 use crate::theme::Palette;
-use crate::ui::{accent_button, hover_button, id, quiet, text};
+use crate::ui::{Tip, hover_button, id, quiet, text};
 
+const LAYOUT: &str = "FooterLayout";
+/// What 1.8.0 kept: one row without places.
 const ORDER: &str = "FooterOrder";
 const HIDDEN: &str = "FooterHidden";
 const LEVELS: &str = "FooterLevels";
-/// Under a window this wide, the power button is its icon and the key is short.
-const NARROW: f32 = 460.0;
+/// How far the pointer moves before a press becomes a drag.
+const SLOP: f32 = 5.0;
+/// From the ends of the bar to the window's.
+const SIDE: f32 = 12.0;
+const GAP: f32 = 8.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Module {
     Mic,
     Key,
     Levels,
+    Delay,
     Mute,
     Listen,
     Power,
 }
 
 impl Module {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Mic,
         Self::Key,
         Self::Levels,
+        Self::Delay,
         Self::Mute,
         Self::Listen,
         Self::Power,
@@ -50,6 +62,7 @@ impl Module {
             Self::Mic => "Microphone",
             Self::Key => "Key",
             Self::Levels => "Levels",
+            Self::Delay => "Delay",
             Self::Mute => "Mute",
             Self::Listen => "Hear yourself",
             Self::Power => "Audio on and off",
@@ -61,6 +74,7 @@ impl Module {
             Self::Mic => "icons/mic.svg",
             Self::Key => "icons/pitch.svg",
             Self::Levels => "icons/wave.svg",
+            Self::Delay => "icons/clock.svg",
             Self::Mute => "icons/mic-off.svg",
             Self::Listen => "icons/headphones.svg",
             Self::Power => "icons/power.svg",
@@ -73,60 +87,186 @@ impl Module {
             Self::Mic => "Mic",
             Self::Key => "Key",
             Self::Levels => "Levels",
+            Self::Delay => "Delay",
             Self::Mute => "Mute",
             Self::Listen => "Listen",
             Self::Power => "Power",
         }
     }
 
-    fn anchor(self) -> String {
-        format!("footer {}", self.name())
-    }
-
-    /// Modules of one kind stand close together.
-    fn kind(self) -> u8 {
+    /// Where it stands until it is moved: left, middle or right.
+    fn zone(self) -> usize {
         match self {
             Self::Mic => 0,
             Self::Key | Self::Levels => 1,
-            Self::Mute | Self::Listen | Self::Power => 2,
+            _ => 2,
+        }
+    }
+
+    /// The least width it can do with, and the one it likes.
+    fn widths(self) -> (f32, f32) {
+        let button = pick(44.0, 38.0);
+        match self {
+            Self::Mic => (64.0, 300.0),
+            Self::Key => (52.0, 96.0),
+            Self::Levels => (90.0, 440.0),
+            Self::Delay => (54.0, 66.0),
+            Self::Mute | Self::Listen => (button, button),
+            Self::Power => (button, pick(100.0, 88.0)),
         }
     }
 }
 
-/// The modules named in `saved`, and those it does not know behind the one
-/// they normally follow.
-fn ordered(saved: &[String]) -> Vec<Module> {
-    let mut order: Vec<Module> = Vec::new();
-    for name in saved {
-        if let Some(module) = Module::ALL.into_iter().find(|m| m.name() == name)
-            && !order.contains(&module)
-        {
-            order.push(module);
+/// The modules at the left, in the middle and at the right.
+type Zones = [Vec<Module>; 3];
+
+/// The saved places. A module that is not in them, such as a new one, goes
+/// behind the one it normally follows.
+fn zoned(saved: Option<&Value>, order: &[String]) -> Zones {
+    let find = |name: &str| Module::ALL.into_iter().find(|m| m.name() == name);
+    let mut zones = Zones::default();
+    if let Some(saved) = saved.and_then(Value::as_array) {
+        for (zone, names) in zones.iter_mut().zip(saved) {
+            let names = names.as_array().into_iter().flatten();
+            zone.extend(names.filter_map(|name| find(name.as_str()?)));
         }
+    } else {
+        for module in order.iter().filter_map(|name| find(name)) {
+            zones[module.zone()].push(module);
+        }
+    }
+    let mut seen = Vec::new();
+    for zone in &mut zones {
+        zone.retain(|module| {
+            let new = !seen.contains(module);
+            seen.push(*module);
+            new
+        });
     }
     for (index, module) in Module::ALL.into_iter().enumerate() {
-        if !order.contains(&module) {
-            let at = index
-                .checked_sub(1)
-                .and_then(|before| order.iter().position(|m| *m == Module::ALL[before]))
-                .map_or(0, |at| at + 1);
-            order.insert(at, module);
+        if seen.contains(&module) {
+            continue;
         }
+        let zone = &mut zones[module.zone()];
+        let earlier = |m: &Module| Module::ALL[..index].contains(m);
+        let at = zone.iter().rposition(earlier).map_or(0, |at| at + 1);
+        zone.insert(at, module);
     }
-    order
+    zones
 }
 
-/// Whether a module held at `pointer` has passed its neighbour far enough to
-/// trade places with it. Places are left and right edges. Measured so that it
-/// doesn't jump back right after, whichever of the two is wider.
-fn trades(pointer: f32, held: (f32, f32), other: (f32, f32)) -> bool {
-    let width = held.1 - held.0;
-    let middle = (other.0 + other.1) / 2.0;
-    if other.0 > held.0 {
-        pointer > middle.max(other.1 - width)
-    } else {
-        pointer < middle.min(other.0 + width)
+/// The left edge and the width of each module in a bar this wide. All shrink
+/// by the same share when there is little room. The middle ones stand in the
+/// middle, as far as the others let them.
+fn arrange(zones: &Zones, width: f32) -> Vec<(Module, f32, f32)> {
+    let gaps = |zone: &Vec<Module>| zone.len().saturating_sub(1) as f32 * GAP;
+    let filled = zones.iter().filter(|zone| !zone.is_empty()).count();
+    let spaces = zones.iter().map(gaps).sum::<f32>() + filled.saturating_sub(1) as f32 * GAP;
+    let (mut least, mut most) = (spaces, spaces);
+    for module in zones.iter().flatten() {
+        least += module.widths().0;
+        most += module.widths().1;
     }
+    let share = ((width - least) / (most - least).max(1.0)).clamp(0.0, 1.0);
+    let wide = |module: &Module| {
+        let (least, most) = module.widths();
+        (least + (most - least) * share).floor()
+    };
+    let lengths: Vec<f32> = zones
+        .iter()
+        .map(|zone| zone.iter().map(wide).sum::<f32>() + gaps(zone))
+        .collect();
+    let after = |length: f32| if length > 0.0 { length + GAP } else { 0.0 };
+    let last = width - lengths[2];
+    let middle = ((width - lengths[1]) / 2.0)
+        .min(width - after(lengths[2]) - lengths[1])
+        .max(after(lengths[0]));
+    let mut places = Vec::new();
+    for (zone, start) in zones.iter().zip([0.0, middle, last]) {
+        let mut x = start;
+        for module in zone {
+            places.push((*module, x, wide(module)));
+            x += wide(module) + GAP;
+        }
+    }
+    places
+}
+
+/// Where a module held with its middle at `middle` belongs: the place that
+/// would put it nearest to there.
+fn nearest(zones: &Zones, held: Module, middle: f32, width: f32) -> Zones {
+    let mut rest = zones.clone();
+    for zone in &mut rest {
+        zone.retain(|module| *module != held);
+    }
+    let mut best = (f32::MAX, zones.clone());
+    for zone in 0..rest.len() {
+        for at in 0..=rest[zone].len() {
+            let mut tried = rest.clone();
+            tried[zone].insert(at, held);
+            let places = arrange(&tried, width);
+            let place = places.iter().find(|(module, ..)| *module == held);
+            let away = place.map_or(f32::MAX, |(_, x, w)| (x + w / 2.0 - middle).abs());
+            if away < best.0 - 0.5 {
+                best = (away, tried);
+            }
+        }
+    }
+    best.1
+}
+
+/// Puts `shown` modules, moved among themselves, back among the hidden ones:
+/// each hidden one stays behind the one it stood behind.
+fn with_hidden(all: &Zones, shown: &Zones) -> Zones {
+    let is_shown = |module: &Module| shown.iter().flatten().any(|m| m == module);
+    let mut merged = shown.clone();
+    for (index, zone) in all.iter().enumerate() {
+        for (at, module) in zone.iter().enumerate() {
+            if is_shown(module) {
+                continue;
+            }
+            let into = &mut merged[index];
+            let before = zone[..at].iter().rev();
+            let place = before
+                .filter_map(|before| into.iter().position(|m| m == before))
+                .next();
+            into.insert(place.map_or(0, |at| at + 1), *module);
+        }
+    }
+    merged
+}
+
+/// A pressed module, which is dragged once the pointer moved a little.
+pub struct ModuleDrag {
+    module: Module,
+    start: Point<Pixels>,
+    pub at: Point<Pixels>,
+    /// Where in the module it was taken.
+    grip: f32,
+    moved: bool,
+    /// Escape was pressed: it goes back, and the button is still down.
+    pub cancelled: bool,
+}
+
+impl ModuleDrag {
+    pub fn follow(&mut self, at: Point<Pixels>) {
+        self.at = at;
+        self.moved |= dp(at.x - self.start.x).hypot(dp(at.y - self.start.y)) > SLOP;
+    }
+
+    fn is_held(&self) -> bool {
+        self.moved && !self.cancelled
+    }
+}
+
+/// How the modules move to their places.
+#[derive(Default)]
+pub struct FooterView {
+    places: HashMap<Module, (Spring, Spring)>,
+    /// The bar's width in the last frame. When it changes, all follow at once.
+    width: f32,
+    /// How far the held one is lifted.
+    lift: Spring,
 }
 
 fn level_text(db: Option<f32>, running: bool) -> String {
@@ -149,11 +289,16 @@ impl YapApp {
             .any(|name| name == module.name())
     }
 
-    fn shown_modules(&self) -> Vec<Module> {
+    fn all_zones(&self) -> Zones {
+        zoned(self.prefs.get(LAYOUT), &self.saved_modules(ORDER))
+    }
+
+    fn shown_zones(&self) -> Zones {
         let hidden = self.saved_modules(HIDDEN);
-        let mut order = ordered(&self.saved_modules(ORDER));
-        order.retain(|module| !hidden.iter().any(|name| name == module.name()));
-        order
+        self.all_zones().map(|mut zone| {
+            zone.retain(|module| !hidden.iter().any(|name| name == module.name()));
+            zone
+        })
     }
 
     /// Shows a module or takes it away. One always stays, to right-click on.
@@ -161,14 +306,14 @@ impl YapApp {
         let mut hidden = self.saved_modules(HIDDEN);
         if let Some(at) = hidden.iter().position(|name| name == module.name()) {
             hidden.remove(at);
-        } else if self.shown_modules().len() > 1 {
+        } else if self.shown_zones().iter().flatten().count() > 1 {
             hidden.push(module.name().to_owned());
         }
         self.prefs.set(HIDDEN, json!(hidden));
     }
 
     pub fn reset_footer(&mut self) {
-        for key in [ORDER, HIDDEN, LEVELS] {
+        for key in [LAYOUT, ORDER, HIDDEN, LEVELS] {
             self.prefs.set(key, json!(null));
         }
     }
@@ -181,46 +326,46 @@ impl YapApp {
         self.prefs.set(LEVELS, json!(style.label()));
     }
 
-    /// Follows the pointer with a held module: it trades places with the ones
-    /// it passes.
-    fn drag_module(&mut self, module: Module, position: Point<Pixels>) {
-        let place = |module: Module| {
-            let anchors = self.anchors.borrow();
-            let bounds = anchors.get(&module.anchor())?;
-            Some((dp(bounds.left()), dp(bounds.right())))
-        };
-        // In a narrow window the levels are a line of their own.
-        let row: Vec<Module> = self
-            .shown_modules()
-            .into_iter()
-            .filter(|m| !self.compact || *m != Module::Levels)
-            .collect();
-        let (Some(at), Some(held)) = (row.iter().position(|m| *m == module), place(module)) else {
-            return;
-        };
-        let pointer = dp(position.x);
-        let to = if pointer > held.1 {
-            row.get(at + 1)
-        } else if pointer < held.0 {
-            at.checked_sub(1).map(|before| &row[before])
-        } else {
-            None
-        };
-        let Some(other) = to
-            .copied()
-            .filter(|other| place(*other).is_some_and(|other| trades(pointer, held, other)))
-        else {
-            return;
-        };
-        // Hidden ones between the two keep their place.
-        let mut order = ordered(&self.saved_modules(ORDER));
-        let index = |of: Module, order: &[Module]| order.iter().position(|m| *m == of);
-        if let (Some(from), Some(to)) = (index(module, &order), index(other, &order)) {
-            order.remove(from);
-            order.insert(to, module);
+    /// The modules in the bar itself. A narrow window has the levels, and the
+    /// delay beside them, on a line of their own.
+    fn row_zones(&self) -> (Zones, Vec<Module>) {
+        let mut zones = self.shown_zones();
+        let mut above = Vec::new();
+        if self.compact && zones.iter().flatten().any(|m| *m == Module::Levels) {
+            for zone in &mut zones {
+                zone.retain(|module| {
+                    let up = matches!(module, Module::Levels | Module::Delay);
+                    if up {
+                        above.push(*module);
+                    }
+                    !up
+                });
+            }
+            above.sort_by_key(|module| *module as u8);
         }
-        let names: Vec<&str> = order.iter().map(|m| m.name()).collect();
-        self.prefs.set(ORDER, json!(names));
+        (zones, above)
+    }
+
+    /// The middle of a held module, from the left end of the bar.
+    fn held_middle(drag: &ModuleDrag, wide: f32) -> f32 {
+        dp(drag.at.x) - SIDE - drag.grip + wide / 2.0
+    }
+
+    /// Lets go of a module: it stays at the place it was shown.
+    pub fn drop_module(&mut self, drag: &ModuleDrag) {
+        if !drag.is_held() {
+            return;
+        }
+        let (zones, _) = self.row_zones();
+        let width = self.width - 2.0 * SIDE;
+        let wide = self.footer.places.get(&drag.module);
+        let wide = wide.map_or(0.0, |(_, wide)| wide.at);
+        let middle = Self::held_middle(drag, wide);
+        let zones = nearest(&zones, drag.module, middle, width);
+        // So do hidden ones, and those on the other line.
+        let zones = with_hidden(&self.all_zones(), &zones);
+        let names = zones.map(|zone| zone.iter().map(|m| m.name()).collect::<Vec<_>>());
+        self.prefs.set(LAYOUT, json!(names));
     }
 
     pub fn render_footer(
@@ -229,61 +374,123 @@ impl YapApp {
         p: Palette,
         width: f32,
     ) -> impl IntoElement + use<> {
-        if let Some(Drag::Module(module, at)) = self.drag {
-            self.drag_module(module, at);
+        let height = pick(48.0, 40.0);
+        let across = width - 2.0 * SIDE;
+        let (mut zones, above) = self.row_zones();
+        let held = match &self.drag {
+            Some(Drag::Module(drag)) if drag.is_held() => Some((drag.module, drag.grip, drag.at)),
+            _ => None,
+        };
+        // It stays covered until the button is up, or letting go would click.
+        let covered = matches!(&self.drag, Some(Drag::Module(drag)) if drag.moved);
+        if let Some(Drag::Module(drag)) = &self.drag
+            && drag.is_held()
+        {
+            let places = arrange(&zones, across);
+            let wide = places.iter().find(|(module, ..)| *module == drag.module);
+            let wide = wide.map_or(0.0, |(_, _, wide)| *wide);
+            let middle = Self::held_middle(drag, wide);
+            zones = nearest(&zones, drag.module, middle, across);
         }
-        let compact = self.compact;
-        let modules = self.shown_modules();
-        let levels = (compact && modules.contains(&Module::Levels))
-            .then(|| self.render_module(Module::Levels, width, cx, p));
-        let mut groups: Vec<(u8, gpui::Div)> = Vec::new();
-        for module in modules {
-            if compact && module == Module::Levels {
-                continue;
+        let places = arrange(&zones, across);
+
+        // Everything glides to its place, but follows a resized window at once.
+        let jump = (self.footer.width - width).abs() > 0.5;
+        self.footer.width = width;
+        let lifted = if held.is_some() { 1.0 } else { 0.0 };
+        self.animating |= self.footer.lift.advance(lifted, 26.0, self.dt);
+        let shown: Vec<Module> = places.iter().map(|(module, ..)| *module).collect();
+        self.footer
+            .places
+            .retain(|module, _| shown.contains(module));
+        let mut slot = None;
+        let mut row = div().relative().w_full().h(px(height));
+        let mut drawn = Vec::new();
+        for (module, x, wide) in places {
+            let place = self
+                .footer
+                .places
+                .entry(module)
+                .or_insert((Spring::new(x), Spring::new(wide)));
+            let mut moving = place.1.advance(wide, 22.0, self.dt);
+            if let Some((_, grip, at)) = held.filter(|(held, ..)| *held == module) {
+                // The held one is under the pointer, and its place is shown.
+                place.0 = Spring::new(dp(at.x) - SIDE - grip);
+                slot = Some((x, wide));
+            } else {
+                moving |= place.0.advance(x, 22.0, self.dt);
             }
-            let element = self.render_module(module, width, cx, p);
-            let kind = module.kind();
-            if groups.last().is_none_or(|(last, _)| *last != kind) {
-                let group = div().flex().items_center().min_w_0().gap(px(if kind == 2 {
-                    4.0
-                } else {
-                    16.0
-                }));
-                let group = match kind {
-                    0 if compact => group.flex_1(),
-                    1 if !compact => group.flex_1().max_w(px(560.0)),
-                    _ => group.flex_none(),
-                };
-                groups.push((kind, group));
+            if jump {
+                *place = (Spring::new(x), Spring::new(wide));
             }
-            let (kind, group) = groups.pop().expect("just added");
-            groups.push((kind, group.child(element)));
+            self.animating |= moving;
+            drawn.push((module, place.0.at, place.1.at));
         }
-        let arranging = self.arranging;
-        let row = div()
-            .w_full()
-            .min_h(px(pick(48.0, 40.0)))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(if compact { 8.0 } else { 20.0 }))
-            .children(groups.into_iter().map(|(_, group)| group))
-            .when(arranging, |el| {
-                el.child(
-                    accent_button("footer-done", p)
-                        .child("Done")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.arranging = false;
-                            cx.notify();
-                        })),
-                )
-            });
+        if let Some((x, wide)) = slot {
+            row = row.child(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px((height - pick(44.0, 38.0)) / 2.0))
+                    .w(px(wide))
+                    .h(px(pick(44.0, 38.0)))
+                    .rounded(px(12.0))
+                    .bg(p.accent.opacity(0.22)),
+            );
+        }
+        // The held one last, over the others.
+        drawn.sort_by_key(|(module, ..)| held.is_some_and(|(held, ..)| held == *module));
+        let lift = self.footer.lift.at;
+        for (module, x, wide) in drawn {
+            let is_held = held.is_some_and(|(held, ..)| held == module);
+            let element = self.render_module(module, wide, cx, p);
+            row = row.child(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(if is_held { -4.0 * lift } else { 0.0 }))
+                    .w(px(wide))
+                    .h(px(height))
+                    .flex()
+                    .items_center()
+                    .when(is_held, |el| {
+                        el.rounded(px(12.0)).bg(p.dialog_bg).shadow_lg()
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                            this.drag = Some(Drag::Module(ModuleDrag {
+                                module,
+                                start: event.position,
+                                at: event.position,
+                                grip: dp(event.position.x) - SIDE - x,
+                                moved: false,
+                                cancelled: false,
+                            }));
+                        }),
+                    )
+                    .child(element),
+            );
+        }
+        let above = (!above.is_empty()).then(|| {
+            let mut line = div().w_full().flex().items_center().gap(px(GAP));
+            for module in above {
+                let wide = module.widths().1;
+                let element = self.render_module(module, wide, cx, p);
+                line = line.child(match module {
+                    Module::Levels => div().flex_1().min_w_0().child(element),
+                    _ => div().flex_none().w(px(wide)).child(element),
+                });
+            }
+            line
+        });
         div()
             .id("footer")
+            .relative()
             .flex_none()
             .w_full()
             .bg(p.footer_bg)
-            .px_3()
+            .px(px(SIDE))
             .py(px(pick(8.0, 6.0)))
             .flex()
             .flex_col()
@@ -299,62 +506,71 @@ impl YapApp {
                     cx.notify();
                 }),
             )
-            .children(levels)
+            .children(above)
             .child(row)
+            .when(covered, |el| {
+                el.child(div().absolute().inset_0().occlude().cursor_grabbing())
+            })
     }
 
-    /// A module where it stands and, while they are arranged, something to
-    /// take it by.
     fn render_module(
         &mut self,
         module: Module,
-        width: f32,
+        wide: f32,
         cx: &mut Context<Self>,
         p: Palette,
     ) -> AnyElement {
-        let compact = self.compact;
-        let element = match module {
-            Module::Mic => self.render_microphone(cx, p).into_any_element(),
-            Module::Key => self.render_footer_key(width, cx, p).into_any_element(),
+        match module {
+            Module::Mic => self.render_microphone(cx, p).w_full().into_any_element(),
+            Module::Key => self.render_footer_key(wide, cx, p).into_any_element(),
             Module::Levels => self.render_levels(p),
+            Module::Delay => self.render_delay(cx, p).into_any_element(),
             Module::Mute => self.render_mute(cx, p).into_any_element(),
             Module::Listen => self.render_listen(cx, p).into_any_element(),
-            Module::Power => self.render_power(width, cx, p).into_any_element(),
+            Module::Power => self.render_power(wide, cx, p).into_any_element(),
+        }
+    }
+
+    /// How far behind the sound is that other apps get.
+    fn render_delay(&mut self, cx: &mut Context<Self>, p: Palette) -> gpui::Stateful<gpui::Div> {
+        let running = self.is_running() && self.meters.latency_ms > 0.0;
+        let delay = if running {
+            format!("{:.0} ms", self.meters.latency_ms)
+        } else {
+            "—".into()
         };
-        let held = matches!(self.drag, Some(Drag::Module(held, _)) if held == module);
-        let moves = !(compact && module == Module::Levels);
-        div()
-            .relative()
-            .map(|el| match module {
-                Module::Mic if compact => el.flex_1().min_w_0(),
-                Module::Mic => el.w(px(300.0)).flex_none(),
-                Module::Levels if compact => el.w_full(),
-                Module::Levels => el.flex_1().min_w_0().max_w(px(440.0)),
-                _ => el.flex_none(),
-            })
-            .child(self.track(module.anchor()))
-            .child(element)
-            .when(self.arranging && moves, |el| {
-                el.child(
-                    div()
-                        .id(id(format!("take {}", module.name())))
-                        .absolute()
-                        .inset(px(-3.0))
-                        .rounded(px(13.0))
-                        .bg(p.accent.opacity(if held { 0.42 } else { 0.18 }))
-                        .occlude()
-                        .cursor_grab()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                this.drag = Some(Drag::Module(module, event.position));
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
-                        ),
-                )
-            })
-            .into_any_element()
+        let rate = self.audio.streams.as_ref().map(|s| s.sample_rate);
+        let tip = match rate.filter(|_| running) {
+            Some(rate) => format!(
+                "Your mic reaches other apps {:.1} ms later, at {:.1} kHz",
+                self.meters.latency_ms,
+                rate as f32 / 1000.0
+            ),
+            None => "How long your mic takes to reach other apps".into(),
+        };
+        let ink = if running {
+            p.text_primary
+        } else {
+            p.text_tertiary
+        };
+        quiet("delay", p)
+            .h(px(pick(44.0, 38.0)))
+            .w_full()
+            .px_2()
+            .flex_col()
+            .items_start()
+            .justify_center()
+            .child(
+                text(delay, 14.0, ink)
+                    .line_height(px(18.0))
+                    .whitespace_nowrap()
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(text("Delay", 11.0, p.text_secondary).line_height(px(15.0)))
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into(), p)).into())
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.run(Action::Settings(SettingsTab::Audio), window, cx);
+            }))
     }
 
     fn render_levels(&self, p: Palette) -> AnyElement {
@@ -444,13 +660,13 @@ impl YapApp {
     /// The key of what plays. A click picks what it listens to.
     fn render_footer_key(
         &mut self,
-        width: f32,
+        wide: f32,
         cx: &mut Context<Self>,
         p: Palette,
     ) -> gpui::Stateful<gpui::Div> {
         let (name, _) = self.key_source_name();
         let camelot = self.prefs.text("KeyNotation") == Some("Camelot");
-        let narrow = width < NARROW;
+        let narrow = wide < 80.0;
         let found = self.key_detector.key();
         let key = match found {
             Some(key) if camelot => key.camelot(),
@@ -468,7 +684,7 @@ impl YapApp {
         quiet("key-source", p)
             .relative()
             .h(px(pick(44.0, 38.0)))
-            .w(px(if narrow { 52.0 } else { 96.0 }))
+            .w_full()
             .px_2()
             .flex_col()
             .items_start()
@@ -548,16 +764,12 @@ impl YapApp {
 
     fn render_power(
         &mut self,
-        width: f32,
+        wide: f32,
         cx: &mut Context<Self>,
         p: Palette,
     ) -> gpui::Stateful<gpui::Div> {
         let running = self.is_running();
-        let status = match (running, self.audio.settings.muted) {
-            (false, _) => "Start".to_owned(),
-            (_, true) => "Muted".to_owned(),
-            _ => format!("{:.0} ms", self.meters.latency_ms),
-        };
+        let status = if running { "On" } else { "Start" };
         let lit = self.glide("power", f32::from(u8::from(running)));
         let ink = if running { p.on_accent } else { p.text_primary };
         div()
@@ -565,12 +777,7 @@ impl YapApp {
             .relative()
             .overflow_hidden()
             .h(px(pick(44.0, 38.0)))
-            .w(px(if width < NARROW {
-                pick(44.0, 38.0)
-            } else {
-                pick(104.0, 92.0)
-            }))
-            .flex_none()
+            .w_full()
             .rounded(px(12.0))
             .bg(p.button_bg)
             .cursor_pointer()
@@ -592,7 +799,7 @@ impl YapApp {
                     .justify_center()
                     .gap_2()
                     .child(icon("icons/power.svg", px(17.0), ink))
-                    .when(width >= NARROW, |el| {
+                    .when(wide >= 78.0, |el| {
                         el.child(text(status, 13.0, ink).font_weight(FontWeight::SEMIBOLD))
                     }),
             )
@@ -666,49 +873,100 @@ impl YapApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use Module::*;
 
-    fn names(modules: &[Module]) -> Vec<String> {
-        modules.iter().map(|m| m.name().to_owned()).collect()
+    fn usual() -> Zones {
+        zoned(None, &[])
     }
 
     #[test]
-    fn modules_keep_their_order_and_new_ones_find_a_place() {
-        assert_eq!(ordered(&[]), Module::ALL);
-        let mine = [
-            Module::Power,
-            Module::Levels,
-            Module::Mic,
-            Module::Key,
-            Module::Mute,
-            Module::Listen,
+    fn modules_keep_their_places_and_new_ones_find_one() {
+        let normal: Zones = [
+            vec![Mic],
+            vec![Key, Levels],
+            vec![Delay, Mute, Listen, Power],
         ];
-        assert_eq!(ordered(&names(&mine)), mine);
-        // From a file without the key, with something else in it, twice.
-        let saved = ["Power", "Mic", "Clock", "Mic", "Levels"].map(str::to_owned);
+        assert_eq!(usual(), normal);
+        // An order from 1.8.0, which had no delay.
+        let order = ["Mic", "Levels", "Key", "Power", "Mute", "Listen"].map(str::to_owned);
         assert_eq!(
-            ordered(&saved),
+            zoned(None, &order),
             [
-                Module::Power,
-                Module::Mic,
-                Module::Key,
-                Module::Levels,
-                Module::Mute,
-                Module::Listen,
+                vec![Mic],
+                vec![Levels, Key],
+                vec![Delay, Power, Mute, Listen]
             ]
         );
+        // From a file with something else in it, one twice, and some missing.
+        let saved = json!([["Power", "Clock"], ["Power", "Mic"], ["Mute"]]);
+        let zones = zoned(Some(&saved), &order);
+        assert_eq!(zones[0], [Power]);
+        assert_eq!(zones[1], [Mic, Key, Levels]);
+        assert_eq!(zones[2], [Delay, Mute, Listen]);
+        assert_eq!(zoned(Some(&json!([[], [], []])), &[]), normal);
     }
 
     #[test]
-    fn a_held_module_trades_places_once() {
-        // A narrow one over a wide one: only near the far end, where it lands.
-        let (held, wide) = ((0.0, 44.0), (48.0, 348.0));
-        assert!(!trades(200.0, held, wide));
-        assert!(trades(310.0, held, wide));
-        // They have traded; the same pointer doesn't trade them back.
-        assert!(!trades(310.0, (304.0, 348.0), (0.0, 300.0)));
-        assert!(trades(30.0, (304.0, 348.0), (0.0, 300.0)));
-        // A wide one over a narrow one.
-        assert!(trades(330.0, (0.0, 300.0), (304.0, 348.0)));
-        assert!(!trades(330.0, (48.0, 348.0), (0.0, 44.0)));
+    fn the_bar_fits_any_window() {
+        for width in (306..2000).step_by(37) {
+            let width = width as f32;
+            let mut zones = usual();
+            if width < 736.0 {
+                // These have their own line then.
+                zones[1].retain(|m| *m != Levels);
+                zones[2].retain(|m| *m != Delay);
+            }
+            let mut places = arrange(&zones, width);
+            places.sort_by(|a, b| a.1.total_cmp(&b.1));
+            assert!(places[0].1 >= 0.0);
+            let last = places[places.len() - 1];
+            assert!((last.1 + last.2 - width).abs() < 0.1, "{width}: {places:?}");
+            for pair in places.windows(2) {
+                let gap = pair[1].1 - pair[0].1 - pair[0].2;
+                assert!(gap >= GAP - 0.1, "{width}: {places:?}");
+            }
+        }
+        // With room to spare, the middle is in the middle.
+        let places = arrange(&usual(), 1900.0);
+        let (key, levels) = (places[1], places[2]);
+        assert!(((key.1 + levels.1 + levels.2) / 2.0 - 950.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_held_module_goes_where_it_is_held() {
+        let (zones, width) = (usual(), 1200.0);
+        let middle = |zones: &Zones, module: Module| {
+            let places = arrange(zones, width);
+            let (_, x, w) = places.iter().find(|(m, ..)| *m == module).unwrap();
+            x + w / 2.0
+        };
+        for module in Module::ALL {
+            // Where it stands, it stays.
+            let stays = nearest(&zones, module, middle(&zones, module), width);
+            assert_eq!(stays, zones, "{module:?}");
+            assert_eq!(nearest(&zones, module, -80.0, width)[0][0], module);
+            let right = &nearest(&zones, module, 1300.0, width)[2];
+            assert_eq!(right.last(), Some(&module));
+        }
+        // Over its neighbour it takes that place, and the neighbour moves.
+        let mute = middle(&zones, Mute);
+        let swapped = nearest(&zones, Listen, mute, width);
+        assert_eq!(swapped[2], [Delay, Listen, Mute, Power]);
+        // The same pointer keeps it there: nothing flickers.
+        assert_eq!(nearest(&swapped, Listen, mute, width), swapped);
+    }
+
+    #[test]
+    fn hidden_modules_keep_their_places() {
+        let all = usual();
+        let shown: Zones = [vec![Power, Mic], vec![Levels], vec![Mute]];
+        assert_eq!(
+            with_hidden(&all, &shown),
+            [
+                vec![Power, Mic],
+                vec![Key, Levels],
+                vec![Delay, Mute, Listen]
+            ]
+        );
     }
 }

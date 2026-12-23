@@ -1,5 +1,55 @@
 # Changelog
 
+## 1.8.5-a
+
+yap takes any colours you like, the soundboard gets sounds from links and pictures, and
+the equalizer, mixer and footer are easier to read and arrange. yap is still an alpha.
+
+### Themes
+
+- **Change every colour.** **Settings › Appearance** has a set of ready-made themes, and
+  each one can be edited layer by layer: window, panels, menus, text, accent, levels and more.
+- **Themes from the store.** Search [Open VSX](https://open-vsx.org), which holds the themes
+  made for VS Code, and install one with a click. Each one links to its source.
+- **Your own themes.** Save as many as you like, and copy, rename, export and import them.
+
+### Soundboard
+
+- **Sounds from links.** **From a link** takes a sound from YouTube and the other sites
+  [yt-dlp](https://github.com/yt-dlp/yt-dlp) knows, with its picture. It is an add-on: yap
+  gets it only when you ask, and can update or remove it. Only take sounds you have the right to use.
+- **Pictures.** Give any sound a picture: right-click it, or drop a picture on it.
+- **Better trimming.** Scroll to zoom into the wave, type an exact start and end, and use
+  the scissors to keep only that part of the file.
+
+### Equalizer
+
+- **A new display.** The spectrum is drawn like the lights of a hardware meter, with a thin
+  curve and numbered bands over it, and the chosen band's values in large type.
+- **One key per band.** Bands, shapes and slopes have their own keys under the graph.
+
+### Mixer
+
+- **It uses the window it has.** Strips grow and shrink to fit, or stay small, medium or large.
+- **Place it.** Put the strips to the left, middle or right, and the master levels on either
+  side. The view button under the levels has all of it.
+
+### Footer
+
+- **The delay has its own place.** It is apart from the power button: move it or hide it.
+- **Just drag.** Pull any part to the left, middle or right of the footer. A mark shows
+  where it will land, and Esc puts it back.
+
+### Right-click the logo
+
+- **A short menu.** Check for updates, see what's new, open Settings, report a problem
+  or quit yap.
+
+### Credits
+
+- **Links to the work of others.** Whatever yap gets from the web, or is built on, now links
+  to where it comes from. **Settings › About** lists it.
+
 ## 1.8.0-a
 
 yap rebuilds its equalizer with an accurate spectrum and dynamic bands, shows only
