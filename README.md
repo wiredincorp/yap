@@ -16,23 +16,22 @@ yap cleans up your mic before anyone hears it. Pick your mic, add effects or
 your own plugins, and Discord, OBS and your games hear the result. It is free,
 for Windows 11.
 
-**Version 1.6.0-a** · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
+**Version 1.7.0-a** · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
 
 > [!NOTE]
 > yap is in **alpha**. It works day to day, but expect rough edges and changes
 > between builds. Please [report bugs and ideas](https://github.com/wiredincorp/yap/issues).
 
-## New in 1.6
+## New in 1.7
 
-- **A new app.** Same yap underneath, with your settings, presets and sounds.
-- **Opens about twice as fast**: 0.25 seconds instead of 0.57 on the same PC.
-- **Smaller and simpler to install**: about 47 MB instead of 212 MB, and no .NET.
-- **Tabs at the top** for Mic, Headphones, Mixer and Soundboard.
-- **Long effect lists scroll**, and the wheel over an effect's icon sets its amount.
+- **Fewer dropouts and freezes.** A stuck plugin or driver no longer stops yap.
+- **Virtual cable setup.** Get VB-CABLE from the guide, and yap sets it up for you.
+- **Apps show up in the mixer by themselves**, at zero until you share them.
+- **Pitch effect**, up to two octaves higher or lower.
+- **Fits small windows**, with compact lists and a mixer that turns into a list.
+- **Asks about new mics** once, and never switches by itself.
 
-- **A setup guide** with a mic level check and a sound check.
-
-### Why a new app?
+### Why a new app in 1.6?
 
 The old window was built with Microsoft's WinUI. We replaced it with
 [GPUI](https://www.gpui.rs), which draws straight on your graphics card. That is
@@ -117,7 +116,7 @@ The screenshots use sample data.
 
 ## Install
 
-1. Get `yap-setup-1.6.0-a-x64-unsigned.exe` from
+1. Get `yap-setup-1.7.0-a-x64-unsigned.exe` from
    [Releases](https://github.com/wiredincorp/yap/releases).
 2. Run it. It installs for your account only, with no admin prompt.
 3. Windows may ask you to confirm, because the installer is not code-signed yet.

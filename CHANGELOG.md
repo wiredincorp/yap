@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.7.0-a
+
+yap cuts out and freezes less, sets up your virtual cable for you, and fits into
+much smaller windows. yap is still an alpha.
 
 ### Fewer dropouts
 
@@ -35,7 +38,7 @@
 - **Hide from the mixer**, in the menu of a strip, keeps an app out. **Hidden apps**
   brings it back. Parts of Windows start out hidden.
 - **Pitch effect.** Makes a voice higher or lower, up to two octaves either way. It
-  adds about 10 ms of delay. Older versions of yap can't open a preset that uses it.
+  adds about 10 ms of delay. Older versions of yap can't open an effect list with it.
 - **Works in much smaller windows**, down to 330 by 340. The tabs become one menu,
   and the mixer turns into a list.
 - **Compact lists.** Effects, sounds, plugins, menus and mixer strips take less room in
