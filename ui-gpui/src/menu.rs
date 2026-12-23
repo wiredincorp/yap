@@ -13,6 +13,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::app::{ChainTarget, Edit, EditTarget, MainTab, SettingsTab, YapApp};
+use crate::cable_install::{Offer, Purpose};
 use crate::cables;
 use crate::chain_types::{EffectConfig, EffectKind, PluginRef};
 use crate::hotkeys;
@@ -33,6 +34,8 @@ pub enum MenuKind {
     /// How the soundboard shows its sounds.
     BoardView,
     Input,
+    /// Ways to get another virtual mic.
+    MoreCables,
     Output,
     Preset,
     AddEffect,
@@ -59,6 +62,9 @@ pub enum MenuKind {
     /// A sound to give a hotkey.
     HotkeySound,
 }
+
+/// The section of the cables other apps hear yap through.
+const VIRTUAL_MIC: &str = "Virtual mic";
 
 pub struct Menu {
     pub kind: MenuKind,
@@ -101,6 +107,8 @@ pub enum Action {
     /// Shows an app in the mixer or hides it.
     ShowApp(String, bool),
     UseCable(String),
+    GetCable(Offer),
+    FixCable,
     StopCable,
     LoadPreset(String),
     LoadStarter(usize),
@@ -360,34 +368,42 @@ impl YapApp {
         items
     }
 
+    /// The virtual mics that can be had.
+    fn cable_offer_items(&self) -> Vec<Item> {
+        self.cable_offers()
+            .into_iter()
+            .map(|offer| {
+                let title = format!("Get {}", offer.name());
+                item(VIRTUAL_MIC, title, Action::GetCable(offer))
+                    .detail(self.offer_detail(offer))
+                    .icon("icons/popout.svg")
+            })
+            .collect()
+    }
+
+    /// Whether the heading of the virtual mics has a plus: with one installed,
+    /// others are not suggested in the list itself.
+    fn has_more_cables(&self) -> bool {
+        !self.cable_choices().is_empty() && !self.cable_offers().is_empty()
+    }
+
     fn cable_items(&self) -> Vec<Item> {
-        const SECTION: &str = "Virtual mic";
+        const SECTION: &str = VIRTUAL_MIC;
         let used = self.cable_in_use();
-        let mut items: Vec<Item> = cables::find(&self.devices)
+        let mut items: Vec<Item> = self
+            .cable_choices()
             .into_iter()
             .map(|cable| {
-                let on = used.as_ref() == Some(&cable);
-                item(
-                    SECTION,
-                    cable.name.clone(),
-                    Action::UseCable(cable.playback_id),
-                )
-                .detail(format!("Other apps pick “{}”", cable.recording_name))
-                .checked(on)
-                .icon("icons/cable.svg")
+                item(SECTION, cable.name, Action::UseCable(cable.playback_id))
+                    .detail(cable.detail)
+                    .checked(cable.on)
+                    .icon("icons/cable.svg")
             })
             .collect();
         if items.is_empty() {
-            items.push(
-                item(
-                    SECTION,
-                    "Get VB-Audio Cable",
-                    Action::OpenUrl("https://vb-audio.com/Cable/"),
-                )
-                .detail("Free. Install it, then restart Windows")
-                .icon("icons/popout.svg"),
-            );
-        } else if used.is_some() {
+            items = self.cable_offer_items();
+        }
+        if used.is_some() {
             items.push(
                 item(SECTION, "Stop sending to it", Action::StopCable)
                     .detail("yap plays to your normal output again")
@@ -443,6 +459,7 @@ impl YapApp {
                 ));
                 items
             }
+            MenuKind::MoreCables => self.cable_offer_items(),
             MenuKind::Output => {
                 let mut items = self.device_items(
                     "Speakers and headphones",
@@ -1171,6 +1188,8 @@ impl YapApp {
             Action::App(patch) => self.engine.request("apps", "apps.set", patch),
             Action::ShowApp(exe, on) => self.show_app(&exe, on),
             Action::UseCable(id) => self.use_cable(&id),
+            Action::GetCable(offer) => self.get_cable(offer, Purpose::Microphone, cx),
+            Action::FixCable => self.fix_cable(),
             Action::StopCable => self.stop_cable(),
             Action::LoadPreset(name) => {
                 self.engine
@@ -1583,6 +1602,7 @@ impl YapApp {
             list = list.child(self.render_swatches(&items, menu.index, cx, p));
         }
         let mut section = "";
+        let more_cables = self.has_more_cables();
         for (index, item) in items
             .iter()
             .enumerate()
@@ -1607,13 +1627,17 @@ impl YapApp {
                         )
                     })
                     .when(header, |el| {
+                        let plus = more_cables && item.section == VIRTUAL_MIC;
                         el.child(
                             text(item.section, 11.0, p.text_tertiary)
                                 .h(px(SECTION))
-                                .px_2()
+                                .pl_2()
+                                .pr_1()
                                 .flex()
                                 .items_center()
-                                .font_weight(FontWeight::SEMIBOLD),
+                                .justify_between()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .when(plus, |el| el.child(self.render_more_cables(cx, p))),
                         )
                     })
                     .child(self.render_row(format!("menu {index}"), item, highlighted, cx, p)),
@@ -1679,6 +1703,28 @@ impl YapApp {
                         .child(div().relative().flex_1().min_h_0().child(list)),
                 ),
         )
+    }
+
+    /// The plus beside the virtual mics.
+    fn render_more_cables(&self, cx: &mut Context<Self>, p: Palette) -> impl IntoElement + use<> {
+        div()
+            .id("more-cables")
+            .size(px(24.0))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |s| s.bg(p.quiet_hover_bg))
+            .tooltip(move |_, cx| {
+                cx.new(|_| crate::ui::Tip("Get another virtual mic".into(), p))
+                    .into()
+            })
+            .child(icon("icons/plus.svg", px(14.0), p.text_secondary))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.run(Action::Open(MenuKind::MoreCables), window, cx);
+                cx.notify();
+            }))
     }
 
     fn render_filter(

@@ -18,8 +18,9 @@ use tokio::time::Instant;
 
 use super::lifecycle::{RETRY_INTERVAL, Redirect};
 use super::reconnect::{self, Resolution};
-use super::{AudioStatus, Controller};
+use super::{AudioStatus, CLOSE_LIMIT, Controller, OPEN_LIMIT, UNANSWERED};
 use crate::meters::AnalysisMemory;
+use crate::patience::Patience;
 use crate::settings::{
     EngineOptions, HeadphoneSettings, HeadphoneSettingsPatch, MovedWindowsOutput, PatchEffect,
 };
@@ -48,6 +49,9 @@ pub(super) struct HeadphonePath {
     /// It is moved once per start, so a later change by the user stands.
     routed: Option<u64>,
     failures: mpsc::UnboundedSender<(u64, AudioError)>,
+    opening: Patience,
+    /// The devices last opened, to not try the same again while that hangs.
+    opened: Option<(String, String)>,
 }
 
 impl HeadphonePath {
@@ -63,6 +67,8 @@ impl HeadphonePath {
             generation: 0,
             routed: None,
             failures,
+            opening: Patience::default(),
+            opened: None,
         }
     }
 
@@ -117,7 +123,8 @@ impl HeadphonePath {
         self.analysis.publish(None);
         if let Some(running) = self.running.take() {
             // Dropping joins the stream threads, which can take a moment.
-            let _ = tokio::task::spawn_blocking(move || drop(running)).await;
+            let closing = Patience::default();
+            let _ = closing.run(CLOSE_LIMIT, move || drop(running)).await;
             info!("headphones stopped");
         }
     }
@@ -266,6 +273,13 @@ impl Controller {
             self.headphones.stop().await;
         }
 
+        let devices = Some((source.clone(), output.clone()));
+        if self.headphones.opening.busy() && self.headphones.opened == devices {
+            self.headphones.error = Some(UNANSWERED.to_owned());
+            self.headphones.retry_at = Some(Instant::now() + RETRY_INTERVAL);
+            return;
+        }
+        self.headphones.opened = devices;
         let options = EngineOptions::AUTO;
         let config = PassthroughConfig {
             chain: settings.chain.clone(),
@@ -289,13 +303,15 @@ impl Controller {
         self.headphones.generation += 1;
         let generation = self.headphones.generation;
         let failures = self.headphones.failures.clone();
-        let started = tokio::task::spawn_blocking(move || {
-            Passthrough::start(config, move |error| {
-                let _ = failures.send((generation, error));
+        let opening = self.headphones.opening.clone();
+        let started = opening
+            .run(OPEN_LIMIT, move || {
+                Passthrough::start(config, move |error| {
+                    let _ = failures.send((generation, error));
+                })
             })
-        })
-        .await
-        .expect("starting the headphones does not panic");
+            .await
+            .unwrap_or_else(|_| Err(AudioError::new(UNANSWERED)));
         match started {
             Ok(running) => {
                 let streams = running.info();

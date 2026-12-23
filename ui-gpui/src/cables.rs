@@ -24,6 +24,8 @@ fn is_cable(device: &str) -> bool {
         || (device.contains("vb-audio") && device.contains("cable"))
         || device.contains("virtual audio cable")
         || device.contains("virtual cable")
+        // yap's own driver, which is not released yet.
+        || device.contains("yap virtual")
 }
 
 /// Splits "Speakers (Steam Streaming Microphone)" into label and device.
@@ -115,8 +117,15 @@ pub fn find(devices: &[AudioDeviceInfo]) -> Vec<Cable> {
     for side in &playback {
         let (label, device) = split_name(&side.name);
         let same = |d: &&&AudioDeviceInfo| split_name(&d.name).1.eq_ignore_ascii_case(device);
-        let alone =
-            playback.iter().filter(same).count() == 1 && recording.iter().filter(same).count() == 1;
+        // VB-CABLE has a second playback side for 16 channels, into the same
+        // recording side: the plain one is the one to use.
+        let wide = |d: &AudioDeviceInfo| split_name(&d.name).0.to_lowercase().contains("16 ch");
+        if wide(side) && playback.iter().filter(same).any(|d| !wide(d)) {
+            continue;
+        }
+        let sides = playback.iter().filter(same).filter(|d| !wide(d)).count();
+        let single = recording.iter().filter(same).count() == 1;
+        let alone = single && sides <= 1;
         // Several lines on one device ("Line 1", "Line 2") pair by label.
         let other = recording
             .iter()
@@ -201,6 +210,28 @@ mod tests {
         assert_eq!(
             cables[0].recording_name,
             "Microphone (Steam Streaming Microphone)"
+        );
+        // As VB-CABLE installs since 2024, and as yap's own driver will.
+        let cables = find(&[
+            device("render", "CABLE In 16 Ch (VB-Audio Virtual Cable)"),
+            device("render", "CABLE Input (VB-Audio Virtual Cable)"),
+            device("capture", "CABLE Output (VB-Audio Virtual Cable)"),
+            device("render", "yap Send (yap Virtual Audio)"),
+            device("capture", "yap Virtual Mic (yap Virtual Audio)"),
+        ]);
+        let found: Vec<_> = cables
+            .iter()
+            .map(|c| (c.name.as_str(), c.playback_id.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "VB-Audio Virtual Cable",
+                    "render:CABLE Input (VB-Audio Virtual Cable)"
+                ),
+                ("yap Virtual Audio", "render:yap Send (yap Virtual Audio)"),
+            ]
         );
         assert_eq!(
             split_name("Speakers (Realtek(R) Audio)"),

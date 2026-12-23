@@ -1252,8 +1252,8 @@ async fn a_saved_input_is_found_by_name_or_falls_back_with_a_notice() {
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(saved["audio"]["captureDeviceId"], id, "the new ID is saved");
 
-    // Neither the ID nor the name is there: the default runs, with a notice,
-    // and the saved device is kept for when it returns.
+    // Neither the ID nor the name is there: yap waits for that microphone and
+    // says so, and never records from another one.
     std::fs::write(
         &path,
         json!({ "version": 1, "audio": {
@@ -1282,16 +1282,40 @@ async fn a_saved_input_is_found_by_name_or_falls_back_with_a_notice() {
         state["settings"]["captureDeviceName"],
         "Not A Real Microphone (yap test)"
     );
-    if let Some(default) = inputs.iter().find(|d| d["isDefault"] == true)
-        && state["status"] == "running"
-    {
-        assert_eq!(state["streams"]["capture"]["deviceId"], default["id"]);
-    }
+    assert_eq!(state["status"], "recovering", "{state}");
+    assert_eq!(state["streams"], Value::Null);
+    assert_eq!(state["error"], fallbacks[0]["message"]);
     client
         .request(json!({ "id": 5, "method": "audio.stop" }))
         .await;
     server.stop().await;
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Only reads: setting a cable up would change this machine's devices.
+#[tokio::test]
+async fn cables_are_listed_and_only_a_cable_can_be_prepared() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    let hello = client
+        .request(json!({ "id": 1, "method": "engine.hello" }))
+        .await;
+    let capabilities = hello["result"]["capabilities"].as_array().unwrap();
+    assert!(capabilities.contains(&json!("cables.v1")), "{hello}");
+    let listed = client
+        .request(json!({ "id": 2, "method": "cables.list" }))
+        .await;
+    for cable in listed["result"]["cables"].as_array().expect("a list") {
+        assert!(cable["playback"]["id"].is_string(), "{cable}");
+        assert!(cable["problems"].is_array(), "{cable}");
+    }
+    let refused = client
+        .request(
+            json!({ "id": 3, "method": "cables.prepare", "params": { "playbackId": "{none}" } }),
+        )
+        .await;
+    assert!(refused["error"]["message"].is_string(), "{refused}");
+    server.stop().await;
 }
 
 #[tokio::test]

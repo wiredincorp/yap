@@ -464,39 +464,46 @@ mod tests {
                 Ok(())
             }
         }
+        let interval = Duration::from_millis(150);
         let state = Arc::new(Mutex::new((0.6, Vec::new())));
         let endpoint = Shared(Arc::clone(&state));
         let (sender, inbox) = mpsc::channel();
         let app = {
             let state = Arc::clone(&state);
             thread::spawn(move || {
-                // Twenty steps down within a few ms, as automatic gain does.
+                // Twenty steps down, as automatic gain does. A busy machine can
+                // stretch the few ms this takes, so the burst is timed.
+                let began = Instant::now();
                 for step in 1..=20 {
                     let level = 0.6 - step as f32 * 0.01;
                     state.lock().unwrap().0 = level;
                     sender.send(Notice::Changed { level, ours: false }).unwrap();
                     thread::sleep(Duration::from_millis(1));
                 }
-                thread::sleep(Duration::from_millis(400));
+                let burst = began.elapsed();
+                // Long enough for the last restore, however late it runs.
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while state.lock().unwrap().0 != 0.6 && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
                 sender.send(Notice::Stop).unwrap();
+                burst
             })
         };
         let mut events = Vec::new();
-        hold(
-            &endpoint,
-            Some(0.6),
-            &inbox,
-            Duration::from_millis(150),
-            &mut |event| events.push(event),
-        );
-        app.join().unwrap();
+        hold(&endpoint, Some(0.6), &inbox, interval, &mut |event| {
+            events.push(event)
+        });
+        let burst = app.join().unwrap();
         let restores = events
             .iter()
             .filter(|event| matches!(event, LockEvent::Restored { .. }))
             .count();
+        // The first at once, one per interval while it lasts, and a last one.
+        let most = 2 + (burst.as_millis() / interval.as_millis()) as usize;
         assert!(
-            (1..=2).contains(&restores),
-            "a burst within one interval costs one or two restores, not one per step: {events:?}"
+            (1..=most).contains(&restores),
+            "a burst of {burst:?} costs at most {most} restores, not one per step: {events:?}"
         );
         let (level, _) = &*state.lock().unwrap();
         assert_eq!(*level, 0.6, "the user's level is back once the app stops");

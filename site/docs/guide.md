@@ -12,8 +12,8 @@ yap looks for updates by itself. When one is ready, a blue button takes the plac
 
 The first time you open yap, a short guide walks you through these steps. Open it again from **Settings › About**.
 
-1. Click the mic button at the bottom left. Pick your microphone.
-2. In the same place, pick your virtual mic. This is the virtual cable that carries your voice to other apps. If you have none, install [VB-CABLE](https://vb-audio.com/Cable/), which is free.
+1. Click the mic button at the bottom left. Pick your microphone. When you plug in a new one later, yap asks whether to switch to it.
+2. In the same place, pick your virtual mic. This is the virtual cable that carries your voice to other apps. If you have none, choose **Get VB-CABLE** there: yap downloads it, opens its setup and picks it for you. If you have one, the **+** beside **Virtual mic** gets another. VB-CABLE is a donationware by VB-Audio, [www.vb-cable.com](https://www.vb-cable.com/).
 3. Press **Start** at the bottom right and speak. The **In** and **Out** bars should move.
 
 To hear yourself, turn on the headphones button beside the meters. Wear headphones, or your speakers will feed back into the mic.
@@ -74,7 +74,7 @@ Set these in **Settings › Hotkeys**. Choose **Add**, then press the keys or a 
 - **Voice:** mute, push to talk, hear yourself, mic effects and headphone effects.
 - **Soundboard:** stop all sounds, and one for each sound.
 
-Inside yap, `Ctrl+1` to `Ctrl+4` switch tabs, `Ctrl+K` searches everything, `Ctrl+,` the gear or a click on the yap logo opens Settings, and `Esc` goes back. `Ctrl +` and `Ctrl -` change the size of everything, up to 150%.
+Inside yap, `Ctrl+1` to `Ctrl+4` switch tabs, `Ctrl+K` searches everything, `Ctrl+,`, the gear or a click on the yap logo opens Settings, and `Esc` goes back. `Ctrl +` and `Ctrl -` change the size of everything, up to 150%.
 
 In a small window the tabs become a menu at the top left. To fit more on screen at any size, set **Settings › Appearance › Lists** to **Compact**.
 

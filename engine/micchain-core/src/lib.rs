@@ -10,6 +10,7 @@ pub mod apps;
 pub mod asio;
 pub mod cable;
 mod cable_meter;
+pub mod cable_setup;
 pub mod chain;
 mod com;
 pub mod denoise;

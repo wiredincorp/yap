@@ -13,6 +13,7 @@ use std::time::Duration;
 use crate::host::{CrashSite, PluginHost};
 use crate::level_check::{LevelCheck, LevelReading};
 use crate::meters::{AnalysisMemory, MeterDescriptor, MeterMemory};
+use crate::patience::{GaveUp, Patience};
 use crate::plugin_chain::{PluginManager, PluginStatus};
 use crate::presets::PresetStore;
 use micchain_core::cable::CableDelay;
@@ -21,7 +22,7 @@ use micchain_core::chain::ChainUpdate;
 use micchain_core::devices::{AudioDevice, DataFlow, DeviceService};
 use micchain_core::dsp::{InputChannels, db_to_gain};
 use micchain_core::passthrough::{
-    AudioError, CableHearing, Passthrough, PassthroughConfig, PassthroughInfo, StreamInfo,
+    AudioError, CableHearing, Passthrough, PassthroughConfig, PassthroughInfo, StreamInfo, trials,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -39,8 +40,10 @@ mod gain_lock;
 mod headphones;
 mod lifecycle;
 mod mixes;
+mod quick;
 pub use gain_lock::GainLockState;
 use gain_lock::{EventEffect, GainLockKeeper, Plan};
+use quick::Quick;
 mod sound_check;
 use headphones::HeadphonePath;
 pub use headphones::HeadphoneState;
@@ -53,13 +56,28 @@ use lifecycle::{
 };
 use reconnect::{DeviceFallback, Resolution};
 
+/// How long devices may take. Healthy ones need well under a second; trying
+/// out exclusive mode or waking a Bluetooth headset takes a few.
+const OPEN_LIMIT: Duration = Duration::from_secs(20);
+const CLOSE_LIMIT: Duration = Duration::from_secs(10);
+/// The monitor or an output of one of the user's mixes.
+const OUTPUT_LIMIT: Duration = Duration::from_secs(8);
+/// How long a client waits for the state before it gets the last one.
+const STATE_LIMIT: Duration = Duration::from_secs(4);
+const UNANSWERED: &str = "the device's driver isn't responding. yap keeps trying. If it stays like this, unplug the device and plug it in again, or restart Windows";
+
 /// How often levels and counters are pushed to clients while audio runs.
 const METER_INTERVAL: Duration = Duration::from_millis(25);
 /// Spectrum and stage meter updates for the effect editors: about 30 a second.
 const ANALYSIS_INTERVAL: Duration = Duration::from_millis(33);
 
-/// Windows reports one device change as a burst of notifications.
+/// Windows reports one device change as a burst of notifications: act after
+/// this much quiet.
 const DEVICE_CHANGE_SETTLE: Duration = Duration::from_millis(300);
+/// The same while audio waits for a device to come back.
+const WAITING_SETTLE: Duration = Duration::from_millis(100);
+/// Notifications that never pause must not hold audio up.
+const DEVICE_CHANGE_SETTLE_MAX: Duration = Duration::from_secs(1);
 
 /// How long a cable check keeps listening after the last request for it.
 const CABLE_CHECK_SPAN: Duration = Duration::from_secs(5);
@@ -103,8 +121,8 @@ pub struct AudioState {
     /// suppression in inline mode. Not in the measured latency, like plugin
     /// latency; 0 while stopped.
     pub effect_latency_samples: u32,
-    /// Saved devices that are not the ones in use, with why. Empty when every
-    /// saved device was found.
+    /// Chosen devices that are missing, which audio waits for. Empty when
+    /// every chosen device was found, or audio still runs on it.
     pub device_fallbacks: Vec<DeviceFallback>,
     /// The headphone path, which runs independently of the microphone.
     pub headphones: HeadphoneState,
@@ -176,6 +194,7 @@ pub enum PresetCommand {
 /// Cloneable handle to the controller task.
 #[derive(Clone)]
 pub struct AudioHandle {
+    quick: Arc<Quick>,
     commands: mpsc::Sender<Command>,
     enabled: watch::Receiver<bool>,
     meters: MeterDescriptor,
@@ -223,7 +242,15 @@ impl AudioHandle {
         self.ask(|reply| Command::Preset(command, reply)).await
     }
     pub async fn state(&self) -> Option<AudioState> {
-        self.ask(Command::GetState).await
+        // While the controller loads a plugin or opens a device, the state it
+        // published last is better than none.
+        match tokio::time::timeout(STATE_LIMIT, self.ask(Command::GetState)).await {
+            Ok(state) => state,
+            Err(_) => match self.quick.last() {
+                Some(state) => Some(state),
+                None => self.ask(Command::GetState).await,
+            },
+        }
     }
 
     /// Devices, formats, the buffer plan, counters and plugins, as text.
@@ -270,6 +297,23 @@ impl AudioHandle {
     }
 
     pub async fn configure(&self, patch: AudioSettingsPatch) -> Option<Result<AudioState, String>> {
+        self.mute_early(&patch);
+        self.configure_in_turn(patch).await
+    }
+
+    /// Mutes or unmutes at once if `patch` asks for that; the rest of it, and
+    /// saving it, still takes [`Self::configure_in_turn`].
+    pub fn mute_early(&self, patch: &AudioSettingsPatch) {
+        if let Some(muted) = patch.muted {
+            self.quick.mute(muted);
+        }
+    }
+
+    /// Like [`Self::configure`], for a patch that had its [`Self::mute_early`].
+    pub async fn configure_in_turn(
+        &self,
+        patch: AudioSettingsPatch,
+    ) -> Option<Result<AudioState, String>> {
         self.ask(|reply| Command::Configure(patch, reply)).await
     }
 
@@ -361,6 +405,18 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
     let analysis = config.analysis.descriptor();
     let headphone_analysis = config.headphone_analysis.descriptor();
     let mixer_analysis = config.mixer_analysis.descriptor();
+    let trials_path = config
+        .settings_path
+        .as_ref()
+        .map(|path| path.with_file_name("exclusive-periods.json"));
+    let trials: Vec<trials::Trial> = trials_path
+        .as_ref()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .unwrap_or_default();
+    if !trials.is_empty() {
+        trials::remember(trials);
+    }
     let presets = PresetStore::open(
         config
             .settings_path
@@ -379,7 +435,14 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
     let mut plugins = PluginManager::new(host.clone(), folder, config.plugin_probe);
     plugins.recover(last_crash, &settings.chain);
     let compat = plugins.compat();
+    let quick = Arc::new(Quick::default());
     let controller = Controller {
+        quick: Arc::clone(&quick),
+        opening: Patience::default(),
+        opened: None,
+        monitor_opening: Patience::default(),
+        monitor_opened: None,
+        plugin_hung: false,
         plugins,
         last_plugin_save: Instant::now(),
         meters: config.meters,
@@ -388,6 +451,8 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
         presets,
         settings,
         settings_path: config.settings_path,
+        trials_saved: trials::remembered(),
+        trials_path,
         devices: config.devices,
         events: config.events,
         running: None,
@@ -418,6 +483,7 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
         config.device_changes,
     ));
     Ok(AudioHandle {
+        quick,
         commands,
         enabled,
         meters: descriptor,
@@ -429,7 +495,18 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
     })
 }
 
+/// The devices a path was opened with: input, output and ASIO driver.
+type OpenedWith = (Option<String>, Option<String>, Option<String>);
+
 struct Controller {
+    quick: Arc<Quick>,
+    opening: Patience,
+    /// What was opened last, to not try the same again while that hangs.
+    opened: Option<OpenedWith>,
+    monitor_opening: Patience,
+    monitor_opened: Option<Option<String>>,
+    /// Whether clients were told that a plugin hangs.
+    plugin_hung: bool,
     plugins: PluginManager,
     last_plugin_save: Instant,
     meters: MeterMemory,
@@ -438,6 +515,9 @@ struct Controller {
     presets: PresetStore,
     settings: AudioSettings,
     settings_path: Option<PathBuf>,
+    /// Where the answers of exclusive-mode trials are kept, and what it holds.
+    trials_path: Option<PathBuf>,
+    trials_saved: Vec<trials::Trial>,
     devices: Arc<DeviceService>,
     events: broadcast::Sender<Arc<str>>,
     running: Option<Passthrough>,
@@ -486,6 +566,8 @@ impl Controller {
         let mut analysis = tokio::time::interval(ANALYSIS_INTERVAL);
         analysis.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
+        // For clients that connect while plugins load and devices open.
+        self.quick.publish(&self.state());
         // Bring the path up if it was enabled when the engine last ran.
         if self.settings.enabled {
             self.reconcile().await;
@@ -495,6 +577,7 @@ impl Controller {
             if self.settings.headphones.enabled {
                 self.reconcile_headphones().await;
             }
+            self.publish_state();
         }
         // Puts Windows' output back if the engine stopped without doing so.
         self.sync_windows_output().await;
@@ -645,10 +728,18 @@ impl Controller {
                 () = device_changes.notified() => {
                     // Let the burst settle, then check whether the devices we
                     // should be using are still the ones we are using.
+                    let latest = Instant::now() + DEVICE_CHANGE_SETTLE_MAX;
+                    let quiet = if self.settings.enabled && self.running.is_none() {
+                        WAITING_SETTLE
+                    } else {
+                        DEVICE_CHANGE_SETTLE
+                    };
                     loop {
+                        let settled = latest.min(Instant::now() + quiet);
                         tokio::select! {
+                            biased;
+                            () = tokio::time::sleep_until(settled) => break,
                             () = device_changes.notified() => {}
-                            () = tokio::time::sleep(DEVICE_CHANGE_SETTLE) => break,
                         }
                     }
                     self.invalidate_defaults();
@@ -665,6 +756,7 @@ impl Controller {
                 }
                 () = async { tokio::time::sleep_until(retry_at.unwrap()).await }, if retry_at.is_some() => {
                     if self.lifecycle.retry_due(self.settings.enabled, Instant::now()) {
+                        self.invalidate_defaults();
                         self.reconcile().await;
                     }
                 }
@@ -675,11 +767,22 @@ impl Controller {
                     micchain_core::mix::Bus::get().spectrum(|frame| mixer.publish(frame));
                     self.headphones.publish_analysis();
                 }
-                _ = meters.tick(), if self.running.is_some() || self.headphones.is_running() || self.plugin_state_dirty || self.plugins.has_loaded() => {
+                _ = meters.tick(), if self.running.is_some() || self.headphones.is_running() || self.plugin_state_dirty || self.plugins.has_loaded() || self.plugins.is_waiting() => {
                     self.headphones.tidy();
                     let faulted = self.plugins.take_faults();
                     if !faulted.is_empty() {
                         self.contain(faulted).await;
+                    }
+                    if self.plugins.take_ready() {
+                        info!("plugins that waited go into the chain now");
+                        if let Err(error) = self.set_chain(self.settings.chain.clone()).await {
+                            warn!("could not put them in: {error}");
+                        }
+                    }
+                    let hung = self.plugins.host().is_hung();
+                    if hung != self.plugin_hung {
+                        self.plugin_hung = hung;
+                        self.publish_state();
                     }
                     if self.plugins.host().take_dirty() {
                         self.plugin_state_dirty = true;
@@ -721,7 +824,7 @@ impl Controller {
                     }
                     // After the monitor, so a mix is never sent to it.
                     if let Some(running) = &mut self.running {
-                        self.mix_outputs.reconcile(running, &self.channels);
+                        self.mix_outputs.reconcile(running, &self.channels).await;
                     }
                 }
             }
@@ -812,27 +915,15 @@ impl Controller {
     }
 
     async fn resume_plugins(&mut self, id: Option<String>) {
-        let was_suspended = self.plugins.suspended().is_some();
         if !self.plugins.resume(id.as_deref()) {
             return;
         }
-        if !was_suspended {
-            // Only quarantined instances: load fresh ones into the running
-            // chain like any other edit, without interrupting the others.
-            if let Err(error) = self.set_chain(self.settings.chain.clone()).await {
-                warn!("could not retry plugins: {error}");
-            }
-            return;
+        // Loaded into the running chain like any other edit: plugins can take
+        // seconds to load, and the microphone keeps going meanwhile.
+        if let Err(error) = self.set_chain(self.settings.chain.clone()).await {
+            warn!("could not resume plugins: {error}");
+            self.publish_state();
         }
-        if self.running.is_some() {
-            // Reopen so the plugins are active from the first sample.
-            self.stop().await;
-            self.reconcile_quietly().await;
-        } else {
-            let removed = self.plugins.sync(&self.settings.chain).await;
-            self.plugins.release(removed);
-        }
-        self.publish_state();
     }
 
     /// Stops audio, saves plugin state and releases plugins: a clean exit.
@@ -840,7 +931,9 @@ impl Controller {
         self.stop().await;
         self.headphones_off().await;
         if let Some(lock) = self.gain_lock.stop() {
-            let _ = tokio::task::spawn_blocking(move || drop(lock)).await;
+            let _ = Patience::default()
+                .run(CLOSE_LIMIT, move || drop(lock))
+                .await;
         }
         let mut chain = self.settings.chain.clone();
         self.plugins.refresh_states(&mut chain).await;
@@ -1003,6 +1096,7 @@ impl Controller {
     fn publish_and_return_state(&self) -> AudioState {
         self.sync_enabled();
         let state = self.state();
+        self.quick.publish(&state);
         let line = Outgoing::event(event::AUDIO_STATE, json!(&state)).to_line();
         let _ = self.events.send(line.into());
         state
@@ -1028,7 +1122,18 @@ impl Controller {
                 *old = new.clone();
             }
         }
-        let mut effect = self.settings.apply(patch)?;
+        let asked = patch.muted;
+        let applied = self.settings.apply(patch);
+        if let Some(asked) = asked {
+            self.quick.settled(asked);
+        }
+        let muted = self.quick.muted(self.settings.muted);
+        if asked.is_some()
+            && let Some(running) = &self.running
+        {
+            running.set_muted(muted);
+        }
+        let mut effect = applied?;
         if matches!(effect, PatchEffect::Levels | PatchEffect::Monitoring)
             && let Some(running) = &self.running
             && needs_reopen(&running.info().capture, self.settings.input_channels())
@@ -1045,7 +1150,7 @@ impl Controller {
             PatchEffect::Levels | PatchEffect::Monitoring => {
                 if let Some(running) = &self.running {
                     running.set_gain(db_to_gain(self.settings.gain_db));
-                    running.set_muted(self.settings.muted);
+                    running.set_muted(muted);
                     running.set_monitor_gain(db_to_gain(self.settings.gain_db));
                     running.set_monitor_tap(self.settings.monitor_tap);
                     running.set_input_channels(self.settings.input_channels());
@@ -1160,7 +1265,9 @@ impl Controller {
         }
         if let Some(lock) = self.gain_lock.stop() {
             // Dropping joins the lock's thread, which unregisters from Windows.
-            let _ = tokio::task::spawn_blocking(move || drop(lock)).await;
+            let _ = Patience::default()
+                .run(CLOSE_LIMIT, move || drop(lock))
+                .await;
             info!("gain lock stopped");
         }
         if let Plan::Start { device_id, target } = plan {
@@ -1183,8 +1290,10 @@ impl Controller {
         {
             return Some(running.info().capture.device_id.clone());
         }
-        if let Some(id) = self.effective_settings().capture_device_id {
-            return Some(id);
+        if let Some(id) = &self.settings.capture_device_id {
+            // A missing input has no level to hold.
+            let missing = self.fallbacks.iter().any(|f| f.role == "capture");
+            return (!missing).then(|| id.clone());
         }
         self.refresh_defaults().await;
         self.defaults
@@ -1229,8 +1338,7 @@ impl Controller {
             render: &running.info().render.device_id,
             failed: running.has_failed(),
         });
-        let effective = self.effective_settings();
-        match main_action(&effective, self.defaults.as_ref(), streams) {
+        match main_action(&self.settings, self.defaults.as_ref(), streams) {
             MainAction::Stop => {
                 self.stop().await;
                 return;
@@ -1245,15 +1353,52 @@ impl Controller {
             }
             MainAction::Start => {}
         }
+        if self.settings.capture_device_id.is_none() {
+            // To tell whether the default input is safe to use.
+            self.refresh_defaults().await;
+        }
+        if let Some(reason) = self.waiting_for() {
+            if self.lifecycle.error.as_deref() != Some(reason.as_str()) {
+                warn!("{reason}");
+            }
+            self.lifecycle.waiting(reason, Instant::now());
+            // Loaded now, plugins do not hold audio up when the device is back.
+            let removed = self.plugins.sync(&self.settings.chain).await;
+            self.plugins.release(removed);
+            return;
+        }
         self.start().await;
+    }
+
+    /// Why audio cannot start yet: a chosen device is missing, or the Windows
+    /// default input is yap's own output.
+    fn waiting_for(&self) -> Option<String> {
+        if let Some(missing) = self.fallbacks.first() {
+            return Some(missing.message.clone());
+        }
+        if self.settings.capture_device_id.is_some() {
+            return None;
+        }
+        let defaults = self.defaults.as_ref()?;
+        hears_itself(
+            self.devices_seen.as_deref()?,
+            defaults.capture.as_deref()?,
+            self.settings
+                .render_device_id
+                .as_deref()
+                .or(defaults.render.as_deref())?,
+        )
+        .then(|| {
+            "The Windows default input is the other end of the cable yap plays into, so yap would only hear itself. Choose your microphone.".to_owned()
+        })
     }
 
     /// Finds each saved device in the current device list: by its ID, else by
     /// its name (Windows sometimes re-creates an endpoint under a new ID),
-    /// else not at all. A saved input that is not found falls back to the
-    /// Windows default with a notice. A saved output or monitor does not:
-    /// the default output is often speakers, and the microphone must not
-    /// start playing there unasked, so those keep retrying instead.
+    /// else not at all. A missing input or output is waited for, and never
+    /// replaced by another: that would send some other microphone to the
+    /// user's calls, or the microphone to their speakers. A stream that still
+    /// runs on a device Windows no longer lists (ASIO can) keeps running.
     async fn resolve_saved_devices(&mut self) {
         let settings = &self.settings;
         if settings.capture_device_id.is_none()
@@ -1268,6 +1413,18 @@ impl Controller {
         let Some(devices) = self.devices_seen.as_ref() else {
             return;
         };
+        let (live_capture, live_render) = self
+            .running
+            .as_ref()
+            .filter(|running| !running.has_failed())
+            .map(|running| {
+                let streams = running.info();
+                (
+                    streams.capture.device_id.clone(),
+                    streams.render.device_id.clone(),
+                )
+            })
+            .unzip();
         let mut fallbacks = Vec::new();
         let mut changed = false;
         let roles = [
@@ -1292,6 +1449,12 @@ impl Controller {
         ];
         for (role, flow, id, name) in roles {
             let Some(saved) = id.as_deref() else { continue };
+            let live = match role {
+                "capture" => live_capture.as_deref(),
+                "render" => live_render.as_deref(),
+                _ => None,
+            };
+            let waits = role != "monitor" && live != Some(saved);
             match reconnect::resolve(devices, flow, saved, name.as_deref()) {
                 Resolution::Exact { name: seen } => {
                     if name.as_deref() != Some(seen.as_str()) {
@@ -1309,19 +1472,16 @@ impl Controller {
                     *name = Some(seen);
                     changed = true;
                 }
-                Resolution::Ambiguous { count } if role == "capture" => {
+                Resolution::Ambiguous { count } if waits => {
                     fallbacks.push(DeviceFallback::new(role, name.as_deref(), Some(count)));
                 }
-                Resolution::Missing if role == "capture" => {
+                Resolution::Missing if waits => {
                     fallbacks.push(DeviceFallback::new(role, name.as_deref(), None));
                 }
                 Resolution::Ambiguous { .. } | Resolution::Missing => {}
             }
         }
         if fallbacks != self.fallbacks {
-            for fallback in &fallbacks {
-                warn!("{}", fallback.message);
-            }
             self.fallbacks = fallbacks;
         }
         if changed {
@@ -1329,28 +1489,39 @@ impl Controller {
         }
     }
 
-    /// The settings with each saved device that fell back replaced by the
-    /// default.
-    fn effective_settings(&self) -> AudioSettings {
-        let mut effective = self.settings.clone();
-        for fallback in &self.fallbacks {
-            match fallback.role {
-                "capture" => effective.capture_device_id = None,
-                "render" => effective.render_device_id = None,
-                _ => effective.monitor_device_id = None,
-            }
+    /// Keeps what exclusive-mode trials found, so no later start repeats them.
+    fn save_trials(&mut self) {
+        let found = trials::remembered();
+        if found == self.trials_saved {
+            return;
         }
-        effective
+        if let Some(path) = &self.trials_path
+            && let Ok(text) = serde_json::to_string_pretty(&found)
+            && let Err(error) = settings::write_atomically(path, text.as_bytes())
+        {
+            warn!("could not save {}: {error}", path.display());
+        }
+        self.trials_saved = found;
     }
 
     async fn start(&mut self) {
-        let effective = self.effective_settings();
         self.invalidate_defaults();
+        let devices = (
+            self.settings.capture_device_id.clone(),
+            self.settings.render_device_id.clone(),
+            self.settings.asio_driver.clone(),
+        );
+        if self.opening.busy() && self.opened.as_ref() == Some(&devices) {
+            self.lifecycle
+                .failed(UNANSWERED.to_owned(), None, Instant::now());
+            return;
+        }
+        self.opened = Some(devices);
         let options = self.settings.engine();
         let config = PassthroughConfig {
             chain: self.settings.chain.clone(),
-            capture_device: effective.capture_device_id,
-            render_device: effective.render_device_id,
+            capture_device: self.settings.capture_device_id.clone(),
+            render_device: self.settings.render_device_id.clone(),
             loopback: false,
             input_channels: self.settings.input_channels(),
             low_latency: options.low_latency,
@@ -1366,7 +1537,7 @@ impl Controller {
                 settings::CableDelay::Measure => CableDelay::Measure,
             },
             gain: db_to_gain(self.settings.gain_db),
-            muted: self.settings.muted,
+            muted: self.quick.muted(self.settings.muted),
         };
         let removed = self.plugins.sync(&self.settings.chain).await;
         self.plugins.release(removed);
@@ -1376,21 +1547,26 @@ impl Controller {
         let prefer_exclusive_cable = self.settings.preset() == settings::EnginePreset::Auto;
         // Opening endpoints blocks on COM and the audio service; the plugin
         // nodes are created there too, once the sample rate is known.
-        let started = tokio::task::spawn_blocking(move || {
-            Passthrough::start_with_cable_preference(
-                config,
-                prefer_exclusive_cable,
-                move |error| {
-                    let _ = failures.send((generation, error));
-                },
-                initial,
-            )
-        })
-        .await
-        .expect("starting audio does not panic");
+        let opening = self.opening.clone();
+        let started = opening
+            .run(OPEN_LIMIT, move || {
+                Passthrough::start_with_cable_preference(
+                    config,
+                    prefer_exclusive_cable,
+                    move |error| {
+                        let _ = failures.send((generation, error));
+                    },
+                    initial,
+                )
+            })
+            .await
+            .unwrap_or_else(|_| Err(AudioError::new(UNANSWERED)));
+        self.save_trials();
 
         match started {
             Ok(running) => {
+                self.quick
+                    .running(running.mute_switch(), self.settings.muted);
                 self.plugins
                     .started(&self.settings.chain, running.info().sample_rate)
                     .await;
@@ -1569,8 +1745,23 @@ impl Controller {
 
         self.stop_monitor();
         let gain = db_to_gain(self.settings.gain_db);
+        let opener = self.running.as_ref().unwrap().output_opener();
+        let opened =
+            if self.monitor_opening.busy() && self.monitor_opened.as_ref() == Some(&endpoint) {
+                Err(AudioError::new(UNANSWERED))
+            } else {
+                self.monitor_opened = Some(endpoint.clone());
+                let device = endpoint.clone();
+                self.monitor_opening
+                    .run(OUTPUT_LIMIT, move || {
+                        opener.monitor(device.as_deref(), gain)
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err(AudioError::new(UNANSWERED)))
+            };
+        let now = Instant::now();
         let running = self.running.as_mut().unwrap();
-        match running.attach_monitor(endpoint.as_deref(), gain) {
+        match opened.and_then(|opened| running.install_monitor(opened)) {
             Ok(()) => {
                 let monitor = &running.monitor_info().expect("monitor attached").device_id;
                 if endpoint.is_none()
@@ -1611,10 +1802,15 @@ impl Controller {
         self.analysis.publish(None);
         self.mixer_analysis.publish(None);
         if let Some(running) = self.running.take() {
+            self.quick.stopped();
             // Dropping joins the stream threads, which can take a moment.
-            let _ = tokio::task::spawn_blocking(move || drop(running)).await;
+            let closing = Patience::default();
+            let closed = closing.run(CLOSE_LIMIT, move || drop(running)).await;
             self.plugins.stopped();
-            info!("audio stopped");
+            match closed {
+                Err(GaveUp::TooSlow) => warn!("a device does not close; going on without it"),
+                _ => info!("audio stopped"),
+            }
         }
     }
 }
@@ -1626,6 +1822,21 @@ impl Controller {
 fn needs_reopen(capture: &StreamInfo, channels: InputChannels) -> bool {
     capture.asio_driver.is_some()
         && matches!(channels, InputChannels::Single(channel) if channel >= capture.channels)
+}
+
+/// Whether recording from `capture` while playing into `render` would feed
+/// yap its own output: they are the two sides of one virtual cable.
+fn hears_itself(devices: &[AudioDevice], capture: &str, render: &str) -> bool {
+    let recordings: Vec<_> = devices
+        .iter()
+        .filter(|device| device.flow == DataFlow::Capture)
+        .map(|device| (device.id.clone(), device.name.clone()))
+        .collect();
+    devices
+        .iter()
+        .find(|device| device.flow == DataFlow::Render && device.id == render)
+        .and_then(|cable| micchain_core::cable::recording_side(&cable.name, &recordings))
+        == Some(capture)
 }
 
 fn default_id(devices: &[AudioDevice], flow: DataFlow) -> Option<String> {
@@ -1657,6 +1868,37 @@ mod tests {
             exclusive_fallback: None,
             cable_recording: None,
         }
+    }
+
+    #[test]
+    fn only_the_other_end_of_the_cable_is_yaps_own_sound() {
+        let device = |id: &str, name: &str, flow| AudioDevice {
+            id: id.into(),
+            name: name.into(),
+            flow,
+            is_default: false,
+            is_default_communications: false,
+            mix_format: None,
+            shared_period: None,
+        };
+        let devices = [
+            device("mic", "Microphone (EVO8)", DataFlow::Capture),
+            device(
+                "steam-mic",
+                "Microphone (Steam Streaming Microphone)",
+                DataFlow::Capture,
+            ),
+            device(
+                "steam",
+                "Speakers (Steam Streaming Microphone)",
+                DataFlow::Render,
+            ),
+            device("speakers", "Speakers (EVO8)", DataFlow::Render),
+        ];
+        assert!(hears_itself(&devices, "steam-mic", "steam"));
+        assert!(!hears_itself(&devices, "mic", "steam"));
+        assert!(!hears_itself(&devices, "steam-mic", "speakers"));
+        assert!(!hears_itself(&devices, "steam-mic", "gone"));
     }
 
     #[test]

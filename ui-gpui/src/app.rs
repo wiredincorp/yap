@@ -16,6 +16,7 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
+use crate::cable_install::{CableStatus, Installer};
 use crate::cables::{self, Cable};
 use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, EqBand, EqShape};
 use crate::controls::{Meter, SLIDER_INSET, peak_to_meter};
@@ -31,6 +32,7 @@ use crate::ipc::{
 use crate::key_detector::KeyDetector;
 use crate::menu::MenuKind;
 use crate::menu::{Action, Menu, Search};
+use crate::new_input::NewInputs;
 use crate::plugin_host::PluginHost;
 use crate::plugins::Library;
 use crate::rows::{RowDrag, Rows, index_after_move};
@@ -282,6 +284,11 @@ pub struct YapApp {
     /// Levels of apps that are being shared, by executable: others, you.
     pub raising: HashMap<String, (f32, f32)>,
     pub guide: Option<Guide>,
+    pub cable_installer: Installer,
+    pub new_inputs: NewInputs,
+    /// The installed cables and what is wrong with them.
+    pub cable_states: Vec<CableStatus>,
+    asked_cables: Instant,
     pub sound_check: SoundCheck,
     pub level_check: LevelReading,
     asked_checks: Instant,
@@ -462,6 +469,10 @@ impl YapApp {
             strips: Strips::default(),
             raising: HashMap::new(),
             guide: None,
+            cable_installer: Installer::default(),
+            new_inputs: NewInputs::default(),
+            cable_states: Vec::new(),
+            asked_cables: long_ago,
             sound_check: SoundCheck::default(),
             level_check: LevelReading::default(),
             asked_checks: long_ago,
@@ -865,7 +876,7 @@ impl YapApp {
                 if tag == "hotkeys" {
                     // An engine from before it took them over.
                     self.hotkeys.refused.clear();
-                } else if !matches!(tag, "channels" | "levels" | "apps" | "sounds") {
+                } else if !matches!(tag, "channels" | "levels" | "apps" | "sounds" | "cables") {
                     self.say(error);
                 }
                 return;
@@ -935,6 +946,13 @@ impl YapApp {
                     self.level_check = reading;
                 }
             }
+            "cables" => {
+                self.cable_states =
+                    serde_json::from_value(value["cables"].clone()).unwrap_or_default();
+            }
+            "cable.prepared" => {
+                self.engine.request("cables", "cables.list", json!({}));
+            }
             "preset.load" => {
                 if let Ok(state) = serde_json::from_value(value) {
                     self.last_edit -= EDIT_SETTLE;
@@ -974,6 +992,9 @@ impl YapApp {
                     self.engine.request("presets", "presets.list", json!({}));
                     let volume = json!({ "volume": self.board.volume });
                     self.engine.send_fire_and_forget("sounds.volume", volume);
+                    self.engine.request("cables", "cables.list", json!({}));
+                    self.take_new_cable();
+                    self.look_for_new_inputs();
                 }
                 EngineEvent::Disconnected(reason) => {
                     self.link = reason;
@@ -983,7 +1004,12 @@ impl YapApp {
                     self.plugin_host.forget();
                 }
                 EngineEvent::AudioState(state) => self.take_state(state),
-                EngineEvent::DevicesChanged(devices) => self.devices = devices,
+                EngineEvent::DevicesChanged(devices) => {
+                    self.devices = devices;
+                    self.engine.request("cables", "cables.list", json!({}));
+                    self.take_new_cable();
+                    self.look_for_new_inputs();
+                }
                 EngineEvent::PluginEditorSize { id, width, height } => {
                     self.plugin_host.resized(&id, width, height);
                 }
@@ -1001,6 +1027,7 @@ impl YapApp {
             }
         }
         changed |= self.updater.poll();
+        changed |= self.poll_cables();
         if self
             .toast
             .as_ref()
@@ -1108,6 +1135,11 @@ impl YapApp {
                 self.engine.request("levelCheck", "level.check", json!({}));
             }
         }
+        // Windows does not say when someone moves a cable's level.
+        let watched = self.guide.is_some() || self.cable_problem().is_some();
+        if due(&mut self.asked_cables, if watched { 3_000 } else { 60_000 }) {
+            self.engine.request("cables", "cables.list", json!({}));
+        }
         let board = self.tab == MainTab::Soundboard && !self.settings_open;
         if due(
             &mut self.asked_sounds,
@@ -1168,8 +1200,18 @@ impl YapApp {
             .find(|c| c.playback_id.eq_ignore_ascii_case(&id))
     }
 
-    /// Feeds a cable, and keeps the output used until now for listening.
+    /// Sets a cable up, only where it needs it, and feeds it.
     pub fn use_cable(&mut self, playback_id: &str) {
+        self.engine.request(
+            "cable.prepared",
+            "cables.prepare",
+            json!({ "playbackId": playback_id }),
+        );
+        self.route_to_cable(playback_id);
+    }
+
+    /// Feeds a cable, and keeps the output used until now for listening.
+    pub fn route_to_cable(&mut self, playback_id: &str) {
         let cables = cables::find(&self.devices);
         let is_cable = |id: &str| {
             cables
@@ -1562,6 +1604,7 @@ impl YapApp {
         let slot = self.anchors.borrow().get("plugin").copied();
         // The editor is a window over ours: it must make way for anything on top of it.
         let covered = self.search.is_some()
+            || self.compact && self.new_inputs.is_asking()
             || self.guide.is_some()
             || self
                 .menu
@@ -1794,11 +1837,23 @@ impl YapApp {
         } else {
             "icons/win-max.svg"
         };
-        let pages = if tabs_fit {
-            self.render_tabs(cx, p).into_any_element()
-        } else {
-            self.render_page_picker(cx, p).into_any_element()
-        };
+        let tabs = tabs_fit.then(|| {
+            // In the middle of the window, or as near to it as the buttons at the right allow.
+            let (all, buttons) = if settings_open {
+                (100.0 * SettingsTab::ALL.len() as f32, 184.0)
+            } else {
+                (100.0 * MainTab::ALL.len() as f32, 218.0)
+            };
+            div()
+                .absolute()
+                .top_0()
+                .left(px(((width - all) / 2.0).min(width - buttons - all)))
+                .h_full()
+                .flex()
+                .items_center()
+                .child(self.render_tabs(cx, p))
+        });
+        let menu = (!tabs_fit).then(|| self.render_page_picker(cx, p));
         div()
             .h(px(if dense() { 42.0 } else { 50.0 }))
             .flex_none()
@@ -1816,8 +1871,9 @@ impl YapApp {
             .child(left)
             .child(
                 // Leaves the rest of the bar to drag the window by.
-                div().flex_1().min_w_0().flex().pl_1().child(pages),
+                div().flex_1().min_w_0().flex().pl_1().children(menu),
             )
+            .children(tabs)
             .child(tools)
             .child(
                 div()
@@ -1956,6 +2012,8 @@ impl YapApp {
                 let why =
                     "Plugins are paused because yap closed unexpectedly last time.".to_owned();
                 (why, Some(("Resume plugins", Action::ResumePlugins(None))))
+            } else if let (None, Some(problem)) = (&self.audio.error, self.cable_problem()) {
+                (format!("{problem}."), Some(("Fix", Action::FixCable)))
             } else {
                 let error = self.audio.error.clone()?;
                 (
@@ -2091,6 +2149,7 @@ impl Render for YapApp {
         let title_bar = self.render_title_bar(window, cx, p);
         let banner = self.render_banner(cx, p);
         let toast = self.render_toast(cx, p);
+        let new_input = self.render_new_input(cx, p);
         let footer = self.render_footer(cx, p, dp(viewport.width));
         let guide = self.render_guide(window, cx, p);
         let menu = self.render_menu(window, cx, p);
@@ -2213,6 +2272,7 @@ impl Render for YapApp {
                                 .opacity(0.2 + 0.8 * ease)
                                 .child(body),
                         )
+                        .children(new_input)
                         .children(toast),
                 )
                 .children(banner)

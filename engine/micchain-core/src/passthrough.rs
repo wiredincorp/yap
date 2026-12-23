@@ -64,6 +64,10 @@ use crate::pcm::SampleFormat;
 use crate::resample::{DriftResampler, TAPS};
 
 mod cable_output;
+pub mod trials;
+
+pub(crate) use cable_output::device_format;
+use trials::Verdict;
 
 /// How long a stream thread waits on its endpoint event before re-checking the
 /// stop flag. Also bounds how long stopping a stream takes.
@@ -347,7 +351,7 @@ pub struct AudioError {
 }
 
 impl AudioError {
-    fn new(message: impl Into<String>) -> Self {
+    pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
         }
@@ -374,6 +378,8 @@ struct Shared {
     failed: AtomicBool,
     gain_bits: AtomicU32,
     muted: AtomicBool,
+    /// The main output, whose mute silences this one too; see [`MuteSwitch`].
+    main: Option<Arc<Shared>>,
     /// The capture side's [`InputChannels`], as [`InputChannels::to_bits`].
     input_channels: AtomicU32,
     /// Where the monitor taps the chain, as [`MonitorTap::to_bits`].
@@ -408,6 +414,14 @@ struct Shared {
 }
 
 impl Shared {
+    fn is_muted(&self) -> bool {
+        self.muted.load(Ordering::Relaxed)
+            || self
+                .main
+                .as_ref()
+                .is_some_and(|main| main.muted.load(Ordering::Relaxed))
+    }
+
     fn new(gain: f32, muted: bool) -> Self {
         Self {
             stop: AtomicBool::new(false),
@@ -415,6 +429,7 @@ impl Shared {
             failed: AtomicBool::new(false),
             gain_bits: AtomicU32::new(gain.to_bits()),
             muted: AtomicBool::new(muted),
+            main: None,
             input_channels: AtomicU32::new(InputChannels::Stereo.to_bits()),
             monitor_tap: AtomicU32::new(MonitorTap::FullChain.to_bits()),
             capture_frames: AtomicU64::new(0),
@@ -581,6 +596,42 @@ fn follow_main(output: &Shared, main: &Shared, muted: bool) {
         muted || main.muted.load(Ordering::Relaxed),
         Ordering::Relaxed,
     );
+}
+
+/// Mutes a running path from any thread, without its owner, which may be busy
+/// loading a plugin. The outputs of the user's mixes fall silent with it.
+#[derive(Clone)]
+pub struct MuteSwitch(Arc<Shared>);
+
+impl MuteSwitch {
+    pub fn set(&self, muted: bool) {
+        self.0.muted.store(muted, Ordering::Relaxed);
+    }
+}
+
+/// Opens further outputs for a running path. Windows can take seconds over
+/// that, so it can be done on another thread than the one with the path.
+#[derive(Clone)]
+pub struct OutputOpener {
+    low_latency: bool,
+    margin_ms: Option<f32>,
+    capture: StreamInfo,
+    main: Arc<Shared>,
+}
+
+/// An output that is open but not fed yet. Dropping it closes it, which waits
+/// for its thread.
+pub struct OpenedOutput {
+    monitor: Monitor,
+    feed: Feed,
+}
+
+/// Closes an output without waiting for it: a driver can take its time.
+fn close_output(monitor: Monitor) {
+    monitor.shared.stop.store(true, Ordering::Relaxed);
+    let _ = thread::Builder::new()
+        .name("micchain-close".to_owned())
+        .spawn(move || drop(monitor));
 }
 
 /// How an output of one of the user's mixes is doing.
@@ -1092,15 +1143,36 @@ impl Passthrough {
     /// by the same processed signal. Replaces any monitor already attached.
     /// A monitor failure never affects the main output.
     pub fn attach_monitor(&mut self, device: Option<&str>, gain: f32) -> Result<(), AudioError> {
+        let opened = self.output_opener().monitor(device, gain)?;
+        self.install_monitor(opened)
+    }
+
+    /// Opens outputs for this path, on any thread.
+    pub fn output_opener(&self) -> OutputOpener {
+        OutputOpener {
+            low_latency: self.low_latency,
+            margin_ms: self.margin_ms,
+            capture: self.info.capture.clone(),
+            main: Arc::clone(&self.shared),
+        }
+    }
+
+    /// A switch that mutes this path from any thread.
+    pub fn mute_switch(&self) -> MuteSwitch {
+        MuteSwitch(Arc::clone(&self.shared))
+    }
+
+    /// Plays the processed signal to `opened`, in place of any monitor.
+    pub fn install_monitor(&mut self, opened: OpenedOutput) -> Result<(), AudioError> {
         self.detach_monitor();
-        let (monitor, feed) = self.open_output(device, gain, false, "monitor")?;
+        let OpenedOutput { monitor, feed } = opened;
         let shared = Arc::clone(&monitor.shared);
         if self
             .taps
             .push(TapCommand::Attach(Box::new(Tap { feed, shared })))
             .is_err()
         {
-            drop(monitor);
+            close_output(monitor);
             return Err(AudioError::new("the monitor output could not be attached"));
         }
         self.monitor = Some(monitor);
@@ -1123,15 +1195,43 @@ impl Passthrough {
         if slot >= crate::mix::MAX_MIXES {
             return Err(AudioError::new("there is no such mix"));
         }
+        if self
+            .mix_outputs
+            .iter()
+            .filter(|output| output.id != id)
+            .count()
+            >= MAX_MIX_OUTPUTS
+        {
+            return Err(AudioError::new(format!(
+                "yap plays at most {MAX_MIX_OUTPUTS} mix outputs at once"
+            )));
+        }
+        let opened = self.output_opener().mix(device)?;
+        self.install_mix_output(id, slot, muted, opened)
+    }
+
+    /// Plays the user's mix in `slot` to `opened`; see
+    /// [`Self::attach_mix_output`].
+    pub fn install_mix_output(
+        &mut self,
+        id: u64,
+        slot: usize,
+        muted: bool,
+        opened: OpenedOutput,
+    ) -> Result<(), AudioError> {
+        if slot >= crate::mix::MAX_MIXES {
+            return Err(AudioError::new("there is no such mix"));
+        }
         self.detach_mix_output(id);
         if self.mix_outputs.len() >= MAX_MIX_OUTPUTS {
             return Err(AudioError::new(format!(
                 "yap plays at most {MAX_MIX_OUTPUTS} mix outputs at once"
             )));
         }
-        // Silent until it follows the main output, so it never plays a moment
-        // of sound while yap is muted.
-        let (output, feed) = self.open_output(Some(device), 1.0, true, "mix")?;
+        let OpenedOutput {
+            monitor: output,
+            feed,
+        } = opened;
         follow_main(&output.shared, &self.shared, muted);
         let tap = MixTap {
             id,
@@ -1144,7 +1244,7 @@ impl Passthrough {
             .push(TapCommand::AttachMix(Box::new(tap)))
             .is_err()
         {
-            drop(output);
+            close_output(output);
             return Err(AudioError::new("the mix output could not be attached"));
         }
         self.mix_outputs.push(MixOutput {
@@ -1161,7 +1261,7 @@ impl Passthrough {
         if let Some(index) = self.mix_outputs.iter().position(|output| output.id == id) {
             let output = self.mix_outputs.swap_remove(index);
             let _ = self.taps.push(TapCommand::DetachMix(id));
-            drop(output);
+            close_output(output.stream);
         }
         self.drop_retired();
     }
@@ -1194,94 +1294,11 @@ impl Passthrough {
         }
     }
 
-    /// Opens a shared-mode render stream on `device` (or the default) fed
-    /// from the capture thread through the returned feed.
-    fn open_output(
-        &mut self,
-        device: Option<&str>,
-        gain: f32,
-        muted: bool,
-        what: &'static str,
-    ) -> Result<(Monitor, Feed), AudioError> {
-        let shared = Arc::new(Shared::new(gain, muted));
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let (go_tx, go_rx) = mpsc::channel::<RenderStart>();
-        let thread = {
-            let shared = Arc::clone(&shared);
-            let device = device.map(str::to_owned);
-            let rate = self.info.sample_rate;
-            let mode = OpenMode {
-                low_latency: self.low_latency,
-                exclusive: false,
-                prefer_exclusive_cable: false,
-                asio: false,
-                loopback: false,
-            };
-            let name = if what == "monitor" {
-                "micchain-monitor"
-            } else {
-                "micchain-mix"
-            };
-            spawn_stream_thread(name, move || {
-                render_thread(
-                    device,
-                    rate,
-                    mode,
-                    shared,
-                    ready_tx,
-                    go_rx,
-                    Arc::new(|_| {}),
-                );
-            })?
-        };
-        let info = match ready_rx.recv() {
-            Ok(Ok(info)) => info,
-            failure => {
-                drop(go_tx);
-                let _ = thread.join();
-                return Err(match failure {
-                    Ok(Err(error)) => error,
-                    _ => AudioError::new(format!("the {what} thread exited during startup")),
-                });
-            }
-        };
-        let plan = BufferPlan::new(&self.info.capture, &info, self.margin_ms);
-        let monitor = Monitor {
-            shared,
-            info,
-            thread: Some(thread),
-        };
-        // On failure, dropping `go_tx` and `monitor` ends the thread.
-        let (feed, reader) = match feed(self.info.sample_rate) {
-            Ok(feed) => feed,
-            Err(error) => {
-                drop(go_tx);
-                return Err(error);
-            }
-        };
-        let started = go_tx
-            .send(RenderStart {
-                feed: reader,
-                plan,
-                trace: None,
-                // Only the main output's cable is measured.
-                cable: None,
-            })
-            .is_ok();
-        if !started {
-            drop(monitor);
-            return Err(AudioError::new(format!(
-                "the {what} output could not be attached"
-            )));
-        }
-        Ok((monitor, feed))
-    }
-
     /// Stops the monitor output, if any.
     pub fn detach_monitor(&mut self) {
         if let Some(monitor) = self.monitor.take() {
             let _ = self.taps.push(TapCommand::Detach);
-            drop(monitor);
+            close_output(monitor);
         }
         self.drop_retired();
     }
@@ -1389,6 +1406,106 @@ impl Passthrough {
                 cable_measured: shared.cable_measured.load(Ordering::Relaxed),
             },
         )
+    }
+}
+
+impl OutputOpener {
+    /// Opens `device` (or the default playback device) for the monitor.
+    pub fn monitor(&self, device: Option<&str>, gain: f32) -> Result<OpenedOutput, AudioError> {
+        self.open(device, gain, false, "monitor")
+    }
+
+    /// Opens `device` for one of the user's mixes. It is silent until it is
+    /// installed, so it never plays a moment of sound while yap is muted.
+    pub fn mix(&self, device: &str) -> Result<OpenedOutput, AudioError> {
+        self.open(Some(device), 1.0, true, "mix")
+    }
+
+    /// Opens a shared-mode render stream on `device` (or the default) fed
+    /// from the capture thread through the returned feed.
+    fn open(
+        &self,
+        device: Option<&str>,
+        gain: f32,
+        muted: bool,
+        what: &'static str,
+    ) -> Result<OpenedOutput, AudioError> {
+        let mut shared = Shared::new(gain, muted);
+        if what == "mix" {
+            shared.main = Some(Arc::clone(&self.main));
+        }
+        let shared = Arc::new(shared);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel::<RenderStart>();
+        let thread = {
+            let shared = Arc::clone(&shared);
+            let device = device.map(str::to_owned);
+            let rate = self.capture.sample_rate;
+            let mode = OpenMode {
+                low_latency: self.low_latency,
+                exclusive: false,
+                prefer_exclusive_cable: false,
+                asio: false,
+                loopback: false,
+            };
+            let name = if what == "monitor" {
+                "micchain-monitor"
+            } else {
+                "micchain-mix"
+            };
+            spawn_stream_thread(name, move || {
+                render_thread(
+                    device,
+                    rate,
+                    mode,
+                    shared,
+                    ready_tx,
+                    go_rx,
+                    Arc::new(|_| {}),
+                );
+            })?
+        };
+        let info = match ready_rx.recv() {
+            Ok(Ok(info)) => info,
+            failure => {
+                drop(go_tx);
+                let _ = thread.join();
+                return Err(match failure {
+                    Ok(Err(error)) => error,
+                    _ => AudioError::new(format!("the {what} thread exited during startup")),
+                });
+            }
+        };
+        let plan = BufferPlan::new(&self.capture, &info, self.margin_ms);
+        let monitor = Monitor {
+            shared,
+            info,
+            thread: Some(thread),
+        };
+        // On failure, dropping `go_tx` and `monitor` ends the thread.
+        let (feed, reader) = match feed(self.capture.sample_rate) {
+            Ok(feed) => feed,
+            Err(error) => {
+                drop(go_tx);
+                return Err(error);
+            }
+        };
+        let started = go_tx
+            .send(RenderStart {
+                feed: reader,
+                plan,
+                trace: None,
+                // Only the main output's cable is measured.
+                cable: None,
+            })
+            .is_ok();
+        if !started {
+            drop(monitor);
+            return Err(AudioError::new(format!(
+                "the {what} output could not be attached"
+            )));
+        }
+        Ok(OpenedOutput { monitor, feed })
     }
 }
 
@@ -1682,6 +1799,16 @@ fn exclusive_periods(minimum: i64) -> impl Iterator<Item = i64> {
     })
 }
 
+/// [`exclusive_periods`], or just the longest of them.
+fn periods(minimum: i64, only_longest: bool) -> impl Iterator<Item = i64> {
+    let skipped = if only_longest {
+        exclusive_periods(minimum).count() - 1
+    } else {
+        0
+    };
+    exclusive_periods(minimum).skip(skipped)
+}
+
 /// How long a period is tried before it is trusted.
 const TRIAL: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -1694,15 +1821,18 @@ const TRIAL: std::time::Duration = std::time::Duration::from_millis(500);
 /// but takes a buffer only every 10 ms, so most of the audio would be lost; a
 /// USB interface offers 3 ms but then flags gaps in some runs. Each
 /// period is therefore run for a moment, playing silence, before it is used.
+/// What that found is remembered (see [`trials`]), so later starts are quick.
+///
+/// `only_longest` skips the shorter periods, for a cable known not to keep them.
 ///
 /// # Safety
 /// COM must be initialized, and `mix` must point to a valid mix format.
 unsafe fn open_exclusive(
-    device: &IMMDevice,
+    (device, id): (&IMMDevice, &str),
     flow: EDataFlow,
     mix: *const WAVEFORMATEX,
     sample_rate: u32,
-    required_sample: Option<SampleFormat>,
+    (required_sample, only_longest): (Option<SampleFormat>, bool),
     event: &StreamEvent,
 ) -> Option<Exclusive> {
     // SAFETY: guaranteed by the caller; every format outlives its calls.
@@ -1726,7 +1856,26 @@ unsafe fn open_exclusive(
                 continue;
             }
             let mut tried_period = false;
-            for period in exclusive_periods(minimum) {
+            let layout = format!("{sample_rate} {sample:?}");
+            let periods: Vec<i64> = periods(minimum, only_longest).collect();
+            for &period in &periods {
+                let longest = Some(&period) == periods.last();
+                match trials::verdict(id, &layout, period, longest) {
+                    Verdict::DoesNot => {
+                        tried_period = true;
+                        continue;
+                    }
+                    Verdict::Keeps => {
+                        if let Some((client, frames)) =
+                            initialize_exclusive(device, &format, sample_rate, period)
+                            && client.SetEventHandle(event.0).is_ok()
+                        {
+                            return Some((client, sample, frames));
+                        }
+                        trials::forget(id);
+                    }
+                    Verdict::Unknown => {}
+                }
                 // Each client can be initialized only once, so the trial has its own.
                 let Some((trial, frames)) =
                     initialize_exclusive(device, &format, sample_rate, period)
@@ -1736,6 +1885,7 @@ unsafe fn open_exclusive(
                 tried_period = true;
                 let keeps_up = keeps_its_period(&trial, flow, frames, sample_rate);
                 drop(trial);
+                trials::record(id, &layout, period, keeps_up);
                 if keeps_up {
                     let Some((client, frames)) =
                         initialize_exclusive(device, &format, sample_rate, period)
@@ -1951,8 +2101,16 @@ fn open_stream(
             mix_format.sample_rate,
             |plan| {
                 let sample = plan.check(&device, &device_id, &mix_format)?;
-                open_exclusive(&device, flow, mix, mix_format.sample_rate, sample, &event)
-                    .ok_or("the device was busy or could not sustain exclusive audio")
+                let steam = flow == eRender && cable::copies_raw(cable::split_name(&device_name).1);
+                open_exclusive(
+                    (&device, &device_id),
+                    flow,
+                    mix,
+                    mix_format.sample_rate,
+                    (sample, steam),
+                    &event,
+                )
+                .ok_or("the device was busy or could not sustain exclusive audio")
             },
         );
 
@@ -3166,6 +3324,9 @@ fn render_thread(
         let _ = stream.client.Stop();
     }
     if let Err(error) = result {
+        if stream.info.exclusive && error.to_string().ends_with("stopped responding") {
+            trials::forget(&stream.info.device_id);
+        }
         fail(&shared, &on_failure, error);
     }
 }
@@ -3815,7 +3976,7 @@ impl RenderBlock<'_> {
             self.limiter.reset();
             return;
         };
-        let gain = if self.shared.muted.load(Ordering::Relaxed) {
+        let gain = if self.shared.is_muted() {
             0.0
         } else {
             f32::from_bits(self.shared.gain_bits.load(Ordering::Relaxed))
@@ -4883,6 +5044,13 @@ mod tests {
         let all: Vec<f32> = std::iter::from_fn(|| consumer.pop().ok()).collect();
         assert_eq!(all, [3.0, 3.0, 4.0, 4.0]);
         assert_eq!(shared.dropped_frames.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_cable_known_to_take_ten_milliseconds_is_not_tried_shorter() {
+        assert_eq!(periods(30_000, true).collect::<Vec<_>>(), [100_000]);
+        assert_eq!(periods(200_000, true).collect::<Vec<_>>(), [200_000]);
+        assert_eq!(periods(30_000, false).count(), 2);
     }
 
     #[test]

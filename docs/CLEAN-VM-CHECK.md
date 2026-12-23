@@ -62,9 +62,9 @@ record at the end).
    the delay figure stays steady.
 4. **Settings › Audio** shows the delay and the buffer plan, and **Audio
    engine** is **Auto**.
-5. Unplug or disable the input in **Sound settings**. yap shows a notice that
-   it fell back to the default input (or recovers when there is none). Turn the
-   device back on; yap uses it again without being restarted.
+5. Unplug or disable the input in **Sound settings**. yap says that the
+   input is not connected and that it waits for it, and never records from
+   another one. Turn the device back on; audio starts by itself.
 
 ## 4. Plugins
 
@@ -78,9 +78,12 @@ The VM has no plugins, which is the point.
 
 ## 5. Other apps (virtual microphone)
 
-1. The button beside **Output** says that no virtual cable is installed and
-   links to the setup options. yap itself must not install a driver.
-2. Optional, only on a disposable snapshot: install VB-CABLE, choose it, and
+1. **Be heard in other apps** in the setup guide offers VB-CABLE and Virtual
+   Audio Cable Lite. Nothing is installed until one is pressed.
+2. Optional, only on a disposable snapshot: press **VB-CABLE**. Windows asks for
+   permission, VB-Audio's setup opens, and after it (and a restart, if needed)
+   yap picks the cable by itself, opens the guide and names the microphone to
+   choose. The Windows default devices are the ones from before. Then
    use **Check that Discord can hear you** while speaking. Expect "heard" with
    a delay figure. Secure Boot does not block VB-CABLE, which is signed; it does
    block test-signed drivers.
@@ -115,7 +118,7 @@ Install, no UAC:            pass / fail
 First start time:           <s>
 Starts stopped and muted:   pass / fail
 Audio running, meter moves: pass / fail / no input
-Input fallback notice:      pass / fail / not tried
+Missing input is waited for:pass / fail / not tried
 Plugin scan, empty:         pass / fail
 Cable card, none installed: pass / fail
 Copy diagnostics:           pass / fail (attached)

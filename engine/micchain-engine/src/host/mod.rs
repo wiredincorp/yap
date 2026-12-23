@@ -13,14 +13,18 @@ mod base64;
 mod com;
 pub mod crash;
 mod editor;
+mod health;
 mod instance;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
+use std::task::{Context, Poll, Wake};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -46,11 +50,13 @@ use windows::core::w;
 
 pub use crash::{CrashSite, LastCrashSite};
 pub use editor::EditorSize;
+pub use health::STALLED;
 pub use instance::ParameterInfo;
 
 use crate::plugin_probe::Module;
 use crate::protocol::Outgoing;
 use crate::{info, warn};
+use health::Health;
 use instance::Instance;
 
 /// Wakes the plugin thread to run queued requests.
@@ -106,7 +112,7 @@ enum Request {
     Load(PluginRef, Reply<LoadedPlugin>),
     Node(String, u32, Reply<Box<dyn PluginNode>>),
     Unload(String),
-    States(oneshot::Sender<PluginStates>),
+    States(Reply<PluginStates>),
     OpenEditor(String, Reply<()>),
     EmbedEditor(String, isize, (i32, i32), Reply<EditorSize>),
     ResizeEditor(String, (i32, i32), Reply<EditorSize>),
@@ -121,6 +127,45 @@ enum Request {
     Parameters(String, Reply<Vec<ParameterInfo>>),
     SetParameter(String, u32, f64, Reply<String>),
     Shutdown(oneshot::Sender<()>),
+    /// Stands in for a plugin that hangs until it hears from the test.
+    #[cfg(test)]
+    Hang(mpsc::Receiver<()>),
+}
+
+/// How long the plugin thread may take over a request before the caller goes
+/// on without the answer.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    /// Big plugins read their sounds from disk while they load.
+    load: Duration,
+    other: Duration,
+}
+
+const LIMITS: Limits = Limits {
+    load: Duration::from_secs(15),
+    other: Duration::from_secs(5),
+};
+
+const STOPPED: &str = "the plugin host has stopped";
+
+/// Waits for a reply on a thread that may block.
+fn receive<T>(mut response: oneshot::Receiver<T>, limit: Duration) -> Option<Result<T, ()>> {
+    struct Unpark(thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Arc::new(Unpark(thread::current())).into();
+    let mut context = Context::from_waker(&waker);
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Poll::Ready(result) = Pin::new(&mut response).poll(&mut context) {
+            return Some(result.map_err(|_| ()));
+        }
+        let left = deadline.checked_duration_since(Instant::now())?;
+        thread::park_timeout(left);
+    }
 }
 
 /// Handle to the plugin thread. Cheap to clone.
@@ -134,6 +179,8 @@ struct Inner {
     window: isize,
     dirty: Arc<AtomicBool>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    health: Arc<Health>,
+    limits: Limits,
 }
 
 impl PluginHost {
@@ -149,25 +196,42 @@ impl PluginHost {
         events: broadcast::Sender<Arc<str>>,
         crash_site: Arc<CrashSite>,
     ) -> std::io::Result<Self> {
+        Self::start_limited(events, crash_site, LIMITS)
+    }
+
+    fn start_limited(
+        events: broadcast::Sender<Arc<str>>,
+        crash_site: Arc<CrashSite>,
+        limits: Limits,
+    ) -> std::io::Result<Self> {
+        let health = Arc::new(Health::default());
+        let site = Arc::clone(&crash_site);
         let (requests, inbox) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
         let dirty = Arc::new(AtomicBool::new(false));
         let thread = {
             let dirty = Arc::clone(&dirty);
+            let health = Arc::clone(&health);
             thread::Builder::new()
                 .name("yap-plugins".into())
-                .spawn(move || plugin_thread(inbox, ready_tx, events, dirty, crash_site))?
+                .spawn(move || {
+                    health.adopt();
+                    plugin_thread(inbox, ready_tx, events, dirty, crash_site);
+                })?
         };
         let window = ready_rx
             .recv()
             .map_err(|_| std::io::Error::other("the plugin thread exited during startup"))?
             .map_err(std::io::Error::other)?;
+        health::watch(Arc::downgrade(&health), site);
         Ok(Self {
             inner: Arc::new(Inner {
                 requests,
                 window,
                 dirty,
                 thread: Mutex::new(Some(thread)),
+                health,
+                limits,
             }),
         })
     }
@@ -176,7 +240,7 @@ impl PluginHost {
         self.inner
             .requests
             .send(request)
-            .map_err(|_| "the plugin host has stopped".to_owned())?;
+            .map_err(|_| STOPPED.to_owned())?;
         // SAFETY: posts to the host's message-only window.
         unsafe {
             let _ = PostMessageW(
@@ -190,26 +254,66 @@ impl PluginHost {
     }
 
     async fn ask<T>(&self, request: impl FnOnce(Reply<T>) -> Request) -> Result<T, String> {
-        let (reply, response) = oneshot::channel();
-        self.send(request(reply))?;
-        response
-            .await
-            .map_err(|_| "the plugin host has stopped".to_owned())?
+        self.ask_within(self.inner.limits.other, request).await
     }
 
-    /// Creates the instance if it does not exist yet. Idempotent per ID.
+    async fn ask_within<T>(
+        &self,
+        limit: Duration,
+        request: impl FnOnce(Reply<T>) -> Request,
+    ) -> Result<T, String> {
+        if self.stalled() {
+            return Err(STALLED.to_owned());
+        }
+        let (reply, response) = oneshot::channel();
+        self.send(request(reply))?;
+        match tokio::time::timeout(limit, response).await {
+            Ok(answer) => answer.map_err(|_| STOPPED.to_owned())?,
+            Err(_) => Err(self.gave_up()),
+        }
+    }
+
+    fn gave_up(&self) -> String {
+        warn!("a plugin has not answered in time; going on without it");
+        self.inner.health.missed();
+        STALLED.to_owned()
+    }
+
+    /// Whether the plugin thread is still busy with a request that took too
+    /// long. Every request fails until it is done.
+    pub fn stalled(&self) -> bool {
+        self.inner.health.stalled()
+    }
+
+    /// Whether instance `id` is the one the plugin thread hangs in.
+    pub fn hangs_in(&self, id: &str) -> bool {
+        self.inner.health.hung_in() == Some(crash::crash_key(id))
+    }
+
+    /// Whether the plugin thread hangs at all.
+    pub fn is_hung(&self) -> bool {
+        self.inner.health.hung_in().is_some()
+    }
+
+    /// Creates the instance if it does not exist yet. Idempotent per ID. One
+    /// that takes too long is created all the same, for the next call to find.
     pub async fn load(&self, plugin: PluginRef) -> Result<LoadedPlugin, String> {
-        self.ask(|reply| Request::Load(plugin, reply)).await
+        self.ask_within(self.inner.limits.load, |reply| Request::Load(plugin, reply))
+            .await
     }
 
     /// Activates the instance at `rate` and returns its audio node. Blocking
     /// variant for use while an audio path is being opened.
     pub fn node_blocking(&self, id: &str, rate: u32) -> Result<Box<dyn PluginNode>, String> {
+        if self.stalled() {
+            return Err(STALLED.to_owned());
+        }
         let (reply, response) = oneshot::channel();
         self.send(Request::Node(id.to_owned(), rate, reply))?;
-        response
-            .blocking_recv()
-            .map_err(|_| "the plugin host has stopped".to_owned())?
+        match receive(response, self.inner.limits.other) {
+            Some(answer) => answer.map_err(|()| STOPPED.to_owned())?,
+            None => Err(self.gave_up()),
+        }
     }
 
     pub async fn node(&self, id: &str, rate: u32) -> Result<Box<dyn PluginNode>, String> {
@@ -222,13 +326,10 @@ impl PluginHost {
         let _ = self.send(Request::Unload(id.to_owned()));
     }
 
-    /// Current state of every loaded instance, base64, by instance ID.
+    /// Current state of every loaded instance, base64, by instance ID. Empty
+    /// while a plugin does not answer.
     pub async fn states(&self) -> PluginStates {
-        let (reply, response) = oneshot::channel();
-        if self.send(Request::States(reply)).is_err() {
-            return HashMap::new();
-        }
-        response.await.unwrap_or_default()
+        self.ask(Request::States).await.unwrap_or_default()
     }
 
     pub async fn open_editor(&self, id: &str) -> Result<(), String> {
@@ -297,16 +398,26 @@ impl PluginHost {
         self.inner.dirty.swap(false, Ordering::Relaxed)
     }
 
-    /// Closes editors, releases every instance and stops the thread.
-    pub async fn shutdown(&self) {
+    /// Closes editors, releases every instance and stops the thread. `false`
+    /// when a plugin hangs: then the thread is left as it is.
+    pub async fn shutdown(&self) -> bool {
+        if self.stalled() {
+            return false;
+        }
         let (reply, response) = oneshot::channel();
-        if self.send(Request::Shutdown(reply)).is_ok() {
-            let _ = response.await;
+        if self.send(Request::Shutdown(reply)).is_ok()
+            && tokio::time::timeout(self.inner.limits.load, response)
+                .await
+                .is_err()
+        {
+            self.gave_up();
+            return false;
         }
         let thread = self.inner.thread.lock().unwrap().take();
         if let Some(thread) = thread {
             let _ = tokio::task::spawn_blocking(move || thread.join()).await;
         }
+        true
     }
 }
 
@@ -449,6 +560,7 @@ unsafe extern "system" fn host_window_proc(
 ) -> LRESULT {
     match message {
         WM_REQUESTS | WM_TIMER => {
+            Health::beat();
             // A plugin may pump messages from inside a call the host makes
             // (a modal dialog, for example). Skip re-entrant wake-ups; queued
             // requests run on the next one.
@@ -459,6 +571,7 @@ unsafe extern "system" fn host_window_proc(
                 let Some(host) = state.as_mut() else {
                     return false;
                 };
+                Health::serving();
                 host.run_requests();
                 if message == WM_TIMER {
                     host.tick();
@@ -516,7 +629,7 @@ impl HostState {
                             (id.clone(), instance.states())
                         })
                         .collect();
-                    let _ = reply.send(states);
+                    let _ = reply.send(Ok(states));
                 }
                 Request::OpenEditor(id, reply) => {
                     let _scope = self.crash_site.plugin_scope(&id);
@@ -549,7 +662,10 @@ impl HostState {
                         },
                         Err(error) => Err(error),
                     };
-                    let _ = reply.send(result);
+                    if reply.send(result).is_err() && editor::close_embedded(&id) {
+                        // The app stopped waiting for it.
+                        self.emit(event_editor(&id, false, false));
+                    }
                 }
                 Request::ResizeEditor(id, (width, height), reply) => {
                     let _scope = self.crash_site.plugin_scope(&id);
@@ -587,6 +703,10 @@ impl HostState {
                     self.release_all();
                     self.stopping = true;
                     let _ = reply.send(());
+                }
+                #[cfg(test)]
+                Request::Hang(until) => {
+                    let _ = until.recv();
                 }
             }
         }
@@ -855,4 +975,47 @@ fn event_editor(id: &str, open: bool, embedded: bool) -> String {
         json!({ "id": id, "open": open, "embedded": embedded }),
     )
     .to_line()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_plugin_that_hangs_holds_nothing_up_and_is_waited_for() {
+        let (events, _) = broadcast::channel(8);
+        let limits = Limits {
+            load: Duration::from_millis(100),
+            other: Duration::from_millis(100),
+        };
+        let host = PluginHost::start_limited(events, CrashSite::in_memory(), limits).unwrap();
+        assert!(host.close_editor("a").await.is_ok());
+        let (release, until) = mpsc::channel();
+        host.send(Request::Hang(until)).unwrap();
+
+        assert_eq!(host.close_editor("a").await.unwrap_err(), STALLED);
+        assert!(host.stalled());
+        // From now on nothing waits.
+        let began = Instant::now();
+        assert!(host.states().await.is_empty());
+        assert_eq!(host.node_blocking("a", 48_000).err().unwrap(), STALLED);
+        assert!(!host.shutdown().await);
+        assert!(began.elapsed() < Duration::from_millis(100));
+
+        // The watcher notices too, for editors inside the app's window.
+        let wait_for = async |hung: bool| {
+            for _ in 0..600 {
+                if host.is_hung() == hung && host.stalled() == hung {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            false
+        };
+        assert!(wait_for(true).await);
+        release.send(()).unwrap();
+        assert!(wait_for(false).await);
+        assert!(host.close_editor("a").await.is_ok());
+        assert!(host.shutdown().await);
+    }
 }

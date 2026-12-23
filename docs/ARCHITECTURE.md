@@ -138,7 +138,7 @@ switches yap's output to a cable that already matches. No cable is bundled.
 
 | Candidate | License | Notes |
 |---|---|---|
-| [VB-CABLE](https://vb-audio.com/Cable/) | Donationware, closed source | Production-signed and widely installed. Redistribution terms are on a separate licensing page that has not been reviewed, so: detect and link, never bundle. |
+| [VB-CABLE](https://vb-audio.com/Cable/) | Donationware, closed source | Production-signed and widely installed. Its [licensing page](https://vb-audio.com/Services/licensing.htm) allows passing the package on unchanged with its name, origin and donation notice, so the app downloads VB-Audio's own package (pinned by SHA-256), opens VB-Audio's own setup and shows the notice. A+B and C+D may not be passed on: link only. |
 | [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver) | MIT, with MS-PL sample code | SysVAD-derived speaker + microphone. Its README describes the build as beta and requiring test-signing mode, with no published releases. Useful as reference code, not as something end users can install. |
 
 Cost of this phase: an extra device name the user has to understand, the
@@ -277,6 +277,20 @@ docs/                      This document
   `audio.start`, `audio.stop`, `audio.configure`, and `audio.getState`.
   Every audio response returns `{status, error, settings, streams}`.
   `engine.shutdown` replies before shutting the engine down.
+- Nothing a plugin, driver or Windows service does may hold up the engine for
+  good. Opening devices gives up after 20 s, closing them after 10 s, the
+  monitor and mix outputs after 8 s and listing devices after 10 s
+  ([`patience.rs`](../engine/micchain-engine/src/patience.rs)). What finishes
+  later is closed again, and the same devices are not tried while an earlier
+  try still hangs. Plugins are covered in
+  [VST3-HOSTING.md](VST3-HOSTING.md).
+- A client's requests are answered in order, but read ahead: `muted` in
+  `audio.configure` takes effect when the request arrives, also while an
+  earlier one loads a plugin. `audio.getState` answers with the last published
+  state when the controller is busy for 4 s; an `audio.state` event follows.
+- The app never opens a new input by itself. It remembers the inputs it has
+  seen in `ui.json` (`InputsSeen`) and asks once about each new one
+  ([`new_input.rs`](../ui-gpui/src/new_input.rs)).
 - Configuration fields: `captureDeviceId`, `renderDeviceId` (null follows the
   Windows default), `inputChannels` and `captureChannel` (below),
   `gainDb` (-60 to +24), `muted`, `lowLatency`, `exclusiveCapture`, `exclusiveRender`,
@@ -430,18 +444,22 @@ docs/                      This document
   minimum/default period. Unsupported formats or period locks fall back to
   shared IAudioClient with Windows PCM/sample-rate conversion.
   [InitializeSharedAudioStream](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient3-initializesharedaudiostream)
-- Audio errors enter a visible recovering state and retry every two seconds;
-  device-change notifications re-resolve defaults.
+- Audio errors enter a visible recovering state. The first retries come after
+  100 ms, 400 ms and 1 s, later ones every two seconds; a stalled driver always
+  gets two seconds. Device-change notifications re-resolve defaults after
+  300 ms of quiet (100 ms while audio waits for a device), 1 s at most.
 - Saved devices are found by ID, then by name (`captureDeviceName`,
   `renderDeviceName`, `monitorDeviceName`, kept beside each ID and filled in
   for older settings files while the device is present). A name match is also
   accepted when Windows renumbers it ("2- Focusrite" for "Focusrite"); the new
-  ID is then saved. A missing or ambiguous **input** falls back to the Windows
-  default for the time being and is listed in `deviceFallbacks` (`role`,
-  `savedName`, `ambiguous`, `message`); the saved choice stays, so the device is
-  used again when it returns. Missing **outputs** and monitors do not fall
-  back: they stay selected and recovering, so the microphone never plays
-  through speakers the user did not pick.
+  ID is then saved. yap never uses a device the user did not pick: while the chosen
+  **input** or **output** is missing or ambiguous, audio waits in the
+  recovering state, `error` says for what, and `deviceFallbacks` lists it
+  (`role`, `savedName`, `ambiguous`, `message`). It starts by itself when the
+  device returns. A stream that still runs keeps running when Windows drops
+  its endpoint from the list, as an ASIO stream can. "Windows default" (no
+  saved ID) stays a choice of its own, except that yap does not record from
+  the default input when that is the other end of the cable it plays into.
 - Exclusive streams run only at the device's own mix rate. When the other side
   of the path needs a different rate, exclusive mode is not used, Windows
   converts in shared mode, and `streams.*.exclusiveFallback` says why. Before,
@@ -472,7 +490,10 @@ docs/                      This document
   yap alone. Drivers advertise periods they do not keep: Steam's cable offers
   3 ms but takes a buffer every 10 ms, and a Focusrite interface flagged gaps at
   3 ms in some runs. yap therefore tries 5 ms, then 10 ms, runs each for half a
-  second, and uses shared mode when neither holds. `streams.*.exclusive` says
+  second, and uses shared mode when neither holds. The answers are kept per
+  device and format in `exclusive-periods.json` for 30 days, so a trial does
+  not silence every start; a stream that stops responding drops its device's
+  answers. Steam's cable is only tried at 10 ms. `streams.*.exclusive` says
   what is in use. The monitor and headphone paths always stay shared.
 - Under the `Auto` engine preset, a selected main microphone output routed to a
   dedicated Steam Streaming Microphone or VB-Audio Virtual Cable (including
@@ -489,6 +510,15 @@ docs/                      This document
   render stream while `streams.render.exclusive` is true; it cannot exclude
   shared-mode microphone monitoring, the headphone path, or direct capture of
   the cable's recording side.
+- Virtual cables are set up by the engine (`cables.v1`, core `cable_setup`):
+  `cables.list` reports each cable's two sides and what is wrong with them
+  (turned off, mismatched formats on a cable that copies raw, muted, a level
+  far from 0 dB), and `cables.prepare` puts it right when the user picks the
+  cable or presses Fix: it turns both sides on, gives both 48 kHz 16-bit
+  stereo, resets the levels and gives the Windows default devices back when
+  the cable took them. Enabling and formats go through the undocumented
+  IPolicyConfig. The names in core `cable.rs` and the app's `cables.rs` decide
+  what a cable is; yap's own driver is already one of them.
 - Measure a build with `bench/latency.ps1` (from outside, with device
   timestamps) and `bench/session.ps1` (memory, load times and config switches).
 - Settings use a versioned JSON file replaced through a temporary file. Invalid

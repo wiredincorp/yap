@@ -209,7 +209,7 @@ fn idle(device: &IMMDevice) -> Option<bool> {
     Some(true)
 }
 
-type DeviceFormat = (u32, u16, SampleFormat);
+pub(crate) type DeviceFormat = (u32, u16, SampleFormat);
 
 fn matching_sample(
     mix: &MixFormat,
@@ -227,7 +227,7 @@ fn matching_sample(
     Err(mismatch_err)
 }
 
-fn device_format(device: &IMMDevice) -> Option<DeviceFormat> {
+pub(crate) fn device_format(device: &IMMDevice) -> Option<DeviceFormat> {
     // SAFETY: check the PROPVARIANT tag before reading the union. The slice
     // borrows the blob owned by `value` for the duration of `parse_device_format`.
     unsafe {

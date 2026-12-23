@@ -17,7 +17,7 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::core::{GUID, PCWSTR};
 
-use policy::IPolicyConfig;
+pub(crate) use policy::IPolicyConfig;
 
 use crate::com::{ComApartment, endpoint_id};
 
@@ -82,11 +82,12 @@ pub fn set_render_default(id: &str, role: RenderRole) -> Result<(), String> {
     Ok(())
 }
 
-const POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+pub(crate) const POLICY_CONFIG_CLIENT: GUID =
+    GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
 #[allow(non_snake_case)]
 mod policy {
-    use windows::Win32::Media::Audio::ERole;
+    use windows::Win32::Media::Audio::{ERole, WAVEFORMATEX};
     use windows::core::{HRESULT, IUnknown, IUnknown_Vtbl, PCWSTR, interface};
 
     /// Only the slot order matters here; the methods yap never calls take no
@@ -96,7 +97,12 @@ mod policy {
         fn GetMixFormat(&self) -> HRESULT;
         fn GetDeviceFormat(&self) -> HRESULT;
         fn ResetDeviceFormat(&self) -> HRESULT;
-        fn SetDeviceFormat(&self) -> HRESULT;
+        pub fn SetDeviceFormat(
+            &self,
+            id: PCWSTR,
+            device: *const WAVEFORMATEX,
+            mix: *const WAVEFORMATEX,
+        ) -> HRESULT;
         fn GetProcessingPeriod(&self) -> HRESULT;
         fn SetProcessingPeriod(&self) -> HRESULT;
         fn GetShareMode(&self) -> HRESULT;
@@ -104,6 +110,6 @@ mod policy {
         fn GetPropertyValue(&self) -> HRESULT;
         fn SetPropertyValue(&self) -> HRESULT;
         pub fn SetDefaultEndpoint(&self, id: PCWSTR, role: ERole) -> HRESULT;
-        fn SetEndpointVisibility(&self) -> HRESULT;
+        pub fn SetEndpointVisibility(&self, id: PCWSTR, visible: i32) -> HRESULT;
     }
 }

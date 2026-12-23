@@ -132,13 +132,26 @@
    loads the rest normally. The plugin thread also sets the record while
    dispatching queued Windows messages to an editor container, its children
    or owned popups. An editor fault that ends the engine uses this restart path.
-4. `plugins-active.marker` exists while plugins are loaded. If it is found at
+4. `plugins-active.marker` exists while plugins load and are loaded. If it is found at
    startup and the crash site names no instance in the chain (for example, a
    crash in the engine's own code or on an untracked plugin thread), plugins
    stay paused as before. Audio runs without them, and the app offers
    **Resume plugins**.
+   The marker holds the number of times Windows has started, so a power cut or
+   a PC that restarted does not count as a crash. Shutting Windows down and
+   installers end the engine cleanly (`WM_ENDSESSION`). Resumed plugins load
+   while audio keeps running and are then faded in.
 5. Modules load from plain drive paths. Rust's verbatim `\\?\C:\...` form made
    RC-20 show a "wrong binary location" dialog.
+
+A plugin that hangs does not crash, so it gets its own treatment
+([`health.rs`](../engine/micchain-engine/src/host/health.rs)). All plugins
+share one thread. A request to it gives up after 5 s (15 s for loading), and
+further ones fail at once until the thread is free. The chain runs without the
+plugins that wait, and they go in when it is. A plugin still hanging when the
+engine exits is quarantined at the next start. An editor inside the app's window
+shares its input queue with the app, so after 3 s without a sign of life the
+engine detaches the two threads and the app stays usable.
 
 Quarantine is per instance, kept in `plugins-quarantined.json` across
 restarts, and lasts until that instance is retried or removed from the chain.

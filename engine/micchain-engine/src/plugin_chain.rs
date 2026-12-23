@@ -9,7 +9,8 @@
 //!    node bypasses it from then on, and it is quarantined here while the rest
 //!    of the chain keeps running (see [`crate::host::crash`]).
 //! 3. A marker file exists while plugins are loaded. If the engine finds it at
-//!    startup, the previous engine died with plugins loaded. When the crash
+//!    startup, the previous engine died with plugins loaded (unless the whole
+//!    PC restarted since, which is not a plugin's doing). When the crash
 //!    site names the instance that was being called, only that instance is
 //!    quarantined. Otherwise every plugin stays paused until the user resumes
 //!    them. Either way a crashing plugin cannot put the engine into a crash loop.
@@ -30,7 +31,7 @@ use serde::Serialize;
 
 use crate::compat::CompatStore;
 use crate::host::crash::{crash_key, describe_exception};
-use crate::host::{LastCrashSite, PluginHost};
+use crate::host::{LastCrashSite, PluginHost, STALLED};
 use crate::{info, warn};
 
 /// How long the isolated check may take before the plugin is rejected.
@@ -40,7 +41,44 @@ const MARKER_FILE: &str = "plugins-active.marker";
 const VERIFIED_FILE: &str = "plugins-verified.json";
 const QUARANTINE_FILE: &str = "plugins-quarantined.json";
 
+const BOOT_PREFIX: &str = "boot ";
+
+/// Counts the times Windows started. `None` when it cannot be read.
+fn boot_id() -> Option<u32> {
+    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::core::w;
+    let (mut id, mut size) = (0u32, 4u32);
+    // SAFETY: `id` has room for the `size` bytes a DWORD takes.
+    unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(
+                "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters"
+            ),
+            w!("BootId"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut id).cast()),
+            Some(&mut size),
+        )
+    }
+    .is_ok()
+    .then_some(id)
+}
+
+/// Whether a marker was written before Windows last started: then a power cut
+/// or a restart ended the engine, and no plugin is to blame. A marker from an
+/// engine that did not note it counts as this one.
+fn from_another_boot(marker: &str, now: Option<u32>) -> bool {
+    let written: Option<u32> = marker
+        .lines()
+        .find_map(|line| line.strip_prefix(BOOT_PREFIX)?.trim().parse().ok());
+    matches!((written, now), (Some(written), Some(now)) if written != now)
+}
+
 pub const SUSPENDED_MESSAGE: &str = "yap stopped unexpectedly while plugins were loaded, so plugins are paused and audio runs without them. Resume plugins when you're ready.";
+
+const HANGS: &str = "This plugin isn't responding. yap keeps running, but its controls and other plugins' windows wait for it.";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,6 +100,9 @@ pub struct PluginManager {
     /// Loaded instances and what loading reported.
     loaded: HashMap<String, crate::host::LoadedPlugin>,
     errors: HashMap<String, String>,
+    /// Instances to load or put into the chain once the plugin thread, which
+    /// hangs in one of them, works again.
+    waiting: HashSet<String>,
     slots: HashMap<String, usize>,
     /// Instances whose node is installed in the running audio path.
     installed: HashSet<String>,
@@ -81,10 +122,21 @@ impl PluginManager {
     /// `folder` holds the marker and verification cache (none: in memory only).
     /// `probe` is the engine executable used for the isolated check (none: skip it).
     pub fn new(host: PluginHost, folder: Option<PathBuf>, probe: Option<PathBuf>) -> Self {
-        let suspended = folder
+        let marker = folder.as_ref().map(|folder| folder.join(MARKER_FILE));
+        let marked = marker
             .as_ref()
-            .filter(|folder| folder.join(MARKER_FILE).exists())
-            .map(|_| SUSPENDED_MESSAGE.to_owned());
+            .and_then(|marker| std::fs::read_to_string(marker).ok());
+        let pc_restarted = marked
+            .as_deref()
+            .is_some_and(|text| from_another_boot(text, boot_id()));
+        if pc_restarted {
+            info!("the PC restarted while plugins were loaded; loading them again");
+            if let Some(marker) = &marker {
+                let _ = std::fs::remove_file(marker);
+            }
+        }
+        let suspended =
+            (marker.is_some_and(|marker| marker.exists())).then(|| SUSPENDED_MESSAGE.to_owned());
         if suspended.is_some() {
             warn!("previous engine exited with plugins loaded; plugins are paused");
         }
@@ -105,6 +157,7 @@ impl PluginManager {
             host,
             loaded: HashMap::new(),
             errors: HashMap::new(),
+            waiting: HashSet::new(),
             slots: HashMap::new(),
             installed: HashSet::new(),
             suspended,
@@ -140,7 +193,7 @@ impl PluginManager {
             ),
             (None, Some(found)) => (
                 found,
-                "Turned off after it crashed yap while loading or in its controls or editor. The rest of the chain keeps running.",
+                "Turned off after it froze or crashed yap while loading or in its controls or editor. The rest of the chain keeps running.",
             ),
             (None, None) => return,
         };
@@ -209,6 +262,30 @@ impl PluginManager {
 
     pub fn suspended(&self) -> Option<&str> {
         self.suspended.as_deref()
+    }
+
+    /// Whether plugins wait for one that does not respond.
+    pub fn is_waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// `true` once when plugins waited and can go into the chain now.
+    pub fn take_ready(&mut self) -> bool {
+        if self.waiting.is_empty() || self.host.stalled() {
+            return false;
+        }
+        for id in self.waiting.drain() {
+            self.errors.remove(&id);
+        }
+        true
+    }
+
+    /// Notes why an instance is not in the chain.
+    fn failed(&mut self, id: &str, error: String) {
+        if error == STALLED {
+            self.waiting.insert(id.to_owned());
+        }
+        self.errors.insert(id.to_owned(), error);
     }
 
     pub fn has_loaded(&self) -> bool {
@@ -292,6 +369,10 @@ impl PluginManager {
                     .or_else(|| self.errors.get(&plugin.id))
                     .cloned()
                     .or_else(|| {
+                        (self.loaded.contains_key(&plugin.id) && self.host.hangs_in(&plugin.id))
+                            .then(|| HANGS.to_owned())
+                    })
+                    .or_else(|| {
                         self.suspended
                             .as_ref()
                             .filter(|_| !self.loaded.contains_key(&plugin.id))
@@ -318,6 +399,14 @@ impl PluginManager {
             .cloned()
             .collect();
         self.errors.retain(|id, _| ids.contains(id.as_str()));
+        self.waiting.retain(|id| {
+            let kept = ids.contains(id.as_str());
+            if !kept && !self.loaded.contains_key(id) {
+                // It may still finish loading.
+                self.host.unload(id);
+            }
+            kept
+        });
         let quarantined = self.quarantined.len();
         self.quarantined.retain(|id, _| ids.contains(id.as_str()));
         if self.quarantined.len() != quarantined {
@@ -342,6 +431,9 @@ impl PluginManager {
                 }
             };
             let module = verification_key(Path::new(&plugin.path), &plugin.class_id).ok();
+            // Before the call, so a plugin that ends the engine while it loads
+            // is found out too.
+            self.write_marker();
             let began = Instant::now();
             match self.host.load(plugin.clone()).await {
                 Ok(loaded) => {
@@ -359,14 +451,17 @@ impl PluginManager {
                             .loaded(&plugin, module, took, probe, loaded.layout);
                     }
                     self.errors.remove(&plugin.id);
+                    self.waiting.remove(&plugin.id);
                     self.loaded.insert(plugin.id.clone(), loaded);
-                    self.write_marker();
                 }
                 Err(error) => {
                     warn!("plugin '{}' could not load: {error}", plugin.name);
-                    self.errors.insert(plugin.id.clone(), error);
+                    self.failed(&plugin.id, error);
                 }
             }
+        }
+        if self.loaded.is_empty() && self.waiting.is_empty() {
+            self.remove_marker();
         }
         // Slots for loaded instances in the chain, reusing freed ones.
         for plugin in plugins(chain) {
@@ -419,9 +514,7 @@ impl PluginManager {
                     self.installed.insert(plugin.id.clone());
                     self.refresh_latency(plugin, rate).await;
                 }
-                Err(error) => {
-                    self.errors.insert(plugin.id.clone(), error);
-                }
+                Err(error) => self.failed(&plugin.id, error),
             }
         }
         let prepared = chain.prepare_with(rate, |plugin| {
@@ -482,9 +575,7 @@ impl PluginManager {
                     None => {
                         self.installed.insert(id);
                     }
-                    Some(error) => {
-                        self.errors.insert(id, error);
-                    }
+                    Some(error) => self.failed(&id, error),
                 }
             }
         }
@@ -550,7 +641,7 @@ impl PluginManager {
             self.installed.remove(&id);
             self.host.unload(&id);
         }
-        if self.loaded.is_empty() {
+        if self.loaded.is_empty() && self.waiting.is_empty() {
             self.remove_marker();
         }
     }
@@ -605,8 +696,10 @@ impl PluginManager {
         self.installed.clear();
         self.loaded.clear();
         self.slots.clear();
-        self.host.shutdown().await;
-        if self.suspended.is_none() {
+        self.waiting.clear();
+        // While a plugin hangs the marker stays, so the next start leaves that
+        // plugin out instead of hanging in it again.
+        if self.host.shutdown().await && self.suspended.is_none() {
             self.remove_marker();
         }
     }
@@ -614,7 +707,8 @@ impl PluginManager {
     fn write_marker(&self) {
         if let Some(folder) = &self.folder {
             let _ = std::fs::create_dir_all(folder);
-            let _ = std::fs::write(folder.join(MARKER_FILE), b"plugins loaded\n");
+            let boot = boot_id().map_or_else(String::new, |id| format!("{BOOT_PREFIX}{id}\n"));
+            let _ = std::fs::write(folder.join(MARKER_FILE), format!("plugins loaded\n{boot}"));
         }
     }
 
@@ -777,6 +871,16 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn a_restart_of_the_pc_is_not_a_plugin_crash() {
+        assert!(from_another_boot("plugins loaded\nboot 7\n", Some(8)));
+        assert!(!from_another_boot("plugins loaded\nboot 8\n", Some(8)));
+        // Not known: treat it as a crash, as before.
+        assert!(!from_another_boot("plugins loaded\n", Some(8)));
+        assert!(!from_another_boot("plugins loaded\nboot 7\n", None));
+        assert!(boot_id().is_some());
     }
 
     #[test]

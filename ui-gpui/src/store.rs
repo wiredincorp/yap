@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Condvar, Mutex, Once};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -31,8 +32,67 @@ fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     }
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");
-    fs::write(&temporary, text)?;
+    let mut file = fs::File::create(&temporary)?;
+    io::Write::write_all(&mut file, text.as_bytes())?;
+    // On disk before the name is, so a power cut leaves one of the two whole.
+    file.sync_all()?;
+    drop(file);
     fs::rename(&temporary, path)
+}
+
+/// Files to write, and whether one is being written.
+#[derive(Default)]
+struct Saving {
+    waiting: Vec<(PathBuf, String)>,
+    writing: bool,
+}
+
+static SAVING: (Mutex<Saving>, Condvar) = (
+    Mutex::new(Saving {
+        waiting: Vec::new(),
+        writing: false,
+    }),
+    Condvar::new(),
+);
+
+/// Writes a file away from the window's thread: on a busy disk it can take
+/// seconds, during which the window would be frozen.
+fn write_soon(path: PathBuf, text: String) {
+    static WRITER: Once = Once::new();
+    let (saving, changed) = &SAVING;
+    WRITER.call_once(|| {
+        std::thread::spawn(|| {
+            let (saving, changed) = &SAVING;
+            let mut state = saving.lock().unwrap();
+            loop {
+                if state.waiting.is_empty() {
+                    state = changed.wait(state).unwrap();
+                    continue;
+                }
+                let (path, text) = state.waiting.remove(0);
+                state.writing = true;
+                drop(state);
+                let _ = write_atomic(&path, &text);
+                state = saving.lock().unwrap();
+                state.writing = false;
+                changed.notify_all();
+            }
+        });
+    });
+    let mut state = saving.lock().unwrap();
+    // Only the newest content of a file matters.
+    state.waiting.retain(|(other, _)| *other != path);
+    state.waiting.push((path, text));
+    changed.notify_all();
+}
+
+/// Waits for the files to be written, before yap exits.
+pub fn flush() {
+    let (saving, changed) = &SAVING;
+    let state = saving.lock().unwrap();
+    let _ = changed.wait_timeout_while(state, Duration::from_secs(5), |state| {
+        state.writing || !state.waiting.is_empty()
+    });
 }
 
 /// A random-enough 32-digit ID for sounds and plugin instances.
@@ -96,10 +156,7 @@ impl Prefs {
         }
         self.values.insert(key.into(), value);
         if self.persist {
-            let _ = write_atomic(
-                &Self::path(),
-                &Value::Object(self.values.clone()).to_string(),
-            );
+            write_soon(Self::path(), Value::Object(self.values.clone()).to_string());
         }
     }
 }
@@ -199,7 +256,7 @@ impl Soundboard {
             volume: f64::from(self.volume),
         };
         if let Ok(text) = serde_json::to_string_pretty(&document) {
-            let _ = write_atomic(&self.folder.join("soundboard.json"), &text);
+            write_soon(self.folder.join("soundboard.json"), text);
         }
     }
 
@@ -425,7 +482,7 @@ pub fn read_data<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
 }
 
 pub fn write_data(name: &str, value: &Value) {
-    let _ = write_atomic(&data_folder().join(name), &format!("{value:#}"));
+    write_soon(data_folder().join(name), format!("{value:#}"));
 }
 
 pub fn plugin_folders(extra: &str) -> Vec<PathBuf> {

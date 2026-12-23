@@ -1,18 +1,49 @@
 # Changelog
 
-## Unreleased
+## 1.7.0-a
+
+yap cuts out and freezes less, sets up your virtual cable for you, and fits into
+much smaller windows. yap is still an alpha.
+
+### Fewer dropouts
+
+- **Your mic only**: yap uses the mic you picked and no other. If it disconnects, yap says so, waits, and carries on when it returns.
+- **No more second of silence**: starting or changing devices with a virtual cable no longer goes quiet while yap tests the cable each time.
+- **Faster recovery**: after a hiccup, audio is tried again in a tenth of a second instead of two.
+- **Resume plugins without a gap**: your mic keeps going while they load.
+- **Fewer false alarms**: restarting, shutting down or losing power no longer pauses your plugins.
+- **Settings survive**: one value yap can't read no longer resets all the others.
+
+### New microphones
+
+- **yap asks once**: plug in a new mic and yap offers to switch to it or keep the one you have. It never switches by itself.
+
+### Fewer freezes
+
+- **A stuck plugin stays its own problem**: if one stops responding, yap goes on without it and puts it back when it answers.
+- **A stuck plugin window no longer freezes yap**.
+- **Stuck devices don't hold yap up**: yap says which driver isn't responding, keeps trying and lets you pick another.
+- **Mute works at once**, also while a plugin loads or a device opens.
+
+### Virtual cables
+
+- **Get one from the guide**: press VB-CABLE and yap downloads it, opens its setup, picks it when it's ready and tells you which mic to choose.
+- **Set up for you**: yap turns the cable on, matches both sides and fixes its level. If something changes later, there's a **Fix** button.
+- **Another one is a click away**: with a cable installed, the **+** beside **Virtual mic** shows more you can get.
+
+### Mixer, effects and small windows
 
 - **Apps show up in the mixer by themselves.** Every app that plays sound has a strip,
   at zero. Nobody else hears it until you raise its slider or choose **Share**.
 - **Hide from the mixer**, in the menu of a strip, keeps an app out. **Hidden apps**
   brings it back. Parts of Windows start out hidden.
 - **Pitch effect.** Makes a voice higher or lower, up to two octaves either way. It
-  adds about 10 ms of delay. Older versions of yap can't open a preset that uses it.
+  adds about 10 ms of delay. Older versions of yap can't open an effect list with it.
 - **Works in much smaller windows**, down to 330 by 340. The tabs become one menu,
   and the mixer turns into a list.
 - **Compact lists.** Effects, sounds, plugins, menus and mixer strips take less room in
   a small window. **Settings › Appearance › Lists** turns that on or off for good.
-- **Tidier title bar.** The tabs start at the left, and Settings has its own button.
+- **Tidier title bar.** Search and Settings are buttons at the right.
 - **Sounds play when the mouse moves a little during a click.** If a sound can't play,
   yap now says why.
 - The faded edges on lists are gone.

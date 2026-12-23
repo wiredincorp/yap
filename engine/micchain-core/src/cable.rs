@@ -8,8 +8,8 @@
 //! from the cable's period, or measured from its recording side (see
 //! [`crate::cable_meter`]).
 //!
-//! Which endpoints form a cable follows the app's `CableSetup.FindCables`;
-//! keep the two in step.
+//! Which endpoints form a cable is decided here and in the app's `cables.rs`;
+//! keep the two in step. Setting a cable up is in [`crate::cable_setup`].
 
 use windows::Win32::Media::Audio::{
     DEVICE_STATE_ACTIVE, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture,
@@ -44,6 +44,16 @@ pub fn is_cable_device(device: &str) -> bool {
     (device.contains("vb-audio") && device.contains("cable"))
         || device.contains("virtual audio cable")
         || device.contains("virtual cable")
+        // yap's own driver (driver/), which is not released yet.
+        || device.contains("yap virtual")
+}
+
+/// Whether the cable hands sound across as it is, so its two sides need the
+/// same format. Steam's also moves sound only every 10 ms.
+pub fn copies_raw(device: &str) -> bool {
+    device
+        .to_ascii_lowercase()
+        .contains("steam streaming microphone")
 }
 
 /// Splits "Speakers (Steam Streaming Microphone)" into its endpoint label and
@@ -150,5 +160,14 @@ mod tests {
         // Steam's other device stays silent on its recording side.
         assert_eq!(side("Speakers (Steam Streaming Speakers)"), None);
         assert_eq!(side("VoiceMeeter Input (VB-Audio VoiceMeeter VAIO)"), None);
+        // VB-CABLE has had two playback sides and one recording side since 2024.
+        let recordings = endpoints(&[
+            ("vb", "CABLE Output (VB-Audio Virtual Cable)"),
+            ("yap", "yap Virtual Mic (yap Virtual Audio)"),
+        ]);
+        let side = |name| recording_side(name, &recordings);
+        assert_eq!(side("CABLE Input (VB-Audio Virtual Cable)"), Some("vb"));
+        assert_eq!(side("CABLE In 16 Ch (VB-Audio Virtual Cable)"), Some("vb"));
+        assert_eq!(side("yap Send (yap Virtual Audio)"), Some("yap"));
     }
 }

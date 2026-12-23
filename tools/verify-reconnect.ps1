@@ -4,7 +4,7 @@ param(
 )
 # Checks that a saved input is found again by name when Windows has given it a
 # new endpoint ID, keeping its channel, and that an input which is really gone
-# falls back to the Windows default with a notice in the mixer. Uses the
+# is waited for, with a notice in the mixer, and not replaced by another. Uses the
 # default input of this machine, so it needs one capture device; the route is
 # muted, as in every UI test session.
 $ErrorActionPreference = 'Stop'
@@ -28,10 +28,10 @@ foreach ($case in $cases) {
     } -Ui @{Width=1000;Height=760}
     try {
         Start-YapApp
-        $state = Wait-Until { $s = (Send-YapRequest 'audio.getState').result; if ($s.streams) { $s } } 'the streams to open' 30
+        $state = Wait-Until { $s = (Send-YapRequest 'audio.getState').result; if ($s.streams -or ($s.error -and -not $case.Found)) { $s } } 'the streams to open' 30
         Invoke-Pump 1000
         $null = Save-YapCapture (Join-Path $OutDir "$($case.Label -replace ' ','-').png")
-        if ($state.streams.capture.deviceId -ne $default.id) { throw "$($case.Label): running on '$($state.streams.capture.deviceName)', not '$($default.name)'" }
+        if ($case.Found -and $state.streams.capture.deviceId -ne $default.id) { throw "$($case.Label): running on '$($state.streams.capture.deviceName)', not '$($default.name)'" }
         if ($state.settings.captureChannel -ne 1) { throw "$($case.Label): the saved channel was not kept" }
         $saved = (Get-YapSavedSettings).audio
         $bar = Find-Id 'AudioProblemBar'
@@ -41,9 +41,10 @@ foreach ($case in $cases) {
             if ($saved.captureDeviceId -ne $default.id -or $saved.captureDeviceName -ne $default.name) { throw "$($case.Label): the new ID and name were not saved" }
             Write-Host "PASS A saved input under a stale ID and its $($case.Label) is found again, keeps channel 2, and its new ID is saved"
         } else {
-            if (@($state.deviceFallbacks).Count -eq 0 -or -not $notice) { throw "$($case.Label): the fallback to the default input was not reported" }
+            if (@($state.deviceFallbacks).Count -eq 0 -or -not $notice) { throw "$($case.Label): the missing input was not reported" }
+            if ($state.streams) { throw "$($case.Label): recording from '$($state.streams.capture.deviceName)' instead" }
             if ($saved.captureDeviceId -ne $stale) { throw "$($case.Label): the missing device's ID was not kept for its return" }
-            Write-Host "PASS A missing input falls back to the Windows default, says so in the mixer, and stays saved for its return"
+            Write-Host "PASS A missing input is waited for, is named in the mixer, and stays saved for its return"
         }
     } finally { Stop-YapApp }
 }

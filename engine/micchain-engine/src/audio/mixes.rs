@@ -17,7 +17,9 @@ use micchain_core::passthrough::{MixOutputInfo, Passthrough};
 use tokio::time::Instant;
 
 use super::lifecycle::RETRY_INTERVAL;
+use super::{OUTPUT_LIMIT, UNANSWERED};
 use crate::channels::{Channels, OutputReport, WantedOutput};
+use crate::patience::Patience;
 
 /// An output attached to the running path, as far as planning needs it.
 #[derive(Debug, Clone, PartialEq)]
@@ -110,16 +112,17 @@ pub fn plan(
 pub struct MixOutputs {
     /// Outputs that failed to open or stopped, with why and when to retry.
     errors: HashMap<u64, (String, Instant)>,
+    /// Outputs being opened, which a driver that hangs may never finish.
+    opening: HashMap<u64, Patience>,
     /// What was last reported to the channels side.
     reported: Vec<OutputReport>,
 }
 
 impl MixOutputs {
     /// Brings the running path's mix outputs in line with the user's mixes
-    /// and tells `channels` how each is doing. Opening an output blocks for
-    /// as long as Windows takes, like attaching the monitor. Clients poll the
-    /// mixes while they show them, so nothing is published.
-    pub fn reconcile(&mut self, running: &mut Passthrough, channels: &Channels) {
+    /// and tells `channels` how each is doing. Clients poll the mixes while
+    /// they show them, so nothing is published.
+    pub async fn reconcile(&mut self, running: &mut Passthrough, channels: &Channels) {
         let now = Instant::now();
         // The channels side may be busy starting the second input; then
         // this waits for the next tick rather than holding up the controller.
@@ -132,12 +135,15 @@ impl MixOutputs {
         let main = running.info().render.device_id.clone();
         let monitor = running.monitor_info().map(|info| info.device_id.clone());
         let attached: Vec<Attached> = running.mix_outputs().iter().map(Attached::from).collect();
+        self.opening.retain(|_, opening| opening.busy());
         self.errors
             .retain(|key, _| wanted.iter().any(|output| output.key == *key));
-        let errors = &self.errors;
-        let plan = plan(&wanted, &attached, &main, monitor.as_deref(), &|key| {
-            errors.get(&key).is_some_and(|(_, retry)| *retry > now)
-        });
+        let plan = {
+            let errors = &self.errors;
+            plan(&wanted, &attached, &main, monitor.as_deref(), &|key| {
+                errors.get(&key).is_some_and(|(_, retry)| *retry > now)
+            })
+        };
         for key in &plan.detach {
             if attached
                 .iter()
@@ -154,12 +160,23 @@ impl MixOutputs {
             running.detach_mix_output(*key);
         }
         for output in &plan.attach {
-            match running.attach_mix_output(
-                output.key,
-                output.slot,
-                &output.device_id,
-                output.muted,
-            ) {
+            let opening = self.opening.entry(output.key).or_default();
+            let opened = if opening.busy() {
+                Err(UNANSWERED.to_owned())
+            } else {
+                let (opener, device) = (running.output_opener(), output.device_id.clone());
+                match opening.run(OUTPUT_LIMIT, move || opener.mix(&device)).await {
+                    Ok(opened) => opened.map_err(|error| error.to_string()),
+                    Err(_) => Err(UNANSWERED.to_owned()),
+                }
+            };
+            let installed = opened.and_then(|opened| {
+                running
+                    .install_mix_output(output.key, output.slot, output.muted, opened)
+                    .map_err(|error| error.to_string())
+            });
+            let now = Instant::now();
+            match installed {
                 Ok(()) => {
                     self.errors.remove(&output.key);
                 }

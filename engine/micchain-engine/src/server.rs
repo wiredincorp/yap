@@ -32,6 +32,12 @@ const DEVICE_CHANGE_SETTLE: Duration = Duration::from_millis(150);
 /// With `exit_when_idle`, how long to wait for the first client before giving up.
 const FIRST_CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How many requests of one client may wait for their turn.
+const READ_AHEAD: usize = 64;
+
+/// How long putting apps back on their own outputs may hold up the exit.
+const RESTORE_LIMIT: Duration = Duration::from_secs(10);
+
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub pipe_name: String,
@@ -247,7 +253,8 @@ impl Server {
         shared.audio.shutdown().await;
         // Apps yap took off the speakers go back before it exits.
         let apps = Arc::clone(&shared.apps);
-        let _ = tokio::task::spawn_blocking(move || apps.restore_outputs()).await;
+        let restore = tokio::task::spawn_blocking(move || apps.restore_outputs());
+        let _ = tokio::time::timeout(RESTORE_LIMIT, restore).await;
         result
     }
 }
@@ -461,19 +468,30 @@ async fn serve_client(pipe: NamedPipeServer, shared: Arc<Shared>) {
         })
     };
 
-    let mut reader = BufReader::new(reader);
-    let mut line = Vec::new();
+    // Requests are answered one after another, and one may take a while. They
+    // are read ahead of that, so a request to mute counts from when it comes.
+    let (requests, mut waiting) = mpsc::channel::<Vec<u8>>(READ_AHEAD);
+    let read_task = {
+        let shared = Arc::clone(&shared);
+        let mut reader = BufReader::new(reader);
+        tokio::spawn(async move {
+            let mut line = Vec::new();
+            // A read error is how a named pipe reports that the client went away.
+            while let Ok(true) = read_line(&mut reader, &mut line, MAX_LINE_BYTES).await {
+                if line.trim_ascii().is_empty() {
+                    continue;
+                }
+                let line = std::mem::take(&mut line);
+                mute_early(&shared, &line);
+                if requests.send(line).await.is_err() {
+                    break;
+                }
+            }
+        })
+    };
     let mut shutdown_requested = false;
-    // A read error is how a named pipe reports that the client went away.
-    while let Ok(true) = read_line(&mut reader, &mut line, MAX_LINE_BYTES).await {
-        let text = line.trim_ascii();
-        if text.is_empty() {
-            continue;
-        }
-        let (reply, then) = dispatch(&shared, text).await;
-        if line.capacity() > 64 * 1024 {
-            line = Vec::new();
-        }
+    while let Some(line) = waiting.recv().await {
+        let (reply, then) = dispatch(&shared, line.trim_ascii()).await;
         if outbox.send(reply.to_line().into()).await.is_err() {
             break;
         }
@@ -483,6 +501,8 @@ async fn serve_client(pipe: NamedPipeServer, shared: Arc<Shared>) {
         }
     }
 
+    read_task.abort();
+    let _ = read_task.await;
     // Dropping the last sender lets the writer flush what is queued and end.
     event_task.abort();
     let _ = event_task.await;
@@ -495,6 +515,20 @@ async fn serve_client(pipe: NamedPipeServer, shared: Arc<Shared>) {
     }
     if shared.clients.fetch_sub(1, Ordering::SeqCst) == 1 && shared.exit_when_idle {
         shared.idle.notify_one();
+    }
+}
+
+/// Mutes or unmutes if `line` is a request for that, before its turn.
+fn mute_early(shared: &Shared, line: &[u8]) {
+    const MUTED: &[u8] = b"\"muted\"";
+    if !line.windows(MUTED.len()).any(|text| text == MUTED) {
+        return;
+    }
+    if let Ok(request) = serde_json::from_slice::<Request>(line)
+        && request.method == method::AUDIO_CONFIGURE
+        && let Ok(patch) = serde_json::from_value::<AudioSettingsPatch>(request.params)
+    {
+        shared.audio.mute_early(&patch);
     }
 }
 
@@ -586,7 +620,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol": PROTOCOL_VERSION,
                 "pid": std::process::id(),
-                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "presets.manage.v1", "presets.large.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "channels.listen.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "chain.noiseSuppression.inline.v1", "asio.buffer.v1", "mixes.v1", "mixes.user.v1", "apps.output.v1", "chain.noiseSuppression.highQuality.v1", "hotkeys.v1", "apps.channels.v1"],
+                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "presets.manage.v1", "presets.large.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "channels.listen.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "chain.noiseSuppression.inline.v1", "asio.buffer.v1", "mixes.v1", "mixes.user.v1", "apps.output.v1", "chain.noiseSuppression.highQuality.v1", "hotkeys.v1", "apps.channels.v1", "cables.v1"],
             }),
         ),
         method::ENGINE_SHUTDOWN => {
@@ -738,6 +772,34 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
             Some(Err(error)) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, error),
             None => stopping(),
         },
+        "cables.list" | "cables.prepare" => {
+            use micchain_core::cable_setup;
+            let playback = (request.method == "cables.prepare").then(|| {
+                let id = request.params["playbackId"].as_str().unwrap_or_default();
+                let keep: Vec<String> =
+                    serde_json::from_value(request.params["keepDefaults"].clone())
+                        .unwrap_or_default();
+                (id.to_owned(), keep)
+            });
+            // Both block on Windows' audio service.
+            let result = tokio::task::spawn_blocking(move || match playback {
+                Some((id, keep)) => {
+                    let result = cable_setup::prepare(&id, &keep);
+                    match &result {
+                        Ok(cable) => info!("set up the cable '{}'", cable.name),
+                        Err(error) => crate::warn!("could not set up the cable: {error}"),
+                    }
+                    result.map(|cable| json!(cable))
+                }
+                None => cable_setup::list().map(|cables| json!({ "cables": cables })),
+            })
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()));
+            match result {
+                Ok(result) => Outgoing::result(id, result),
+                Err(error) => Outgoing::error(Some(id), error_code::DEVICE_ERROR, error),
+            }
+        }
         "audio.delay" => match shared.audio.delay().await {
             Some(Ok(delay)) => Outgoing::result(id, json!(delay)),
             Some(Err(error)) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, error),
@@ -818,7 +880,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 Err(error) => {
                     Outgoing::error(Some(id), error_code::INVALID_PARAMS, error.to_string())
                 }
-                Ok(patch) => match shared.audio.configure(patch).await {
+                Ok(patch) => match shared.audio.configure_in_turn(patch).await {
                     Some(Ok(state)) => Outgoing::result(id, json!(state)),
                     Some(Err(message)) => {
                         Outgoing::error(Some(id), error_code::INVALID_PARAMS, message)

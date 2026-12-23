@@ -9,6 +9,7 @@ use micchain_core::asio::BufferChoice;
 use micchain_core::chain::{ChainConfig, MonitorTap};
 use micchain_core::dsp::InputChannels;
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 pub const GAIN_DB_MIN: f32 = -60.0;
 pub const GAIN_DB_MAX: f32 = 24.0;
@@ -717,9 +718,10 @@ pub fn default_path() -> Option<PathBuf> {
         .map(|root| PathBuf::from(root).join("MicChain").join("settings.json"))
 }
 
-/// Loads settings. A missing file is normal and yields the defaults. An
-/// unreadable one also yields the defaults, with the reason, so that a corrupt
-/// file never keeps the engine from starting.
+/// Loads settings. A missing file is normal and yields the defaults. From a
+/// file this engine does not fully understand it takes everything it does,
+/// and says what was wrong; the file is kept beside it as
+/// `settings.unreadable.json`, because the next save replaces it.
 pub fn load(path: &Path) -> (AudioSettings, Option<String>) {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
@@ -728,36 +730,99 @@ pub fn load(path: &Path) -> (AudioSettings, Option<String>) {
         }
         Err(error) => return (AudioSettings::default(), Some(error.to_string())),
     };
-    match serde_json::from_str::<SettingsFile>(&text) {
-        Ok(file) if file.version > SETTINGS_VERSION => (
-            AudioSettings::default(),
-            Some(format!(
+    let (mut audio, problem) = match serde_json::from_str::<SettingsFile>(&text) {
+        Ok(file) if file.version > SETTINGS_VERSION => {
+            let problem = format!(
                 "settings version {} is newer than this engine understands",
                 file.version
-            )),
-        ),
-        Ok(mut file) => {
-            file.audio.sanitize();
-            (file.audio, None)
+            );
+            (file.audio, Some(problem))
         }
-        Err(error) => (AudioSettings::default(), Some(error.to_string())),
+        Ok(file) => (file.audio, None),
+        Err(error) => (understood(&text), Some(error.to_string())),
+    };
+    if problem.is_some() {
+        let _ = fs::copy(path, path.with_extension("unreadable.json"));
+    }
+    audio.sanitize();
+    (audio, problem)
+}
+
+/// The parts of a settings file this engine can read: a value or an effect
+/// from another version costs only itself, not every setting.
+fn understood(text: &str) -> AudioSettings {
+    let read = |value: &Value| serde_json::from_value::<AudioSettings>(value.clone());
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|file| {
+            let defaults = serde_json::to_value(AudioSettings::default()).ok()?;
+            read(&readable(defaults, file.get("audio")?, &|v| {
+                read(v).is_ok()
+            }))
+            .ok()
+        })
+        .unwrap_or_default()
+}
+
+/// `given`, with each part that `reads` refuses taken from `base` instead, or
+/// left out of a list.
+fn readable(base: Value, given: &Value, reads: &dyn Fn(&Value) -> bool) -> Value {
+    if reads(given) {
+        return given.clone();
+    }
+    match (base, given) {
+        (Value::Object(mut fields), Value::Object(given)) => {
+            for (name, value) in given {
+                let with = |value: &Value| {
+                    let mut fields = fields.clone();
+                    fields.insert(name.clone(), value.clone());
+                    Value::Object(fields)
+                };
+                let base = fields.get(name).cloned().unwrap_or_default();
+                let kept = readable(base, value, &|value| reads(&with(value)));
+                if reads(&with(&kept)) {
+                    fields.insert(name.clone(), kept);
+                }
+            }
+            Value::Object(fields)
+        }
+        (Value::Array(_), Value::Array(given)) => {
+            let mut kept = Vec::new();
+            for value in given {
+                kept.push(value.clone());
+                if !reads(&Value::Array(kept.clone())) {
+                    kept.pop();
+                }
+            }
+            Value::Array(kept)
+        }
+        (base, _) => base,
     }
 }
 
-/// Writes settings through a temporary file so a crash mid-write cannot leave
-/// a truncated settings file behind.
-pub fn save(path: &Path, audio: &AudioSettings) -> io::Result<()> {
+/// Writes `bytes` to `path` so that a crash or a power cut at any moment
+/// leaves either the old file or the new one, whole.
+pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
+    let temporary = path.with_extension("json.tmp");
+    let mut file = fs::File::create(&temporary)?;
+    io::Write::write_all(&mut file, bytes)?;
+    // Without this Windows may put the new name on disk before the contents.
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temporary, path)
+}
+
+/// Writes the settings; see [`write_atomically`].
+pub fn save(path: &Path, audio: &AudioSettings) -> io::Result<()> {
     let file = SettingsFile {
         version: SETTINGS_VERSION,
         audio: audio.clone(),
     };
     let text = serde_json::to_string_pretty(&file).map_err(io::Error::other)?;
-    let temporary = path.with_extension("json.tmp");
-    fs::write(&temporary, text)?;
-    fs::rename(&temporary, path)
+    write_atomically(path, text.as_bytes())
 }
 
 #[cfg(test)]
@@ -1132,11 +1197,44 @@ mod tests {
         let (settings, problem) = load(&path);
         assert_eq!(settings, AudioSettings::default());
         assert!(problem.is_some());
+        let kept = path.with_extension("unreadable.json");
+        assert_eq!(fs::read_to_string(kept).unwrap(), "{ not json");
 
         fs::write(&path, r#"{"version": 999, "audio": {"enabled": true}}"#).unwrap();
         let (settings, problem) = load(&path);
-        assert_eq!(settings, AudioSettings::default());
+        assert!(settings.enabled, "what it understands is kept");
         assert!(problem.unwrap().contains("newer"));
+    }
+
+    #[test]
+    fn a_value_from_another_version_costs_only_itself() {
+        let path = temp_file("salvage");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // As when going back to an engine that lacks an effect.
+        let text = r#"{"version": 1, "audio": {
+            "enabled": true, "gainDb": 3.0, "captureDeviceId": "{mic}",
+            "enginePreset": "fromTheFuture", "marginMs": "not a number",
+            "chain": {"bypassed": true, "effects": [
+                {"kind": "gain", "gainDb": 2.0},
+                {"kind": "fromTheFuture"},
+                {"kind": "highPass"}
+            ]},
+            "headphones": {"enabled": true, "chain": {"effects": [{"kind": "fromTheFuture"}]}}
+        }}"#;
+        fs::write(&path, text).unwrap();
+        let (settings, problem) = load(&path);
+        assert!(problem.unwrap().contains("fromTheFuture"));
+        assert!(settings.enabled && settings.headphones.enabled);
+        assert_eq!(settings.gain_db, 3.0);
+        assert_eq!(settings.capture_device_id.as_deref(), Some("{mic}"));
+        assert_eq!(settings.margin_ms, AudioSettings::default().margin_ms);
+        assert!(settings.chain.bypassed);
+        assert_eq!(settings.chain.effects.len(), 2);
+        // The original stays readable after the next save.
+        save(&path, &settings).unwrap();
+        assert_eq!(load(&path).1, None);
+        let kept = path.with_extension("unreadable.json");
+        assert_eq!(fs::read_to_string(kept).unwrap(), text);
     }
 
     #[test]

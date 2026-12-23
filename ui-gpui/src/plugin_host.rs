@@ -6,10 +6,25 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use gpui::{Bounds, Pixels, Window};
 use serde_json::Value;
-use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, GW_CHILD, GetWindow, IsHungAppWindow,
+};
 
 use crate::ipc::{EngineClient, PluginEditorSize};
 use crate::theme::window_hwnd;
+
+/// Whether the plugin editor in our window does not respond.
+pub fn editor_hangs(window: &Window) -> bool {
+    let Some(ours) = window_hwnd(window) else {
+        return false;
+    };
+    // SAFETY: plain queries, which do not wait for the editor's thread.
+    unsafe {
+        GetWindow(HWND(ours as *mut _), GW_CHILD)
+            .is_ok_and(|child| IsHungAppWindow(child).as_bool())
+    }
+}
 
 type Reply = Receiver<Result<Value, String>>;
 /// Position, clip rectangle and whether it shows, in physical pixels.

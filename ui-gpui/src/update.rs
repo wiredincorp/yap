@@ -19,7 +19,7 @@ pub const RELEASES: &str = "https://github.com/wiredincorp/yap/releases";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const FEED: &str = "https://api.github.com/repos/wiredincorp/yap/releases?per_page=30";
 const DOWNLOADS: &str = "https://github.com/wiredincorp/yap/releases/download/";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const FIRST_CHECK: Duration = Duration::from_secs(10);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 
@@ -336,7 +336,7 @@ impl Updater {
 }
 
 /// Windows' own curl: HTTPS with the system's certificates and proxy.
-fn curl(arguments: &[&str]) -> Result<Vec<u8>, String> {
+pub fn curl(arguments: &[&str]) -> Result<Vec<u8>, String> {
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
     let output = Command::new(Path::new(&root).join("System32").join("curl.exe"))
         .args([
@@ -350,7 +350,7 @@ fn curl(arguments: &[&str]) -> Result<Vec<u8>, String> {
             "--connect-timeout",
             "20",
         ])
-        // GitHub wants a name; this one says nothing about the user.
+        // Servers want a name; this one says nothing about the user.
         .args(["--user-agent", &format!("yap-updater/{VERSION}")])
         .args(arguments)
         .creation_flags(CREATE_NO_WINDOW)
@@ -379,7 +379,7 @@ fn find(pre_releases: bool) -> Result<Option<Release>, String> {
     Ok(pick(&releases, &current, pre_releases))
 }
 
-fn hash(path: &Path) -> Result<String, String> {
+pub fn hash(path: &Path) -> Result<String, String> {
     let mut file = fs::File::open(path).map_err(|error| error.to_string())?;
     let (mut hasher, mut buffer) = (Sha256::new(), vec![0; 1 << 16]);
     loop {
