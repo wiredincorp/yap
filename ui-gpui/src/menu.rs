@@ -189,6 +189,7 @@ pub enum Action {
     RenameSound(String),
     ColorSound(String, Option<&'static str>),
     EditSound(String),
+    DuplicateSound(String),
     DeleteSound(String),
     ImportSounds,
     /// Gets a sound from a web page.
@@ -975,6 +976,14 @@ impl YapApp {
                     item("", "Volume and trim", Action::EditSound(clip.clone()))
                         .icon("icons/wave.svg"),
                 );
+                items.push(
+                    item(
+                        "",
+                        "Make another sound from this track",
+                        Action::DuplicateSound(clip.clone()),
+                    )
+                    .icon("icons/plus.svg"),
+                );
                 let pictured = self.board.clip(clip).is_some_and(|c| c.image.is_some());
                 let picture = if pictured {
                     "Change picture…"
@@ -1578,6 +1587,7 @@ impl YapApp {
                 }
             }
             Action::EditSound(id) => self.edit_sound(&id, cx),
+            Action::DuplicateSound(id) => self.duplicate_clip(&id, cx),
             Action::DeleteSound(id) => {
                 self.engine
                     .request("sounds", "sounds.stop", json!({ "id": id }));

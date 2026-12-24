@@ -318,6 +318,8 @@ pub struct YapApp {
     pub save_board: bool,
     pub playing: Vec<SoundPlaying>,
     pub selected_clip: Option<String>,
+    /// A trim preview asked for while audio was stopped, played once it runs.
+    pub pending_preview: Option<String>,
     pub waves: HashMap<String, Vec<f32>>,
     /// The part of the wave that shows, as shares of the whole sound.
     pub wave_view: (f64, f64),
@@ -538,6 +540,7 @@ impl YapApp {
             save_board: false,
             playing: Vec::new(),
             selected_clip: None,
+            pending_preview: None,
             waves: HashMap::new(),
             wave_view: (0.0, 1.0),
             importing: 0,
@@ -1039,6 +1042,11 @@ impl YapApp {
             }
             "sounds" | "sound.played" => {
                 if let Ok(state) = serde_json::from_value::<SoundboardState>(value) {
+                    if state.running
+                        && let Some(clip) = self.pending_preview.take()
+                    {
+                        self.play_region(&clip);
+                    }
                     let before = std::mem::replace(&mut self.playing, state.playing);
                     for sound in &mut self.playing {
                         sound.reported = sound.progress;

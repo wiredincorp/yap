@@ -517,6 +517,14 @@ impl YapApp {
                     p,
                 )),
         )
+        .child(section("Soundboard", p).child(row(
+            "Keep the full track",
+            "Sounds trimmed from a download keep the whole track, so they can be trimmed again and cut into more sounds. Off keeps only the part that plays, with the scissors in the trim editor.",
+            self.switch("keep-track-setting", self.keep_full_track(), cx, p, |this, on| {
+                this.set_keep_full_track(on);
+            }),
+            p,
+        )))
         .child(engine)
         .into_any_element()
     }

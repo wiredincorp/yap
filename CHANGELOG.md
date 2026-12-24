@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Soundboard tracks
+
+- **Trimming keeps the track.** The trim editor's play button hears the part that plays, and
+  starts audio first if it was stopped. With **Keep the full track** on (in the editor and in
+  Settings), a trimmed sound keeps the whole download: trim it again any time, or **Make
+  another sound** to cut a different part of the same track into its own pad. Turn it off if
+  you would rather keep only the part that plays; the scissors then do that, for good.
+
 ### Nothing twice
 
 - **Apps are heard once.** An app you raise in the mixer went on playing on its own output, so
