@@ -29,6 +29,9 @@
 - **Add effect starts with the EQ**, and the vocal effects come after the rest.
 - **Searching gets the whole window** when it is small, in **Add effect** and in the search at the
   top. Both have an X to close them.
+- **Close the categories you don't need** in **Add effect** by clicking their names. They stay
+  closed next time, and searching still finds what is in them.
+- The page's name sits closer to the logo in a small window.
 
 ### Hear yourself without the wait
 

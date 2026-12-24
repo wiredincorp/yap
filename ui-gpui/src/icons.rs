@@ -49,6 +49,7 @@ const WAVE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 
 const LIST_VIEW: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2.5 4.5H13.5M2.5 8H13.5M2.5 11.5H13.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>"#;
 
 const I_CHEVRON_DOWN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4 6.2L8 10.2L12 6.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+const I_CHEVRON_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M6.2 4L10.2 8L6.2 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const I_CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3.2 8.4L6.6 11.8L12.8 4.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const I_CLOSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4 4L12 12M12 4L4 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const I_TRASH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4 5H12L11.3 12.6A1.2 1.2 0 0 1 10.1 13.7H5.9A1.2 1.2 0 0 1 4.7 12.6Z" fill="currentColor" fill-opacity="0.26"/><path d="M2.6 4.6H13.4M6 4.4V3.2A.8.8 0 0 1 6.8 2.4H9.2A.8.8 0 0 1 10 3.2V4.4M4 4.8L4.7 12.6A1.2 1.2 0 0 0 5.9 13.7H10.1A1.2 1.2 0 0 0 11.3 12.6L12 4.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
@@ -125,6 +126,7 @@ impl AssetSource for YapAssets {
             "icons/wave.svg" => Some(WAVE),
             "icons/list.svg" => Some(LIST_VIEW),
             "icons/chevron-down.svg" => Some(I_CHEVRON_DOWN),
+            "icons/chevron-right.svg" => Some(I_CHEVRON_RIGHT),
             "icons/check.svg" => Some(I_CHECK),
             "icons/close.svg" => Some(I_CLOSE),
             "icons/trash.svg" => Some(I_TRASH),

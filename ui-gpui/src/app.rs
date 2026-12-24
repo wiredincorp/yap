@@ -1961,8 +1961,9 @@ impl YapApp {
             .relative()
             .occlude()
             .min_w_0()
-            .px_2()
-            .gap_2()
+            .pl(px(5.0))
+            .pr_2()
+            .gap(px(6.0))
             .when(open, |el| el.bg(p.quiet_hover_bg))
             .child(self.track("pages"))
             .child(icon(glyph, px(16.0), p.accent))
@@ -2003,7 +2004,11 @@ impl YapApp {
             .flex_none()
             .items_center()
             .gap_1()
-            .pl_2()
+            .pl(px(if tabs_fit || self.settings_open {
+                8.0
+            } else {
+                13.0
+            }))
             .when(self.settings_open, |el| {
                 el.child(
                     quiet("back", p)
@@ -2018,7 +2023,8 @@ impl YapApp {
             .children(update)
             .child(
                 quiet("logo", p)
-                    .px_2()
+                    // The page's name stands right beside it where there are no tabs.
+                    .px(px(if tabs_fit { 8.0 } else { 3.0 }))
                     .gap_2()
                     .on_mouse_down(
                         MouseButton::Right,
@@ -2140,7 +2146,7 @@ impl YapApp {
             .child(left)
             .child(
                 // Leaves the rest of the bar to drag the window by.
-                div().flex_1().min_w_0().flex().pl_1().children(menu),
+                div().flex_1().min_w_0().flex().children(menu),
             )
             .children(tabs)
             .child(tools)

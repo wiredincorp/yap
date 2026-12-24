@@ -157,6 +157,8 @@ pub enum Action {
     ExportPreset(String),
     DeletePreset(String),
     AddEffect(EffectKind),
+    /// Closes a category of "Add effect" to its heading, or opens it again.
+    Fold(&'static str),
     TuneKey(ChainTarget, usize, u8, Scale),
     AddPlugin(Arc<PluginEntry>),
     LibraryView(View),
@@ -245,6 +247,8 @@ pub struct Item {
     /// The star at its end: its key in the plugin library's favorites, and
     /// whether it is one.
     star: Option<(String, bool)>,
+    /// The heading of a category that folds: whether it is open.
+    heading: Option<bool>,
     pub action: Action,
 }
 
@@ -260,13 +264,16 @@ pub fn item(section: &'static str, title: impl Into<String>, action: Action) -> 
         taken: false,
         swatch: None,
         star: None,
+        heading: None,
         action,
     }
 }
 
 impl Item {
     fn height(&self) -> f32 {
-        if self.detail.is_empty() {
+        if self.heading.is_some() {
+            SECTION
+        } else if self.detail.is_empty() {
             line_height()
         } else {
             row_height()
@@ -363,6 +370,37 @@ fn effect_choices(library: &Library, target: &ChainTarget, vocal: bool) -> Vec<I
     items.extend(plugins("Recently used", &recent, false));
     items.extend(plugins("Plugins", &rest, false));
     items
+}
+
+/// Puts a heading above each category, and leaves out the rows of the `closed`
+/// ones.
+fn fold(items: Vec<Item>, closed: &[&str]) -> Vec<Item> {
+    let mut folded: Vec<Item> = Vec::new();
+    for group in split_sections(items) {
+        let section = group[0].section;
+        let open = !closed.contains(&section);
+        let mut heading = item(section, section, Action::Fold(section));
+        heading.heading = Some(open);
+        if !open {
+            heading.detail = group.len().to_string();
+        }
+        folded.push(heading);
+        if open {
+            folded.extend(group);
+        }
+    }
+    folded
+}
+
+fn split_sections(items: Vec<Item>) -> Vec<Vec<Item>> {
+    let mut groups: Vec<Vec<Item>> = Vec::new();
+    for item in items {
+        match groups.last_mut() {
+            Some(group) if group[0].section == item.section => group.push(item),
+            _ => groups.push(vec![item]),
+        }
+    }
+    groups
 }
 
 /// In the order "Add effect" shows them: the vocal effects last.
@@ -495,6 +533,8 @@ const SECTION: f32 = 28.0;
 const DIVIDER: f32 = 13.0;
 const PADDING: f32 = 6.0;
 const MAX_HEIGHT: f32 = 600.0;
+/// The setting with the closed categories of "Add effect".
+const CLOSED: &str = "ClosedCategories";
 
 impl YapApp {
     /// Whether the vocal effects and chains are offered. Ones that are in a
@@ -505,6 +545,27 @@ impl YapApp {
 
     pub fn set_vocal_pack(&mut self, on: bool) {
         self.prefs.set("VocalEffects", json!(on));
+    }
+
+    /// The categories of "Add effect" that are closed.
+    fn closed_categories(&self) -> Vec<&str> {
+        let closed = self.prefs.get(CLOSED).and_then(Value::as_array);
+        closed
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect()
+    }
+
+    fn fold_category(&mut self, section: &str) {
+        let mut closed = self.closed_categories();
+        let count = closed.len();
+        closed.retain(|name| *name != section);
+        if closed.len() == count {
+            closed.push(section);
+        }
+        let closed = json!(closed);
+        self.prefs.set(CLOSED, closed);
     }
 
     /// Puts a chain that comes with yap on the mic, in place of what is there.
@@ -1153,6 +1214,11 @@ impl YapApp {
                     &format!("{} {} {also}", item.title, item.detail),
                 )
             });
+        } else if menu.kind == MenuKind::AddEffect
+            && items.iter().any(|item| item.section != items[0].section)
+        {
+            // Searching looks into the closed ones too.
+            items = fold(items, &self.closed_categories());
         }
         items
     }
@@ -1508,6 +1574,8 @@ impl YapApp {
                             .menu_items(&menu)
                             .iter()
                             .position(|item| matches!(&item.star, Some((key, _)) if *key == star));
+                        // It has none in a closed category.
+                        menu.on_star = menu.index.is_some();
                         if let Some(index) = menu.index {
                             menu.scroll.scroll_to_item(index);
                         }
@@ -1584,6 +1652,10 @@ impl YapApp {
             Action::ShowApp(exe, choice) => self.show_app(&exe, choice),
             Action::QuietApps(on) => {
                 self.prefs.set("MixerQuiet", json!(on));
+                self.menu = menu;
+            }
+            Action::Fold(section) => {
+                self.fold_category(section);
                 self.menu = menu;
             }
             // These stay open, to try one after the other.
@@ -1932,6 +2004,46 @@ impl YapApp {
             })
     }
 
+    /// The heading of a category, which closes and opens it.
+    fn render_heading(
+        &self,
+        item: &Item,
+        open: bool,
+        highlighted: bool,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> impl IntoElement + use<> {
+        let action = item.action.clone();
+        let glyph = if open {
+            "icons/chevron-down.svg"
+        } else {
+            "icons/chevron-right.svg"
+        };
+        div()
+            .id(id(format!("category {}", item.section)))
+            .h(px(item.height()))
+            .px_2()
+            .rounded(px(8.0))
+            .flex()
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .when(highlighted, |el| el.bg(p.quiet_hover_bg))
+            .hover(move |s| s.bg(p.quiet_hover_bg))
+            .child(
+                text(item.title.clone(), 11.0, p.text_tertiary)
+                    .flex_1()
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            // How many a closed one holds.
+            .child(text(item.detail.clone(), 11.0, p.text_tertiary))
+            .child(icon(glyph, px(11.0), p.text_secondary))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run(action.clone(), window, cx);
+                cx.notify();
+            }))
+    }
+
     /// The star at the end of a row. Only a favorite's shows by itself; the
     /// others come up with the row under the pointer or the keyboard.
     #[allow(clippy::too_many_arguments)]
@@ -2044,6 +2156,7 @@ impl YapApp {
             names.dedup();
             names.len()
         };
+        let folds = items.iter().any(|item| item.heading.is_some());
         let searchable = menu.kind == MenuKind::AddEffect;
         let filter = if searchable { row_height() + 2.0 } else { 0.0 };
         let wanted = 2.0 * PADDING
@@ -2060,7 +2173,11 @@ impl YapApp {
                 0.0
             }
             + if sections > 1 {
-                sections as f32 * SECTION + (sections - 1) as f32 * DIVIDER
+                (if folds {
+                    0.0
+                } else {
+                    sections as f32 * SECTION
+                }) + (sections - 1) as f32 * DIVIDER
             } else {
                 0.0
             };
@@ -2126,7 +2243,7 @@ impl YapApp {
                                 .child(line),
                         )
                     })
-                    .when(header, |el| {
+                    .when(header && !folds, |el| {
                         let plus = more_cables && item.section == VIRTUAL_MIC;
                         el.child(
                             text(item.section, 11.0, p.text_tertiary)
@@ -2140,14 +2257,21 @@ impl YapApp {
                                 .when(plus, |el| el.child(self.render_more_cables(cx, p))),
                         )
                     })
-                    .child(self.render_row(
-                        format!("menu {index}"),
-                        item,
-                        highlighted,
-                        highlighted && menu.on_star,
-                        cx,
-                        p,
-                    )),
+                    .child(match item.heading {
+                        Some(open) => self
+                            .render_heading(item, open, highlighted, cx, p)
+                            .into_any_element(),
+                        None => self
+                            .render_row(
+                                format!("menu {index}"),
+                                item,
+                                highlighted,
+                                highlighted && menu.on_star,
+                                cx,
+                                p,
+                            )
+                            .into_any_element(),
+                    }),
             );
         }
         if items.is_empty() {
@@ -2450,6 +2574,22 @@ mod tests {
 
         library.toggle_favorite(&built_in_key(EffectKind::Gate));
         assert_eq!(rows(&library, false)[0].0, "Built in");
+    }
+
+    #[test]
+    fn a_closed_category_keeps_its_heading() {
+        let all = || effect_choices(&Library::default(), &ChainTarget::Mic, true);
+        let open = fold(all(), &[]);
+        assert_eq!(open.len(), all().len() + 2);
+        assert_eq!(open[0].heading, Some(true));
+
+        let closed = fold(all(), &["Built in"]);
+        let vocal = BUILT_INS.iter().filter(|b| b.0.is_vocal()).count();
+        assert_eq!(closed[0].heading, Some(false));
+        assert_eq!(closed[0].detail, (BUILT_INS.len() - vocal).to_string());
+        assert_eq!(closed[1].title, "Vocal effects");
+        assert_eq!(closed[1].heading, Some(true));
+        assert_eq!(closed.len(), 2 + vocal);
     }
 
     #[test]
