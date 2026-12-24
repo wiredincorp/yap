@@ -10,6 +10,8 @@ pub const RATE: u32 = 48_000;
 #[serde(deny_unknown_fields)]
 pub struct VocalChain {
     pub name: String,
+    /// Not every program that uses this looks at it.
+    #[allow(dead_code)]
     pub detail: String,
     pub effects: Vec<EffectConfig>,
 }

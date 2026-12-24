@@ -158,7 +158,7 @@ impl Saturator {
                 Shelf::new(EqShape::LowCut, 8.0, 0.0, rate),
             ),
         };
-        Self {
+        let mut saturator = Self {
             style: config.style,
             push,
             level: matched(config.style, push) * 10f64.powf(f64::from(output_db) / 20.0),
@@ -166,7 +166,20 @@ impl Saturator {
             given_back: [0.0; 2],
             first,
             last,
+        };
+        if matches!(
+            config.style,
+            SaturationStyle::Tube | SaturationStyle::Exciter
+        ) {
+            // As if there had been silence for a while. From nothing, the lean
+            // would arrive as a thump.
+            let rest = curve(LEAN);
+            saturator.before = [LEAN; 2];
+            saturator.given_back = [rest; 2];
+            let b = saturator.last.section.b;
+            saturator.last.z = [[(b[1] + b[2]) * rest, b[2] * rest]; 2];
         }
+        saturator
     }
 
     /// Goes on with the sound another one has heard.
@@ -400,6 +413,15 @@ mod tests {
                 };
                 assert!(off.abs() < room, "{style:?} at {hz} Hz: {off:+.2} dB");
             }
+        }
+    }
+
+    #[test]
+    fn silence_stays_silent_from_the_first_sample() {
+        for style in STYLES {
+            let out = run(style, 18.0, &[0.0; 4800]);
+            let peak = out.iter().fold(0.0f64, |peak, x| peak.max(x.abs()));
+            assert!(peak < 1e-9, "{style:?}: {peak}");
         }
     }
 

@@ -32,7 +32,8 @@ fn they_fit_the_engine_and_add_no_delay() {
         click[2000] = 0.25;
         click[2001] = 0.25;
         let out = play(&chain.config(), &click);
-        assert!(out[..2000].iter().all(|x| x.abs() < 1e-4));
+        let before = out[..2000].iter().fold(0.0f32, |peak, x| peak.max(x.abs()));
+        assert!(before < 1e-4, "{}: {before}", chain.name);
         let first = out[2000].abs();
         assert!(first > 0.05, "{}: {first}", chain.name);
     }
@@ -43,6 +44,7 @@ fn switching_between_them_keeps_the_volume() {
     // A normal voice; a quiet or loud one moves them together.
     let input = voice(16, -26.0);
     let reference = loudness(&play(&clean_voice(), &input));
+    let mut wrong = Vec::new();
     for chain in vocal_chains() {
         let out = play(&chain.config(), &input);
         let off = loudness(&out) - reference;
@@ -52,10 +54,13 @@ fn switching_between_them_keeps_the_volume() {
             chain.name,
             20.0 * peak.log10()
         );
-        assert!(off.abs() <= 1.0, "{}: {off:+.2} LU", chain.name);
+        if off.abs() > 1.0 {
+            wrong.push(chain.name.clone());
+        }
         // The limiter is last and holds.
         assert!(peak <= 0.892, "{}: {peak}", chain.name);
     }
+    assert!(wrong.is_empty(), "too loud or too quiet: {wrong:?}");
 }
 
 #[test]
