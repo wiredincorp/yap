@@ -5,11 +5,11 @@ use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, EqBand, EqShape}
 
 /// Threshold, ratio, knee, attack, release.
 pub const STYLES: [(&str, [f32; 5]); 5] = [
-    ("Gentle", [-18.0, 2.0, 8.0, 20.0, 150.0]),
-    ("Vocal", [-22.0, 3.0, 6.0, 8.0, 120.0]),
-    ("Broadcast", [-26.0, 4.0, 6.0, 4.0, 80.0]),
-    ("Squash", [-32.0, 8.0, 3.0, 1.0, 50.0]),
-    ("Peaks", [-10.0, 10.0, 0.0, 1.0, 60.0]),
+    ("Gentle", [-18.0, 2.0, 10.0, 25.0, 180.0]),
+    ("Vocal", [-20.0, 3.0, 8.0, 12.0, 140.0]),
+    ("Broadcast", [-22.0, 3.5, 6.0, 8.0, 110.0]),
+    ("Squash", [-28.0, 6.0, 4.0, 3.0, 90.0]),
+    ("Peaks", [-12.0, 8.0, 2.0, 2.0, 80.0]),
 ];
 
 /// The gain that makes up for what a threshold and ratio take away.
@@ -134,12 +134,16 @@ fn de_ess(frequency_hz: f32, range_db: f32, threshold_db: f32) -> EqBand {
     }
 }
 
-fn compressor(style: usize) -> EffectConfig {
+/// A starter's compressor. Makeup is set for the preset, not auto, so every
+/// starter lands at the same level when you switch between them; a compressor
+/// you add yourself still gets auto makeup from `apply_style`.
+fn compressor(style: usize, makeup_db: f32) -> EffectConfig {
     let mut effect = EffectConfig {
         kind: EffectKind::Compressor,
         ..Default::default()
     };
     apply_style(&mut effect, style);
+    effect.gain_db = makeup_db;
     effect
 }
 
@@ -153,71 +157,105 @@ fn limiter(gain_db: f32, ceiling_db: f32, release_ms: f32) -> EffectConfig {
     }
 }
 
-pub const STARTERS: [(&str, &str); 6] = [
+/// The first six keep their names and places, so saved chains and the guide
+/// keep pointing at the same starter; Meeting and Singing join at the end.
+pub const STARTERS: [(&str, &str); 8] = [
     ("Start fresh", "No effects"),
-    ("Clean voice", "Less rumble, clear and even"),
+    ("Clean voice", "Clear and even, for everyday calls"),
     ("Broadcast", "Close and warm, like radio"),
-    ("Podcast", "Natural, softer S sounds"),
-    ("Noisy room", "Less fan noise and hum"),
-    ("Game chat", "Stands out over game audio"),
+    ("Podcast", "Natural and steady, softer S sounds"),
+    ("Noisy room", "Less fan, keyboard, and hum"),
+    (
+        "Game chat",
+        "Cuts through game audio, still sounds like you",
+    ),
+    ("Meeting", "Steady and clear for work calls"),
+    ("Singing", "Keeps your dynamics, gentle polish"),
 ];
 
+/// Every starter runs high-pass, then suppression and an expander-style gate
+/// where it has them, corrective cuts, the compressor, presence and de-ess
+/// after compression so they stay put, and the limiter last. Makeup plus
+/// limiter gain is +6 dB in each, +3 for Singing and none for Start fresh,
+/// so switching mid-sentence does not jump in volume.
 pub fn starter(index: usize) -> ChainConfig {
     let effects = match index {
         1 => vec![
-            high_pass(80.0, 12.0),
-            eq(vec![bell(300.0, -2.0, 1.0), bell(3500.0, 2.0, 0.9)]),
-            compressor(0),
-            limiter(0.0, -1.0, 150.0),
+            high_pass(75.0, 12.0),
+            eq(vec![bell(300.0, -1.5, 1.0)]),
+            compressor(0, 3.0),
+            eq(vec![bell(3500.0, 1.5, 0.9)]),
+            limiter(3.0, -1.0, 150.0),
         ],
         2 => vec![
-            high_pass(90.0, 18.0),
-            gate(-50.0, -20.0, 60.0, 150.0),
+            high_pass(80.0, 18.0),
+            gate(-48.0, -14.0, 80.0, 180.0),
             eq(vec![
-                band(EqShape::LowShelf, 120.0, 2.0, 0.707),
-                bell(350.0, -3.0, 1.2),
-                bell(4000.0, 3.0, 0.9),
-                band(EqShape::HighShelf, 10_000.0, 2.0, 0.707),
-                de_ess(6500.0, -6.0, -32.0),
+                band(EqShape::LowShelf, 110.0, 1.5, 0.707),
+                bell(350.0, -2.5, 1.2),
             ]),
-            compressor(2),
-            limiter(4.0, -1.0, 120.0),
+            compressor(2, 4.0),
+            eq(vec![
+                bell(4000.0, 2.0, 0.9),
+                band(EqShape::HighShelf, 10_000.0, 1.5, 0.707),
+                de_ess(6500.0, -5.0, -30.0),
+            ]),
+            limiter(2.0, -1.0, 120.0),
         ],
         3 => vec![
             high_pass(70.0, 12.0),
-            eq(vec![
-                bell(250.0, -2.0, 1.0),
-                bell(5000.0, 1.5, 0.8),
-                de_ess(6000.0, -5.0, -30.0),
-            ]),
-            compressor(1),
-            limiter(2.0, -1.5, 150.0),
+            eq(vec![bell(250.0, -1.5, 1.0)]),
+            compressor(1, 3.5),
+            eq(vec![bell(5000.0, 1.0, 0.8), de_ess(6000.0, -4.0, -28.0)]),
+            limiter(2.5, -1.5, 150.0),
         ],
         4 => vec![
-            high_pass(100.0, 24.0),
+            high_pass(90.0, 18.0),
             EffectConfig {
                 kind: EffectKind::NoiseSuppression,
                 ..Default::default()
             },
-            gate(-40.0, -100.0, 80.0, 150.0),
-            eq(vec![
-                bell(400.0, -2.0, 1.0),
-                bell(3000.0, 2.0, 1.0),
-                de_ess(6500.0, -6.0, -30.0),
-            ]),
-            compressor(1),
-            limiter(4.0, -1.0, 120.0),
+            gate(-42.0, -18.0, 100.0, 200.0),
+            eq(vec![bell(400.0, -2.0, 1.0)]),
+            compressor(1, 3.0),
+            eq(vec![bell(3000.0, 1.5, 1.0), de_ess(6500.0, -5.0, -30.0)]),
+            limiter(3.0, -1.0, 120.0),
         ],
         5 => vec![
-            high_pass(120.0, 24.0),
-            gate(-45.0, -30.0, 60.0, 120.0),
+            high_pass(85.0, 18.0),
+            gate(-45.0, -16.0, 60.0, 140.0),
+            eq(vec![bell(300.0, -2.0, 1.0)]),
+            compressor(2, 4.0),
             eq(vec![
-                bell(2500.0, 3.0, 0.8),
-                band(EqShape::HighCut, 12_000.0, 0.0, 0.707),
+                bell(2500.0, 2.5, 0.8),
+                band(EqShape::HighCut, 13_000.0, 0.0, 0.707),
             ]),
-            compressor(2),
-            limiter(8.0, -1.0, 80.0),
+            limiter(2.0, -1.0, 90.0),
         ],
+        6 => vec![
+            high_pass(80.0, 12.0),
+            gate(-46.0, -12.0, 100.0, 220.0),
+            eq(vec![bell(300.0, -1.5, 1.0)]),
+            compressor(0, 3.0),
+            eq(vec![bell(3000.0, 1.5, 0.9)]),
+            limiter(3.0, -1.0, 150.0),
+        ],
+        7 => {
+            // Gentle, but starting higher so loud notes keep their swing.
+            // Tune is separate and stays off; this only polishes.
+            let mut comp = compressor(0, 1.5);
+            comp.threshold_db = -16.0;
+            vec![
+                high_pass(60.0, 12.0),
+                eq(vec![bell(250.0, -1.0, 0.9)]),
+                comp,
+                eq(vec![
+                    band(EqShape::HighShelf, 11_000.0, 1.5, 0.707),
+                    de_ess(7000.0, -3.0, -26.0),
+                ]),
+                limiter(1.5, -1.5, 180.0),
+            ]
+        }
         _ => Vec::new(),
     };
     ChainConfig {
@@ -230,10 +268,181 @@ pub fn starter(index: usize) -> ChainConfig {
 mod tests {
     use super::*;
 
+    fn kind_at(chain: &ChainConfig, kind: EffectKind) -> Option<usize> {
+        chain.effects.iter().position(|e| e.kind == kind)
+    }
+
     #[test]
     fn makeup_rounds_to_half_decibels() {
         assert_eq!(auto_makeup(-18.0, 2.0), 3.0);
-        assert_eq!(auto_makeup(-10.0, 10.0), 0.0);
+        assert_eq!(auto_makeup(-20.0, 3.0), 5.5);
+        assert_eq!(auto_makeup(-22.0, 3.5), 7.0);
+        assert_eq!(auto_makeup(-28.0, 6.0), 13.5);
+        assert_eq!(auto_makeup(-12.0, 8.0), 0.0);
         assert_eq!(style_of(&new_effect(EffectKind::Compressor)), Some(0));
+    }
+
+    #[test]
+    fn apply_style_still_sets_auto_makeup() {
+        // Starters override makeup to stay gain-matched; a compressor added
+        // by hand, or restyled, still gets the style's auto makeup.
+        for (index, (_, [threshold, ratio, ..])) in STYLES.iter().enumerate() {
+            let mut effect = new_effect(EffectKind::Compressor);
+            apply_style(&mut effect, index);
+            assert_eq!(effect.gain_db, auto_makeup(*threshold, *ratio));
+            assert_eq!(style_of(&effect), Some(index));
+        }
+    }
+
+    #[test]
+    fn starters_keep_their_places_and_gain_two() {
+        let names: Vec<_> = STARTERS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            [
+                "Start fresh",
+                "Clean voice",
+                "Broadcast",
+                "Podcast",
+                "Noisy room",
+                "Game chat",
+                "Meeting",
+                "Singing",
+            ]
+        );
+        assert!(starter(0).effects.is_empty());
+        for (index, (name, _)) in STARTERS.iter().enumerate().skip(1) {
+            assert!(!starter(index).effects.is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn starters_round_trip_and_stay_in_range() {
+        // Ranges mirror the engine's chain validation, which this crate
+        // deliberately does not link.
+        for (index, (name, _)) in STARTERS.iter().enumerate() {
+            let chain = starter(index);
+            let json = serde_json::to_string(&chain).unwrap();
+            let back: ChainConfig = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, chain, "{name}");
+            for effect in &chain.effects {
+                assert!(
+                    [6.0, 12.0, 18.0, 24.0, 36.0, 48.0, 72.0, 96.0].contains(&effect.slope_db),
+                    "{} slope",
+                    name
+                );
+                for (name, value, min, max) in [
+                    ("gainDb", effect.gain_db, -60.0, 24.0),
+                    ("frequencyHz", effect.frequency_hz, 20.0, 20_000.0),
+                    ("q", effect.q, 0.1, 20.0),
+                    ("thresholdDb", effect.threshold_db, -100.0, 0.0),
+                    ("ratio", effect.ratio, 1.0, 20.0),
+                    ("attackMs", effect.attack_ms, 0.1, 200.0),
+                    ("releaseMs", effect.release_ms, 5.0, 2000.0),
+                    ("ceilingDb", effect.ceiling_db, -24.0, 0.0),
+                    ("kneeDb", effect.knee_db, 0.0, 24.0),
+                    ("mix", effect.mix, 0.0, 100.0),
+                    ("rangeDb", effect.range_db, -100.0, 0.0),
+                    ("holdMs", effect.hold_ms, 0.0, 2000.0),
+                    ("outputDb", effect.output_db, -30.0, 30.0),
+                ] {
+                    assert!(
+                        value.is_finite() && (min..=max).contains(&value),
+                        "{} {name} {value}",
+                        name
+                    );
+                }
+                for band in effect.bands.as_deref().unwrap_or_default() {
+                    for (name, value, min, max) in [
+                        ("band frequencyHz", band.frequency_hz, 20.0, 20_000.0),
+                        ("band gainDb", band.gain_db, -30.0, 30.0),
+                        ("band q", band.q, 0.1, 40.0),
+                        ("band rangeDb", band.range_db, -30.0, 30.0),
+                        ("band thresholdDb", band.threshold_db, -80.0, 0.0),
+                    ] {
+                        assert!(
+                            value.is_finite() && (min..=max).contains(&value),
+                            "{} {name} {value}",
+                            name
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn starters_are_gain_matched() {
+        // Makeup plus limiter gain: switching presets should not jump.
+        let expected = [0.0, 6.0, 6.0, 6.0, 6.0, 6.0, 6.0, 3.0];
+        for (index, want) in expected.iter().enumerate() {
+            let chain = starter(index);
+            let total: f32 = chain
+                .effects
+                .iter()
+                .filter(|e| matches!(e.kind, EffectKind::Compressor | EffectKind::Limiter))
+                .map(|e| e.gain_db)
+                .sum();
+            assert!(
+                (total - want).abs() <= 0.5,
+                "{} makeup+limiter {total}, want {want}",
+                STARTERS[index].0
+            );
+        }
+    }
+
+    #[test]
+    fn starters_keep_their_order_and_limits() {
+        for (index, (name, _)) in STARTERS.iter().enumerate().skip(1) {
+            let chain = starter(index);
+            assert_eq!(chain.effects[0].kind, EffectKind::HighPass, "{name}");
+            assert_eq!(
+                chain.effects.last().unwrap().kind,
+                EffectKind::Limiter,
+                "{name}"
+            );
+            let comp = kind_at(&chain, EffectKind::Compressor).unwrap();
+            // Suppression only where it belongs, ahead of the gate.
+            match kind_at(&chain, EffectKind::NoiseSuppression) {
+                Some(at) => {
+                    assert_eq!(index, 4, "{name} suppresses");
+                    assert!(at < kind_at(&chain, EffectKind::Gate).unwrap());
+                }
+                None => assert_ne!(index, 4, "{name} should suppress"),
+            }
+            if let Some(gate) = kind_at(&chain, EffectKind::Gate) {
+                assert!(gate < comp, "{name} gate before compressor");
+                // An expander, never a chop: word tails survive.
+                let range = chain.effects[gate].range_db;
+                assert!(
+                    (-18.0..=-12.0).contains(&range),
+                    "{name} gate range {range}"
+                );
+            }
+            for (at, effect) in chain.effects.iter().enumerate() {
+                for band in effect.bands.as_deref().unwrap_or_default() {
+                    assert!(band.gain_db <= 2.5, "{name} boost {}", band.gain_db);
+                    if band.is_dynamic() {
+                        assert!(at > comp, "{name} de-ess after compressor");
+                    }
+                }
+            }
+        }
+        // Game chat no longer cuts the voice itself.
+        let game = starter(5);
+        assert_eq!(game.effects[0].frequency_hz, 85.0);
+        // Ceilings: -1 dB, a touch lower where dynamics matter more.
+        for (index, ceiling) in [
+            (1, -1.0),
+            (2, -1.0),
+            (3, -1.5),
+            (4, -1.0),
+            (5, -1.0),
+            (6, -1.0),
+            (7, -1.5),
+        ] {
+            let chain = starter(index);
+            assert_eq!(chain.effects.last().unwrap().ceiling_db, ceiling);
+        }
     }
 }

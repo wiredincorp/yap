@@ -10,6 +10,16 @@
   another sound** to cut a different part of the same track into its own pad. Turn it off if
   you would rather keep only the part that plays; the scissors then do that, for good.
 
+### Presets that agree on volume
+
+- **Switching presets no longer jumps.** Clean voice, Broadcast, Podcast, Noisy room, Game
+  chat and the new **Meeting** starter all land at the same level, so you can change your
+  mind mid-sentence. **Singing** joins them too, gentler, so your dynamics stay yours.
+  Chains you saved are untouched.
+- **Clearer, less harsh.** Presence and softer S sounds now sit after the compressor, gates
+  ease down instead of chopping word tails, and Game chat stops cutting the bottom out of
+  your voice. The compressor styles are gentler as well; Squash and Peaks stay for play.
+
 ### Nothing twice
 
 - **Apps are heard once.** An app you raise in the mixer went on playing on its own output, so
