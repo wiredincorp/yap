@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use gpui::{
     Bounds, Context, FontWeight, KeyDownEvent, MouseButton, Pixels, RenderImage, ScrollHandle,
-    Window, canvas, div, img, prelude::*,
+    SharedString, Window, canvas, div, img, prelude::*,
 };
 use serde_json::{Value, json};
 
@@ -25,14 +25,14 @@ use crate::ipc::AudioDeviceInfo;
 use crate::levels::LevelStyle;
 use crate::mixer::MixerView;
 use crate::mixes::MAX_MIXES;
-use crate::plugins::{Field, PluginGroup, View};
+use crate::plugins::{Field, Library, PluginGroup, View};
 use crate::presets::{STARTERS, new_effect, starter};
 use crate::scale::{dp, pick, px};
 use crate::store::{PAD_COLORS, PluginEntry, new_id};
 use crate::theme::{Palette, take_keyboard};
 use crate::theme_page::ThemeEdit;
 use crate::themes::OWN;
-use crate::ui::{id, text};
+use crate::ui::{Tip, id, quiet, text};
 use crate::update::{ISSUES, REPOSITORY, Stage};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -94,6 +94,8 @@ pub struct Menu {
     pub anchor: String,
     pub query: String,
     pub index: Option<usize>,
+    /// The keyboard is on the star of the row at `index`, not on the row.
+    on_star: bool,
     opened: Instant,
     scroll: ScrollHandle,
     /// Where it was last drawn.
@@ -236,6 +238,9 @@ pub struct Item {
     taken: bool,
     /// A colour shown as a swatch; the inner `None` is no colour.
     swatch: Option<Option<u32>>,
+    /// The star at its end: its key in the plugin library's favorites, and
+    /// whether it is one.
+    star: Option<(String, bool)>,
     pub action: Action,
 }
 
@@ -250,6 +255,7 @@ pub fn item(section: &'static str, title: impl Into<String>, action: Action) -> 
         danger: false,
         taken: false,
         swatch: None,
+        star: None,
         action,
     }
 }
@@ -292,6 +298,60 @@ impl Item {
         self.danger = true;
         self
     }
+
+    fn star(mut self, key: String, on: bool) -> Self {
+        self.star = Some((key, on));
+        self
+    }
+}
+
+/// A built-in effect's key among the favorites. Plugins have `VENDOR|NAME`.
+fn built_in_key(kind: EffectKind) -> String {
+    let name = json!(kind);
+    format!("yap:{}", name.as_str().unwrap_or_default())
+}
+
+/// What "Add effect" offers: the favorites first, then the rest of what comes
+/// with yap and, for the mic, the plugins.
+fn effect_choices(library: &Library, mic: bool) -> Vec<Item> {
+    let plugins = |section: &'static str, groups: &[Arc<PluginGroup>], on: bool| -> Vec<Item> {
+        let row = |group: &Arc<PluginGroup>| {
+            item(
+                section,
+                group.name.clone(),
+                Action::AddPlugin(group.preferred().clone()),
+            )
+            .detail(group.vendor.clone())
+            .icon("icons/plugin.svg")
+            .star(group.key.clone(), on)
+        };
+        groups.iter().map(row).collect()
+    };
+    let (mut items, built_in): (Vec<Item>, Vec<Item>) = BUILT_INS
+        .iter()
+        .filter(|(kind, ..)| mic || *kind != EffectKind::NoiseSuppression)
+        .map(|(kind, name, detail, glyph)| {
+            let key = built_in_key(*kind);
+            let on = library.is_favorite(&key);
+            let section = if on { "Favorites" } else { "Built in" };
+            item(section, *name, Action::AddEffect(*kind))
+                .detail(*detail)
+                .icon(glyph)
+                .star(key, on)
+        })
+        .partition(|item| item.section == "Favorites");
+    if !mic {
+        items.sort_by_key(|item| item.title.to_lowercase());
+        items.extend(built_in);
+        return items;
+    }
+    let [favorites, recent, rest] = library.offered();
+    items.extend(plugins("Favorites", &favorites, true));
+    items.sort_by_key(|item| item.title.to_lowercase());
+    items.extend(built_in);
+    items.extend(plugins("Recently used", &recent, false));
+    items.extend(plugins("Plugins", &rest, false));
+    items
 }
 
 pub const BUILT_INS: [(EffectKind, &str, &str, &str); 8] = [
@@ -380,6 +440,7 @@ impl YapApp {
             anchor: anchor.to_owned(),
             query: String::new(),
             index: None,
+            on_star: false,
             opened: Instant::now(),
             scroll: ScrollHandle::new(),
             bounds: Rc::default(),
@@ -650,41 +711,7 @@ impl YapApp {
                 }));
                 items
             }
-            MenuKind::AddEffect => {
-                let plugins = |section: &'static str, groups: &[Arc<PluginGroup>]| -> Vec<Item> {
-                    let row = |group: &Arc<PluginGroup>| {
-                        item(
-                            section,
-                            group.name.clone(),
-                            Action::AddPlugin(group.preferred().clone()),
-                        )
-                        .detail(group.vendor.clone())
-                        .icon("icons/plugin.svg")
-                    };
-                    groups.iter().map(row).collect()
-                };
-                let offered = (target == ChainTarget::Mic).then(|| self.library.offered());
-                let mut items = offered
-                    .as_ref()
-                    .map_or_else(Vec::new, |[favorites, ..]| plugins("Favorites", favorites));
-                items.extend(
-                    BUILT_INS
-                        .iter()
-                        .filter(|(kind, ..)| {
-                            target == ChainTarget::Mic || *kind != EffectKind::NoiseSuppression
-                        })
-                        .map(|(kind, name, detail, glyph)| {
-                            item("Built in", *name, Action::AddEffect(*kind))
-                                .detail(*detail)
-                                .icon(glyph)
-                        }),
-                );
-                if let Some([_, recent, rest]) = &offered {
-                    items.extend(plugins("Recently used", recent));
-                    items.extend(plugins("Plugins", rest));
-                }
-                items
-            }
+            MenuKind::AddEffect => effect_choices(&self.library, target == ChainTarget::Mic),
             MenuKind::Effect(index) => self.effect_items(&target, *index),
             MenuKind::ImportEq => vec![
                 item("", "Paste", Action::PasteEq)
@@ -1344,7 +1371,26 @@ impl YapApp {
                         None => 0,
                     };
                     menu.index = Some(next);
+                    menu.on_star = false;
                     menu.scroll.scroll_to_item(next);
+                }
+                "right" | "left" => {
+                    let row = menu.index.and_then(|index| items.get(index));
+                    menu.on_star = key == "right" && row.is_some_and(|item| item.star.is_some());
+                }
+                "enter" | "space" if menu.on_star => {
+                    let row = menu.index.and_then(|index| items.get(index));
+                    if let Some((star, _)) = row.and_then(|item| item.star.clone()) {
+                        self.library.toggle_favorite(&star);
+                        // The row moved; the keyboard goes with it.
+                        menu.index = self
+                            .menu_items(&menu)
+                            .iter()
+                            .position(|item| matches!(&item.star, Some((key, _)) if *key == star));
+                        if let Some(index) = menu.index {
+                            menu.scroll.scroll_to_item(index);
+                        }
+                    }
                 }
                 "enter" => {
                     let index = menu.index.unwrap_or(0);
@@ -1361,6 +1407,7 @@ impl YapApp {
                         && Self::type_filter(&mut menu.query, event, cx)
                     {
                         menu.index = None;
+                        menu.on_star = false;
                     }
                 }
             }
@@ -1686,13 +1733,19 @@ impl YapApp {
         key: String,
         item: &Item,
         highlighted: bool,
+        on_star: bool,
         cx: &mut Context<Self>,
         p: Palette,
     ) -> impl IntoElement + use<> {
         let action = item.action.clone();
         let ink = if item.danger { p.red } else { p.text_primary };
+        let row = SharedString::from(key.clone());
+        let star = item.star.as_ref().map(|(favorite, on)| {
+            self.render_star(favorite, *on, highlighted, on_star, row.clone(), cx, p)
+        });
         div()
             .id(id(key))
+            .group(row)
             .h(px(item.height()))
             .flex_none()
             .px_2()
@@ -1749,11 +1802,55 @@ impl YapApp {
             .when(item.checked, |el| {
                 el.child(icon("icons/check.svg", px(14.0), p.accent))
             })
+            .children(star)
             .when(!item.taken, |el| {
                 el.on_click(
                     cx.listener(move |this, _, window, cx| this.run(action.clone(), window, cx)),
                 )
             })
+    }
+
+    /// The star at the end of a row. Only a favorite's shows by itself; the
+    /// others come up with the row under the pointer or the keyboard.
+    #[allow(clippy::too_many_arguments)]
+    fn render_star(
+        &self,
+        favorite: &str,
+        on: bool,
+        highlighted: bool,
+        on_star: bool,
+        row: SharedString,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> impl IntoElement + use<> {
+        let (glyph, ink, tip) = if on {
+            ("icons/star-full.svg", p.accent, "Remove from favorites")
+        } else {
+            ("icons/star.svg", p.text_secondary, "Add to favorites")
+        };
+        let key = favorite.to_owned();
+        quiet(id(format!("favorite {favorite}")), p)
+            .size(px(28.0))
+            .px_0()
+            .flex_none()
+            .when(on_star, |el| el.bg(p.button_bg))
+            .when(!on && !highlighted, |el| {
+                el.opacity(0.0).group_hover(row, |s| s.opacity(1.0))
+            })
+            .child(icon(glyph, px(14.0), ink))
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.into(), p)).into())
+            // Not a click on the row, which adds the effect.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.library.toggle_favorite(&key);
+                // Rows moved, so the keyboard's place is another row now.
+                if let Some(menu) = &mut this.menu {
+                    menu.index = None;
+                    menu.on_star = false;
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }))
     }
 
     /// The colours, side by side; they need no names.
@@ -1919,7 +2016,14 @@ impl YapApp {
                                 .when(plus, |el| el.child(self.render_more_cables(cx, p))),
                         )
                     })
-                    .child(self.render_row(format!("menu {index}"), item, highlighted, cx, p)),
+                    .child(self.render_row(
+                        format!("menu {index}"),
+                        item,
+                        highlighted,
+                        highlighted && menu.on_star,
+                        cx,
+                        p,
+                    )),
             );
         }
         if items.is_empty() {
@@ -2052,7 +2156,14 @@ impl YapApp {
             .flex_col();
         for (index, item) in items.iter().enumerate().take(120) {
             let highlighted = index == search.index;
-            list = list.child(self.render_row(format!("search {index}"), item, highlighted, cx, p));
+            list = list.child(self.render_row(
+                format!("search {index}"),
+                item,
+                highlighted,
+                false,
+                cx,
+                p,
+            ));
         }
         if items.is_empty() {
             list = list.child(
@@ -2130,5 +2241,42 @@ mod tests {
     fn a_filter_matches_every_word_anywhere() {
         assert!(matches("tune auto", "Auto-Tune Pro Antares"));
         assert!(!matches("tune waves", "Auto-Tune Pro Antares"));
+    }
+
+    #[test]
+    fn favorites_stand_first_and_only_once() {
+        let mut library = Library::default();
+        let rows = |library: &Library, mic: bool| {
+            effect_choices(library, mic)
+                .into_iter()
+                .map(|item| (item.section, item.title, item.star.unwrap().1))
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            rows(&library, true)
+                .iter()
+                .all(|(section, _, on)| *section == "Built in" && !on)
+        );
+
+        library.toggle_favorite(&built_in_key(EffectKind::NoiseSuppression));
+        library.toggle_favorite(&built_in_key(EffectKind::Gate));
+        let mic = rows(&library, true);
+        assert_eq!(mic[0], ("Favorites", "Gate".into(), true));
+        assert_eq!(mic[1], ("Favorites", "Noise suppression".into(), true));
+        assert_eq!(mic[2].0, "Built in");
+        assert_eq!(mic.len(), BUILT_INS.len());
+
+        // Headphones do not offer noise suppression, starred or not.
+        let headphones = rows(&library, false);
+        assert_eq!(headphones[0].1, "Gate");
+        assert_eq!(headphones.len(), BUILT_INS.len() - 1);
+        assert!(
+            headphones
+                .iter()
+                .all(|(_, title, _)| title != "Noise suppression")
+        );
+
+        library.toggle_favorite(&built_in_key(EffectKind::Gate));
+        assert_eq!(rows(&library, false)[0].0, "Built in");
     }
 }

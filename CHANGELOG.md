@@ -10,6 +10,12 @@
   another sound** to cut a different part of the same track into its own pad. Turn it off if
   you would rather keep only the part that plays; the scissors then do that, for good.
 
+### Favorite effects
+
+- **Keep the effects you use on top.** Point at anything in **Add effect** and click its star.
+  Favorites stand first in the list, for the effects that come with yap as well as plugins.
+  With the keyboard, go to a row, press the right arrow and then Enter.
+
 ### Presets that agree on volume
 
 - **Switching presets no longer jumps.** Clean voice, Broadcast, Podcast, Noisy room, Game
