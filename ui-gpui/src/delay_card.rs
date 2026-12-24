@@ -82,7 +82,7 @@ impl Delay {
     }
 }
 
-pub fn ms(value: f32) -> String {
+fn ms(value: f32) -> String {
     format!("{value:.1} ms")
 }
 

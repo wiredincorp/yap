@@ -15,7 +15,6 @@ use serde_json::json;
 
 use crate::app::{ChainTarget, YapApp};
 use crate::chain_types::{EffectConfig, EffectKind, Scale, TuneConfig};
-use crate::delay_card::ms;
 use crate::eq_canvas::{draw_line, fill_shape};
 use crate::icons::icon;
 use crate::key_detector::{Key, NOTES};
@@ -696,7 +695,7 @@ impl YapApp {
             .child(head)
             .child(self.render_lane(&tune, !roomy, p))
             .child(self.render_tune_notes(target, index, &tune, cx, p))
-            .when(self.height >= 680.0, |el| {
+            .when(self.height >= if roomy { 680.0 } else { 760.0 }, |el| {
                 el.child(hint(
                     "Click a note to leave it out. Right-click to let it through untouched.",
                 ))
@@ -764,7 +763,7 @@ impl YapApp {
                 .gap_1()
                 .child(
                     text(
-                        format!("You hear yourself in {}", ms(late)),
+                        format!("You hear yourself in {late:.0} ms"),
                         12.0,
                         p.text_secondary,
                     )
@@ -1077,8 +1076,13 @@ impl YapApp {
         p: Palette,
     ) -> Div {
         // Room is short in a small window: what is left after the controls.
+        let controls = if *target == ChainTarget::Mic {
+            490.0
+        } else {
+            420.0
+        };
         let side = (self.width - 60.0)
-            .min(self.height - 420.0)
+            .min(self.height - controls)
             .clamp(210.0, 330.0);
         let now = self.tune.note();
         let ring = Ring {
