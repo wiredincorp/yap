@@ -363,7 +363,8 @@ impl YapApp {
         };
         let display = div()
             .flex_1()
-            .min_h(px(if self.compact { 270.0 } else { 250.0 }))
+            // In a low window the keys and dials are a scroll away.
+            .min_h(px(if self.height < 560.0 { 215.0 } else { 260.0 }))
             .rounded(px(14.0))
             .bg(p.screen_bg)
             .overflow_hidden()
@@ -565,7 +566,7 @@ impl YapApp {
     ) -> gpui::Stateful<Div> {
         let labels = self.picture_labels(effect, (color, second), p);
         let scene = self.scene(target, index, effect, color, second);
-        let (press, reset, wheel) = (target.clone(), target.clone(), target.clone());
+        let (press, reset) = (target.clone(), target.clone());
         div()
             .id("screen-picture")
             .flex_1()
@@ -607,15 +608,6 @@ impl YapApp {
                     cx.notify();
                 }),
             )
-            .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
-                cx.stop_propagation();
-                let effect = this.chain(&wheel).effects.get(index);
-                if let Some((param, _)) = effect.and_then(|e| page(e).values.first()) {
-                    let value = ValueId::Effect(wheel.clone(), index, *param);
-                    this.on_value_wheel(&value, event);
-                    cx.notify();
-                }
-            }))
     }
 
     /// What the display shows, with everything on its way to its place.
