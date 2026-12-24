@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
@@ -99,7 +99,12 @@ impl fmt::Display for DeviceError {
 impl std::error::Error for DeviceError {}
 
 enum Command {
-    List(mpsc::Sender<Result<Vec<AudioDevice>, DeviceError>>, Waiting),
+    /// With whether a list from before is good enough while nothing changed.
+    List(
+        bool,
+        mpsc::Sender<Result<Vec<AudioDevice>, DeviceError>>,
+        Waiting,
+    ),
     Shutdown,
 }
 
@@ -117,6 +122,8 @@ pub struct DeviceService {
 /// How long Windows' audio service may take to list the devices. Without a
 /// limit a service that hangs would hold up everything that needs the list.
 const LIST_LIMIT: Duration = Duration::from_secs(10);
+/// How long [`DeviceService::recent`] trusts that Windows reports each change.
+const RECENT: Duration = Duration::from_secs(30);
 
 impl DeviceService {
     /// Starts the device thread.
@@ -157,6 +164,17 @@ impl DeviceService {
     /// Lists active capture and render endpoints. Blocks while the device
     /// thread queries Windows (typically a few milliseconds per endpoint).
     pub fn list(&self) -> Result<Vec<AudioDevice>, DeviceError> {
+        self.ask(false)
+    }
+
+    /// Like [`DeviceService::list`], but asks Windows again only when it said
+    /// that a device changed, or after half a minute. For what looks all the
+    /// time: opening every endpoint for its format costs a good 30 ms.
+    pub fn recent(&self) -> Result<Vec<AudioDevice>, DeviceError> {
+        self.ask(true)
+    }
+
+    fn ask(&self, recent: bool) -> Result<Vec<AudioDevice>, DeviceError> {
         let unanswered = || DeviceError::new("Windows' audio service", "it is not responding");
         if self.is_stuck() {
             return Err(unanswered());
@@ -166,7 +184,7 @@ impl DeviceService {
         self.waiting.fetch_add(1, Ordering::AcqRel);
         let waiting = Waiting(Arc::clone(&self.waiting));
         self.commands
-            .send(Command::List(reply_tx, waiting))
+            .send(Command::List(recent, reply_tx, waiting))
             .map_err(|_| DeviceError::new("device thread is not running", "send failed"))?;
         reply_rx
             .recv_timeout(LIST_LIMIT)
@@ -284,6 +302,12 @@ fn device_thread(
             }
         };
 
+    let changed = Arc::new(AtomicBool::new(false));
+    let note = Arc::clone(&changed);
+    let on_change = Arc::new(move || {
+        note.store(true, Ordering::Release);
+        on_change();
+    });
     let notifier: IMMNotificationClient = ChangeNotifier { on_change }.into();
     // SAFETY: `notifier` stays alive until it is unregistered below.
     if let Err(error) = unsafe { enumerator.RegisterEndpointNotificationCallback(&notifier) } {
@@ -296,10 +320,23 @@ fn device_thread(
 
     let _ = ready.send(Ok(()));
 
+    let mut last: Option<(Instant, Vec<AudioDevice>)> = None;
     while let Ok(command) = inbox.recv() {
         match command {
-            Command::List(reply, waiting) => {
-                let devices = list_devices(&enumerator);
+            Command::List(recent, reply, waiting) => {
+                // Before listing, so a change meanwhile counts the next time.
+                let same = !changed.swap(false, Ordering::AcqRel);
+                let known = last
+                    .take()
+                    .filter(|(at, _)| recent && same && at.elapsed() < RECENT);
+                let known = match known {
+                    Some(known) => Ok(known),
+                    None => list_devices(&enumerator).map(|devices| (Instant::now(), devices)),
+                };
+                let devices = known.map(|(at, devices)| {
+                    last = Some((at, devices.clone()));
+                    devices
+                });
                 drop(waiting);
                 let _ = reply.send(devices);
             }
@@ -433,6 +470,19 @@ pub(crate) unsafe fn read_mix_format(format: *const WAVEFORMATEX) -> MixFormat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recent_list_is_the_same_one() {
+        let service = DeviceService::start(|| {}).unwrap();
+        // A PC without audio, such as the build server, has no list to compare.
+        let Ok(asked) = service.list() else { return };
+        let started = Instant::now();
+        for _ in 0..200 {
+            assert_eq!(service.recent().unwrap().len(), asked.len());
+        }
+        let each = started.elapsed() / 200;
+        assert!(each < Duration::from_millis(5), "{each:?}");
+    }
 
     #[test]
     fn device_serializes_with_the_wire_field_names() {
