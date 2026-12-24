@@ -433,15 +433,20 @@ impl ChainConfig {
             .sum()
     }
 
+    /// The place of the Tune that gives others a careful version, while the
+    /// user hears a quick one from there on.
+    pub fn careful_tune(&self) -> Option<usize> {
+        (!self.bypassed && tune::available())
+            .then(|| self.effects.iter().position(EffectConfig::has_two_versions))
+            .flatten()
+    }
+
     /// What the user hears from a Tune with two versions on: the quick one,
     /// and the effects around it that are quick and can run twice. A plugin
     /// can't, so those after Tune are for everyone else. Every effect keeps
     /// its place. `None` without such a Tune.
     fn heard(&self) -> Option<Self> {
-        if self.bypassed || !tune::available() {
-            return None;
-        }
-        self.effects.iter().find(|e| e.has_two_versions())?;
+        self.careful_tune()?;
         let mut heard = self.clone();
         for effect in &mut heard.effects {
             if let Some(tune) = &mut effect.tune {

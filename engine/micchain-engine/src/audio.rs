@@ -1017,12 +1017,22 @@ impl Controller {
             running.delay(),
             running.info(),
             &self.settings.chain,
+            self.settings.monitor_tap,
             |id| self.plugins.latency_samples(id),
         );
+        // Through the headphone path, its own delay comes on top.
+        let beyond = running
+            .monitor_info()
+            .and_then(|info| {
+                let chain = &self.settings.headphones.chain;
+                self.headphones.beyond_ms(&info.device_id, chain)
+            })
+            .unwrap_or(0.0);
         delay.monitor_ms = running
             .monitor_stats()
             .map(|stats| stats.latency_ms)
-            .filter(|ms| *ms > 0.0);
+            .filter(|ms| *ms > 0.0)
+            .map(|ms| ms + delay.heard_effects_ms + beyond);
         Ok(delay)
     }
 

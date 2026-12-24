@@ -146,7 +146,21 @@ fn both_versions_of_tune_run_and_switch_without_allocating() {
     }
     TRACK.with(|track| track.set(false));
     assert_eq!(ALLOCATIONS.load(Ordering::Relaxed), before);
-    assert!(early.iter().any(|v| v.abs() > 0.05), "the user hears it");
+    // As loud as the same sound gets without Tune.
+    let mut plain = config(true);
+    plain.effects[1].enabled = false;
+    let mut plain = ChainProcessor::new(plain.prepare(48_000).unwrap(), 48_000);
+    let mut same = [0.0f32; 512];
+    let loudest = |block: &[f32]| block.iter().fold(0.0f32, |most, v| most.max(v.abs()));
+    for start in 0..200 {
+        for (index, frame) in same.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            *frame = [((start * 256 + index) as f32 * 0.03).sin() * 0.2; 2];
+        }
+        plain.process(&mut same);
+    }
+    let (heard, sent, same) = (loudest(&early), loudest(&block), loudest(&same));
+    eprintln!("heard {heard}, sent {sent}, without Tune {same}");
+    assert!(heard > same * 0.7, "the user hears it: {heard} of {same}");
 }
 
 #[test]
