@@ -189,7 +189,9 @@ You need Rust stable with the MSVC toolchain, and Visual Studio Build Tools with
 ./build.ps1 -Configuration Release -Run
 ```
 
-This builds the app (`yap.exe`, in [`ui-gpui/`](ui-gpui)) and the audio engine
+To try a change, `./build.ps1 -Fast -Run` skips the checks and link-time
+optimisation, and `./build.ps1 -Check` runs only the checks. The command above
+builds the app (`yap.exe`, in [`ui-gpui/`](ui-gpui)) and the audio engine
 (`yap-engine.exe`, in [`engine/`](engine)), runs the format, lint and test checks,
 and starts the app. The WinUI app that yap used up to 1.5 is still in
 [`app/`](app), but it is no longer built or shipped.

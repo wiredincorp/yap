@@ -1,7 +1,8 @@
 # Contributing to yap
 
 Build on Windows 11 x64 with Rust/MSVC and Visual Studio C++ Build Tools. Run
-`./build.ps1 -Configuration Release` before opening a pull request. The app is in
+`./build.ps1 -Check` before opening a pull request ([AGENTS.md](AGENTS.md) has the
+whole loop). The app is in
 `ui-gpui/`; `app/` holds the earlier WinUI app, which is no longer built.
 
 Preserve existing settings and versioned preset compatibility. Wire UI controls
