@@ -39,6 +39,8 @@ use crate::update::{ISSUES, REPOSITORY, Stage};
 pub enum MenuKind {
     /// Every page of the window.
     Pages,
+    /// Which pages there are.
+    Tabs,
     /// How the soundboard shows its sounds.
     BoardView,
     Input,
@@ -173,6 +175,8 @@ pub enum Action {
     ResumePlugins(Option<String>),
     PopOut(String),
     Tab(MainTab),
+    /// Turns a page on or off.
+    Page(MainTab, bool),
     Settings(SettingsTab),
     ToggleAudio,
     ToggleMute,
@@ -462,7 +466,8 @@ impl YapApp {
         let target = self.target();
         let mut items = match &menu.kind {
             MenuKind::Pages => {
-                let mut items: Vec<Item> = MainTab::ALL
+                let mut items: Vec<Item> = self
+                    .pages()
                     .iter()
                     .map(|tab| {
                         item("Pages", tab.label(), Action::Tab(*tab))
@@ -475,6 +480,17 @@ impl YapApp {
                         .icon(tab.icon())
                         .checked(self.settings_open && self.settings_tab == *tab)
                 }));
+                items
+            }
+            MenuKind::Tabs => {
+                let mut items = Vec::from(MainTab::OPTIONAL.map(|tab| {
+                    let on = self.page_on(tab);
+                    item("Show these pages", tab.label(), Action::Page(tab, !on))
+                        .icon(tab.icon())
+                        .checked(on)
+                }));
+                let more = Action::Settings(SettingsTab::Appearance);
+                items.push(item("More", "What each page is for", more).icon("icons/settings.svg"));
                 items
             }
             MenuKind::BoardView => {
@@ -1193,8 +1209,20 @@ impl YapApp {
             item("Do", "Import a theme…", Action::ImportTheme).icon("icons/folder.svg"),
         ];
         items.extend(
-            MainTab::ALL.map(|tab| item("Go to", tab.label(), Action::Tab(tab)).icon(tab.icon())),
+            self.pages()
+                .into_iter()
+                .map(|tab| item("Go to", tab.label(), Action::Tab(tab)).icon(tab.icon())),
         );
+        items.extend(MainTab::OPTIONAL.map(|tab| {
+            let on = self.page_on(tab);
+            let turn = if on { "Turn off" } else { "Turn on" };
+            item(
+                "Pages",
+                format!("{turn} {}", tab.label()),
+                Action::Page(tab, !on),
+            )
+            .icon(tab.icon())
+        }));
         items.extend(SettingsTab::ALL.map(|tab| {
             item(
                 "Go to",
@@ -1513,6 +1541,10 @@ impl YapApp {
                     .request("popout", "plugins.openEditor", json!({ "id": id }));
             }
             Action::Tab(tab) => self.show_tab(tab),
+            Action::Page(tab, on) => {
+                self.turn_page_on(tab, on);
+                self.menu = menu.filter(|menu| menu.kind == MenuKind::Tabs);
+            }
             Action::Settings(tab) => self.show_settings(tab),
             Action::ToggleAudio => self.toggle_audio(),
             Action::ToggleMute => self.set_muted(!self.audio.settings.muted),

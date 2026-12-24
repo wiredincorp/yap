@@ -251,6 +251,13 @@ impl YapApp {
                     .child(self.track("themes"))
                     .child(themes),
             );
+        let pages = section("Pages", p)
+            .child(text(
+                "Turn off what you don't use. It comes back the way you left it.",
+                11.5,
+                p.text_secondary,
+            ))
+            .child(self.render_page_switches(cx, p));
         let window = section("Window", p)
             // The title bar and backdrop belong to Windows; tell it once chosen.
             .on_mouse_up(
@@ -291,6 +298,7 @@ impl YapApp {
             .flex()
             .flex_col()
             .gap_3()
+            .child(pages)
             .child(look)
             .child(window)
             .into_any_element()

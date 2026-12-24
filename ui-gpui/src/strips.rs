@@ -23,9 +23,10 @@ const EDGE: f32 = 56.0;
 const EDGE_SPEED: f32 = 900.0;
 
 /// How high strips are at least where there are several rows.
-const SHORT: f32 = 250.0;
-/// How much narrower or wider than usual strips get to fill the room.
-const FIT: (f32, f32) = (0.82, 1.55);
+const SHORT: f32 = 280.0;
+/// How much narrower or wider than usual strips get to fill the room. Wider
+/// ones would be mostly empty.
+const FIT: (f32, f32) = (0.82, 1.25);
 
 /// How large the strips are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +60,7 @@ impl StripSize {
         match self {
             Self::Small => FIT.0,
             Self::Medium => 1.0,
-            Self::Large => 1.35,
+            Self::Large => 1.45,
             Self::Fit => {
                 let fewest = rows(FIT.0);
                 let step = |i: i32| FIT.1 - (FIT.1 - FIT.0) * i as f32 / 40.0;
@@ -74,10 +75,11 @@ impl StripSize {
     /// How high they are at most.
     fn tall(self) -> f32 {
         match self {
-            Self::Fit => 900.0,
-            Self::Small => 300.0,
-            Self::Medium => 372.0,
-            Self::Large => 560.0,
+            // A longer fader is no easier to set.
+            Self::Fit => 540.0,
+            Self::Small => 320.0,
+            Self::Medium => 400.0,
+            Self::Large => 720.0,
         }
     }
 }
@@ -107,9 +109,13 @@ pub struct Strips {
     /// How far they start from the left, and where what is beside them does.
     shift: Spring,
     pub beside: f32,
+    /// How far they start from the top: they stand in the middle.
+    down: Spring,
     /// How high all of them are, or the room when they are higher.
     pub height: f32,
+    /// The room as last drawn.
     width: f32,
+    room: f32,
     /// As last drawn.
     order: Vec<String>,
 }
@@ -185,6 +191,13 @@ fn row_height(rows: usize, room: f32, most: f32) -> (f32, f32) {
     let pitch = (room + GAP) / fit as f32;
     let tall = (pitch - GAP).min(most);
     (tall, if fit < rows { pitch } else { tall + GAP })
+}
+
+/// Whether strips of these usual widths can all be seen at once.
+pub fn all_fit(widths: &[f32], (width, height): (f32, f32)) -> bool {
+    let narrow: Vec<f32> = widths.iter().map(|w| (w * FIT.0).floor()).collect();
+    let rows = flow(&narrow, width).last().map_or(1, |at| at.1 + 1);
+    rows as f32 * (SHORT + GAP) - GAP <= height
 }
 
 /// Which place a held strip is nearest to: the one it would leave closest to
@@ -327,7 +340,7 @@ impl YapApp {
     pub fn render_strips(
         &mut self,
         strips: Vec<Placed>,
-        end: Option<Placed>,
+        end: Placed,
         list: bool,
         space: Room,
     ) -> impl IntoElement + use<> {
@@ -344,22 +357,21 @@ impl YapApp {
         let mut sizes: HashMap<String, f32> =
             strips.iter().map(|s| (s.id.clone(), s.width)).collect();
         let room = space.width - space.beside;
-        let last = end.as_ref().map(|end| end.id.clone());
+        let last = end.id.clone();
         if !list {
             // The end keeps its width, and stands in the last row.
-            let end = end.as_ref().map_or(0.0, |end| end.width + GAP);
             let widths: Vec<f32> = order.iter().map(|id| sizes[id]).collect();
-            let scale = space.size.scale(&widths, room - end);
+            let scale = space.size.scale(&widths, room - end.width - GAP);
             for size in sizes.values_mut() {
                 *size = (*size * scale).floor();
             }
         }
-        sizes.extend(end.iter().map(|end| (end.id.clone(), end.width)));
+        sizes.insert(end.id.clone(), end.width);
         let height = dp(self.strips.scroll.bounds().size.height);
         let height = if height > 0.0 { height } else { 372.0 };
         // The end stands behind whatever the order is.
         let widths = |order: &[String]| -> Vec<f32> {
-            order.iter().chain(&last).map(|id| sizes[id]).collect()
+            order.iter().chain([&last]).map(|id| sizes[id]).collect()
         };
         let rows = flow(&widths(&order), room).last().map_or(1, |at| at.1 + 1);
         let (tall, pitch) = row_height(rows, height, space.size.tall());
@@ -433,18 +445,30 @@ impl YapApp {
         } else {
             shift + block + GAP
         };
-        order.extend(last);
+        order.push(last);
         self.strips.places.retain(|id, _| sizes.contains_key(id));
         self.strips.lift.retain(|id, _| sizes.contains_key(id));
 
-        let all = strips.into_iter().chain(end);
+        let all = strips.into_iter().chain([end]);
         let mut elements: HashMap<String, AnyElement> = all.map(|s| (s.id, s.element)).collect();
         let lowest = order.last().map_or(0.0, |id| sizes[id]);
         let bottom = places.last().map_or(0.0, |at| at.1) + if list { lowest } else { tall };
         self.strips.height = bottom.min(height);
+        let down = if list {
+            0.0
+        } else {
+            ((height - bottom) * 0.5).max(0.0)
+        };
+        let moved = &mut self.strips;
+        if (moved.room - height).abs() > 0.5 {
+            moved.down = Spring::new(down);
+            moved.room = height;
+        }
+        self.animating |= moved.down.advance(down, 20.0, dt);
+        let down = moved.down.at;
         // One that is up is not see-through.
         let under = self.palette().dialog_bg;
-        let mut area = div().relative().w_full().h(px(bottom)).flex_none();
+        let mut area = div().relative().w_full().h(px(down + bottom)).flex_none();
         for (id, (x, y)) in order.into_iter().zip(places) {
             let Some(element) = elements.remove(&id) else {
                 continue;
@@ -468,7 +492,7 @@ impl YapApp {
             let strip = div()
                 .absolute()
                 .left(px(at.0.at + shift))
-                .top(px(at.1.at))
+                .top(px(at.1.at + down))
                 .map(|el| {
                     if list {
                         el.w_full().h(size)
@@ -506,10 +530,22 @@ impl YapApp {
 }
 
 impl Strips {
+    /// How high the mixer is, once it was drawn. A list has less of it: the
+    /// names of its columns take `head`.
+    pub fn space(&self, head: f32) -> Option<f32> {
+        let room = self.room + if self.list { head } else { 0.0 };
+        (self.room > 0.0).then_some(room)
+    }
+
+    /// Where the first row starts.
+    pub fn down(&self) -> f32 {
+        self.down.at
+    }
+
     /// The pointer's place among the strips, however far they are scrolled.
     fn pointer(&self, position: Point<Pixels>) -> (f32, f32) {
         let at = position - self.scroll.bounds().origin - self.scroll.offset();
-        (dp(at.x) - self.shift.at, dp(at.y))
+        (dp(at.x) - self.shift.at, dp(at.y) - self.down.at)
     }
 
     fn scroll_at_edge(&self, at: Point<Pixels>, dt: f32) -> bool {
@@ -563,13 +599,24 @@ mod tests {
     }
 
     #[test]
+    fn strips_that_would_be_out_of_sight_do_not_fit() {
+        let fit = |count: usize, room| all_fit(&vec![138.0; count], room);
+        assert!(fit(4, (650.0, 490.0)));
+        // Six need a second row, for which this is too low.
+        assert!(!fit(6, (650.0, 490.0)));
+        assert!(fit(6, (650.0, 600.0)));
+        assert!(fit(6, (1100.0, 300.0)));
+        assert!(fit(0, (650.0, 490.0)));
+    }
+
+    #[test]
     fn rows_fill_the_height_and_none_is_cut_off() {
         let height = |rows, room| row_height(rows, room, 372.0);
         assert_eq!(height(1, 900.0), (372.0, 380.0));
         assert_eq!(height(1, 300.0), (300.0, 308.0));
         assert_eq!(height(2, 600.0), (296.0, 304.0));
         // Two of three rows show, and the third starts below the window.
-        assert_eq!(height(3, 520.0), (256.0, 264.0));
+        assert_eq!(height(3, 580.0), (286.0, 294.0));
         assert_eq!(height(2, 440.0), (372.0, 448.0));
     }
 

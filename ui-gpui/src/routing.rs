@@ -75,6 +75,7 @@ pub struct RoutingState {
 /// An app yap captures, with its levels.
 struct Shared {
     exe: String,
+    name: String,
     others: f32,
     you: f32,
 }
@@ -100,6 +101,8 @@ enum Fix {
     Unshare(Vec<String>),
     /// Takes these apps out of what the user hears through yap.
     Quiet(Vec<String>),
+    /// Takes these apps out of the mic. They stay in the mixer.
+    OutOfMic(Vec<String>),
     /// Has apps play to a device.
     MoveApps(Vec<String>, String),
     /// Has Windows play to the second device where it plays to the first.
@@ -113,6 +116,7 @@ impl Fix {
         match self {
             Self::Unshare(_) => "Stop sharing it",
             Self::Quiet(_) => "Take it out",
+            Self::OutOfMic(_) => "Take it out of my mic",
             Self::MoveApps(..) | Self::MoveWindows(..) => "Fix it",
             Self::StopListening => "Turn it off",
             Self::PickInput => "Choose a mic",
@@ -348,6 +352,33 @@ fn issues(setup: &Setup) -> Vec<Issue> {
             });
         }
 
+        // A call that listens to the virtual mic's output next to where it
+        // plays takes in all that plays, for a shared screen. That has the
+        // apps themselves, and the mic yap's copy of them.
+        let into_mic = |id: &String| setup.cable.is_some_and(|c| same(id, &c.playback_id));
+        let shares_screen = call.outputs.iter().any(into_mic) && !call.outputs.iter().all(into_mic);
+        let twice: Vec<&Shared> = setup
+            .shared
+            .iter()
+            .filter(|app| shares_screen && call_app(&app.exe).is_none() && app.others > 0.0)
+            .collect();
+        if let Some(first) = twice.first() {
+            let what = match twice.len() {
+                1 => first.name.clone(),
+                _ => "your apps".to_owned(),
+            };
+            found.push(Issue {
+                key: format!("twice {name}"),
+                title: format!("People can hear {what} twice"),
+                detail: format!(
+                    "You share your screen with sound in {name}, and your mic carries {what} too. People get it both ways."
+                ),
+                fix: Some(Fix::OutOfMic(twice.iter().map(|a| a.exe.clone()).collect())),
+                by_hand: None,
+                advice: true,
+            });
+        }
+
         let Some(cable) = setup.cable else { continue };
         if !call.inputs.iter().any(|id| same(id, &cable.recording_id)) {
             let used = call.inputs.iter().find_map(|id| named(id));
@@ -480,8 +511,22 @@ impl YapApp {
             .filter(|app| app.enabled && running)
             .map(|app| Shared {
                 exe: app.exe.clone(),
-                others: level(app, |c| c.stream),
-                you: level(app, |c| c.monitor),
+                name: app.name.clone(),
+                // What the engine holds back is not heard through yap.
+                others: level(app, |c| {
+                    if c.held.stream.is_some() {
+                        0.0
+                    } else {
+                        c.stream
+                    }
+                }),
+                you: level(app, |c| {
+                    if c.held.monitor.is_some() {
+                        0.0
+                    } else {
+                        c.monitor
+                    }
+                }),
             })
             .collect();
         let cable = self.cable_in_use().filter(|_| running);
@@ -556,12 +601,17 @@ impl YapApp {
                     engine.request("apps.shared", "apps.set", patch);
                 }
             }
-            Some(Fix::Quiet(apps)) => {
+            Some(fix @ (Fix::Quiet(_) | Fix::OutOfMic(_))) => {
+                let (mix, apps) = match fix {
+                    Fix::OutOfMic(apps) => ("stream", apps),
+                    Fix::Quiet(apps) => ("monitor", apps),
+                    _ => return,
+                };
                 for exe in apps {
                     let app = self.apps.iter().find(|a| a.exe == exe && a.enabled);
                     if let Some(app) = app {
                         let channel = app.group.as_deref().unwrap_or("apps");
-                        let patch = json!({ "id": channel, "monitor": 0.0 });
+                        let patch = json!({ "id": channel, mix: 0.0 });
                         engine.request("channels.changed", "channels.set", patch);
                     }
                 }
@@ -792,6 +842,7 @@ mod tests {
     fn shared(exe: &str, others: f32, you: f32) -> Shared {
         Shared {
             exe: exe.into(),
+            name: "Music".into(),
             others,
             you,
         }
@@ -833,6 +884,29 @@ mod tests {
                 ("heard Discord".into(), Some(quiet)),
             ]
         );
+    }
+
+    #[test]
+    fn music_in_a_shared_screen_and_in_the_mic_is_heard_twice() {
+        // The call plays to the headphones and listens to all devices.
+        let mut sharing = app("discord.exe", PHONES, VIRTUAL);
+        sharing.outputs.push(CABLE.into());
+        let music = [
+            shared("music.exe", 1.0, 0.0),
+            shared("game.exe", 0.0, 1.0),
+            shared("discord.exe", 0.0, 0.0),
+        ];
+        let sharing = [sharing];
+        assert_eq!(
+            wrong(&sharing, &music, PHONES, |_| {}),
+            [(
+                "twice Discord".into(),
+                Some(Fix::OutOfMic(vec!["music.exe".into()]))
+            )]
+        );
+        // Without music in the mic, or without the screen, all is well.
+        assert_eq!(wrong(&sharing, &music[1..], PHONES, |_| {}), []);
+        assert_eq!(wrong(&call(), &music, PHONES, |_| {}), []);
     }
 
     #[test]

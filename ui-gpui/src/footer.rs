@@ -29,15 +29,20 @@ const LAYOUT: &str = "FooterLayout";
 const ORDER: &str = "FooterOrder";
 const HIDDEN: &str = "FooterHidden";
 const LEVELS: &str = "FooterLevels";
+/// The modules that are off until they are asked for, and were.
+const ADDED: &str = "FooterAdded";
 /// How far the pointer moves before a press becomes a drag.
 const SLOP: f32 = 5.0;
 /// From the ends of the bar to the window's.
 const SIDE: f32 = 12.0;
 const GAP: f32 = 8.0;
+/// A window narrower than this has no room for the headphones too.
+const TIGHT: f32 = 390.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Module {
     Mic,
+    Headphones,
     Key,
     Levels,
     Delay,
@@ -47,8 +52,9 @@ pub enum Module {
 }
 
 impl Module {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Mic,
+        Self::Headphones,
         Self::Key,
         Self::Levels,
         Self::Delay,
@@ -60,6 +66,7 @@ impl Module {
     pub fn label(self) -> &'static str {
         match self {
             Self::Mic => "Microphone",
+            Self::Headphones => "Headphones",
             Self::Key => "Key",
             Self::Levels => "Levels",
             Self::Delay => "Delay",
@@ -72,6 +79,7 @@ impl Module {
     pub fn icon(self) -> &'static str {
         match self {
             Self::Mic => "icons/mic.svg",
+            Self::Headphones => "icons/headphones.svg",
             Self::Key => "icons/pitch.svg",
             Self::Levels => "icons/wave.svg",
             Self::Delay => "icons/clock.svg",
@@ -85,6 +93,7 @@ impl Module {
     fn name(self) -> &'static str {
         match self {
             Self::Mic => "Mic",
+            Self::Headphones => "Headphones",
             Self::Key => "Key",
             Self::Levels => "Levels",
             Self::Delay => "Delay",
@@ -97,7 +106,7 @@ impl Module {
     /// Where it stands until it is moved: left, middle or right.
     fn zone(self) -> usize {
         match self {
-            Self::Mic => 0,
+            Self::Mic | Self::Headphones => 0,
             Self::Key | Self::Levels => 1,
             _ => 2,
         }
@@ -108,6 +117,7 @@ impl Module {
         let button = pick(44.0, 38.0);
         match self {
             Self::Mic => (64.0, 300.0),
+            Self::Headphones => (button, 220.0),
             Self::Key => (52.0, 96.0),
             Self::Levels => (90.0, 440.0),
             Self::Delay => (54.0, 66.0),
@@ -147,8 +157,15 @@ fn zoned(saved: Option<&Value>, order: &[String]) -> Zones {
         if seen.contains(&module) {
             continue;
         }
-        let zone = &mut zones[module.zone()];
-        let earlier = |m: &Module| Module::ALL[..index].contains(m);
+        // The headphones go with the mic, wherever that was moved.
+        let mic = |zone: &Vec<Module>| zone.contains(&Module::Mic);
+        let with_mic = zones.iter().position(mic);
+        let at = with_mic.filter(|_| module == Module::Headphones);
+        let zone = &mut zones[at.unwrap_or(module.zone())];
+        let earlier = |m: &Module| match module {
+            Module::Headphones => *m == Module::Mic,
+            _ => Module::ALL[..index].contains(m),
+        };
         let at = zone.iter().rposition(earlier).map_or(0, |at| at + 1);
         zone.insert(at, module);
     }
@@ -283,10 +300,16 @@ impl YapApp {
     }
 
     pub fn module_shown(&self, module: Module) -> bool {
-        !self
-            .saved_modules(HIDDEN)
+        let list = if module == Module::Headphones {
+            ADDED
+        } else {
+            HIDDEN
+        };
+        let listed = self
+            .saved_modules(list)
             .iter()
-            .any(|name| name == module.name())
+            .any(|name| name == module.name());
+        listed == (list == ADDED)
     }
 
     fn all_zones(&self) -> Zones {
@@ -294,26 +317,33 @@ impl YapApp {
     }
 
     fn shown_zones(&self) -> Zones {
-        let hidden = self.saved_modules(HIDDEN);
         self.all_zones().map(|mut zone| {
-            zone.retain(|module| !hidden.iter().any(|name| name == module.name()));
+            zone.retain(|module| self.module_shown(*module));
             zone
         })
     }
 
     /// Shows a module or takes it away. One always stays, to right-click on.
     pub fn toggle_module(&mut self, module: Module) {
-        let mut hidden = self.saved_modules(HIDDEN);
-        if let Some(at) = hidden.iter().position(|name| name == module.name()) {
-            hidden.remove(at);
-        } else if self.shown_zones().iter().flatten().count() > 1 {
-            hidden.push(module.name().to_owned());
+        if self.module_shown(module) && self.shown_zones().iter().flatten().count() == 1 {
+            return;
         }
-        self.prefs.set(HIDDEN, json!(hidden));
+        let list = if module == Module::Headphones {
+            ADDED
+        } else {
+            HIDDEN
+        };
+        let mut names = self.saved_modules(list);
+        if let Some(at) = names.iter().position(|name| name == module.name()) {
+            names.remove(at);
+        } else {
+            names.push(module.name().to_owned());
+        }
+        self.prefs.set(list, json!(names));
     }
 
     pub fn reset_footer(&mut self) {
-        for key in [LAYOUT, ORDER, HIDDEN, LEVELS] {
+        for key in [LAYOUT, ORDER, HIDDEN, ADDED, LEVELS] {
             self.prefs.set(key, json!(null));
         }
     }
@@ -331,6 +361,11 @@ impl YapApp {
     fn row_zones(&self) -> (Zones, Vec<Module>) {
         let mut zones = self.shown_zones();
         let mut above = Vec::new();
+        if self.width < TIGHT {
+            for zone in &mut zones {
+                zone.retain(|module| *module != Module::Headphones);
+            }
+        }
         if self.compact && zones.iter().flatten().any(|m| *m == Module::Levels) {
             for zone in &mut zones {
                 zone.retain(|module| {
@@ -522,6 +557,9 @@ impl YapApp {
     ) -> AnyElement {
         match module {
             Module::Mic => self.render_microphone(cx, p).w_full().into_any_element(),
+            Module::Headphones => self
+                .render_headphones_picker(wide, cx, p)
+                .into_any_element(),
             Module::Key => self.render_footer_key(wide, cx, p).into_any_element(),
             Module::Levels => self.render_levels(p),
             Module::Delay => self.render_delay(cx, p).into_any_element(),
@@ -539,15 +577,6 @@ impl YapApp {
         } else {
             "—".into()
         };
-        let rate = self.audio.streams.as_ref().map(|s| s.sample_rate);
-        let tip = match rate.filter(|_| running) {
-            Some(rate) => format!(
-                "Your mic reaches other apps {:.1} ms later, at {:.1} kHz",
-                self.meters.latency_ms,
-                rate as f32 / 1000.0
-            ),
-            None => "How long your mic takes to reach other apps".into(),
-        };
         let ink = if running {
             p.text_primary
         } else {
@@ -556,10 +585,12 @@ impl YapApp {
         quiet("delay", p)
             .h(px(pick(44.0, 38.0)))
             .w_full()
+            .relative()
             .px_2()
             .flex_col()
             .items_start()
             .justify_center()
+            .child(self.track("delay"))
             .child(
                 text(delay, 14.0, ink)
                     .line_height(px(18.0))
@@ -567,7 +598,12 @@ impl YapApp {
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(text("Delay", 11.0, p.text_secondary).line_height(px(15.0)))
-            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into(), p)).into())
+            // What it is made of shows over it while audio runs.
+            .when(!running, |el| {
+                let tip = "How long your mic takes to reach other apps";
+                el.tooltip(move |_, cx| cx.new(|_| Tip(tip.into(), p)).into())
+            })
+            .on_hover(cx.listener(|this, over: &bool, _, cx| this.hover_delay(*over, cx)))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.run(Action::Settings(SettingsTab::Audio), window, cx);
             }))
@@ -809,6 +845,74 @@ impl YapApp {
             }))
     }
 
+    /// Which headphones yap plays to: the ones with effects on them while
+    /// those are on, else where the user hears themselves.
+    fn render_headphones_picker(
+        &mut self,
+        wide: f32,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> gpui::Stateful<gpui::Div> {
+        let settings = &self.audio.settings;
+        let effects = settings.headphones.enabled;
+        let id = if effects {
+            settings.headphones.output_device_id.as_deref()
+        } else {
+            settings.monitor_device_id.as_deref()
+        };
+        let name = self.device_name("render", id);
+        let (label, device) = cables::split_name(&name);
+        let detail = if device.is_empty() {
+            "Headphones"
+        } else {
+            device
+        };
+        let (label, detail) = (label.to_owned(), detail.to_owned());
+        let open = self.menu.as_ref().is_some_and(|m| m.anchor == "phones");
+        let named = wide >= 110.0;
+        quiet("phones", p)
+            .relative()
+            .h(px(pick(48.0, 40.0)))
+            .w_full()
+            .rounded(px(12.0))
+            .gap_3()
+            .when(named, |el| el.px_3())
+            .when(open, |el| el.bg(p.quiet_hover_bg))
+            .child(self.track("phones"))
+            .child(icon("icons/headphones.svg", px(17.0), p.text_primary))
+            .when(named, |el| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            text(label, 13.0, p.text_primary)
+                                .line_height(px(17.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate(),
+                        )
+                        .child(
+                            text(detail, 11.5, p.text_secondary)
+                                .line_height(px(15.0))
+                                .truncate(),
+                        ),
+                )
+                .child(icon("icons/chevron-down.svg", px(12.0), p.text_secondary))
+            })
+            .when(!named, |el| {
+                el.tooltip(move |_, cx| cx.new(|_| Tip("Your headphones".into(), p)).into())
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let kind = if effects {
+                    MenuKind::HeadphoneOutput
+                } else {
+                    MenuKind::MonitorDevice
+                };
+                this.open_menu(kind, "phones", window);
+                cx.notify();
+            }))
+    }
+
     /// The microphone, and under it the virtual one other apps pick.
     fn render_microphone(
         &mut self,
@@ -830,8 +934,9 @@ impl YapApp {
             .h(px(pick(48.0, 40.0)))
             .px_3()
             .rounded(px(12.0))
-            .bg(if open { p.button_hover_bg } else { p.button_bg })
-            .hover(move |s| s.bg(p.button_hover_bg))
+            // Part of the bar until it is touched.
+            .when(open, |el| el.bg(p.quiet_hover_bg))
+            .hover(move |s| s.bg(p.quiet_hover_bg))
             .cursor_pointer()
             .flex()
             .items_center()
@@ -882,7 +987,7 @@ mod tests {
     #[test]
     fn modules_keep_their_places_and_new_ones_find_one() {
         let normal: Zones = [
-            vec![Mic],
+            vec![Mic, Headphones],
             vec![Key, Levels],
             vec![Delay, Mute, Listen, Power],
         ];
@@ -892,7 +997,7 @@ mod tests {
         assert_eq!(
             zoned(None, &order),
             [
-                vec![Mic],
+                vec![Mic, Headphones],
                 vec![Levels, Key],
                 vec![Delay, Power, Mute, Listen]
             ]
@@ -901,7 +1006,7 @@ mod tests {
         let saved = json!([["Power", "Clock"], ["Power", "Mic"], ["Mute"]]);
         let zones = zoned(Some(&saved), &order);
         assert_eq!(zones[0], [Power]);
-        assert_eq!(zones[1], [Mic, Key, Levels]);
+        assert_eq!(zones[1], [Mic, Headphones, Key, Levels]);
         assert_eq!(zones[2], [Delay, Mute, Listen]);
         assert_eq!(zoned(Some(&json!([[], [], []])), &[]), normal);
     }
@@ -916,6 +1021,9 @@ mod tests {
                 zones[1].retain(|m| *m != Levels);
                 zones[2].retain(|m| *m != Delay);
             }
+            if width + 2.0 * SIDE < TIGHT {
+                zones[0].retain(|m| *m != Headphones);
+            }
             let mut places = arrange(&zones, width);
             places.sort_by(|a, b| a.1.total_cmp(&b.1));
             assert!(places[0].1 >= 0.0);
@@ -928,13 +1036,14 @@ mod tests {
         }
         // With room to spare, the middle is in the middle.
         let places = arrange(&usual(), 1900.0);
-        let (key, levels) = (places[1], places[2]);
+        let (key, levels) = (places[2], places[3]);
         assert!(((key.1 + levels.1 + levels.2) / 2.0 - 950.0).abs() < 1.0);
     }
 
     #[test]
     fn a_held_module_goes_where_it_is_held() {
-        let (zones, width) = (usual(), 1200.0);
+        // Wide enough for a gap between the left ones and the middle.
+        let (zones, width) = (usual(), 1700.0);
         let middle = |zones: &Zones, module: Module| {
             let places = arrange(zones, width);
             let (_, x, w) = places.iter().find(|(m, ..)| *m == module).unwrap();
@@ -945,7 +1054,7 @@ mod tests {
             let stays = nearest(&zones, module, middle(&zones, module), width);
             assert_eq!(stays, zones, "{module:?}");
             assert_eq!(nearest(&zones, module, -80.0, width)[0][0], module);
-            let right = &nearest(&zones, module, 1300.0, width)[2];
+            let right = &nearest(&zones, module, width + 100.0, width)[2];
             assert_eq!(right.last(), Some(&module));
         }
         // Over its neighbour it takes that place, and the neighbour moves.
@@ -963,7 +1072,7 @@ mod tests {
         assert_eq!(
             with_hidden(&all, &shown),
             [
-                vec![Power, Mic],
+                vec![Power, Mic, Headphones],
                 vec![Key, Levels],
                 vec![Delay, Mute, Listen]
             ]
