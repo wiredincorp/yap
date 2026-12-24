@@ -6,10 +6,13 @@
 //! queue so the audio thread never frees them. The live path performs no
 //! allocation, locking or destruction.
 use crate::analysis::{AnalysisTap, Telemetry};
+use crate::character::{self, Character};
 use crate::denoise::{Suppressor, VOICED, VoiceDetector};
 use crate::dsp::db_to_gain;
 use crate::eq_scope;
 use crate::pitch::PitchShifter;
+use crate::saturation::{SaturationConfig, Saturator};
+use crate::space::{self, DelayConfig, DoublerConfig, ReverbConfig, Space};
 use rtrb::Producer;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{FRAC_1_SQRT_2, LN_2, LOG2_10, LOG10_2, PI};
@@ -117,6 +120,15 @@ pub enum EffectKind {
     NoiseSuppression,
     /// Moves the pitch by `semitones`; see [`crate::pitch`].
     Pitch,
+    /// A space around the voice; see [`crate::space`]. Like the two after it,
+    /// it is added to the voice and `mix` is how much.
+    Reverb,
+    /// Echoes.
+    Delay,
+    /// Two more takes of the voice, slightly off, to either side.
+    Doubler,
+    /// Warmth and grit; see [`crate::saturation`]. `gain_db` trims its output.
+    Saturation,
 }
 
 /// One band of a multi-band parametric EQ.
@@ -243,6 +255,24 @@ pub struct EffectConfig {
     /// of the JSON at 0.
     #[serde(skip_serializing_if = "is_zero")]
     pub semitones: f32,
+    /// Compressor only: how it behaves. Left out of the JSON when clean, as
+    /// it always was.
+    #[serde(skip_serializing_if = "Character::is_clean")]
+    pub character: Character,
+    /// Reverb, delay and doubler: hear the voice from before the first of the
+    /// ones next to each other, not what they made of it. Off, they run one
+    /// into the next.
+    #[serde(skip_serializing_if = "is_false")]
+    pub parallel: bool,
+    /// What a [`EffectKind::Reverb`] is set to; `None` is the default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reverb: Option<ReverbConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delay: Option<DelayConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doubler: Option<DoublerConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saturation: Option<SaturationConfig>,
     /// A name of its own, such as the headphones a correction is for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -274,6 +304,12 @@ impl Default for EffectConfig {
             bands: None,
             output_db: 0.0,
             semitones: 0.0,
+            character: Character::Clean,
+            parallel: false,
+            reverb: None,
+            delay: None,
+            doubler: None,
+            saturation: None,
             label: None,
             plugin: None,
         }
@@ -396,6 +432,18 @@ impl ChainConfig {
                     return Err(format!("{name} must be finite and between {min} and {max}"));
                 }
             }
+            if let Some(reverb) = &effect.reverb {
+                reverb.validate()?;
+            }
+            if let Some(delay) = &effect.delay {
+                delay.validate()?;
+            }
+            if let Some(doubler) = &effect.doubler {
+                doubler.validate()?;
+            }
+            if let Some(saturation) = &effect.saturation {
+                saturation.validate()?;
+            }
         }
         Ok(())
     }
@@ -432,6 +480,9 @@ impl ChainConfig {
         let mut filters = Vec::new();
         let mut eqs = Vec::new();
         let mut pitches = Vec::new();
+        let mut spaces = Vec::new();
+        let mut saturators = Vec::new();
+        let mut compressors = Vec::new();
         let mut denoisers = Vec::new();
         let mut detectors = Vec::new();
         // The last noise suppressor that runs, for voice-aware gates after it.
@@ -507,6 +558,53 @@ impl ChainConfig {
                     EffectKind::Pitch => {
                         pitches.push(PitchShifter::new(config.semitones, sample_rate));
                         Stage::Pitch(pitches.len() as u8 - 1)
+                    }
+                    EffectKind::Reverb | EffectKind::Delay | EffectKind::Doubler => {
+                        let settings = match config.kind {
+                            EffectKind::Reverb => space::Settings::reverb(
+                                &config.reverb.unwrap_or_default(),
+                                sample_rate,
+                            ),
+                            EffectKind::Delay => space::Settings::delay(
+                                &config.delay.unwrap_or_default(),
+                                sample_rate,
+                            ),
+                            _ => space::Settings::doubler(
+                                &config.doubler.unwrap_or_default(),
+                                sample_rate,
+                            ),
+                        };
+                        spaces.push(SpaceSlot {
+                            state: Box::new(Space::new(&settings, sample_rate)),
+                            settings,
+                            parallel: config.parallel,
+                            moved_to: NOT_MOVED,
+                        });
+                        Stage::Space(spaces.len() as u8 - 1)
+                    }
+                    EffectKind::Saturation => {
+                        saturators.push(Saturator::new(
+                            &config.saturation.unwrap_or_default(),
+                            config.gain_db,
+                            sample_rate,
+                        ));
+                        Stage::Saturate(saturators.len() as u8 - 1)
+                    }
+                    EffectKind::Compressor if !config.character.is_clean() => {
+                        compressors.push(character::Compressor::new(
+                            &character::Settings {
+                                character: config.character,
+                                threshold_db: config.threshold_db,
+                                ratio: config.ratio,
+                                knee_db: config.knee_db,
+                                attack_ms: config.attack_ms,
+                                release_ms: config.release_ms,
+                                makeup_db: config.gain_db,
+                                mix: config.mix,
+                            },
+                            sample_rate,
+                        ));
+                        Stage::Character(compressors.len() as u8 - 1)
                     }
                     EffectKind::Gate => Stage::Gate {
                         voice: match (config.voice_aware, last_denoiser) {
@@ -593,7 +691,10 @@ impl ChainConfig {
         let dry = if stages
             .iter()
             .zip(wet)
-            .any(|(stage, wet)| wet < 1.0 && !matches!(stage, Stage::Bypass | Stage::Plugin(_)))
+            .any(|(stage, wet)| {
+                wet < 1.0
+                    && !matches!(stage, Stage::Bypass | Stage::Plugin(_) | Stage::Space(_))
+            })
         {
             touched(MAX_BLOCK_FRAMES * 2)
         } else {
@@ -604,6 +705,9 @@ impl ChainConfig {
             filters: filters.into_boxed_slice(),
             eqs: eqs.into_boxed_slice(),
             pitches: pitches.into_boxed_slice(),
+            spaces: spaces.into_boxed_slice(),
+            saturators: saturators.into_boxed_slice(),
+            compressors: compressors.into_boxed_slice(),
             denoisers: denoisers.into_boxed_slice(),
             detectors: detectors.into_boxed_slice(),
             count: self.effects.len(),
@@ -1142,6 +1246,13 @@ enum Stage {
     Eq(u8),
     /// Index into `PreparedChainData::pitches`.
     Pitch(u8),
+    /// Index into `PreparedChainData::spaces`. Like a plugin, it runs once per
+    /// block and keeps its state across edits.
+    Space(u8),
+    /// Index into `PreparedChainData::saturators`.
+    Saturate(u8),
+    /// Index into `PreparedChainData::compressors`: one that isn't clean.
+    Character(u8),
     Gate {
         threshold: f64,
         attack: f64,
@@ -1234,6 +1345,20 @@ struct DenoiseSlot {
     /// outside the chain's crossfade, so a change of amount ramps from here.
     heard: f64,
 }
+
+/// A reverb, delay or doubler and what its effect asks for. The state moves to
+/// each new chain on the audio thread, so a tail goes on through an edit.
+#[derive(Clone)]
+struct SpaceSlot {
+    state: Box<Space>,
+    settings: space::Settings,
+    parallel: bool,
+    /// Once this chain is going out: where in the new one its state went, or
+    /// [`NOT_MOVED`].
+    moved_to: u8,
+}
+
+const NOT_MOVED: u8 = u8::MAX;
 
 /// No [`DryDelay`] for a stage.
 const NO_DELAY: u8 = u8::MAX;
@@ -1333,6 +1458,9 @@ struct PreparedChainData {
     filters: Box<[Cascade]>,
     eqs: Box<[Equalizer]>,
     pitches: Box<[PitchShifter]>,
+    spaces: Box<[SpaceSlot]>,
+    saturators: Box<[Saturator]>,
+    compressors: Box<[character::Compressor]>,
     denoisers: Box<[DenoiseSlot]>,
     /// Voice detectors of voice-aware gates with no noise suppression before
     /// them. Like suppressors, they move to each new chain in order.
@@ -1361,7 +1489,8 @@ impl DenoiseSlot {
 impl PreparedChain {
     /// What runs once at each position (a plugin slot, or `u8::MAX` for a
     /// noise suppressor, `u8::MAX - 1` in inline mode and `u8::MAX - 2` in
-    /// high quality mode), so two chains can be compared. Switching mode
+    /// high quality mode, and below that one value for each kind of
+    /// [`Space`]), so two chains can be compared. Switching mode
     /// moves the voice, so it counts as a new layout and the whole chain
     /// crossfades.
     fn plugin_layout(&self) -> impl Iterator<Item = Option<u8>> + '_ {
@@ -1374,6 +1503,11 @@ impl PreparedChain {
                     Some(d) if d.inline => u8::MAX - 1,
                     _ => u8::MAX,
                 }),
+                Stage::Space(slot) => self
+                    .0
+                    .spaces
+                    .get(usize::from(*slot))
+                    .map(|space| u8::MAX - 3 - space.settings.kind()),
                 _ => None,
             })
     }
@@ -1401,6 +1535,18 @@ impl PreparedChain {
         }
         for (new, old) in self.0.detectors.iter_mut().zip(live.0.detectors.iter_mut()) {
             std::mem::swap(new, old);
+        }
+        // The first reverb goes on as the first reverb, and so on. One that is
+        // new starts silent, and one that is gone fades with the old chain.
+        for (index, new) in self.0.spaces.iter_mut().enumerate() {
+            let old = live.0.spaces.iter_mut().find(|old| {
+                old.moved_to == NOT_MOVED && old.settings.kind() == new.settings.kind()
+            });
+            if let Some(old) = old {
+                std::mem::swap(&mut new.state, &mut old.state);
+                new.state.set(&new.settings);
+                old.moved_to = index as u8;
+            }
         }
         // A plugin's dry path follows its node slot, wherever the plugin moved.
         for new in self.0.delays.iter_mut() {
@@ -1457,6 +1603,39 @@ impl PreparedChain {
         interleave_from_f64(left, right, block);
     }
 
+    /// Runs the reverb, delay or doubler at stage `index` on an interleaved
+    /// block. `voice` is the block as it was before the first of the ones
+    /// next to each other. In a chain that is going out, `next` is the one its
+    /// states moved to, which has already run on this block.
+    fn run_space(
+        &mut self,
+        index: usize,
+        slot: u8,
+        block: &mut [f32],
+        voice: &[f32],
+        next: Option<&Self>,
+    ) {
+        let data = &mut *self.0;
+        let Some(space) = data.spaces.get_mut(usize::from(slot)) else {
+            return;
+        };
+        let meter = &mut data.meters[index];
+        meter.input = block.iter().fold(meter.input, |peak, x| peak.max(x.abs()));
+        match next.and_then(|next| next.0.spaces.get(usize::from(space.moved_to))) {
+            Some(moved) => moved.state.add(block),
+            None => space
+                .state
+                .run(block, space.parallel, voice, data.wet[index] as f32),
+        }
+    }
+
+    /// Whether nothing in `range` changes the sound.
+    fn is_idle(&self, range: std::ops::Range<usize>) -> bool {
+        self.0.stages[range]
+            .iter()
+            .all(|stage| matches!(stage, Stage::Bypass))
+    }
+
     /// Runs the plugin at stage `index` on an interleaved block, blending its
     /// latency-aligned input back in when it is set below full amount.
     fn run_plugin_stage(
@@ -1496,6 +1675,14 @@ impl PreparedChain {
                 (Stage::Pitch(new_idx), Stage::Pitch(old_idx)) => {
                     self.0.pitches[usize::from(*new_idx)]
                         .keep_history(&previous.0.pitches[usize::from(*old_idx)]);
+                }
+                (Stage::Saturate(new_idx), Stage::Saturate(old_idx)) => {
+                    self.0.saturators[usize::from(*new_idx)]
+                        .keep_history(&previous.0.saturators[usize::from(*old_idx)]);
+                }
+                (Stage::Character(new_idx), Stage::Character(old_idx)) => {
+                    self.0.compressors[usize::from(*new_idx)]
+                        .keep_history(&previous.0.compressors[usize::from(*old_idx)]);
                 }
                 (Stage::Eq(new_idx), Stage::Eq(old_idx)) => {
                     let new = &mut self.0.eqs[usize::from(*new_idx)];
@@ -1567,7 +1754,10 @@ impl PreparedChain {
                 && data.dry.len() >= frames * 2
                 && !matches!(
                     data.stages[index],
-                    Stage::Bypass | Stage::Plugin(_) | Stage::Denoise(_)
+                    Stage::Bypass
+                        | Stage::Plugin(_)
+                        | Stage::Denoise(_)
+                        | Stage::Space(_)
                 );
             let scope = scope.filter(|scope| scope.stage == index);
             if scope.is_some() {
@@ -1581,7 +1771,7 @@ impl PreparedChain {
             match &mut data.stages[index] {
                 // Stages that run once are not part of a segment; an outgoing
                 // chain's passes audio through while it fades.
-                Stage::Bypass | Stage::Plugin(_) | Stage::Denoise(_) => {
+                Stage::Bypass | Stage::Plugin(_) | Stage::Denoise(_) | Stage::Space(_) => {
                     meter.input = meter.input.max(block_peak(left, right) as f32);
                 }
                 Stage::Gain(gain) => {
@@ -1601,6 +1791,16 @@ impl PreparedChain {
                 Stage::Pitch(pi) => {
                     meter.input = meter.input.max(block_peak(left, right) as f32);
                     data.pitches[usize::from(*pi)].process(left, right);
+                }
+                Stage::Saturate(si) => {
+                    meter.input = meter.input.max(block_peak(left, right) as f32);
+                    data.saturators[usize::from(*si)].process(left, right);
+                }
+                Stage::Character(ci) => {
+                    let (peak, reduction) =
+                        data.compressors[usize::from(*ci)].process(left, right);
+                    meter.input = meter.input.max(peak);
+                    meter.reduction_db = meter.reduction_db.max(reduction);
                 }
                 Stage::Eq(ei) => {
                     meter.input = meter.input.max(block_peak(left, right) as f32);
@@ -1826,11 +2026,17 @@ impl PreparedChain {
     }
 
     /// End of the run of built-in stages starting at `start`: the next stage
-    /// that runs once per block (a plugin or a noise suppressor).
+    /// that runs once per block (a plugin, a noise suppressor, or a reverb,
+    /// delay or doubler).
     fn segment_end(&self, start: usize) -> usize {
         self.0.stages[start..self.0.count]
             .iter()
-            .position(|stage| matches!(stage, Stage::Plugin(_) | Stage::Denoise(_)))
+            .position(|stage| {
+                matches!(
+                    stage,
+                    Stage::Plugin(_) | Stage::Denoise(_) | Stage::Space(_)
+                )
+            })
             .map_or(self.0.count, |offset| start + offset)
     }
 }
@@ -1961,6 +2167,9 @@ struct Scratch {
     right: Box<[f64; MAX_BLOCK_FRAMES]>,
     fade_left: Box<[f64; MAX_BLOCK_FRAMES]>,
     fade_right: Box<[f64; MAX_BLOCK_FRAMES]>,
+    /// The block before the first of the reverbs, delays and doublers next to
+    /// each other.
+    voice: Box<[f32]>,
 }
 
 impl Scratch {
@@ -1971,6 +2180,7 @@ impl Scratch {
             right: Box::new([0.0; MAX_BLOCK_FRAMES]),
             fade_left: Box::new([0.0; MAX_BLOCK_FRAMES]),
             fade_right: Box::new([0.0; MAX_BLOCK_FRAMES]),
+            voice: touched(MAX_BLOCK_FRAMES * 2),
         }
     }
 }
@@ -2201,34 +2411,42 @@ impl ChainProcessor {
                 Some(&mut self.nodes),
                 &mut self.scratch.left,
                 &mut self.scratch.right,
+                &mut self.scratch.voice,
                 block,
                 early,
                 scope,
+                None,
             );
         } else if self.active.same_plugin_layout(&self.previous) {
             self.fade_segments(block, early);
         } else {
             let old = &mut self.scratch.stereo[..block.len()];
             old.copy_from_slice(block);
-            run(
-                &mut self.previous,
-                None,
-                &mut self.scratch.left,
-                &mut self.scratch.right,
-                old,
-                None,
-                None,
-            );
             // The monitor's early copy comes from the incoming chain alone:
-            // the outgoing one passes its plugins through.
+            // the outgoing one passes its plugins through. The incoming one
+            // runs first, because the outgoing one adds the tails that moved
+            // there: both fade with the same tail, so none is cut.
             run(
                 &mut self.active,
                 Some(&mut self.nodes),
                 &mut self.scratch.left,
                 &mut self.scratch.right,
+                &mut self.scratch.voice,
                 block,
                 early,
                 scope,
+                None,
+            );
+            run(
+                &mut self.previous,
+                None,
+                &mut self.scratch.left,
+                &mut self.scratch.right,
+                &mut self.scratch.voice,
+                old,
+                None,
+                None,
+                Some(&self.active),
             );
             for (index, (new, old)) in block
                 .as_chunks_mut::<2>()
@@ -2253,12 +2471,24 @@ impl ChainProcessor {
         let fade_count = frames.min(self.remaining as usize);
         let scope = self.scoped();
         let mut start = 0;
+        let mut kept_voice = false;
         while start < self.active.0.count {
             take_early(&mut early, start, block);
+            if let Stage::Space(slot) = self.active.0.stages[start] {
+                let voice = &mut self.scratch.voice[..block.len()];
+                if !kept_voice {
+                    voice.copy_from_slice(block);
+                    kept_voice = true;
+                }
+                self.active.run_space(start, slot, block, voice, None);
+                start += 1;
+                continue;
+            }
             match self.active.0.stages[start] {
                 Stage::Plugin(slot) => {
                     self.active
                         .run_plugin_stage(start, slot, &mut self.nodes, block);
+                    kept_voice = false;
                     start += 1;
                     continue;
                 }
@@ -2270,12 +2500,14 @@ impl ChainProcessor {
                         &mut self.scratch.left[..],
                         &mut self.scratch.right[..],
                     );
+                    kept_voice = false;
                     start += 1;
                     continue;
                 }
                 _ => {}
             }
             let end = self.active.segment_end(start);
+            kept_voice &= self.active.is_idle(start..end) && self.previous.is_idle(start..end);
             let left = &mut self.scratch.left[..frames];
             let right = &mut self.scratch.right[..frames];
             deinterleave_to_f64(block, left, right);
@@ -2327,17 +2559,23 @@ fn fade_mix(remaining: u32, index: u32, fade_frames: u32) -> f32 {
     }
 }
 
-/// Without `nodes` the plugins pass the audio through.
+/// Without `nodes` the plugins pass the audio through. `next` is given for a
+/// chain that is going out: see [`PreparedChain::run_space`].
+#[allow(clippy::too_many_arguments)]
 fn run(
     chain: &mut PreparedChain,
     mut nodes: Option<&mut [Option<Box<dyn PluginNode>>; MAX_EFFECTS]>,
     scratch_left: &mut [f64; MAX_BLOCK_FRAMES],
     scratch_right: &mut [f64; MAX_BLOCK_FRAMES],
+    voice: &mut [f32],
     block: &mut [f32],
     mut early: Option<(usize, &mut [f32])>,
     scope: Option<Scoped>,
+    next: Option<&PreparedChain>,
 ) {
     let frames = block.len() / 2;
+    let voice = &mut voice[..block.len()];
+    let mut kept_voice = false;
     let mut start = 0;
     while start < chain.0.count {
         take_early(&mut early, start, block);
@@ -2346,6 +2584,7 @@ fn run(
                 if let Some(nodes) = nodes.as_deref_mut() {
                     chain.run_plugin_stage(start, slot, nodes, block);
                 }
+                kept_voice = false;
                 start += 1;
                 continue;
             }
@@ -2353,12 +2592,23 @@ fn run(
             // suppressor had when it moved to the new chain.
             Stage::Denoise(slot) => {
                 chain.run_denoise(start, slot, block, scratch_left, scratch_right);
+                kept_voice = false;
+                start += 1;
+                continue;
+            }
+            Stage::Space(slot) => {
+                if !kept_voice {
+                    voice.copy_from_slice(block);
+                    kept_voice = true;
+                }
+                chain.run_space(start, slot, block, voice, next);
                 start += 1;
                 continue;
             }
             _ => {}
         }
         let end = chain.segment_end(start);
+        kept_voice &= chain.is_idle(start..end);
         let left = &mut scratch_left[..frames];
         let right = &mut scratch_right[..frames];
         deinterleave_to_f64(block, left, right);

@@ -131,6 +131,21 @@ impl PitchShifter {
         self.fading = 0;
     }
 
+    /// About how late it is while it runs, in frames: halfway between the
+    /// least and the most it can be.
+    pub fn typical_delay(&self) -> f64 {
+        self.least() + self.longest as f64 / 2.0
+    }
+
+    /// Moves on to another pitch without a break, for changes too small to
+    /// need the low-pass (up to about a third of a semitone up).
+    pub fn retune(&mut self, semitones: f32) {
+        self.ratio = 2f64.powf(f64::from(semitones) / 12.0);
+        self.delay = self
+            .delay
+            .clamp(self.least(), self.least() + self.longest as f64);
+    }
+
     /// The least delay that leaves room for a fade.
     fn least(&self) -> f64 {
         AHEAD + self.fade as f64 * (self.ratio - 1.0).max(0.0)
