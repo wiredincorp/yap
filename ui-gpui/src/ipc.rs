@@ -335,10 +335,20 @@ pub struct ChannelInfo {
     pub chain: ChainConfig,
     pub stream: f32,
     pub monitor: f32,
+    pub held: Held,
     pub enabled: Option<bool>,
     pub device_id: Option<String>,
     pub device_name: Option<String>,
     pub error: Option<String>,
+}
+
+/// The mixes a channel is kept out of whatever its level there, because they
+/// have its sound already, and why.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Held {
+    pub stream: Option<String>,
+    pub monitor: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]

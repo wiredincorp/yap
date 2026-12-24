@@ -29,6 +29,10 @@ pub struct DelayBreakdown {
     /// Windows converts the sample rate or format of the input or the output.
     /// That conversion adds delay `total_ms` does not count.
     pub converted: bool,
+    /// From the microphone to the user's own headphones, once measured, while
+    /// they hear themselves. A path beside `total_ms`, not a part of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub monitor_ms: Option<f32>,
 }
 
 /// One effect's share of the delay.
@@ -98,6 +102,7 @@ pub fn breakdown(
         effects_ms,
         effects,
         converted: !(info.capture.native_format && info.render.native_format),
+        monitor_ms: None,
     }
 }
 

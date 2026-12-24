@@ -159,7 +159,7 @@ it will feed back.
 
 | Keys | What they do |
 |---|---|
-| **Ctrl+1** to **Ctrl+4** | Mic, Headphones, Mixer, Soundboard |
+| **Ctrl+1** to **Ctrl+4** | Mic, Headphones, Mixer, Soundboard (those that are on, in order) |
 | **Ctrl+K** | Search everything |
 | **Ctrl+,** or a click on the yap logo | Settings |
 | **Ctrl +**, **Ctrl -**, **Ctrl+0** | Interface size |

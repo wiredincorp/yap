@@ -7,7 +7,7 @@
 //! App audio routes are kept here, next to the settings, so they keep working
 //! while no window is open.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -17,6 +17,8 @@ use micchain_core::mix::{self, Bus, Clip, SourceHandle};
 
 use crate::app_output::{AppOutput, AppView};
 use crate::channels::{DEFAULT_GROUP, group_key};
+use crate::once::{Place, destination};
+use crate::same_app;
 use serde::{Deserialize, Serialize};
 
 /// Longest sound the soundboard plays, in seconds.
@@ -318,6 +320,38 @@ struct AppState {
     names: HashMap<String, String>,
     /// Executable paths by file name, from apps seen playing.
     paths: HashMap<String, String>,
+    /// Helpers seen running that have a route from when they were apps of
+    /// their own, and the app of each.
+    helpers: HashMap<String, String>,
+    /// Devices that were Windows' default output while yap ran.
+    defaults: HashSet<String>,
+}
+
+impl AppState {
+    fn note_helpers(&mut self, list: &[ProcessEntry]) {
+        for entry in list {
+            if let Some(part) = &entry.part
+                && self.routes.iter().any(|r| r.exe == *part)
+            {
+                self.helpers.insert(part.clone(), entry.exe.clone());
+                if let Some(path) = main_path(list, &entry.exe) {
+                    self.paths.insert(entry.exe.clone(), path);
+                }
+            }
+        }
+    }
+}
+
+/// What is left to do with the channels after a helper's route went to its app.
+#[derive(Debug, PartialEq)]
+pub enum TakenIn {
+    /// Nothing: it was not shared.
+    Done,
+    /// The app has the helper's channel now, and gives it this name.
+    Renamed(String, String),
+    /// Both were shared: the first channel goes into the second, at this
+    /// much of its level.
+    Merged(String, String, f32),
 }
 
 pub struct AppAudio {
@@ -327,13 +361,27 @@ pub struct AppAudio {
 }
 
 /// A process from a snapshot: its parent and executable file name, lower case.
-struct ProcessEntry {
-    pid: u32,
-    parent: u32,
-    exe: String,
+pub(crate) struct ProcessEntry {
+    pub pid: u32,
+    pub parent: u32,
+    /// The app's: a helper has the name of the app it plays for.
+    pub exe: String,
+    /// Its own file name when it is such a helper.
+    pub part: Option<String>,
 }
 
-fn processes() -> Vec<ProcessEntry> {
+/// The processes there are, each under the name of its app. Helpers the user
+/// shared by themselves in `routes` stay apart.
+fn processes(routes: &[AppRoute]) -> Vec<ProcessEntry> {
+    let mut list = snapshot();
+    let kept = routes
+        .iter()
+        .filter(|r| r.enabled && same_app::hosted(&r.exe));
+    same_app::fold(&mut list, &kept.map(|r| r.exe.clone()).collect());
+    list
+}
+
+fn snapshot() -> Vec<ProcessEntry> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -360,6 +408,7 @@ fn processes() -> Vec<ProcessEntry> {
                 pid: entry.th32ProcessID,
                 parent: entry.th32ParentProcessID,
                 exe: String::from_utf16_lossy(&entry.szExeFile[..length]).to_lowercase(),
+                part: None,
             });
             more = Process32NextW(snapshot, &mut entry).is_ok();
         }
@@ -397,6 +446,101 @@ fn root_of(list: &[ProcessEntry], exe: &str, playing: &[u32]) -> Option<u32> {
         })
 }
 
+/// When a process started, or `None` when Windows does not say.
+pub(crate) fn started(pid: u32) -> Option<u64> {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let mut times = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: the handle is closed below; the times outlive the call.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let read = GetProcessTimes(process, created, exited, kernel, user);
+        let _ = CloseHandle(process);
+        read.ok()?;
+    }
+    Some(u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
+}
+
+/// Forgets the parent of each process above `pids` whose parent has ended and
+/// left its ID to a newer process, which is no relative.
+fn drop_false_parents(list: &mut [ProcessEntry], pids: impl Iterator<Item = u32>) {
+    let mut seen: HashSet<u32> = HashSet::new();
+    for mut pid in pids {
+        while seen.insert(pid) {
+            let Some(at) = list.iter().position(|p| p.pid == pid) else {
+                break;
+            };
+            let parent = list[at].parent;
+            if let (Some(own), Some(above)) = (started(pid), started(parent))
+                && above > own
+            {
+                list[at].parent = 0;
+                break;
+            }
+            pid = parent;
+        }
+    }
+}
+
+/// Whether `pid` is `top` or was started by it, directly or not.
+fn is_within(list: &[ProcessEntry], mut pid: u32, top: u32) -> bool {
+    // Bounded: a reused parent ID can make a loop.
+    for _ in 0..64 {
+        if pid == top {
+            return true;
+        }
+        match list.iter().find(|p| p.pid == pid) {
+            Some(process) if process.parent != pid => pid = process.parent,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Where each shared app that runs plays, for `once`. `tops` has the top
+/// process of each, whose recording has everything it started in it.
+fn places(
+    tops: &[(String, String, u32)],
+    list: &[ProcessEntry],
+    sessions: &[apps::AudioSession],
+    own: u32,
+    default: Option<&str>,
+    defaults: &HashSet<String>,
+) -> Vec<Place> {
+    let devices = |top: u32, of: fn(&apps::AudioSession) -> &Vec<String>| {
+        let mut found: Vec<String> = Vec::new();
+        for session in sessions.iter().filter(|s| is_within(list, s.pid, top)) {
+            for id in of(session) {
+                if !found.contains(id) {
+                    found.push(id.clone());
+                }
+            }
+        }
+        found
+    };
+    tops.iter()
+        .map(|(exe, channel, top)| Place {
+            exe: exe.clone(),
+            channel: channel.clone(),
+            devices: destination(
+                devices(*top, |s| &s.devices),
+                devices(*top, |s| &s.idle_devices),
+                default,
+                defaults,
+            ),
+            inside: tops
+                .iter()
+                .filter(|(_, _, outer)| outer != top && is_within(list, *top, *outer))
+                .map(|(outer, ..)| outer.clone())
+                .collect(),
+            has_yap: is_within(list, own, *top),
+        })
+        .collect()
+}
+
 /// The processes of `exe` to change its output through: those with sound
 /// open first (Windows keeps the choice only through one of them), then the
 /// one recorded, then the rest. Empty when it isn't running.
@@ -429,7 +573,7 @@ pub(crate) fn display_name(path: &str) -> String {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_owned());
-    description(path)
+    version_text(path, "FileDescription")
         .filter(|d| !d.trim().is_empty())
         .unwrap_or_else(|| {
             let mut chars = stem.chars();
@@ -440,7 +584,8 @@ pub(crate) fn display_name(path: &str) -> String {
         })
 }
 
-fn description(path: &str) -> Option<String> {
+/// One of the texts an executable has about itself.
+pub(crate) fn version_text(path: &str, of: &str) -> Option<String> {
     use windows::Win32::Storage::FileSystem::{
         GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
     };
@@ -468,10 +613,7 @@ fn description(path: &str) -> Option<String> {
             return None;
         }
         let words = std::slice::from_raw_parts(pointer.cast::<u16>(), 2);
-        let query = format!(
-            "\\StringFileInfo\\{:04x}{:04x}\\FileDescription",
-            words[0], words[1]
-        );
+        let query = format!("\\StringFileInfo\\{:04x}{:04x}\\{of}", words[0], words[1]);
         if !VerQueryValueW(
             data.as_ptr().cast(),
             &HSTRING::from(query),
@@ -487,6 +629,17 @@ fn description(path: &str) -> Option<String> {
         let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
         Some(String::from_utf16_lossy(&text[..end]).trim().to_owned())
     }
+}
+
+fn file_name(path: &str) -> String {
+    let name = Path::new(path).file_name();
+    name.map_or(String::new(), |name| name.to_string_lossy().to_lowercase())
+}
+
+/// Where the program of an app is that also has helpers.
+fn main_path(list: &[ProcessEntry], exe: &str) -> Option<String> {
+    let main = list.iter().find(|p| p.exe == exe && p.part.is_none())?;
+    apps::process_image(main.pid)
 }
 
 /// yap's own processes never show as apps to add.
@@ -638,11 +791,149 @@ impl AppAudio {
         self.reconcile();
     }
 
+    /// Apps with a route that are a part of another app, and that app.
+    pub fn helpers(&self) -> Vec<(String, String)> {
+        let state = lock(&self.state);
+        let path = |route: &AppRoute| {
+            let seen = state.paths.get(&route.exe);
+            seen.or(route.path.as_ref()).cloned()
+        };
+        let main_of = |part: &AppRoute| {
+            let installed = path(part).and_then(|part| {
+                let main =
+                    |r: &&AppRoute| path(r).is_some_and(|main| same_app::is_part(&part, &main));
+                Some(state.routes.iter().find(main)?.exe.clone())
+            });
+            installed.or_else(|| state.helpers.get(&part.exe).cloned())
+        };
+        let routes = state.routes.iter();
+        routes
+            .filter(|part| !(part.enabled && same_app::hosted(&part.exe)))
+            .filter_map(|part| Some((part.exe.clone(), main_of(part)?)))
+            .collect()
+    }
+
+    /// Makes the route of the helper `part` one of `main`, its app. Its
+    /// recording stops: the app's has the helper's sound in it.
+    pub fn take_in(&self, part: &str, main: &str) -> TakenIn {
+        let mut state = lock(&self.state);
+        let Some(index) = state.routes.iter().position(|r| r.exe == part) else {
+            return TakenIn::Done;
+        };
+        let helper = state.routes.remove(index);
+        state.helpers.remove(part);
+        state.errors.remove(part);
+        if let Some(running) = state.running.remove(part) {
+            Bus::get().detach(running.handle.key);
+            drop(running);
+        }
+        let path = state.paths.get(main).cloned();
+        let mut taken = TakenIn::Done;
+        match state.routes.iter_mut().find(|r| r.exe == main) {
+            None => {
+                let name = path
+                    .as_deref()
+                    .map_or_else(|| main.to_owned(), display_name);
+                if let Some(id) = &helper.group {
+                    taken = TakenIn::Renamed(id.clone(), name.clone());
+                }
+                let exe = main.to_owned();
+                state.routes.insert(
+                    index,
+                    AppRoute {
+                        exe,
+                        name,
+                        path,
+                        ..helper
+                    },
+                );
+            }
+            Some(_) if !helper.enabled => {}
+            Some(app) => match (&app.group, helper.group) {
+                (Some(into), Some(from)) if app.enabled => {
+                    if *into != from {
+                        let by = helper.gain / app.gain.max(0.01);
+                        taken = TakenIn::Merged(from, into.clone(), by);
+                    }
+                }
+                (_, Some(from)) => {
+                    taken = TakenIn::Renamed(from.clone(), app.name.clone());
+                    app.enabled = true;
+                    app.gain = helper.gain;
+                    app.off_speakers = helper.off_speakers;
+                    app.group = Some(from);
+                }
+                (_, None) => {
+                    if !app.enabled {
+                        app.gain = helper.gain;
+                        app.group = None;
+                    }
+                    app.enabled = true;
+                }
+            },
+        }
+        if let TakenIn::Renamed(..) = taken
+            && let Some(running) = state.running.remove(main)
+        {
+            // Recorded again into the channel it has now.
+            Bus::get().detach(running.handle.key);
+            drop(running);
+        }
+        let routes = state.routes.clone();
+        drop(state);
+        self.save(&routes);
+        taken
+    }
+
+    /// Whether any app is shared.
+    pub fn any_shared(&self) -> bool {
+        lock(&self.state).routes.iter().any(|route| route.enabled)
+    }
+
+    /// Where the shared apps play now. Blocks on Windows' audio service for
+    /// a few milliseconds.
+    pub fn places(&self, default: Option<&str>) -> Result<Vec<Place>, String> {
+        let mut sessions = apps::sessions()?;
+        sessions.sort_by_key(|s| !s.active);
+        let playing: Vec<u32> = sessions.iter().map(|s| s.pid).collect();
+        let mut state = lock(&self.state);
+        let mut list = processes(&state.routes);
+        state.defaults.extend(default.map(str::to_owned));
+        let tops: Vec<(String, String, u32)> = state
+            .routes
+            .iter()
+            .filter(|route| route.enabled)
+            .filter_map(|route| {
+                let recorded = state.running.get(&route.exe).map(|running| running.pid);
+                let top = recorded.or_else(|| root_of(&list, &route.exe, &playing))?;
+                let channel = route.group.as_deref().unwrap_or(DEFAULT_GROUP);
+                Some((route.exe.clone(), channel.to_owned(), top))
+            })
+            .collect();
+        let own = std::process::id();
+        drop_false_parents(
+            &mut list,
+            tops.iter()
+                .map(|(.., top)| *top)
+                .chain(playing.iter().copied())
+                .chain([own]),
+        );
+        Ok(places(
+            &tops,
+            &list,
+            &sessions,
+            own,
+            default,
+            &state.defaults,
+        ))
+    }
+
     /// The processes to change an app's output through, those with sound open first.
     pub fn processes_of(&self, exe: &str) -> Vec<u32> {
         let sessions = apps::sessions().unwrap_or_default();
-        let recorded = lock(&self.state).running.get(exe).map(|r| r.pid);
-        candidates(&processes(), &sessions, exe, recorded)
+        let state = lock(&self.state);
+        let recorded = state.running.get(exe).map(|r| r.pid);
+        candidates(&processes(&state.routes), &sessions, exe, recorded)
     }
 
     /// Starts captures for routed apps that run, and stops the rest, then
@@ -669,8 +960,8 @@ impl AppAudio {
     /// (marked, and captured) and its processes, those with sound open first.
     fn output_views(&self) -> Vec<AppView> {
         let sessions = apps::sessions().unwrap_or_default();
-        let list = processes();
         let state = lock(&self.state);
+        let list = processes(&state.routes);
         let mut exes: Vec<String> = state.routes.iter().map(|r| r.exe.clone()).collect();
         for exe in self.output.changed() {
             if !exes.contains(&exe) {
@@ -700,8 +991,9 @@ impl AppAudio {
         let list = if wanted.is_empty() && state.running.is_empty() {
             Vec::new()
         } else {
-            processes()
+            processes(&state.routes)
         };
+        state.note_helpers(&list);
         // Stop what is no longer wanted, runs at the old rate or has lost its app.
         let stale: Vec<String> = state
             .running
@@ -774,22 +1066,24 @@ impl AppAudio {
     /// Windows' own meters can show the whole device's level for every app.
     pub fn list(&self, listen: bool) -> Vec<AppInfo> {
         let sessions = apps::sessions().unwrap_or_default();
-        let list = processes();
+        let mut state = lock(&self.state);
+        let list = processes(&state.routes);
+        state.note_helpers(&list);
         let playing: Vec<u32> = sessions
             .iter()
             .filter(|s| s.active)
             .map(|s| s.pid)
             .collect();
-        let mut state = lock(&self.state);
         let mut found: Vec<AppInfo> = Vec::new();
         for session in sessions {
             let Some(path) = apps::process_image(session.pid) else {
                 continue;
             };
-            let exe = Path::new(&path)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_lowercase())
-                .unwrap_or_default();
+            let entry = list.iter().find(|p| p.pid == session.pid);
+            let exe = match entry {
+                Some(entry) => entry.exe.clone(),
+                None => file_name(&path),
+            };
             if exe.is_empty() || own(&exe) {
                 continue;
             }
@@ -798,6 +1092,11 @@ impl AppAudio {
                 known.audible |= session.audible;
                 continue;
             }
+            // A helper has the name and the icon of its app.
+            let path = match entry {
+                Some(ProcessEntry { part: Some(_), .. }) => main_path(&list, &exe).unwrap_or(path),
+                _ => path,
+            };
             let name = state
                 .names
                 .entry(exe.clone())
@@ -961,6 +1260,7 @@ mod tests {
             pid,
             parent,
             exe: exe.into(),
+            part: None,
         };
         let list = vec![
             entry(1, 0, "explorer.exe"),
@@ -974,6 +1274,7 @@ mod tests {
             active,
             audible: active,
             devices: Vec::new(),
+            idle_devices: Vec::new(),
         };
         let sessions = [session(20, true), session(11, false), session(12, true)];
         assert_eq!(
@@ -985,6 +1286,56 @@ mod tests {
             vec![10, 11, 12]
         );
         assert!(candidates(&list, &sessions, "closed.exe", None).is_empty());
+    }
+
+    #[test]
+    fn a_recording_has_what_the_app_started_in_it() {
+        let entry = |pid, parent, exe: &str| ProcessEntry {
+            pid,
+            parent,
+            exe: exe.into(),
+            part: None,
+        };
+        // The way Discord plays: from a helper with a name of its own.
+        let list = [
+            entry(1, 0, "explorer.exe"),
+            entry(10, 1, "discord.exe"),
+            entry(11, 10, "discord.exe"),
+            entry(12, 11, "discord_media.exe"),
+            entry(20, 1, "chrome.exe"),
+            entry(21, 20, "yap-engine.exe"),
+            // Loops back on itself, as reused process IDs can.
+            entry(30, 31, "a.exe"),
+            entry(31, 30, "b.exe"),
+        ];
+        let session = |pid, playing: &[&str], idle: &[&str]| apps::AudioSession {
+            pid,
+            active: !playing.is_empty(),
+            audible: false,
+            devices: playing.iter().map(|d| (*d).to_owned()).collect(),
+            idle_devices: idle.iter().map(|d| (*d).to_owned()).collect(),
+        };
+        let sessions = [session(12, &["phones"], &[]), session(20, &[], &["cable"])];
+        let top = |exe: &str, pid| (exe.to_owned(), format!("channel of {exe}"), pid);
+        let tops = [
+            top("discord.exe", 10),
+            top("discord_media.exe", 12),
+            top("chrome.exe", 20),
+        ];
+        let found = places(
+            &tops,
+            &list,
+            &sessions,
+            21,
+            Some("speakers"),
+            &HashSet::new(),
+        );
+        assert_eq!(found[0].devices, ["phones"], "its helper plays there");
+        assert!(found[0].inside.is_empty() && !found[0].has_yap);
+        assert_eq!(found[1].inside, ["discord.exe"]);
+        assert_eq!(found[2].devices, ["cable"]);
+        assert!(found[2].has_yap);
+        assert!(!is_within(&list, 30, 1));
     }
 
     #[test]
@@ -1007,21 +1358,25 @@ mod tests {
                 pid: 1,
                 parent: 0,
                 exe: "explorer.exe".into(),
+                part: None,
             },
             ProcessEntry {
                 pid: 10,
                 parent: 1,
                 exe: "spotify.exe".into(),
+                part: None,
             },
             ProcessEntry {
                 pid: 11,
                 parent: 10,
                 exe: "spotify.exe".into(),
+                part: None,
             },
             ProcessEntry {
                 pid: 12,
                 parent: 10,
                 exe: "spotify.exe".into(),
+                part: None,
             },
         ];
         assert_eq!(root_of(&list, "spotify.exe", &[]), Some(10));
@@ -1033,21 +1388,25 @@ mod tests {
                 pid: 1,
                 parent: 0,
                 exe: "explorer.exe".into(),
+                part: None,
             },
             ProcessEntry {
                 pid: 20,
                 parent: 1,
                 exe: "pwsh.exe".into(),
+                part: None,
             },
             ProcessEntry {
                 pid: 30,
                 parent: 1,
                 exe: "pwsh.exe".into(),
+                part: None,
             },
             ProcessEntry {
                 pid: 31,
                 parent: 30,
                 exe: "pwsh.exe".into(),
+                part: None,
             },
         ];
         assert_eq!(root_of(&list, "pwsh.exe", &[]), Some(20));

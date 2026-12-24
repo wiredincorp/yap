@@ -145,9 +145,10 @@ keeps one more stereo piece (`MAX_BLOCK_FRAMES` frames) for the monitor mix.
 - Music can go to the stream without echoing in the headphones (the default
   for app groups), or into the headphones without reaching the stream; a
   soundboard can be previewed in the monitor only.
-- Raising an app group's monitor level plays those apps twice in the
-  headphones: once from the app, once from yap a little later. The app says
-  so. Taking an app off the speakers is F8.
+- Raising an app group's monitor level played those apps twice in the
+  headphones: once from the app, once from yap a little later. Since the
+  release after 1.8.6 yap holds its own copy back wherever the app is heard
+  already (below). Taking an app off the speakers is F8.
 - Turning the mic's stream level down takes the voice out of the stream while
   the channels stay in it.
 - While another path holds the bus's player (only for an instant during a
@@ -156,3 +157,29 @@ keeps one more stereo piece (`MAX_BLOCK_FRAMES` frames) for the monitor mix.
 - F7 (more mixes) would add a level per channel and a buffer per mix; past
   two or three mixes a matrix through the ring may be worth it. (Built with a
   fixed slot per mix instead: [ADR 0003](0003-user-mixes.md).)
+
+## Addendum: every app is heard once (2026-12-23)
+
+Process loopback records an app without silencing it, so a mix that plays on
+the app's own device repeats it about 100 ms later. The engine works out what
+would be heard twice (`once.rs`) and holds it back:
+
+- **direct**: the app plays on a device the mix is heard on. For the monitor
+  that is its device and, with headphone effects, both ends of their path;
+- **inside**: another shared app started this one, so its recording has this
+  one's sound too (Discord and its helper), and both are up in the same mix;
+- **loop**: yap was started by the app, whose recording then has yap in it.
+
+A held level is given to the audio thread as 0, through the atomics above, so
+nothing changes there and the mic's path has no added delay. The saved level
+stays, and channels report `held` (`monitor`, `stream`, `mixes`).
+
+Where apps play comes from Windows' audio sessions: about 8 ms on a worker
+thread, every 1.5 s, and only while a shared app is up in a mix. It is also
+looked up before an app is first shared or raised, and at once when a device
+changes. A newly shared app waits outside the monitor until then.
+
+Known limits: an app moved to another output while it plays can double until
+the next look. An app that *records* a device's loopback is listed by Windows
+as playing on it, and nothing tells the two apart (some drivers meter the
+whole device for each session), so its copy is held there too.

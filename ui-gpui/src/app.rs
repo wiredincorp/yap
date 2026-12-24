@@ -21,6 +21,7 @@ use crate::cable_install::{CableStatus, Installer};
 use crate::cables::{self, Cable};
 use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, EqBand, EqShape};
 use crate::controls::{Meter, SLIDER_INSET, peak_to_meter};
+use crate::delay_card::Delay;
 use crate::eq_editor::{EqDrag, EqView};
 use crate::footer::{FooterView, Module, ModuleDrag};
 use crate::guide::Guide;
@@ -340,6 +341,11 @@ pub struct YapApp {
     pub footer: FooterView,
     pub warnings: Warnings,
     asked_routing: Instant,
+    /// The pointer is on the delay in the footer, and its card is to be seen.
+    pub delay_hovered: bool,
+    pub delay_card_open: bool,
+    pub delay: Option<Delay>,
+    asked_delay: Instant,
     pub window_active: bool,
 
     /// Changes waiting to be sent: method, what they change, parameters.
@@ -551,6 +557,10 @@ impl YapApp {
             footer: FooterView::default(),
             warnings: Warnings::default(),
             asked_routing: long_ago,
+            delay_hovered: false,
+            delay_card_open: false,
+            delay: None,
+            asked_delay: long_ago,
             window_active: window.is_window_active(),
             app_icons: HashMap::new(),
             listening: None,
@@ -976,7 +986,14 @@ impl YapApp {
                     self.hotkeys.refused.clear();
                 } else if !matches!(
                     tag,
-                    "channels" | "levels" | "apps" | "sounds" | "cables" | "routing" | "eq"
+                    "channels"
+                        | "levels"
+                        | "apps"
+                        | "sounds"
+                        | "cables"
+                        | "routing"
+                        | "eq"
+                        | "delay"
                 ) {
                     self.say(error);
                 }
@@ -992,6 +1009,7 @@ impl YapApp {
                     self.settle_raised();
                 }
             }
+            "delay" => self.delay = serde_json::from_value(value).ok(),
             "eq" => {
                 return serde_json::from_value(value).is_ok_and(|reading| self.take_eq(&reading));
             }
@@ -1308,6 +1326,11 @@ impl YapApp {
             && due(&mut self.asked_routing, 3_000)
         {
             self.engine.request("routing", "routing.state", json!({}));
+        }
+        // At once when the pointer gets there, and only while it stays.
+        let every = if self.delay.is_none() { 60 } else { 500 };
+        if self.delay_hovered && self.is_running() && due(&mut self.asked_delay, every) {
+            self.engine.request("delay", "audio.delay", json!({}));
         }
         let board = self.tab == MainTab::Soundboard && !self.settings_open;
         if due(
@@ -1667,9 +1690,9 @@ impl YapApp {
             if let Some(tab) = key
                 .parse::<usize>()
                 .ok()
-                .and_then(|n| MainTab::ALL.get(n.wrapping_sub(1)))
+                .and_then(|n| self.pages().get(n.wrapping_sub(1)).copied())
             {
-                self.show_tab(*tab);
+                self.show_tab(tab);
             }
         } else if key == "delete" && !self.settings_open {
             let target = self.target();
@@ -1813,12 +1836,14 @@ impl YapApp {
         let active = if settings {
             self.settings_tab as usize
         } else {
-            self.tab as usize
+            let at = self.pages().iter().position(|tab| *tab == self.tab);
+            at.unwrap_or(0)
         };
+        let pages = self.pages();
         let names: Vec<&'static str> = if settings {
             SettingsTab::ALL.iter().map(|t| t.label()).collect()
         } else {
-            MainTab::ALL.iter().map(|t| t.label()).collect()
+            pages.iter().map(|t| t.label()).collect()
         };
         let slot = 100.0;
         let position = self.glide(
@@ -1833,6 +1858,16 @@ impl YapApp {
             .flex()
             .items_center()
             .h(px(34.0))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    let at = Bounds::new(event.position, size(px(0.0), px(0.0)));
+                    this.anchors.borrow_mut().insert("tabs-menu".into(), at);
+                    this.menu = None;
+                    this.open_menu(MenuKind::Tabs, "tabs-menu", window);
+                    cx.notify();
+                }),
+            )
             .child(
                 div()
                     .absolute()
@@ -1844,6 +1879,7 @@ impl YapApp {
                     .bg(p.accent),
             );
         for (index, name) in names.into_iter().enumerate() {
+            let page = pages.get(index).copied().unwrap_or(MainTab::Mic);
             let on = index == active;
             let ink = if on { p.on_accent } else { p.text_secondary };
             row = row.child(
@@ -1866,7 +1902,7 @@ impl YapApp {
                         if settings {
                             this.show_settings(SettingsTab::ALL[index]);
                         } else {
-                            this.show_tab(MainTab::ALL[index]);
+                            this.show_tab(page);
                         }
                         cx.notify();
                     })),
@@ -2041,7 +2077,7 @@ impl YapApp {
             let (all, buttons) = if settings_open {
                 (100.0 * SettingsTab::ALL.len() as f32, 184.0)
             } else {
-                (100.0 * MainTab::ALL.len() as f32, 218.0)
+                (100.0 * self.pages().len() as f32, 218.0)
             };
             div()
                 .absolute()
@@ -2406,6 +2442,7 @@ impl Render for YapApp {
         let theme_editor = self.render_theme_editor(cx, p);
         let theme_store = self.render_theme_store(window, cx, p);
         let link_page = self.render_link_page(window, cx, p);
+        let delay_card = self.render_delay_card(window, p);
         let menu = self.render_menu(window, cx, p);
         let search = self.render_search(window, cx, p);
 
@@ -2533,6 +2570,7 @@ impl Render for YapApp {
                 )
                 .children(banner)
                 .child(footer)
+                .children(delay_card)
                 .children(guide)
                 .children(theme_store)
                 .children(link_page)

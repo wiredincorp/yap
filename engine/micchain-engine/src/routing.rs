@@ -130,6 +130,7 @@ mod tests {
             active,
             audible: false,
             devices: vec![device.into()],
+            idle_devices: Vec::new(),
         };
         let image = |pid: u32| match pid {
             1 | 2 => Some(("call.exe".to_owned(), "Call".to_owned())),

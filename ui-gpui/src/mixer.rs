@@ -5,21 +5,22 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Bounds, Context, Hsla, MouseButton, MouseDownEvent, RenderImage, div, img,
-    prelude::*, size,
+    AnyElement, Bounds, Context, Div, Hsla, MouseButton, MouseDownEvent, RenderImage, Stateful,
+    div, img, prelude::*, size,
 };
 use serde_json::json;
 
 use crate::app::{ChainTarget, EditTarget, MainTab, YapApp};
+use crate::cables::split_name;
 use crate::controls::render_master_meter;
 use crate::icons::icon;
 use crate::idle_apps::idle_strip;
-use crate::ipc::AppInfo;
+use crate::ipc::{AppInfo, Held};
 use crate::menu::{Action, Item, MenuKind, item};
 use crate::scale::{dense, px};
-use crate::strips::{Placed, Room, StripSize, keep_strip};
+use crate::strips::{Placed, Room, StripSize, all_fit, keep_strip};
 use crate::theme::Palette;
-use crate::ui::{Tip, button, card, icon_button, id, lit_button, text, title};
+use crate::ui::{Tip, icon_button, id, lit_button, quiet, text, title};
 use crate::values::ValueId;
 
 pub fn strip_icon(id: &str) -> &'static str {
@@ -34,7 +35,19 @@ pub fn strip_icon(id: &str) -> &'static str {
 const SHOWN_APPS: usize = 4;
 const STRIP_WIDTH: f32 = 138.0;
 const MIX_WIDTH: f32 = 190.0;
-const MASTER_WIDTH: f32 = 120.0;
+const MASTER_WIDTH: f32 = 112.0;
+/// The free place behind the strips.
+const SLOT_WIDTH: f32 = 48.0;
+/// A list is no wider, so its levels stay close to their names.
+const LIST_WIDTH: f32 = 880.0;
+/// In a list, the places of the name and of the buttons. The names of the
+/// columns stand over what is between them.
+const NAME_WIDTH: f32 = 150.0;
+const BUTTONS_WIDTH: f32 = 124.0;
+/// How high the names of a list's columns are.
+const COLUMNS: f32 = 22.0;
+/// Strips lower than this leave out what they say about their app.
+const ROOMY: f32 = 300.0;
 /// A strip in a list is one line from this width of window on, else two.
 const ONE_LINE: f32 = 640.0;
 
@@ -55,6 +68,106 @@ fn app_status(app: &AppInfo, heard: bool) -> String {
     }
 }
 
+/// How much shows of a level that does nothing for now.
+const HELD: f32 = 0.4;
+
+/// How much shows of a level that is all the way down.
+const OFF: f32 = 0.45;
+/// How large the picture of a strip is, and how wide a level gets.
+const FACE: f32 = 26.0;
+const LANE: f32 = 60.0;
+
+/// A button that is only a word. It comes forward with the pointer on what it
+/// belongs to, the `group`, and is filled under the pointer.
+pub fn quiet_button(key: String, group: String, ink: Hsla, p: Palette) -> Stateful<Div> {
+    let near = if ink == p.text_tertiary {
+        p.text_primary
+    } else {
+        ink
+    };
+    div()
+        .id(id(key))
+        .h(px(24.0))
+        .rounded(px(8.0))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_size(px(11.5))
+        .text_color(ink)
+        .group_hover(group, move |s| s.text_color(near))
+        .hover(move |s| s.bg(p.button_hover_bg))
+}
+
+/// The line on top of a strip: its picture, and its menu in the corner.
+pub fn strip_top(face: AnyElement, menu: Option<Stateful<Div>>) -> Div {
+    div()
+        .relative()
+        .w_full()
+        .h(px(32.0))
+        .flex_none()
+        .flex()
+        .justify_center()
+        .child(face)
+        .children(menu.map(|menu| div().absolute().right_0().top(px(-4.0)).child(menu)))
+}
+
+pub fn strip_name(name: String, away: bool, p: Palette) -> Div {
+    title(name, 13.0, p)
+        .when(away, |el| el.text_color(p.text_secondary))
+        .w_full()
+        .flex_none()
+        .text_center()
+        .truncate()
+}
+
+fn strip_detail(detail: &str, p: Palette) -> Div {
+    text(detail.to_owned(), 11.0, p.text_tertiary)
+        .w_full()
+        .h(px(16.0))
+        .flex_none()
+        .text_center()
+        .truncate()
+}
+
+/// The icons of a strip's apps, or its own.
+fn strip_face(
+    apps: &[Option<Arc<RenderImage>>],
+    glyph: &'static str,
+    size: f32,
+    away: bool,
+    p: Palette,
+) -> AnyElement {
+    let ink = if away { p.text_tertiary } else { p.accent };
+    // Several share the room of a strip.
+    let size = if apps.len() > 1 { 18.0 } else { size };
+    let glyph = || icon(glyph, px(size * 0.86), ink).into_any_element();
+    let faces: Vec<AnyElement> = apps
+        .iter()
+        .map(|app| match app {
+            Some(image) => img(image.clone())
+                .size(px(size))
+                .flex_none()
+                .when(away, |el| el.opacity(0.5))
+                .into_any_element(),
+            None => glyph(),
+        })
+        .collect();
+    let row = div()
+        .h(px(size))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(4.0));
+    if faces.is_empty() {
+        row.min_w(px(size)).justify_center().child(glyph())
+    } else {
+        row.children(faces)
+    }
+    .into_any_element()
+}
+
 /// What a strip shows besides its faders.
 struct Strip {
     id: String,
@@ -68,6 +181,25 @@ struct Strip {
     signal: f32,
     /// An app that runs but is not shared: its executable.
     idle: Option<String>,
+    /// The mixes yap keeps it out of, for they have it already.
+    held: Held,
+}
+
+/// Why a level is dim: its listeners would get the sound twice.
+fn held_reason(held: &Held, monitor: bool) -> Option<&'static str> {
+    let reason = if monitor { &held.monitor } else { &held.stream };
+    Some(match (reason.as_deref()?, monitor) {
+        ("inside", _) => {
+            "Its sound is already in the app that opened it. yap leaves out the second copy."
+        }
+        ("loop", _) => "yap was opened from this app, so its sound would go round in circles.",
+        (_, true) => {
+            "You already hear this app in your headphones. yap leaves out the second copy, and brings it back when the app plays somewhere else."
+        }
+        (_, false) => {
+            "This app already plays into your virtual mic. yap leaves out the second copy."
+        }
+    })
 }
 
 /// How the mixer is laid out, by the user.
@@ -173,7 +305,11 @@ impl YapApp {
         let mic = Strip {
             id: "mic".into(),
             name: "Mic".into(),
-            detail: self.device_name("capture", self.audio.settings.capture_device_id.as_deref()),
+            detail: {
+                let id = self.audio.settings.capture_device_id.as_deref();
+                let name = self.device_name("capture", id);
+                split_name(&name).0.to_owned()
+            },
             apps: Vec::new(),
             icon: "icons/mic.svg",
             muted: self.audio.settings.muted,
@@ -184,6 +320,7 @@ impl YapApp {
             },
             signal: self.out_meter.level,
             idle: None,
+            held: Held::default(),
         };
         strips.push(self.place(mic, cx, p));
         let channels: Vec<_> = self.shown_channels().cloned().collect();
@@ -212,6 +349,12 @@ impl YapApp {
                         .map(|a| self.app_icon(a.path.as_deref()))
                         .collect();
                     match apps[..] {
+                        // Said where it is looked for: its level seems to do nothing.
+                        [_] if channel.held.monitor.as_deref() == Some("direct")
+                            && channel.monitor > 0.0 =>
+                        {
+                            "You hear it directly".into()
+                        }
                         [app] => app_status(app, self.is_heard(app)),
                         _ if apps.len() > SHOWN_APPS => format!("+{}", apps.len() - SHOWN_APPS),
                         _ => String::new(),
@@ -237,6 +380,7 @@ impl YapApp {
                 muted: channel.muted,
                 signal: if channel.muted { 0.0 } else { signal },
                 idle: None,
+                held: channel.held,
             };
             strips.push(self.place(strip, cx, p));
         }
@@ -251,6 +395,7 @@ impl YapApp {
                 effects: 0,
                 signal: 0.0,
                 idle: Some(app.exe),
+                held: Held::default(),
             };
             strips.push(self.place(strip, cx, p));
         }
@@ -270,16 +415,15 @@ impl YapApp {
         let list = self.listed();
         let levels = self.mixer_levels();
         let beside = !list && !self.compact && levels != Levels::Hidden;
-        let add = self.render_additions(beside || list, cx, p);
-        let (end, add) = if beside {
-            (None, Some(add))
-        } else {
-            let end = Placed {
-                id: "mixer-add".into(),
-                width: 34.0,
-                element: add,
-            };
-            (Some(end), None)
+        let typing = self.typing(&EditTarget::MixName(None)).is_some();
+        let end = Placed {
+            id: "mixer-add".into(),
+            width: match (list, typing) {
+                (true, _) => 36.0,
+                (_, true) => STRIP_WIDTH,
+                _ => SLOT_WIDTH,
+            },
+            element: self.render_slot(list, cx, p),
         };
         let room = Room {
             width: self.width - 24.0,
@@ -289,12 +433,12 @@ impl YapApp {
             size: self.mixer_size(),
         };
         let row = self.render_strips(strips, end, list, room);
-        let (at, height) = (self.strips.beside, self.strips.height);
+        let (at, down, height) = (self.strips.beside, self.strips.down(), self.strips.height);
         div()
             .id("mixer")
             .size_full()
             .px_3()
-            .pb_2()
+            .py_2()
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -305,33 +449,62 @@ impl YapApp {
                     cx.notify();
                 }),
             )
-            .child(
-                div()
-                    .relative()
-                    .size_full()
-                    .flex()
-                    .child(row)
-                    .children(add.map(|add| {
+            .map(|el| {
+                if list {
+                    return el.child(
                         div()
-                            .absolute()
-                            .left(px(at))
-                            .top_0()
-                            .w(px(MASTER_WIDTH))
-                            .h(px(height))
+                            .size_full()
+                            .max_w(px(LIST_WIDTH))
+                            .mx_auto()
                             .flex()
                             .flex_col()
-                            .gap_2()
-                            .child(self.render_master(p))
-                            .child(add)
-                    })),
-            )
+                            .gap_1()
+                            .child(self.render_columns(p))
+                            .child(div().flex_1().min_h_0().flex().child(row)),
+                    );
+                }
+                el.child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .flex()
+                        .child(row)
+                        .when(beside, |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .left(px(at))
+                                    .top(px(down))
+                                    .w(px(MASTER_WIDTH))
+                                    .h(px(height))
+                                    .child(self.render_master(p)),
+                            )
+                        }),
+                )
+            })
             .into_any_element()
     }
 
     /// Strips below each other, their levels lying down.
     fn listed(&self) -> bool {
         let chosen = self.prefs.get("MixerList").and_then(|list| list.as_bool());
-        chosen.unwrap_or(self.compact || dense())
+        chosen.unwrap_or_else(|| self.compact || dense() || self.crowded())
+    }
+
+    /// Whether some strips would be out of sight below the others.
+    fn crowded(&self) -> bool {
+        let Some(height) = self.strips.space(COLUMNS + 4.0) else {
+            return false;
+        };
+        let strips = 1 + self.shown_channels().count() + self.idle_apps().len();
+        let mut widths = vec![STRIP_WIDTH; strips];
+        widths.extend(self.channels.mixes.iter().map(|_| MIX_WIDTH));
+        let beside = match self.mixer_levels() {
+            Levels::Hidden => 0.0,
+            _ => MASTER_WIDTH + 8.0,
+        };
+        let width = self.width - 24.0 - beside - SLOT_WIDTH - 8.0;
+        !all_fit(&widths, (width, height))
     }
 
     fn place(&mut self, strip: Strip, cx: &mut Context<Self>, p: Palette) -> Placed {
@@ -340,7 +513,7 @@ impl YapApp {
             let one_line = self.width >= ONE_LINE;
             Placed {
                 id,
-                width: if one_line { 42.0 } else { 68.0 },
+                width: if one_line { 44.0 } else { 62.0 },
                 element: self
                     .render_strip_row(strip, one_line, cx, p)
                     .into_any_element(),
@@ -374,6 +547,86 @@ impl YapApp {
         }
     }
 
+    /// What the levels of a list are, over them.
+    fn render_columns(&self, p: Palette) -> impl IntoElement + use<> {
+        let one_line = self.width >= ONE_LINE;
+        let column = |label: &'static str, color: Hsla| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .pl(px(3.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(div().size(px(6.0)).rounded_full().bg(color))
+                .child(text(label, 11.0, p.text_secondary).truncate())
+        };
+        div()
+            .flex_none()
+            .h(px(COLUMNS))
+            .px_3()
+            .flex()
+            .gap_3()
+            .when(one_line, |el| el.child(div().w(px(NAME_WIDTH)).flex_none()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .gap_4()
+                    .child(column("Others hear", p.accent))
+                    .child(column("You hear", p.monitor)),
+            )
+            .when(one_line, |el| {
+                el.child(div().w(px(BUTTONS_WIDTH)).flex_none())
+            })
+    }
+
+    /// The ground a strip stands on. It is one with the window until the
+    /// pointer is on it.
+    pub fn strip_ground(&self, strip: &str, cx: &mut Context<Self>, p: Palette) -> Stateful<Div> {
+        let name = format!("strip {strip}");
+        div()
+            .id(id(name.clone()))
+            .group(name)
+            .size_full()
+            .rounded(px(12.0))
+            .hover(move |s| s.bg(p.card_bg))
+            .cursor_grab()
+            .on_mouse_down(MouseButton::Left, Self::strip_grip(strip.to_owned(), cx))
+    }
+
+    /// The way to all else a strip has. It shows with the pointer on the strip.
+    pub fn strip_menu(
+        &self,
+        strip: &str,
+        kind: MenuKind,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> Stateful<Div> {
+        let anchor = format!("strip {strip}");
+        let open = self.menu.as_ref().is_some_and(|m| m.anchor == anchor);
+        let at = anchor.clone();
+        icon_button(
+            id(format!("{anchor} menu")),
+            "icons/more.svg",
+            p.text_secondary,
+            p,
+        )
+        .relative()
+        .size(px(24.0))
+        .when(!open, |el| {
+            el.opacity(0.0)
+                .group_hover(anchor.clone(), |s| s.opacity(1.0))
+        })
+        .child(self.track(anchor))
+        .on_mouse_down(MouseButton::Left, keep_strip)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.open_menu(kind.clone(), &at, window);
+            cx.notify();
+        }))
+    }
+
     /// A strip in a list: what `render_strip` shows, in one line or two.
     fn render_strip_row(
         &mut self,
@@ -382,57 +635,58 @@ impl YapApp {
         cx: &mut Context<Self>,
         p: Palette,
     ) -> impl IntoElement + use<> {
-        let anchor = format!("strip {}", strip.id);
         let typing = self.typing(&EditTarget::ChannelName(strip.id.clone()));
-        let has_menu = strip.id != "mic" && strip.id != "soundboard";
-        let (muted, away) = (strip.muted, strip.muted || strip.idle.is_some());
-        let signal = if muted { 0.0 } else { strip.signal };
-        let level = |app: &Self, monitor: bool, label, color: Hsla, cx: &mut Context<Self>| {
+        let away = self.is_away(&strip);
+        let level = |app: &Self, monitor: bool, color: Hsla, cx: &mut Context<Self>| {
             let value = ValueId::Fader(strip.id.clone(), monitor);
+            let up = app.value(&value) > 0.0;
+            let held = held_reason(&strip.held, monitor).filter(|_| up);
+            let quiet = strip.muted || held.is_some();
             div()
+                .id(id(format!("lane {} {monitor}", strip.id)))
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .items_center()
-                .child(text(label, 11.0, p.text_tertiary).flex_none().pr_1())
+                .gap_1()
+                .when(strip.muted, |el| el.opacity(HELD))
+                .when_some(held, |el, why| {
+                    el.opacity(HELD)
+                        .tooltip(move |_, cx| cx.new(|_| Tip(why.into(), p)).into())
+                })
                 .child(
-                    app.level(value.clone(), signal, color, cx, p)
-                        .flex_1()
-                        .min_w_0(),
+                    app.level(
+                        value.clone(),
+                        if quiet { 0.0 } else { strip.signal },
+                        color,
+                        cx,
+                        p,
+                    )
+                    .flex_1()
+                    .min_w_0(),
                 )
                 .child(
-                    app.value_chip(&value, 11.0, cx, p)
+                    app.value_chip(&value, 11.5, cx, p)
                         .px_0()
-                        .w(px(34.0))
-                        .text_right(),
+                        .w(px(36.0))
+                        .text_right()
+                        .when(!up, |el| el.opacity(OFF)),
                 )
         };
         let levels = div()
             .flex_1()
             .min_w_0()
             .flex()
-            .gap_3()
-            .child(level(self, false, "Others", p.accent, cx))
-            .child(level(self, true, "You", p.monitor, cx));
-        let face = match strip.apps.first() {
-            Some(Some(image)) => img(image.clone())
-                .size(px(16.0))
-                .flex_none()
-                .when(away, |el| el.opacity(0.5))
-                .into_any_element(),
-            _ => icon(
-                strip.icon,
-                px(15.0),
-                if away { p.text_tertiary } else { p.accent },
-            )
-            .into_any_element(),
-        };
+            .gap_4()
+            .child(level(self, false, p.accent, cx))
+            .child(level(self, true, p.monitor, cx));
+        let face = strip_face(&strip.apps, strip.icon, 18.0, away, p);
         let name = match typing {
             Some(line) => Self::typed_line(line, 13.0, p)
                 .flex_1()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
             None => title(strip.name.clone(), 13.0, p)
-                .flex_1()
+                .when(away, |el| el.text_color(p.text_secondary))
                 .min_w_0()
                 .truncate(),
         };
@@ -443,344 +697,221 @@ impl YapApp {
             .min_w_0()
             .child(face)
             .child(name);
-        let small = |el: gpui::Stateful<gpui::Div>| el.h(px(24.0)).px_2().text_size(px(11.5));
+        let has_menu = strip.id != "mic" && strip.id != "soundboard";
+        let menu = has_menu.then(|| {
+            let kind = MenuKind::Channel(strip.id.clone());
+            self.strip_menu(&strip.id, kind, cx, p)
+        });
         let buttons = div()
+            .w(px(BUTTONS_WIDTH))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(2.0))
+            .children(menu)
+            .child(self.strip_buttons(&strip, cx, p));
+        let frame = self.strip_ground(&strip.id, cx, p).px_3().flex();
+        if one_line {
+            return frame
+                .items_center()
+                .gap_3()
+                .child(head.w(px(NAME_WIDTH)).flex_none())
+                .child(levels)
+                .child(buttons);
+        }
+        let detail = text(strip.detail, 11.0, p.text_tertiary);
+        frame
+            .flex_col()
+            .justify_center()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(head)
+                    .child(detail.flex_1().min_w_0().truncate())
+                    .child(buttons),
+            )
+            .child(div().flex().child(levels))
+    }
+
+    /// Whether nobody hears a strip now, so it takes a step back.
+    fn is_away(&self, strip: &Strip) -> bool {
+        let up = |monitor| self.value(&ValueId::Fader(strip.id.clone(), monitor)) > 0.0;
+        strip.muted || strip.idle.is_some() || !(up(false) || up(true))
+    }
+
+    /// What can be done with a strip: words only, until the pointer is there.
+    fn strip_buttons(&self, strip: &Strip, cx: &mut Context<Self>, p: Palette) -> Div {
+        let group = format!("strip {}", strip.id);
+        let row = div()
             .flex()
             .flex_none()
             .items_center()
-            .gap_1()
+            .gap(px(2.0))
             .on_mouse_down(MouseButton::Left, keep_strip);
-        let buttons = match strip.idle.clone() {
-            Some(exe) => buttons.child(
-                small(button(id(format!("share {}", strip.id)), p))
+        if let Some(exe) = strip.idle.clone() {
+            return row.child(
+                quiet_button(format!("share {}", strip.id), group, p.accent, p)
+                    .w(px(64.0))
                     .child("Share")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.share_app(&exe);
                         cx.notify();
                     })),
-            ),
-            None => {
-                let (mute, fx) = (strip.id.clone(), strip.id.clone());
-                buttons
-                    .child(
-                        small(lit_button(id(format!("mute {}", strip.id)), muted, p))
-                            .child(if muted { "Muted" } else { "Mute" })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_strip_mute(&mute, !muted);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        small(button(id(format!("fx {}", strip.id)), p))
-                            .when(strip.effects > 0, |el| el.text_color(p.accent))
-                            .child(match strip.effects {
-                                0 => "FX".to_owned(),
-                                count => format!("FX {count}"),
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_strip_effects(&fx);
-                                cx.notify();
-                            })),
-                    )
-            }
+            );
+        }
+        let (muted, mute, fx) = (strip.muted, strip.id.clone(), strip.id.clone());
+        let mute_key = format!("mute {}", strip.id);
+        let mute_button = if muted {
+            lit_button(id(mute_key), true, p)
+                .h(px(24.0))
+                .px_0()
+                .text_size(px(11.5))
+                .child("Muted")
+        } else {
+            quiet_button(mute_key, group.clone(), p.text_tertiary, p).child("Mute")
         };
-        let (menu, menu_anchor) = (strip.id.clone(), anchor.clone());
-        let buttons = buttons.map(|el| {
-            if !has_menu {
-                // Keeps the levels of all strips in line.
-                return el.when(one_line, |el| el.child(div().w(px(24.0))));
-            }
-            el.child(
-                icon_button(
-                    id(format!("{anchor} menu")),
-                    "icons/more.svg",
-                    p.text_secondary,
-                    p,
-                )
-                .relative()
-                .size(px(24.0))
-                .child(self.track(anchor.clone()))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_menu(MenuKind::Channel(menu.clone()), &menu_anchor, window);
+        let (ink, effects) = match strip.effects {
+            0 => (p.text_tertiary, "FX".to_owned()),
+            count => (p.accent, format!("FX {count}")),
+        };
+        row.child(
+            mute_button
+                .w(px(46.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_strip_mute(&mute, !muted);
                     cx.notify();
                 })),
-            )
-        });
-        let frame = card(p)
-            .id(id(anchor))
-            .cursor_grab()
-            .on_mouse_down(MouseButton::Left, Self::strip_grip(strip.id, cx))
-            .size_full()
-            .px_3()
-            .flex();
-        if one_line {
-            frame
-                .items_center()
-                .gap_3()
-                .child(head.w(px(130.0)).flex_none())
-                .child(levels)
-                .child(buttons.w(px(134.0)).justify_end())
-        } else {
-            frame
-                .flex_col()
-                .justify_center()
-                .gap(px(3.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(head.flex_1())
-                        .child(buttons),
-                )
-                .child(div().flex().child(levels))
-        }
+        )
+        .child(
+            quiet_button(format!("fx {}", strip.id), group, ink, p)
+                .w(px(46.0))
+                .child(effects)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_strip_effects(&fx);
+                    cx.notify();
+                })),
+        )
     }
 
+    /// A strip from top to bottom: what it is, how loud it is for others and
+    /// for the user, and what else can be done with it. All of it is centred.
     fn render_strip(
         &mut self,
         strip: Strip,
         cx: &mut Context<Self>,
         p: Palette,
     ) -> impl IntoElement + use<> {
-        let mic = strip.id == "mic";
-        let anchor = format!("strip {}", strip.id);
         let typing = self.typing(&EditTarget::ChannelName(strip.id.clone()));
-        let has_menu = !mic && strip.id != "soundboard";
+        let away = self.is_away(&strip);
         let lane = |app: &Self,
                     monitor: bool,
                     label: &'static str,
                     color: Hsla,
                     cx: &mut Context<Self>| {
             let value = ValueId::Fader(strip.id.clone(), monitor);
+            let up = app.value(&value) > 0.0;
+            let held = held_reason(&strip.held, monitor).filter(|_| up);
+            let quiet = strip.muted || held.is_some();
+            let signal = if quiet { 0.0 } else { strip.signal };
             div()
+                .id(id(format!("lane {} {monitor}", strip.id)))
+                .when(strip.muted, |el| el.opacity(HELD))
+                .when_some(held, |el, why| {
+                    el.opacity(HELD)
+                        .tooltip(move |_, cx| cx.new(|_| Tip(why.into(), p)).into())
+                })
                 .h_full()
+                .flex_1()
+                .max_w(px(LANE))
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap_1()
-                .child(text(label, 11.0, p.text_secondary))
                 .child(
-                    app.fader(
-                        value.clone(),
-                        if strip.muted { 0.0 } else { strip.signal },
-                        color,
-                        cx,
-                        p,
-                    )
-                    .flex_1()
-                    .min_h_0(),
+                    app.fader(value.clone(), signal, color, cx, p)
+                        .flex_1()
+                        .min_h_0(),
                 )
-                .child(app.value_chip(&value, 11.5, cx, p))
+                .child(
+                    app.value_chip(&value, 12.0, cx, p)
+                        .px_1()
+                        .when(!up, |el| el.opacity(OFF)),
+                )
+                .child(text(label, 11.0, p.text_tertiary))
         };
-        let stream = lane(self, false, "Others", p.accent, cx);
-        let monitor = lane(self, true, "You", p.monitor, cx);
-        let (mute_id, fx_id, menu_id, menu_anchor) = (
-            strip.id.clone(),
-            strip.id.clone(),
-            strip.id.clone(),
-            anchor.clone(),
-        );
-        let muted = strip.muted;
-        let idle = strip.idle;
-        // An app alone in its strip shows its own icon there.
-        let mut apps = strip.apps;
-        let face = if apps.len() == 1 {
-            apps.pop().flatten()
-        } else {
-            None
+        let lanes = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(lane(self, false, "Others", p.accent, cx))
+            .child(lane(self, true, "You", p.monitor, cx));
+        let name = match typing {
+            Some(line) => Self::typed_line(line, 13.0, p)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+            None => strip_name(strip.name.clone(), away, p),
         };
-        card(p)
-            .id(id(anchor.clone()))
-            .cursor_grab()
-            .on_mouse_down(MouseButton::Left, Self::strip_grip(strip.id.clone(), cx))
-            .size_full()
-            .p_3()
+        let menu = (strip.id != "mic" && strip.id != "soundboard").then(|| {
+            let kind = MenuKind::Channel(strip.id.clone());
+            self.strip_menu(&strip.id, kind, cx, p)
+        });
+        let detail = (self.strips.tall >= ROOMY).then(|| strip_detail(&strip.detail, p));
+        self.strip_ground(&strip.id, cx, p)
+            .px_2()
+            .py_3()
             .flex()
             .flex_col()
             .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .w_full()
-                    .h(px(26.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(match face {
-                        Some(face) => img(face)
-                            .size(px(18.0))
-                            .flex_none()
-                            .when(muted || idle.is_some(), |el| el.opacity(0.5))
-                            .into_any_element(),
-                        None => icon(
-                            strip.icon,
-                            px(16.0),
-                            if muted || idle.is_some() {
-                                p.text_tertiary
-                            } else {
-                                p.accent
-                            },
-                        )
-                        .into_any_element(),
-                    })
-                    .child(match typing {
-                        Some(line) => Self::typed_line(line, 13.0, p)
-                            .flex_1()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-                        None => title(strip.name, 13.5, p).flex_1().min_w_0().truncate(),
-                    })
-                    .when(has_menu, |el| {
-                        el.child(
-                            icon_button(
-                                id(format!("{anchor} menu")),
-                                "icons/more.svg",
-                                p.text_secondary,
-                                p,
-                            )
-                            .relative()
-                            .size(px(26.0))
-                            .child(self.track(anchor))
-                            .on_mouse_down(MouseButton::Left, keep_strip)
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.open_menu(
-                                        MenuKind::Channel(menu_id.clone()),
-                                        &menu_anchor,
-                                        window,
-                                    );
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .h(px(20.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
-                    .children(apps.into_iter().map(|image| match image {
-                        Some(image) => img(image).size(px(18.0)).flex_none().into_any_element(),
-                        None => icon("icons/app.svg", px(16.0), p.text_tertiary).into_any_element(),
-                    }))
-                    .child(
-                        text(strip.detail, 11.0, p.text_tertiary)
-                            .min_w_0()
-                            .truncate(),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .justify_around()
-                    .child(stream)
-                    .child(monitor),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .flex_none()
-                    .flex()
-                    .gap_1()
-                    .on_mouse_down(MouseButton::Left, keep_strip)
-                    .when_some(idle.clone(), |el, exe| {
-                        el.child(
-                            button(id(format!("share {}", strip.id)), p)
-                                .flex_1()
-                                .px_0()
-                                .h(px(30.0))
-                                .child("Share")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.share_app(&exe);
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(idle.is_none(), |el| {
-                        el.child(
-                            lit_button(id(format!("mute {}", strip.id)), muted, p)
-                                .flex_1()
-                                .px_0()
-                                .h(px(30.0))
-                                .child(if muted { "Muted" } else { "Mute" })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_strip_mute(&mute_id, !muted);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            button(id(format!("fx {}", strip.id)), p)
-                                .flex_1()
-                                .px_0()
-                                .h(px(30.0))
-                                .when(strip.effects > 0, |el| el.text_color(p.accent))
-                                .child(if strip.effects > 0 {
-                                    format!("FX {}", strip.effects)
-                                } else {
-                                    "FX".into()
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_strip_effects(&fx_id);
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            )
+            .child(strip_top(
+                strip_face(&strip.apps, strip.icon, FACE, away, p),
+                menu,
+            ))
+            .child(name)
+            .children(detail)
+            .child(div().h(px(6.0)).flex_none())
+            .child(lanes)
+            .child(div().h(px(8.0)).flex_none())
+            .child(self.strip_buttons(&strip, cx, p))
     }
 
-    /// The way to what else can be mixed in, and to how all of it is laid out:
-    /// a list's last line, else under the levels, or behind the strips and
-    /// then without words.
-    fn render_additions(&mut self, worded: bool, cx: &mut Context<Self>, p: Palette) -> AnyElement {
+    /// The place behind the last strip: free for another one. How all of them
+    /// are laid out is there too.
+    fn render_slot(&mut self, list: bool, cx: &mut Context<Self>, p: Palette) -> AnyElement {
         if let Some(line) = self.typing(&EditTarget::MixName(None)) {
             return div()
-                .h(px(34.0))
-                .min_w(px(MASTER_WIDTH))
-                .flex_none()
+                .size_full()
                 .px_3()
-                .rounded(px(8.0))
-                .bg(p.button_hover_bg)
+                .rounded(px(12.0))
+                .bg(p.card_bg)
                 .flex()
                 .items_center()
+                .when(!list, |el| el.justify_center())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(Self::typed_line(line, 12.5, p))
                 .into_any_element();
         }
-        let open = self.menu.as_ref().is_some_and(|m| m.anchor == "mixer-add");
-        let add = button("mixer-add", p)
+        let open = |key: &str| self.menu.as_ref().is_some_and(|m| m.anchor == key);
+        let add = quiet("mixer-add", p)
             .relative()
-            .px_0()
-            .map(|el| {
-                if self.listed() {
-                    el.w(px(MASTER_WIDTH))
-                } else if worded {
-                    el.flex_1()
-                } else {
-                    el.w_full()
-                }
-            })
-            .when(open, |el| el.bg(p.button_hover_bg))
+            .rounded(px(12.0))
+            .gap_2()
+            .when(open("mixer-add"), |el| el.bg(p.quiet_hover_bg))
             .child(self.track("mixer-add"))
-            .child(icon("icons/plus.svg", px(13.0), p.accent))
-            .when(worded, |el| el.child("Add"))
+            .child(icon("icons/plus.svg", px(14.0), p.text_secondary))
             .tooltip(move |_, cx| {
-                cx.new(|_| Tip("Quiet apps, another input, an extra mix".into(), p))
+                cx.new(|_| Tip("Add a quiet app, another input or an extra mix".into(), p))
                     .into()
             })
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_menu(MenuKind::MixerAdd, "mixer-add", window);
                 cx.notify();
             }));
-        let view = icon_button("mixer-view", "icons/sliders.svg", p.text_secondary, p)
+        let view = icon_button("mixer-view", "icons/sliders.svg", p.text_tertiary, p)
             .relative()
+            .when(open("mixer-view"), |el| el.bg(p.quiet_hover_bg))
             .child(self.track("mixer-view"))
             .tooltip(move |_, cx| {
                 cx.new(|_| Tip("Size and place of the strips".into(), p))
@@ -790,56 +921,80 @@ impl YapApp {
                 this.open_menu(MenuKind::MixerView, "mixer-view", window);
                 cx.notify();
             }));
-        div()
+        let slot = div()
             .on_mouse_down(MouseButton::Left, keep_strip)
+            .size_full()
             .flex()
-            .gap_1()
-            .when(!worded, |el| el.flex_col().w(px(34.0)))
-            .child(add)
-            .child(view)
-            .into_any_element()
+            .items_center();
+        if list {
+            slot.justify_between()
+                .child(
+                    add.h_full()
+                        .px_3()
+                        .child(text("Add", 12.5, p.text_secondary)),
+                )
+                .child(view.mr(px(7.0)))
+        } else {
+            // In line with the buttons of the strips.
+            slot.flex_col()
+                .pb(px(7.0))
+                .gap_1()
+                .child(add.w_full().flex_1())
+                .child(view)
+        }
+        .into_any_element()
     }
 
+    /// All of it together, built like a strip so that everything lines up.
     fn render_master(&self, p: Palette) -> impl IntoElement + use<> {
         let db = |db: Option<f32>| db.map_or("−∞".into(), |db| format!("{db:.0}"));
         let lane = |label: &'static str, meter: crate::controls::Meter, color: Hsla| {
             div()
                 .h_full()
+                .flex_1()
+                .max_w(px(LANE))
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap_1()
-                .child(text(label, 11.0, p.text_secondary))
                 .child(
                     div()
                         .flex_1()
                         .min_h_0()
-                        .w(px(20.0))
+                        // As far as a fader's rail goes.
+                        .py(px(9.0))
+                        .w(px(12.0))
                         .child(render_master_meter(meter.level, meter.hold, color, p)),
                 )
-                .child(title(db(meter.db()), 11.5, p).w(px(40.0)).text_center())
+                .child(
+                    title(db(meter.db()), 12.0, p)
+                        .py(px(2.0))
+                        .when(meter.db().is_none(), |el| el.opacity(OFF)),
+                )
+                .child(text(label, 11.0, p.text_tertiary))
         };
-        card(p)
-            .w_full()
-            .flex_1()
-            .min_h_0()
-            .p_3()
+        let face = icon("icons/wave.svg", px(20.0), p.text_tertiary);
+        div()
+            .size_full()
+            .px_2()
+            .py_3()
             .flex()
             .flex_col()
             .items_center()
-            .gap_2()
-            .child(title("Levels", 13.5, p))
+            .child(strip_top(face.into_any_element(), None))
+            .child(strip_name("Levels".into(), true, p))
+            .children((self.strips.tall >= ROOMY).then(|| strip_detail("dB", p)))
+            .child(div().h(px(6.0)).flex_none())
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .flex()
-                    .justify_around()
+                    .justify_center()
                     .child(lane("In", self.in_meter, p.monitor))
                     .child(lane("Out", self.out_meter, p.accent)),
             )
-            .child(text("dB", 11.0, p.text_tertiary))
+            .child(div().h(px(32.0)).flex_none())
     }
 
     fn render_channel_effects(

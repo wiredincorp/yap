@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+### Nothing twice
+
+- **Apps are heard once.** An app you raise in the mixer went on playing on its own output, so
+  on the same headphones you heard it twice, a tenth of a second apart. yap now knows where each
+  app plays and leaves its own copy out there. The same goes for others when an app already plays
+  into your virtual mic, and for two apps that carry the same sound. Your levels stay as you set
+  them, and count again when the app plays somewhere else.
+- **A warning for shared screens.** When you share your whole screen with sound while your mic
+  carries an app too, yap says that people can hear it twice and takes it out with a click.
+
+### A calmer mixer
+
+- **One app, one strip.** An app and its helper programs, such as Discord and its media engine
+  or Steam and its web view, are one strip with the app's name. If you had shared both, yap
+  joins them and keeps the louder level.
+- **Everything lines up.** Strips stand in the middle of the window with the same space around
+  them, and no longer stretch to fill it. Each reads from top to bottom: what it is, how loud it
+  is for others and for you, then mute and effects.
+- **Only what matters stands out.** Strips are part of the window until you point at one. What
+  is muted or not heard by anyone steps back. In a list, **Others hear** and **You hear** stand
+  once over their columns.
+- **Nothing out of sight.** On **Automatic**, the mixer turns into a list when its strips would
+  not all fit.
+
+### Only what you use
+
+- **Turn pages off.** Headphones, Mixer and Soundboard each have a switch in
+  **Settings › Appearance**, or right-click the tabs. They come back the way you left them.
+- **Where the delay comes from.** Point at the delay in the footer to see each part of it.
+- **A quieter footer.** The microphone is part of the bar until you point at it. The headphones
+  can stand there too: right-click the footer and choose **Headphones**.
+- **A simpler Headphones page.** The headphones, volume and switch stand on the page itself.
+
 ## 1.8.6-a
 
 yap's window uses much less of your processor. Nothing looks or works differently, and

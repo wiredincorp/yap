@@ -16,7 +16,7 @@ use crate::ipc::AudioDeviceInfo;
 use crate::menu::{Action, MenuKind};
 use crate::scale::px;
 use crate::theme::Palette;
-use crate::ui::{accent_button, button, card, id, quiet, source_link, text, title};
+use crate::ui::{Tip, accent_button, button, card, id, quiet, source_link, text, title};
 use crate::values::{QUICK_EQ, ValueId};
 
 /// Larger than any setup: a file above this is something else.
@@ -298,6 +298,12 @@ impl YapApp {
         }
     }
 
+    pub fn stop_headphone_effects(&mut self) {
+        self.audio.settings.headphones.enabled = false;
+        self.engine
+            .send_fire_and_forget("headphones.configure", json!({ "enabled": false }));
+    }
+
     /// Picks one end of the route, and another for the other end if it has to.
     pub fn pick_headphone_device(&mut self, patch: Value) {
         let settings = &mut self.audio.settings.headphones;
@@ -349,21 +355,25 @@ impl YapApp {
                     p.text_secondary
                 },
             ),
-            Ok(_) if !settings.enabled => {
-                ("Off. You hear Windows as usual".into(), p.text_secondary)
-            }
-            Ok(_) if astray => ("On, but the sound has no way through yet".into(), p.amber),
+            Ok(_) if !settings.enabled => ("Effects off".into(), p.text_secondary),
+            Ok(_) if astray => (
+                "Effects on, but the sound has no way through yet".into(),
+                p.amber,
+            ),
             Ok(_) if state.error.is_some() => (state.error.clone().unwrap_or_default(), p.amber),
             Ok(_) if state.status != "running" => ("Starting…".into(), p.text_secondary),
             Ok(route) if bypassed && !settings.route_windows_output => (
-                format!("On for apps that play to {}", label(&route.carrier)),
+                format!("Effects on for apps that play to {}", label(&route.carrier)),
                 p.accent,
             ),
             Ok(_) if bypassed => (
-                format!("On, but Windows plays to {}", windows.unwrap_or_default()),
+                format!(
+                    "Effects on, but Windows plays to {}",
+                    windows.unwrap_or_default()
+                ),
                 p.amber,
             ),
-            Ok(_) => ("On for everything you hear".into(), p.accent),
+            Ok(_) => ("Effects on for everything you hear".into(), p.accent),
         };
         let fix = if route.is_err() {
             Some("Get a virtual cable")
@@ -374,13 +384,6 @@ impl YapApp {
         } else {
             None
         };
-        let row = |label: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(text(label, 12.0, p.text_secondary).w(px(76.0)).flex_none())
-        };
         let (headphones, carrier) = match &route {
             Ok(route) => (label(&route.headphones), Some(label(&route.carrier))),
             Err(_) => (
@@ -388,9 +391,20 @@ impl YapApp {
                 None,
             ),
         };
-        card(p)
+        let is_open = |anchor: &str| self.menu.as_ref().is_some_and(|m| m.anchor == anchor);
+        let (open, source_open) = (is_open("hp-output"), is_open("hp-source"));
+        let switch = self.switch("headphones", settings.enabled, cx, p, |this, on| {
+            if on {
+                this.use_headphone_route();
+            } else {
+                this.stop_headphone_effects();
+            }
+        });
+        // It stands on the page itself. What can be picked shows so under the
+        // pointer.
+        div()
             .flex_none()
-            .p_3()
+            .pb_2()
             .flex()
             .flex_col()
             .gap_2()
@@ -398,27 +412,55 @@ impl YapApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap_2()
                     .child(
-                        div()
+                        quiet("hp-output", p)
+                            .relative()
                             .flex_1()
                             .min_w_0()
-                            .child(title("Headphone effects", 13.5, p))
-                            .child(text(status, 11.5, ink)),
+                            .min_h(px(48.0))
+                            .h_auto()
+                            .py_1()
+                            .rounded(px(12.0))
+                            .px_2()
+                            .gap_3()
+                            .when(open, |el| el.bg(p.quiet_hover_bg))
+                            .child(self.track("hp-output"))
+                            .child(icon(
+                                "icons/headphones.svg",
+                                px(17.0),
+                                if settings.enabled {
+                                    p.accent
+                                } else {
+                                    p.text_secondary
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(
+                                                title(headphones, 13.5, p).min_w_0().truncate(),
+                                            )
+                                            .child(icon(
+                                                "icons/chevron-down.svg",
+                                                px(11.0),
+                                                p.text_tertiary,
+                                            )),
+                                    )
+                                    .child(text(status, 11.5, ink)),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_menu(MenuKind::HeadphoneOutput, "hp-output", window);
+                                cx.notify();
+                            })),
                     )
-                    .child(
-                        self.switch("headphones", settings.enabled, cx, p, |this, on| {
-                            if on {
-                                this.use_headphone_route();
-                            } else {
-                                this.audio.settings.headphones.enabled = false;
-                                this.engine.send_fire_and_forget(
-                                    "headphones.configure",
-                                    json!({ "enabled": false }),
-                                );
-                            }
-                        }),
-                    ),
+                    .child(switch),
             )
             .children(fix.map(|label| {
                 accent_button("hp-fix", p)
@@ -449,50 +491,30 @@ impl YapApp {
                     }))
             }))
             .child(
-                row("Headphones").child(
-                    self.picker(
-                        "hp-output",
-                        MenuKind::HeadphoneOutput,
-                        None,
-                        headphones,
-                        cx,
-                        p,
-                    )
-                    .flex_1(),
-                ),
-            )
-            .child(
-                row("Volume")
-                    .child(self.slider(ValueId::HeadphoneGain, cx, p).flex_1())
-                    .child(self.value_chip(&ValueId::HeadphoneGain, 12.0, cx, p)),
-            )
-            .children(carrier.map(|name| {
-                let open = self
-                    .menu
-                    .as_ref()
-                    .is_some_and(|menu| menu.anchor == "hp-source");
-                quiet("hp-source", p)
-                    .relative()
-                    .h(px(28.0))
-                    .px_2()
-                    .mx(px(-8.0))
-                    .justify_start()
+                div()
+                    .pl_2()
+                    .flex()
+                    .items_center()
                     .gap_2()
-                    .when(open, |el| el.bg(p.quiet_hover_bg))
-                    .child(self.track("hp-source"))
-                    .child(icon("icons/cable.svg", px(13.0), p.text_tertiary))
-                    .child(
-                        text(format!("Travels through {name}"), 11.5, p.text_tertiary)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .child(icon("icons/chevron-down.svg", px(11.0), p.text_tertiary))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_menu(MenuKind::HeadphoneSource, "hp-source", window);
-                        cx.notify();
-                    }))
-            }))
+                    .child(icon("icons/speaker.svg", px(15.0), p.text_tertiary))
+                    .child(self.slider(ValueId::HeadphoneGain, cx, p).flex_1())
+                    .child(self.value_chip(&ValueId::HeadphoneGain, 12.0, cx, p))
+                    .children(carrier.map(|name| {
+                        let tip = format!("The sound travels through {name}. Click to change it");
+                        quiet("hp-source", p)
+                            .relative()
+                            .size(px(28.0))
+                            .flex_none()
+                            .when(source_open, |el| el.bg(p.quiet_hover_bg))
+                            .child(self.track("hp-source"))
+                            .child(icon("icons/cable.svg", px(14.0), p.text_tertiary))
+                            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into(), p)).into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_menu(MenuKind::HeadphoneSource, "hp-source", window);
+                                cx.notify();
+                            }))
+                    })),
+            )
     }
 
     fn render_quick_eq(&mut self, cx: &mut Context<Self>, p: Palette) -> gpui::Div {

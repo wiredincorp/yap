@@ -12,10 +12,11 @@ use crate::cables;
 use crate::icons::icon;
 use crate::ipc::{AudioDeviceInfo, MixInfo};
 use crate::menu::{Action, Item, MenuKind, item};
+use crate::mixer::{quiet_button, strip_name, strip_top};
 use crate::scale::px;
 use crate::strips::keep_strip;
 use crate::theme::Palette;
-use crate::ui::{button, card, icon_button, id, lit_button, text, title};
+use crate::ui::{id, lit_button, quiet, text};
 use crate::values::ValueId;
 
 /// As many as the engine has room for.
@@ -24,7 +25,7 @@ const MAX_OUTPUTS: usize = 4;
 /// A level in a mix with its name.
 const LEVEL: f32 = 48.0;
 /// All of a mix but its levels, without its line of status.
-const FRAME: f32 = 134.0;
+const FRAME: f32 = 148.0;
 const STATUS: f32 = 24.0;
 
 fn same(a: &str, b: Option<&str>) -> bool {
@@ -328,77 +329,58 @@ impl YapApp {
                 .to_owned(),
             many => format!("{} outputs", many.len()),
         };
-        let (menu_id, menu_anchor) = (mix.id.clone(), anchor.clone());
         let (output_id, output_anchor) = (mix.id.clone(), outputs.clone());
         let mute = Action::Mix(json!({ "id": mix.id, "muted": !muted }));
-        card(p)
-            .id(id(anchor.clone()))
-            .cursor_grab()
-            .on_mouse_down(MouseButton::Left, Self::strip_grip(mix.id.clone(), cx))
-            .size_full()
+        let face = icon(
+            "icons/sliders.svg",
+            px(22.0),
+            if muted { p.text_tertiary } else { p.accent },
+        );
+        let menu = self.strip_menu(&mix.id, MenuKind::Mix(mix.id.clone()), cx, p);
+        let name = match typing {
+            Some(line) => Self::typed_line(line, 13.0, p)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+            None => strip_name(mix.name.clone(), muted, p),
+        };
+        let mute_key = format!("mute mix {}", mix.id);
+        let mute_button = if muted {
+            lit_button(id(mute_key), true, p)
+                .h(px(24.0))
+                .text_size(px(11.5))
+                .child("Muted")
+        } else {
+            let group = format!("strip {}", mix.id);
+            quiet_button(mute_key, group, p.text_tertiary, p).child("Mute")
+        };
+        self.strip_ground(&mix.id, cx, p)
             .p_3()
             .flex()
             .flex_col()
+            .items_center()
             .gap_2()
             .child(
                 div()
-                    .h(px(26.0))
+                    .w_full()
+                    .h(px(50.0))
                     .flex_none()
                     .flex()
+                    .flex_col()
                     .items_center()
-                    .gap_2()
-                    .child(icon(
-                        "icons/sliders.svg",
-                        px(16.0),
-                        if muted { p.text_tertiary } else { p.accent },
-                    ))
-                    .child(match typing {
-                        Some(line) => Self::typed_line(line, 13.0, p)
-                            .flex_1()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-                        None => title(mix.name.clone(), 13.5, p)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    })
-                    .child(
-                        icon_button(
-                            id(format!("{anchor} menu")),
-                            "icons/more.svg",
-                            p.text_secondary,
-                            p,
-                        )
-                        .relative()
-                        .size(px(26.0))
-                        .child(self.track(anchor))
-                        .on_mouse_down(MouseButton::Left, keep_strip)
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.open_menu(
-                                    MenuKind::Mix(menu_id.clone()),
-                                    &menu_anchor,
-                                    window,
-                                );
-                                cx.notify();
-                            },
-                        )),
-                    ),
+                    .child(strip_top(face.into_any_element(), Some(menu)))
+                    .child(name),
             )
             .child(
-                button(id(outputs.clone()), p)
+                quiet(id(outputs.clone()), p)
                     .relative()
-                    .h(px(30.0))
+                    .h(px(26.0))
+                    .max_w_full()
+                    .flex_none()
                     .px_2()
-                    .justify_between()
+                    .gap(px(6.0))
                     .child(self.track(outputs))
                     .on_mouse_down(MouseButton::Left, keep_strip)
                     .child(icon("icons/cable.svg", px(13.0), p.text_secondary))
-                    .child(
-                        text(place, 12.0, p.text_primary)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    )
+                    .child(text(place, 12.0, p.text_primary).min_w_0().truncate())
                     .child(icon("icons/chevron-down.svg", px(11.0), p.text_secondary))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let kind = MenuKind::MixOutputs(output_id.clone());
@@ -411,10 +393,9 @@ impl YapApp {
             })
             .child(levels)
             .child(
-                lit_button(id(format!("mute mix {}", mix.id)), muted, p)
+                mute_button
+                    .w(px(56.0))
                     .on_mouse_down(MouseButton::Left, keep_strip)
-                    .h(px(30.0))
-                    .child(if muted { "Muted" } else { "Mute" })
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.run(mute.clone(), window, cx)),
                     ),

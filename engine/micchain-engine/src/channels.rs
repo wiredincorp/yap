@@ -17,7 +17,7 @@
 //! two mixes played into it together. The audio controller opens the
 //! outputs (`audio::mixes`); this side keeps the mixes and their levels.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
@@ -25,6 +25,8 @@ use micchain_core::apps::AppCapture;
 use micchain_core::chain::{ChainConfig, EffectKind};
 use micchain_core::mix::{self, Bus, MixLevels, SourceHandle};
 use serde::{Deserialize, Serialize};
+
+use crate::once::{self, Heard, Held, Place};
 
 /// App channels at most, the default one included: each shared app has one (see
 /// `app_strips`). With the soundboard and the second input that is the mix's
@@ -441,6 +443,31 @@ pub fn group_key(id: Option<&str>) -> u64 {
     }
 }
 
+/// Its levels without the mixes it is held back from.
+fn let_through(mut mix: MixLevels, held: Option<&Held>) -> MixLevels {
+    if let Some(held) = held {
+        if held.stream.is_some() {
+            mix.stream = 0.0;
+        }
+        if held.monitor.is_some() {
+            mix.monitor = 0.0;
+        }
+    }
+    mix
+}
+
+/// The levels a channel joins the bus at. An app's is in no mix until it is
+/// known which ones it is held back from.
+fn first_mix(kind: Kind, strip: &Strip) -> MixLevels {
+    match kind {
+        Kind::Apps => MixLevels {
+            stream: 0.0,
+            monitor: 0.0,
+        },
+        Kind::Soundboard | Kind::Input => strip.mix(kind),
+    }
+}
+
 /// A channel for the app: its settings, what it is doing and its meter.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -455,8 +482,12 @@ pub struct ChannelInfo {
     pub stream: f32,
     /// Its level in the monitor, 0 to 1.
     pub monitor: f32,
-    /// The monitor hears it (`monitor` above 0), for older apps.
+    /// The monitor hears it (`monitor` above 0, not held), for older apps.
     pub monitored: bool,
+    /// The mixes it is kept out of for now, whatever its levels there,
+    /// because their listeners hear it already (see `once`).
+    #[serde(skip_serializing_if = "Held::is_empty")]
+    pub held: Held,
     /// The highest peak since the last look, linear, after level and mute.
     pub peak: f32,
     /// The second input only: on, its device, how long it waits, whether it
@@ -578,9 +609,25 @@ struct State {
     slots: [Option<String>; mix::MAX_MIXES],
     /// The outputs as the audio controller last found them.
     outputs: Vec<OutputReport>,
+    /// Where the shared apps play and where yap is heard, at the last look.
+    places: Vec<Place>,
+    heard: Heard,
+    /// Channels of apps shared since that look: not in the monitor until it
+    /// is known whether the user hears them already.
+    unseen: HashSet<String>,
 }
 
 impl State {
+    /// What is kept out of which mix now, by channel (see `once`).
+    fn held(&self) -> HashMap<String, Held> {
+        let mut held = once::decide(&self.places, &self.heard, &self.settings);
+        for id in &self.unseen {
+            let entry = held.entry(id.clone()).or_default();
+            entry.monitor.get_or_insert(once::Reason::Direct);
+        }
+        held
+    }
+
     fn slot(&self, id: &str) -> Option<usize> {
         self.slots
             .iter()
@@ -625,6 +672,9 @@ impl Channels {
                 input_error: None,
                 slots,
                 outputs: Vec::new(),
+                places: Vec::new(),
+                heard: Heard::default(),
+                unseen: HashSet::new(),
             }),
             path,
             bus,
@@ -651,19 +701,25 @@ impl Channels {
         if settings.input2.enabled {
             self.apply_strip(mix::SECOND_INPUT, Kind::Input, &settings.input2.strip);
         }
-        self.apply_sends();
+        self.apply_mixes();
     }
 
-    /// Hands each of the user's mixes' levels to the bus: the microphone's
-    /// and each channel's that is on the bus. Call after any change to a mix
-    /// or to which channels there are.
-    fn apply_sends(&self) {
-        let (settings, slots) = {
-            let state = lock(&self.state);
-            (state.settings.clone(), state.slots.clone())
-        };
+    /// Hands the bus every app channel's level in the stream and the monitor,
+    /// and all levels in the user's mixes: 0 where a channel is held back.
+    /// Call after any change to a level, to which channels there are or to
+    /// where apps play. The lock is kept, so the newest state is what stays.
+    fn apply_mixes(&self) {
+        let state = lock(&self.state);
+        let settings = &state.settings;
+        let held = state.held();
+        for group in &settings.groups {
+            if let Some(handle) = self.bus.channel(group_key(Some(&group.id))) {
+                let held = held.get(&group.id);
+                handle.set_mix(let_through(group.strip.mix(Kind::Apps), held));
+            }
+        }
         let keys = settings.channel_keys();
-        for (slot, id) in slots.iter().enumerate() {
+        for (slot, id) in state.slots.iter().enumerate() {
             let Some(user_mix) = id
                 .as_deref()
                 .and_then(|id| settings.mixes.iter().find(|m| m.id == id))
@@ -673,17 +729,66 @@ impl Channels {
             self.bus.set_mic_send(slot, user_mix.mic);
             for (id, key) in &keys {
                 if let Some(handle) = self.bus.channel(*key) {
-                    handle.set_send(slot, user_mix.levels.get(id).copied().unwrap_or(0.0));
+                    let out = held.get(id).is_some_and(|h| h.mixes.contains(&user_mix.id));
+                    let level = user_mix.levels.get(id).copied().unwrap_or(0.0);
+                    handle.set_send(slot, if out { 0.0 } else { level });
                 }
             }
         }
     }
 
+    /// Takes in where the shared apps play and where yap is heard, and holds
+    /// back or lets through what that changes. `None` when it could not be
+    /// found out: what was known stays.
+    pub fn set_places(&self, found: Option<(Vec<Place>, Heard)>) {
+        {
+            let mut state = lock(&self.state);
+            let first = !state.unseen.is_empty();
+            state.unseen.clear();
+            match found {
+                Some((places, heard))
+                    if first || state.places != places || state.heard != heard =>
+                {
+                    state.places = places;
+                    state.heard = heard;
+                }
+                None if first => {}
+                _ => return,
+            }
+        }
+        self.apply_mixes();
+    }
+
+    /// Keeps channel `id` out of the monitor until the next [`Self::set_places`].
+    pub fn hold_unseen(&self, id: &str) {
+        lock(&self.state).unseen.insert(id.to_owned());
+        self.apply_mixes();
+    }
+
+    /// Whether an app's channel is up in any mix, so that it matters where
+    /// the apps play.
+    pub fn any_app_up(&self) -> bool {
+        let state = lock(&self.state);
+        let mixes = &state.settings.mixes;
+        state.settings.groups.iter().any(|group| {
+            let mix = group.strip.mix(Kind::Apps);
+            let sent = |m: &UserMix| m.levels.get(&group.id).is_some_and(|level| *level > 0.0);
+            !group.strip.muted
+                && group.strip.level > 0.0
+                && (mix.stream > 0.0 || mix.monitor > 0.0 || mixes.iter().any(sent))
+        })
+    }
+
+    /// Puts the channel on the bus if it is not there, with its settings.
     fn apply_strip(&self, key: u64, kind: Kind, strip: &Strip) {
-        let Ok(handle) = self.bus.add_channel(key, strip.mix(kind)) else {
+        // An app's levels come from there: some may be held back.
+        let mix = first_mix(kind, strip);
+        let Ok(handle) = self.bus.add_channel(key, mix) else {
             return;
         };
-        handle.set_mix(strip.mix(kind));
+        if kind != Kind::Apps {
+            handle.set_mix(mix);
+        }
         handle.set_gain(strip.level);
         handle.set_muted(strip.muted);
         let _ = self.bus.set_channel_chain(key, &strip.chain);
@@ -753,6 +858,7 @@ impl Channels {
     pub fn list(&self) -> Vec<ChannelInfo> {
         let state = lock(&self.state);
         let settings = &state.settings;
+        let mut held = state.held();
         let peak = |key: u64| self.bus.channel(key).map_or(0.0, |h| h.take_peak());
         let mut list = Vec::with_capacity(settings.groups.len() + 2);
         let plain = |id: &str, kind: Kind, name: &str, strip: &Strip, peak| {
@@ -767,6 +873,7 @@ impl Channels {
                 stream: mix.stream,
                 monitor: mix.monitor,
                 monitored: mix.monitor > 0.0,
+                held: Held::default(),
                 peak,
                 enabled: None,
                 device_id: None,
@@ -787,13 +894,16 @@ impl Channels {
         soundboard.level = self.bus.volume();
         list.push(soundboard);
         for group in &settings.groups {
-            list.push(plain(
+            let mut info = plain(
                 &group.id,
                 Kind::Apps,
                 &group.name,
                 &group.strip,
                 peak(group_key(Some(&group.id))),
-            ));
+            );
+            info.held = held.remove(&group.id).unwrap_or_default();
+            info.monitored &= info.held.monitor.is_none();
+            list.push(info);
         }
         let input = &settings.input2;
         let mut second = plain(
@@ -927,15 +1037,18 @@ impl Channels {
                 self.bus.remove_channel(key);
             }
             _ => {
-                let handle = self.bus.add_channel(key, strip.mix(kind))?;
-                handle.set_mix(strip.mix(kind));
+                let handle = self.bus.add_channel(key, first_mix(kind, &strip))?;
+                if kind != Kind::Apps {
+                    handle.set_mix(strip.mix(kind));
+                }
                 handle.set_gain(strip.level);
                 handle.set_muted(strip.muted);
                 self.bus.set_channel_chain(key, &strip.chain)?;
             }
         }
-        // A channel that just joined the bus takes its levels in the user's mixes.
-        self.apply_sends();
+        // An app's levels, and those in the user's mixes of a channel that
+        // just joined the bus.
+        self.apply_mixes();
         Ok(())
     }
 
@@ -1006,13 +1119,13 @@ impl Channels {
         drop(state);
         if let Err(error) = self
             .bus
-            .add_channel(group_key(Some(&id)), Kind::Apps.default_mix())
+            .add_channel(group_key(Some(&id)), first_mix(Kind::Apps, &strip))
         {
             lock(&self.state).settings.groups.retain(|g| g.id != id);
             return Err(error);
         }
         self.apply_strip(group_key(Some(&id)), Kind::Apps, &strip);
-        self.apply_sends();
+        self.apply_mixes();
         self.save(&settings);
         Ok(id)
     }
@@ -1037,6 +1150,57 @@ impl Channels {
         self.bus.remove_channel(group_key(Some(id)));
         self.save(&settings);
         Ok(())
+    }
+
+    /// Puts the group `from` into `into`, for both have the sound of one app.
+    /// Each level is the louder of the two; `from` counts as `by` as loud.
+    pub fn merge_group(&self, from: &str, into: &str, by: f32) {
+        let mut state = lock(&self.state);
+        let settings = &mut state.settings;
+        let strip = |id: &str| {
+            let group = settings.groups.iter().find(|g| g.id == id);
+            group.map(|g| g.strip.clone())
+        };
+        let (Some(old), Some(mut new)) = (strip(from), strip(into)) else {
+            return;
+        };
+        let loud = |strip: &Strip| if strip.muted { 0.0 } else { strip.level };
+        let (old_loud, new_loud) = (loud(&old) * by, loud(&new));
+        if new.level <= 0.0 {
+            new.level = 1.0;
+        }
+        let base = new.level;
+        let louder = |a: f32, b: f32| {
+            (a * old_loud / base)
+                .max(b * new_loud / base)
+                .clamp(0.0, 1.0)
+        };
+        let (was, is) = (old.mix(Kind::Apps), new.mix(Kind::Apps));
+        new.muted &= old.muted;
+        if !new.muted {
+            new.stream = Some(louder(was.stream, is.stream));
+            new.monitor = Some(louder(was.monitor, is.monitor));
+        }
+        if new.chain.effects.is_empty() {
+            new.chain = old.chain;
+        }
+        for user_mix in &mut settings.mixes {
+            let was = user_mix.levels.remove(from).unwrap_or(0.0);
+            let level = user_mix.levels.entry(into.to_owned()).or_insert(0.0);
+            if !new.muted {
+                *level = louder(was, *level);
+            }
+        }
+        settings.groups.retain(|g| g.id != from);
+        if let Some(group) = settings.groups.iter_mut().find(|g| g.id == into) {
+            group.strip = new.clone();
+        }
+        let settings = settings.clone();
+        drop(state);
+        self.bus.remove_channel(group_key(Some(from)));
+        self.apply_strip(group_key(Some(into)), Kind::Apps, &new);
+        self.apply_mixes();
+        self.save(&settings);
     }
 
     // ---- The user's mixes ---------------------------------------------------------
@@ -1107,7 +1271,7 @@ impl Channels {
         state.slots[slot] = Some(id.clone());
         let settings = state.settings.clone();
         drop(state);
-        self.apply_sends();
+        self.apply_mixes();
         self.save(&settings);
         Ok(id)
     }
@@ -1223,7 +1387,7 @@ impl Channels {
         }
         let settings = state.settings.clone();
         drop(state);
-        self.apply_sends();
+        self.apply_mixes();
         self.save(&settings);
         Ok(())
     }
@@ -1839,5 +2003,116 @@ mod tests {
         assert_eq!(group_key(None), mix::APPS);
         assert_eq!(group_key(Some(DEFAULT_GROUP)), mix::APPS);
         assert_ne!(group_key(Some("group-1")), group_key(Some("group-2")));
+    }
+
+    /// An app of the default group that plays on `device`.
+    fn plays_on(device: &str) -> Option<(Vec<Place>, Heard)> {
+        let place = Place {
+            exe: "music.exe".into(),
+            channel: DEFAULT_GROUP.into(),
+            devices: vec![device.into()],
+            ..Place::default()
+        };
+        let heard = Heard {
+            you: vec!["phones".into()],
+            others: vec!["cable".into()],
+        };
+        Some((vec![place], heard))
+    }
+
+    fn levels(stream: f32, monitor: f32) -> MixLevels {
+        MixLevels { stream, monitor }
+    }
+
+    #[test]
+    fn what_is_heard_already_is_held_back_and_its_level_stays() {
+        let path = temp_file("held");
+        let bus = new_bus();
+        let channels = Channels::with_bus(Some(path.clone()), bus);
+        let raise = |monitor: f32| {
+            channels.set(ChannelPatch {
+                id: DEFAULT_GROUP.into(),
+                monitor: Some(monitor),
+                ..ChannelPatch::default()
+            })
+        };
+        raise(0.8).unwrap();
+        let mix = || bus.channel(mix::APPS).unwrap().mix();
+        assert_eq!(mix(), levels(1.0, 0.8));
+
+        // It plays in the headphones: yap adds no copy there.
+        channels.set_places(plays_on("phones"));
+        assert_eq!(mix(), levels(1.0, 0.0));
+        let info = channels.list().remove(1);
+        assert_eq!(info.held.monitor, Some(once::Reason::Direct));
+        assert_eq!((info.monitor, info.monitored), (0.8, false));
+        // Moving the slider, or anything else, does not let it through.
+        raise(0.6).unwrap();
+        channels.add_group("Other", None).unwrap();
+        assert_eq!(mix(), levels(1.0, 0.0));
+        // Not finding out changes nothing either.
+        channels.set_places(None);
+        assert_eq!(mix(), levels(1.0, 0.0));
+        // The file has what the user set.
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("0.6") && !saved.contains("held"));
+
+        // It moves away: heard through yap at the level it was set to.
+        channels.set_places(plays_on("speakers"));
+        assert_eq!(mix(), levels(1.0, 0.6));
+        assert!(channels.list()[1].held.is_empty());
+        // Into yap's own mic: others have it there.
+        channels.set_places(plays_on("cable"));
+        assert_eq!(mix(), levels(0.0, 0.6));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_mix_moved_to_where_an_app_plays_drops_it_at_once() {
+        let bus = new_bus();
+        let channels = Channels::with_bus(None, bus);
+        let id = channels.add_mix("Recording").unwrap();
+        let play_on = |device: &str| {
+            channels.set_mix(MixPatch {
+                id: id.clone(),
+                levels: Some([(DEFAULT_GROUP.to_owned(), 0.5)].into()),
+                outputs: Some(vec![MixDevice {
+                    device_id: device.into(),
+                    device_name: None,
+                }]),
+                ..MixPatch::default()
+            })
+        };
+        let sent = || bus.channel(mix::APPS).unwrap().send(0);
+        channels.set_places(plays_on("speakers"));
+        play_on("other").unwrap();
+        assert_eq!(sent(), 0.5);
+        play_on("speakers").unwrap();
+        assert_eq!(sent(), 0.0);
+        play_on("other").unwrap();
+        assert_eq!(sent(), 0.5);
+    }
+
+    #[test]
+    fn a_newly_shared_app_waits_until_it_is_known_where_it_plays() {
+        let bus = new_bus();
+        let channels = Channels::with_bus(None, bus);
+        channels.set_places(plays_on("speakers"));
+        let mix = || bus.channel(mix::APPS).unwrap().mix();
+        channels.hold_unseen(DEFAULT_GROUP);
+        channels
+            .set(ChannelPatch {
+                id: DEFAULT_GROUP.into(),
+                monitor: Some(1.0),
+                ..ChannelPatch::default()
+            })
+            .unwrap();
+        assert_eq!(mix(), levels(1.0, 0.0), "others hear it from the start");
+        // The same answer as before still ends the wait, and so does none.
+        channels.set_places(plays_on("speakers"));
+        assert_eq!(mix(), levels(1.0, 1.0));
+        channels.hold_unseen(DEFAULT_GROUP);
+        channels.set_places(None);
+        assert_eq!(mix(), levels(1.0, 1.0));
     }
 }

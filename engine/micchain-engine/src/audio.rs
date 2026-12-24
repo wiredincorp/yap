@@ -110,6 +110,8 @@ pub struct AudioState {
     /// How the endpoints were opened, when `status` is `running`.
     pub streams: Option<PassthroughInfo>,
     pub monitor_error: Option<String>,
+    /// The device the monitor plays on now.
+    pub monitor_device: Option<String>,
     /// One entry per plugin effect in the chain.
     pub plugins: Vec<PluginStatus>,
     /// Why plugins are paused, when they are.
@@ -993,6 +995,11 @@ impl Controller {
             },
             error: self.lifecycle.error.clone(),
             monitor_error: self.lifecycle.monitor_error.clone(),
+            monitor_device: self
+                .running
+                .as_ref()
+                .and_then(Passthrough::monitor_info)
+                .map(|info| info.device_id.clone()),
             device_fallbacks: self.fallbacks.clone(),
             headphones: self.headphones.state(&self.settings.headphones),
             gain_lock: self.gain_lock.state().clone(),
@@ -1003,12 +1010,17 @@ impl Controller {
 
     fn delay(&self) -> Result<delay::DelayBreakdown, String> {
         let running = self.running.as_ref().ok_or("audio is not running")?;
-        Ok(delay::breakdown(
+        let mut delay = delay::breakdown(
             running.delay(),
             running.info(),
             &self.settings.chain,
             |id| self.plugins.latency_samples(id),
-        ))
+        );
+        delay.monitor_ms = running
+            .monitor_stats()
+            .map(|stats| stats.latency_ms)
+            .filter(|ms| *ms > 0.0);
+        Ok(delay)
     }
 
     async fn diagnostics(&mut self) -> String {
