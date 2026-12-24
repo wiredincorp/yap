@@ -1077,7 +1077,7 @@ impl YapApp {
     ) -> Div {
         // Room is short in a small window: what is left after the controls.
         let controls = if *target == ChainTarget::Mic {
-            490.0
+            532.0
         } else {
             420.0
         };
