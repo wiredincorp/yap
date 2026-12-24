@@ -30,4 +30,5 @@ pub mod hotkeys;
 pub mod plugin_chain;
 pub mod plugin_probe;
 pub mod plugins;
+mod processes;
 pub(crate) mod vst2;

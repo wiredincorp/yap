@@ -18,13 +18,17 @@ use micchain_core::mix::{self, Bus, Clip, SourceHandle};
 use crate::app_output::{AppOutput, AppView};
 use crate::channels::{DEFAULT_GROUP, group_key};
 use crate::once::{Place, destination};
+use crate::processes::{self, ProcessEntry};
 use crate::same_app;
 use serde::{Deserialize, Serialize};
 
 /// Longest sound the soundboard plays, in seconds.
 const MAX_SECONDS: u64 = 600;
-/// Sounds kept decoded between plays.
-const CACHED: usize = 48;
+/// How much decoded sound is kept between plays, in bytes: about a minute at
+/// 48 kHz. Reading a short sound again takes a few milliseconds.
+const KEPT_BYTES: usize = 24 << 20;
+/// How long a sound that is not played again stays decoded.
+const KEPT_FOR: Duration = Duration::from_secs(3 * 60);
 /// How long yap goes on listening to apps after the mixer last asked.
 const LISTEN: Duration = Duration::from_secs(6);
 
@@ -129,12 +133,34 @@ pub fn read_wav(bytes: &[u8]) -> Result<(u32, Vec<f32>), String> {
     Ok((rate, mix::to_stereo(&samples[..whole], channels)))
 }
 
+/// A sound decoded for the rate of its clip. Only that is kept, not the
+/// file's own samples: the rate hardly ever changes, and then it is read again.
 struct Cached {
     modified: Option<SystemTime>,
-    source_rate: u32,
-    source: std::sync::Arc<[f32]>,
     clip: Clip,
     used: Instant,
+}
+
+impl Cached {
+    fn bytes(&self) -> usize {
+        size_of_val(&*self.clip.samples)
+    }
+}
+
+/// Drops what was not played for `KEPT_FOR`, then the longest unplayed until
+/// the rest fits in `KEPT_BYTES`. The last one played stays, however long, for
+/// it is the likeliest to be played again. A sound that still plays has its
+/// own hold on its samples.
+fn trim(cache: &mut HashMap<PathBuf, Cached>, now: Instant) {
+    cache.retain(|_, sound| now.saturating_duration_since(sound.used) < KEPT_FOR);
+    let mut total: usize = cache.values().map(Cached::bytes).sum();
+    while total > KEPT_BYTES && cache.len() > 1 {
+        let oldest = cache.iter().min_by_key(|(_, sound)| sound.used);
+        let Some(path) = oldest.map(|(path, _)| path.clone()) else {
+            break;
+        };
+        total -= cache.remove(&path).map_or(0, |sound| sound.bytes());
+    }
 }
 
 /// What a soundboard sound is doing, for the app.
@@ -158,44 +184,45 @@ impl Sounds {
             .map_err(|e| format!("could not open the sound: {e}"))?
             .modified()
             .ok();
-        let mut cache = lock(&self.cache);
-        if let Some(cached) = cache.get_mut(path)
+        if let Some(cached) = lock(&self.cache).get_mut(path)
             && cached.modified == modified
+            && cached.clip.rate == rate
         {
             cached.used = Instant::now();
-            if cached.clip.rate != rate {
-                cached.clip = Clip {
-                    rate,
-                    samples: mix::resample(&cached.source, cached.source_rate, rate).into(),
-                };
-            }
             return Ok(cached.clip.clone());
         }
         let bytes = std::fs::read(path).map_err(|e| format!("could not read the sound: {e}"))?;
         let (source_rate, source) = read_wav(&bytes)?;
+        drop(bytes);
+        let samples = if source_rate == rate {
+            source
+        } else {
+            mix::resample(&source, source_rate, rate)
+        };
         let clip = Clip {
             rate,
-            samples: mix::resample(&source, source_rate, rate).into(),
+            samples: samples.into(),
         };
-        if cache.len() >= CACHED
-            && let Some(oldest) = cache
-                .iter()
-                .min_by_key(|(_, c)| c.used)
-                .map(|(p, _)| p.clone())
-        {
-            cache.remove(&oldest);
-        }
+        let used = Instant::now();
+        let mut cache = lock(&self.cache);
         cache.insert(
             path.to_path_buf(),
             Cached {
                 modified,
-                source_rate,
-                source: source.into(),
                 clip: clip.clone(),
-                used: Instant::now(),
+                used,
             },
         );
+        trim(&mut cache, used);
         Ok(clip)
+    }
+
+    /// Forgets sounds that were not played for a while. Called now and then.
+    pub fn tidy(&self) {
+        trim(&mut lock(&self.cache), Instant::now());
+        // What has ended still holds its samples until it is collected, which
+        // only happens by itself while a window asks what plays.
+        Bus::get().collect();
     }
 
     /// Plays sound `id` from `path`, between `start_ms` and `end_ms` (the
@@ -360,60 +387,14 @@ pub struct AppAudio {
     output: AppOutput,
 }
 
-/// A process from a snapshot: its parent and executable file name, lower case.
-pub(crate) struct ProcessEntry {
-    pub pid: u32,
-    pub parent: u32,
-    /// The app's: a helper has the name of the app it plays for.
-    pub exe: String,
-    /// Its own file name when it is such a helper.
-    pub part: Option<String>,
-}
-
 /// The processes there are, each under the name of its app. Helpers the user
 /// shared by themselves in `routes` stay apart.
 fn processes(routes: &[AppRoute]) -> Vec<ProcessEntry> {
-    let mut list = snapshot();
+    let mut list = processes::snapshot();
     let kept = routes
         .iter()
         .filter(|r| r.enabled && same_app::hosted(&r.exe));
     same_app::fold(&mut list, &kept.map(|r| r.exe.clone()).collect());
-    list
-}
-
-fn snapshot() -> Vec<ProcessEntry> {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-        TH32CS_SNAPPROCESS,
-    };
-    let mut list = Vec::new();
-    // SAFETY: the snapshot handle is closed below; the entry is sized as required.
-    unsafe {
-        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return list;
-        };
-        let mut entry = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
-        while more {
-            let length = entry
-                .szExeFile
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(entry.szExeFile.len());
-            list.push(ProcessEntry {
-                pid: entry.th32ProcessID,
-                parent: entry.th32ParentProcessID,
-                exe: String::from_utf16_lossy(&entry.szExeFile[..length]).to_lowercase(),
-                part: None,
-            });
-            more = Process32NextW(snapshot, &mut entry).is_ok();
-        }
-        let _ = CloseHandle(snapshot);
-    }
     list
 }
 
@@ -1245,6 +1226,59 @@ mod tests {
         assert_eq!(samples, vec![0.5, 0.5]);
         assert!(read_wav(b"RIFF\0\0\0\0AVI ").is_err());
         assert!(read_wav(&wav(2, 1, 48_000, 4, &[0, 0])).is_err());
+    }
+
+    fn cached(seconds: usize, used: Instant) -> Cached {
+        Cached {
+            modified: None,
+            clip: Clip {
+                rate: 48_000,
+                samples: vec![0.0; seconds * 96_000].into(),
+            },
+            used,
+        }
+    }
+
+    #[test]
+    fn decoded_sounds_stay_within_their_memory() {
+        let start = Instant::now();
+        let mut cache = HashMap::new();
+        // More plays than would ever fit, each trimmed like a real one.
+        for n in 0..200u32 {
+            let now = start + Duration::from_secs(n.into());
+            cache.insert(PathBuf::from(format!("{n}.wav")), cached(5, now));
+            trim(&mut cache, now);
+            assert!(cache.values().map(Cached::bytes).sum::<usize>() <= KEPT_BYTES);
+        }
+        // The newest are the ones that stayed.
+        assert_eq!(cache.len(), KEPT_BYTES / (5 * 96_000 * 4));
+        assert!(cache.contains_key(Path::new("199.wav")));
+        assert!(!cache.contains_key(Path::new("0.wav")));
+        // A long one takes the room of the rest and stays itself.
+        let now = start + Duration::from_secs(201);
+        cache.insert("long.wav".into(), cached(90, now));
+        trim(&mut cache, now);
+        assert_eq!(cache.len(), 1);
+        trim(&mut cache, now + KEPT_FOR);
+        assert!(cache.is_empty(), "nothing stays that is not played");
+    }
+
+    #[test]
+    fn a_sound_is_kept_once_and_read_again_for_another_rate() {
+        let data: Vec<u8> = (0..4800i16).flat_map(i16::to_le_bytes).collect();
+        let path = std::env::temp_dir().join(format!("yap-clip-{}.wav", std::process::id()));
+        std::fs::write(&path, wav(1, 2, 48_000, 16, &data)).unwrap();
+        let sounds = Sounds::default();
+        let first = sounds.clip(&path, 48_000).unwrap();
+        let again = sounds.clip(&path, 48_000).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&first.samples, &again.samples));
+        let other = sounds.clip(&path, 96_000).unwrap();
+        assert_eq!((other.rate, other.frames()), (96_000, 4800));
+        assert_eq!(lock(&sounds.cache).len(), 1);
+        // The old one is only held by who still has it.
+        drop(again);
+        assert_eq!(std::sync::Arc::strong_count(&first.samples), 1);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

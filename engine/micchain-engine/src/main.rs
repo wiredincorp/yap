@@ -14,6 +14,7 @@ use micchain_engine::soak::{self, SoakOptions};
 use micchain_engine::tray::{Tray, TrayAudio, TrayDevice, TrayEvent, TrayStatus};
 use micchain_engine::{info, log, pipe, settings, warn};
 use tokio::sync::{Notify, broadcast};
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
 const USAGE: &str = "\
@@ -342,6 +343,13 @@ fn serve(options: ServeOptions) -> io::Result<()> {
                 .join("logs")
                 .join("engine.log"),
         );
+    }
+
+    // The worker threads that ask Windows about devices and apps come and go.
+    // Without this, COM starts and stops with each of them.
+    // SAFETY: has no requirements; it lasts until the process ends.
+    if let Err(error) = unsafe { CoIncrementMTAUsage() } {
+        warn!("COM is not kept ready: {error}");
     }
 
     // The control plane is light; one thread keeps it out of the way of audio.

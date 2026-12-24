@@ -544,8 +544,9 @@ impl Bus {
             .map_err(|_| "too many sound requests at once; try again".to_owned())
     }
 
-    /// Frees what the audio thread is done with.
-    fn collect(&self) {
+    /// Frees what the audio thread is done with. Asking what plays and sending
+    /// a command do this too.
+    pub fn collect(&self) {
         {
             let mut retired = lock(&self.retired);
             while retired.pop().is_ok() {}

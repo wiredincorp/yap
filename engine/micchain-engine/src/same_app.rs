@@ -12,7 +12,8 @@ use std::sync::{Mutex, PoisonError};
 
 use micchain_core::apps::process_image;
 
-use crate::sounds::{ProcessEntry, started, version_text};
+use crate::processes::ProcessEntry;
+use crate::sounds::{started, version_text};
 
 /// Programs that only ever draw or play for the app that started them.
 const HOSTED: [&str; 7] = [

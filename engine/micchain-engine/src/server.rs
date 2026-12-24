@@ -193,6 +193,7 @@ impl Server {
             let channels = Arc::clone(&shared.channels);
             let audio = shared.audio.clone();
             let devices = Arc::clone(&shared.devices);
+            let sounds = Arc::clone(&shared.sounds);
             tokio::spawn(async move {
                 loop {
                     tokio::select! {
@@ -208,10 +209,12 @@ impl Server {
                     let apps = Arc::clone(&apps);
                     let channels = Arc::clone(&channels);
                     let devices = Arc::clone(&devices);
+                    let sounds = Arc::clone(&sounds);
                     let _ = tokio::task::spawn_blocking(move || {
+                        sounds.tidy();
                         if apps.output().active()
                             && let Some(state) = &state
-                            && let Ok(list) = devices.list()
+                            && let Ok(list) = devices.recent()
                         {
                             let context = output_context(&list, state, &channels.mixes());
                             apps.output().set_context(context);
