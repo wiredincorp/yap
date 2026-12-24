@@ -107,6 +107,7 @@ fn main() {
         ("Delay", EffectKind::Delay),
         ("Doubler", EffectKind::Doubler),
         ("Saturation", EffectKind::Saturation),
+        ("Tune", EffectKind::Tune),
     ] {
         let (_, long, _) = play(&one(kind), &input, 480);
         let (_, short, longest) = play(&one(kind), &input, 64);

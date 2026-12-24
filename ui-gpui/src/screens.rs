@@ -692,7 +692,7 @@ impl YapApp {
                 .map(|(step, name)| {
                     let x = 0.5 + step as f32 / 49.0;
                     let left = step < 0;
-                    label(name, x, if left { 0.5 } else { 0.5 }, ink)
+                    label(name, x, 0.5, ink)
                         .mt(px(if left { -20.0 } else { 8.0 }))
                         .when(left, |el| el.ml(px(0.0)).text_left())
                         .when(!left, |el| el.ml(px(-96.0)).text_right())
