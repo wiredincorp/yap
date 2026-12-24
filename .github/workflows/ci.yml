@@ -13,9 +13,24 @@
 # Nothing is signed. See docs/DISTRIBUTION.md.
 name: CI
 
+# A branch is built once, by its pull request; for one without, start this by
+# hand. The site and the docs are not part of the app (CHANGELOG.md is).
 on:
   push:
+    branches: [main]
+    paths-ignore:
+      - 'site/**'
+      - 'docs/**'
+      - README.md
+      - CONTRIBUTING.md
+      - AGENTS.md
   pull_request:
+    paths-ignore:
+      - 'site/**'
+      - 'docs/**'
+      - README.md
+      - CONTRIBUTING.md
+      - AGENTS.md
   workflow_dispatch:
 
 permissions:
@@ -23,7 +38,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Every commit on main gets its installer, and fills the cache.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -32,8 +48,8 @@ env:
   INNO_SETUP_SHA256: 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0
 
 jobs:
-  build:
-    name: Build, test and package (Release)
+  checks:
+    name: Format, lint, test and dependency policy
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -47,20 +63,43 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      # A failed run still saves the compiled dependencies, so the next try
-      # doesn't start over. (A cancelled run saves nothing.)
+      # Only main saves. GitHub keeps 10 GB per repository, and a cache saved by
+      # a pull request serves that one alone while it pushes out main's.
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-deny
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
 
-      # Build, rustfmt, clippy -D warnings, cargo test and cargo-deny.
-      - name: Build and test
-        run: ./build.ps1 -Configuration Release -Deny
+      - name: Check
+        run: ./build.ps1 -Check -Deny
+
+  package:
+    name: Build and package (Release)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust (stable, MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      # Only main saves. GitHub keeps 10 GB per repository, and a cache saved by
+      # a pull request serves that one alone while it pushes out main's.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build
+        run: ./build.ps1 -Configuration Release -SkipTests
 
       - name: Install Inno Setup
         run: |
