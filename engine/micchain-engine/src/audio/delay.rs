@@ -7,7 +7,7 @@
 //! the usual question; in inline mode it adds about 20 ms, and in high
 //! quality mode (DeepFilterNet) about 55 ms.
 
-use micchain_core::chain::{ChainConfig, EffectKind};
+use micchain_core::chain::{ChainConfig, EffectConfig, EffectKind, MonitorTap};
 use micchain_core::passthrough::{PassthroughInfo, PathDelay};
 use serde::Serialize;
 
@@ -30,9 +30,12 @@ pub struct DelayBreakdown {
     /// That conversion adds delay `total_ms` does not count.
     pub converted: bool,
     /// From the microphone to the user's own headphones, once measured, while
-    /// they hear themselves. A path beside `total_ms`, not a part of it.
+    /// they hear themselves, with the effects they hear. A path beside `total_ms`, not a part of it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub monitor_ms: Option<f32>,
+    /// The effects' part of `monitor_ms`.
+    #[serde(skip)]
+    pub heard_effects_ms: f32,
 }
 
 /// One effect's share of the delay.
@@ -45,6 +48,49 @@ pub struct EffectDelay {
     pub id: Option<String>,
     pub name: String,
     pub ms: f32,
+    /// Its place in the chain.
+    #[serde(skip)]
+    index: usize,
+}
+
+/// How late a Tune's voice comes out: mostly the half period of the voice it
+/// takes to move a note, so this is what it was while singing lately.
+fn tune_ms(effect: &EffectConfig, usual: f32, rate: u32) -> f32 {
+    usual.max(effect.delay_samples(rate) as f32 * 1000.0 / rate as f32)
+}
+
+/// What the effects add to what the user hears of themselves at `tap`.
+fn heard_ms(chain: &ChainConfig, effects: &[EffectDelay], tap: MonitorTap, rate: u32) -> f32 {
+    if tap == MonitorTap::MicOnly {
+        return 0.0;
+    }
+    let slow = effects
+        .iter()
+        .find(|effect| effect.kind != EffectKind::Tune && effect.ms > 0.0)
+        .filter(|_| tap == MonitorTap::SkipSlow)
+        .map(|effect| effect.index);
+    let careful = chain.careful_tune();
+    let ends = slow.into_iter().chain(careful).min().unwrap_or(usize::MAX);
+    let shared: f32 = effects
+        .iter()
+        .filter(|effect| effect.index < ends)
+        .map(|effect| effect.ms)
+        .sum();
+    // From there on they hear their own branch, where only Tune takes time.
+    let own = careful.map_or(0.0, |_| {
+        effects
+            .iter()
+            .filter(|effect| effect.kind == EffectKind::Tune && effect.index >= ends)
+            .map(|effect| {
+                let mut quick = chain.effects[effect.index].clone();
+                if let Some(tune) = &mut quick.tune {
+                    tune.two_versions = false;
+                }
+                tune_ms(&quick, micchain_core::tune::usual_heard_ms(), rate)
+            })
+            .sum()
+    });
+    shared + own
 }
 
 /// Puts the breakdown together. `latency_samples` gives a loaded plugin
@@ -53,18 +99,21 @@ pub fn breakdown(
     path: PathDelay,
     info: &PassthroughInfo,
     chain: &ChainConfig,
+    tap: MonitorTap,
     latency_samples: impl Fn(&str) -> Option<u32>,
 ) -> DelayBreakdown {
     let rate = info.sample_rate.max(1);
     let effects: Vec<EffectDelay> = chain
         .effects
         .iter()
-        .filter(|effect| !chain.bypassed && effect.enabled)
-        .filter_map(|effect| match effect.kind {
+        .enumerate()
+        .filter(|(_, effect)| !chain.bypassed && effect.enabled)
+        .filter_map(|(index, effect)| match effect.kind {
             EffectKind::Plugin => {
                 let plugin = effect.plugin.as_ref()?;
                 let samples = latency_samples(&plugin.id)?;
                 Some(EffectDelay {
+                    index,
                     kind: EffectKind::Plugin,
                     id: Some(plugin.id.clone()),
                     name: if plugin.name.trim().is_empty() {
@@ -79,18 +128,27 @@ pub fn breakdown(
             // unless it holds the voice back for RNNoise (inline) or for
             // DeepFilterNet (high quality).
             EffectKind::NoiseSuppression => Some(EffectDelay {
+                index,
                 kind: EffectKind::NoiseSuppression,
                 id: None,
                 name: "Noise suppression".to_owned(),
                 ms: effect.delay_samples(rate) as f32 * 1000.0 / rate as f32,
             }),
             EffectKind::Pitch => Some(EffectDelay {
+                index,
                 kind: EffectKind::Pitch,
                 id: None,
                 name: "Pitch".to_owned(),
                 ms: effect.delay_samples(rate) as f32 * 1000.0 / rate as f32,
             })
             .filter(|delay| delay.ms > 0.0),
+            EffectKind::Tune => Some(EffectDelay {
+                index,
+                kind: EffectKind::Tune,
+                id: None,
+                name: "Tune".to_owned(),
+                ms: tune_ms(effect, micchain_core::tune::usual_delay_ms(), rate),
+            }),
             _ => None,
         })
         .collect();
@@ -99,6 +157,7 @@ pub fn breakdown(
         total_ms: path.path_ms + effects_ms,
         sample_rate: info.sample_rate,
         path,
+        heard_effects_ms: heard_ms(chain, &effects, tap, rate),
         effects_ms,
         effects,
         converted: !(info.capture.native_format && info.render.native_format),
@@ -128,6 +187,8 @@ mod tests {
             asio_tried: None,
             asio_buffer: None,
             exclusive_fallback: None,
+            direct: None,
+            direct_refused: None,
             cable_recording: None,
         }
     }
@@ -190,7 +251,7 @@ mod tests {
             "eq" | "off" => Some(48),
             _ => None,
         };
-        let delay = breakdown(path(), &info(true), &chain, latency);
+        let delay = breakdown(path(), &info(true), &chain, MonitorTap::FullChain, latency);
         let listed: Vec<(&str, f32)> = delay
             .effects
             .iter()
@@ -210,12 +271,31 @@ mod tests {
     }
 
     #[test]
+    fn hearing_yourself_counts_only_the_effects_you_hear() {
+        let chain = ChainConfig {
+            bypassed: false,
+            effects: vec![
+                plugin("quick", "EQ"),
+                plugin("slow", "Limiter"),
+                plugin("slow", "B"),
+            ],
+        };
+        let latency = |id: &str| Some(if id == "slow" { 480 } else { 0 });
+        let heard = |tap| breakdown(path(), &info(true), &chain, tap, latency).heard_effects_ms;
+        assert_eq!(heard(MonitorTap::FullChain), 20.0);
+        assert_eq!(heard(MonitorTap::SkipSlow), 0.0);
+        assert_eq!(heard(MonitorTap::MicOnly), 0.0);
+    }
+
+    #[test]
     fn a_bypassed_chain_adds_nothing_and_conversion_is_flagged() {
         let chain = ChainConfig {
             bypassed: true,
             effects: vec![plugin("limiter", "Limiter")],
         };
-        let delay = breakdown(path(), &info(false), &chain, |_| Some(480));
+        let delay = breakdown(path(), &info(false), &chain, MonitorTap::FullChain, |_| {
+            Some(480)
+        });
         assert!(delay.effects.is_empty());
         assert_eq!(delay.total_ms, 12.0);
         assert!(delay.converted);
@@ -231,7 +311,7 @@ mod tests {
                 ..Default::default()
             }],
         };
-        let delay = breakdown(path(), &info(true), &chain, |_| None);
+        let delay = breakdown(path(), &info(true), &chain, MonitorTap::FullChain, |_| None);
         assert_eq!(delay.effects.len(), 1);
         assert_eq!(delay.effects[0].ms, 20.0, "960 samples at 48 kHz");
         assert_eq!(delay.effects_ms, 20.0);
@@ -252,7 +332,7 @@ mod tests {
                 ..Default::default()
             }],
         };
-        let delay = breakdown(path(), &info(true), &chain, |_| None);
+        let delay = breakdown(path(), &info(true), &chain, MonitorTap::FullChain, |_| None);
         assert_eq!(delay.effects.len(), 1);
         assert_eq!(delay.effects[0].ms, 55.0, "2640 samples at 48 kHz");
         assert_eq!(
@@ -267,8 +347,14 @@ mod tests {
             bypassed: false,
             effects: vec![plugin("limiter", "Limiter")],
         };
-        let json =
-            serde_json::to_value(breakdown(path(), &info(true), &chain, |_| Some(96))).unwrap();
+        let json = serde_json::to_value(breakdown(
+            path(),
+            &info(true),
+            &chain,
+            MonitorTap::FullChain,
+            |_| Some(96),
+        ))
+        .unwrap();
         for field in [
             "totalMs",
             "sampleRate",

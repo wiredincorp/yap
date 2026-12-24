@@ -191,7 +191,7 @@ fn spectrum_at(bins: &[f32], t: f32) -> f32 {
     b + 0.5 * f * (c - a + f * (2.0 * a - 5.0 * b + 4.0 * c - d + f * (3.0 * (b - c) + d - a)))
 }
 
-fn draw_line(points: &[Point<Pixels>], width: f32, color: Hsla, window: &mut Window) {
+pub fn draw_line(points: &[Point<Pixels>], width: f32, color: Hsla, window: &mut Window) {
     let Some((first, rest)) = points.split_first() else {
         return;
     };
@@ -214,7 +214,7 @@ fn fill_under(points: &[Point<Pixels>], base: Pixels, color: Hsla, window: &mut 
 }
 
 /// Fills a closed outline.
-fn fill_shape(points: &[Point<Pixels>], color: Hsla, window: &mut Window) {
+pub fn fill_shape(points: &[Point<Pixels>], color: Hsla, window: &mut Window) {
     let Some((first, rest)) = points.split_first() else {
         return;
     };

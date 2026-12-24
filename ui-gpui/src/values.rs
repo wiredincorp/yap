@@ -45,6 +45,8 @@ pub enum Param {
     Cents,
     Spacing,
     Width,
+    /// How long Tune takes to pull to the note.
+    Speed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -308,6 +310,7 @@ pub fn effect_spec(kind: EffectKind, param: Param) -> Spec {
         Param::Cents => linear(0.0, 25.0, 8.0, Unit::Cents),
         Param::Spacing => linear(9.0, 40.0, 14.0, Unit::Ms),
         Param::Width => linear(0.0, 100.0, 100.0, Unit::Percent),
+        Param::Speed => linear(0.0, 200.0, 12.0, Unit::Ms),
     }
 }
 
@@ -354,6 +357,7 @@ fn effect_field(effect: &mut EffectConfig, param: Param) -> &mut f32 {
         Param::Cents => &mut doubler(effect).cents,
         Param::Spacing => &mut doubler(effect).spacing_ms,
         Param::Width => &mut doubler(effect).width,
+        Param::Speed => &mut effect.tune.get_or_insert_default().speed_ms,
     }
 }
 
@@ -469,7 +473,8 @@ impl YapApp {
         if spec.rest() > 0.0 && value.abs() < 0.12 {
             value = 0.0;
         }
-        if matches!(spec.unit, Unit::Semitones | Unit::Bpm) {
+        let whole = matches!(id, ValueId::Effect(_, _, Param::Speed));
+        if whole || matches!(spec.unit, Unit::Semitones | Unit::Bpm) {
             value = value.round();
         }
         match id {
@@ -582,6 +587,8 @@ impl YapApp {
                 format!("{} · {}", spec.format(value), freq_to_note(value))
             }
             ValueId::Effect(_, _, Param::Range) if value <= -99.95 => "All".into(),
+            ValueId::Effect(_, _, Param::Speed) if value < 0.5 => "At once".into(),
+            ValueId::Effect(_, _, Param::Speed) => format!("{value:.0} ms"),
             _ => spec.format(value),
         }
     }

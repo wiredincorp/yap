@@ -20,6 +20,7 @@ pub enum EffectKind {
     Delay,
     Doubler,
     Saturation,
+    Tune,
 }
 
 impl EffectKind {
@@ -31,7 +32,7 @@ impl EffectKind {
 
     /// Whether it belongs to the vocal effects, which can be hidden.
     pub fn is_vocal(self) -> bool {
-        self.is_space() || self == Self::Saturation
+        self.is_space() || matches!(self, Self::Tune | Self::Saturation)
     }
 }
 
@@ -187,6 +188,49 @@ impl Default for SaturationConfig {
     }
 }
 
+/// What a key is made of.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Scale {
+    Major,
+    Minor,
+    MajorPentatonic,
+    MinorPentatonic,
+    Blues,
+    #[default]
+    Chromatic,
+}
+
+/// The settings of a Tune effect. Notes are one bit each, C first.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TuneConfig {
+    pub speed_ms: f32,
+    /// Semitones above C.
+    pub tonic: u8,
+    pub scale: Scale,
+    /// The notes it pulls to.
+    pub notes: u16,
+    /// Notes that pass as they are sung.
+    pub through: u16,
+    /// The user hears a quick version, and others a careful one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub two_versions: bool,
+}
+
+impl Default for TuneConfig {
+    fn default() -> Self {
+        Self {
+            speed_ms: 12.0,
+            tonic: 0,
+            scale: Scale::Chromatic,
+            notes: 0x0fff,
+            through: 0,
+            two_versions: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EqBand {
@@ -285,6 +329,8 @@ pub struct EffectConfig {
     pub doubler: Option<DoublerConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saturation: Option<SaturationConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tune: Option<TuneConfig>,
     /// A name of its own, such as the headphones a correction is for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -330,6 +376,7 @@ impl Default for EffectConfig {
             delay: None,
             doubler: None,
             saturation: None,
+            tune: None,
             label: None,
             plugin: None,
         }

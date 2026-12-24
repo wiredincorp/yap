@@ -151,6 +151,7 @@ pub fn new_effect(kind: EffectKind) -> EffectConfig {
             effect.doubler = Some(DoublerConfig::default());
         }
         EffectKind::Saturation => effect.saturation = Some(SaturationConfig::default()),
+        EffectKind::Tune => crate::tune_editor::new_tune(&mut effect),
         _ => {}
     }
     effect

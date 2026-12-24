@@ -1,0 +1,11 @@
+[package]
+name = "yap-tune"
+description = "Live pitch correction: the sound of yap's Tune effect."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# No dependencies, no Windows, no yap: this crate builds into anything.
+[dependencies]

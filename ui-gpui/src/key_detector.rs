@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use crate::ipc::SPECTRUM_BINS;
 
-const NOTES: [&str; 12] = [
+pub const NOTES: [&str; 12] = [
     "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
 ];
 /// How much of each note a key has, by semitones from its tonic: the profiles
@@ -51,6 +51,14 @@ pub struct Key {
 }
 
 impl Key {
+    pub fn tonic(self) -> usize {
+        self.tonic
+    }
+
+    pub fn is_minor(self) -> bool {
+        self.minor
+    }
+
     pub fn note(self) -> &'static str {
         NOTES[self.tonic]
     }

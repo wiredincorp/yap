@@ -92,6 +92,7 @@ const I_REVERB: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 const I_DELAY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2.6 3V13M6.4 4.8V11.2M10.2 6.2V9.8M13.6 7.3V8.7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>"##;
 const I_DOUBLER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.4" fill="currentColor" fill-opacity="0.26" stroke="currentColor" stroke-width="1.4"/><path d="M4.4 4.4A5 5 0 0 0 4.4 11.6M11.6 4.4A5 5 0 0 1 11.6 11.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>"##;
 const I_SATURATION: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 1.9C8.6 4.6 12.2 6 12.2 9.6A4.2 4.2 0 0 1 3.8 9.6C3.8 7.9 4.8 7 5.5 6C6 7 6.6 7.3 7 7.2C7.5 5.6 7.2 3.6 8 1.9Z" fill="currentColor" fill-opacity="0.26" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>"##;
+const I_TUNE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2.4 11.6H4.8M6.8 8H9.2M11.2 4.4H13.6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>"##;
 const I_GEAR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="4.3" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><path d="M8 3.4V1.6M8 14.4V12.6M3.4 8H1.6M14.4 8H12.6M4.75 4.75L3.5 3.5M12.5 12.5L11.25 11.25M4.75 11.25L3.5 12.5M12.5 3.5L11.25 4.75" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>"##;
 const I_INFO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.1" fill="currentColor" fill-opacity="0.26" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.6V11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8" cy="5.1" r="1" fill="currentColor"/></svg>"##;
 const I_APPEARANCE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2A6 6 0 0 1 8 14Z" fill="currentColor"/></svg>"##;
@@ -167,6 +168,7 @@ impl AssetSource for YapAssets {
             "icons/delay.svg" => Some(I_DELAY),
             "icons/doubler.svg" => Some(I_DOUBLER),
             "icons/saturation.svg" => Some(I_SATURATION),
+            "icons/tune.svg" => Some(I_TUNE),
             "icons/gear.svg" => Some(I_GEAR),
             "icons/info.svg" => Some(I_INFO),
             "icons/appearance.svg" => Some(I_APPEARANCE),

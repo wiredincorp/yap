@@ -85,6 +85,15 @@ impl HeadphonePath {
         })
     }
 
+    /// How much later sound sent to `source` reaches the headphones, when that
+    /// is where the path takes its sound from.
+    pub(super) fn beyond_ms(&self, source: &str, chain: &ChainConfig) -> Option<f32> {
+        let running = self.running.as_ref()?;
+        let rate = running.info().sample_rate.max(1);
+        let effects = chain.effect_latency_samples(rate) as f32 * 1000.0 / rate as f32;
+        (running.info().capture.device_id == source).then(|| running.delay().path_ms + effects)
+    }
+
     pub(super) fn publish_analysis(&mut self) {
         self.analysis
             .publish(self.running.as_mut().map(Passthrough::analyze));
@@ -294,6 +303,7 @@ impl Controller {
             asio: false,
             asio_driver: None,
             asio_long_buffer: false,
+            direct_monitor: None,
             asio_buffer: Default::default(),
             margin_ms: Some(options.margin_ms),
             cable_delay: CableDelay::Estimate,

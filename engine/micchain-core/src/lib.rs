@@ -28,4 +28,5 @@ pub mod resample;
 pub mod saturation;
 pub mod sound_check;
 pub mod space;
+pub mod tune;
 pub mod windows_output;

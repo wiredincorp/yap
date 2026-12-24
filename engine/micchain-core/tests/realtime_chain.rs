@@ -1,4 +1,5 @@
-use micchain_core::chain::{ChainConfig, ChainProcessor, EffectConfig, EffectKind};
+use micchain_core::chain::{ChainConfig, ChainProcessor, EffectConfig, EffectKind, MonitorTap};
+use micchain_core::tune::TuneConfig;
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
@@ -94,6 +95,67 @@ fn live_processing_and_swaps_do_not_allocate() {
     }
     TRACK.with(|track| track.set(false));
     assert_eq!(ALLOCATIONS.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn both_versions_of_tune_run_and_switch_without_allocating() {
+    let config = |two_versions| ChainConfig {
+        bypassed: false,
+        effects: vec![
+            EffectConfig {
+                kind: EffectKind::Gate,
+                ..Default::default()
+            },
+            EffectConfig {
+                kind: EffectKind::Tune,
+                tune: Some(TuneConfig {
+                    two_versions,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            EffectConfig {
+                kind: EffectKind::Compressor,
+                ..Default::default()
+            },
+        ],
+    };
+    let mut swaps: Vec<_> = (0..200)
+        .map(|index| config(index % 4 < 2).prepare(48_000).unwrap())
+        .collect();
+    let (retired, _kept) = rtrb::RingBuffer::new(1_000);
+    let mut processor = ChainProcessor::new(config(false).prepare(48_000).unwrap(), 48_000)
+        .with_scope(micchain_core::eq_scope::MIC)
+        .with_retired(retired);
+    let (mut block, mut early) = ([0.0f32; 512], [0.0f32; 512]);
+    let mut time = 0;
+    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    TRACK.with(|track| track.set(true));
+    while let Some(next) = swaps.pop() {
+        processor.replace(next);
+        for frame in block.as_chunks_mut::<2>().0 {
+            *frame = [(time as f32 * 0.03).sin() * 0.2; 2];
+            time += 1;
+        }
+        processor.process_with_monitor(&mut block, Some(MonitorTap::FullChain), &mut early);
+    }
+    TRACK.with(|track| track.set(false));
+    assert_eq!(ALLOCATIONS.load(Ordering::Relaxed), before);
+    // As loud as the same sound gets without Tune.
+    let mut plain = config(true);
+    plain.effects[1].enabled = false;
+    let mut plain = ChainProcessor::new(plain.prepare(48_000).unwrap(), 48_000);
+    let mut same = [0.0f32; 512];
+    let loudest = |block: &[f32]| block.iter().fold(0.0f32, |most, v| most.max(v.abs()));
+    for start in 0..200 {
+        for (index, frame) in same.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            *frame = [((start * 256 + index) as f32 * 0.03).sin() * 0.2; 2];
+        }
+        plain.process(&mut same);
+    }
+    let (heard, sent, same) = (loudest(&early), loudest(&block), loudest(&same));
+    eprintln!("heard {heard}, sent {sent}, without Tune {same}");
+    assert!(heard > same * 0.7, "the user hears it: {heard} of {same}");
 }
 
 #[test]

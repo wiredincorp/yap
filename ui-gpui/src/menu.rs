@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::app::{ChainTarget, EVERYTHING, Edit, EditTarget, MainTab, SettingsTab, YapApp};
 use crate::cable_install::{Offer, Purpose};
 use crate::cables;
-use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, PluginRef};
+use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, PluginRef, Scale};
 use crate::eq_editor::{EqEdit, EqSetting};
 use crate::footer::Module;
 use crate::hotkeys;
@@ -50,6 +50,8 @@ pub enum MenuKind {
     Preset,
     AddEffect,
     Effect(usize),
+    /// The key of a Tune effect.
+    TuneKey(ChainTarget, usize),
     MonitorDevice,
     HeadphoneSource,
     HeadphoneOutput,
@@ -155,6 +157,7 @@ pub enum Action {
     ExportPreset(String),
     DeletePreset(String),
     AddEffect(EffectKind),
+    TuneKey(ChainTarget, usize, u8, Scale),
     AddPlugin(Arc<PluginEntry>),
     LibraryView(View),
     LibraryFilter(Field, Option<String>),
@@ -315,7 +318,8 @@ fn built_in_key(kind: EffectKind) -> String {
 /// What "Add effect" offers: the favorites first, then the rest of what comes
 /// with yap and, for the mic, the plugins. Without `vocal`, the vocal effects
 /// are left out.
-fn effect_choices(library: &Library, mic: bool, vocal: bool) -> Vec<Item> {
+fn effect_choices(library: &Library, target: &ChainTarget, vocal: bool) -> Vec<Item> {
+    let mic = *target == ChainTarget::Mic;
     let plugins = |section: &'static str, groups: &[Arc<PluginGroup>], on: bool| -> Vec<Item> {
         let row = |group: &Arc<PluginGroup>| {
             item(
@@ -331,7 +335,7 @@ fn effect_choices(library: &Library, mic: bool, vocal: bool) -> Vec<Item> {
     };
     let (mut items, built_in): (Vec<Item>, Vec<Item>) = BUILT_INS
         .iter()
-        .filter(|(kind, ..)| mic || *kind != EffectKind::NoiseSuppression)
+        .filter(|(kind, ..)| fits(*kind, target))
         .filter(|(kind, ..)| vocal || !kind.is_vocal())
         .map(|(kind, name, detail, glyph)| {
             let key = built_in_key(*kind);
@@ -361,7 +365,62 @@ fn effect_choices(library: &Library, mic: bool, vocal: bool) -> Vec<Item> {
     items
 }
 
-pub const BUILT_INS: [(EffectKind, &str, &str, &str); 12] = [
+/// In the order "Add effect" shows them: the vocal effects last.
+pub const BUILT_INS: [(EffectKind, &str, &str, &str); 13] = [
+    (
+        EffectKind::Equalizer,
+        "Parametric EQ",
+        "Shapes the tone",
+        "icons/eq.svg",
+    ),
+    (
+        EffectKind::Gain,
+        "Gain",
+        "Louder or quieter",
+        "icons/gain.svg",
+    ),
+    (
+        EffectKind::HighPass,
+        "High-pass",
+        "Cuts rumble",
+        "icons/cut.svg",
+    ),
+    (
+        EffectKind::NoiseSuppression,
+        "Noise suppression",
+        "AI, removes background noise",
+        "icons/denoise.svg",
+    ),
+    (
+        EffectKind::Gate,
+        "Gate",
+        "Silence between words",
+        "icons/gate.svg",
+    ),
+    (
+        EffectKind::Compressor,
+        "Compressor",
+        "Evens out loud and quiet",
+        "icons/compress.svg",
+    ),
+    (
+        EffectKind::Limiter,
+        "Limiter",
+        "Louder, never clips",
+        "icons/limit.svg",
+    ),
+    (
+        EffectKind::Pitch,
+        "Pitch",
+        "Higher or lower, up to two octaves",
+        "icons/pitch.svg",
+    ),
+    (
+        EffectKind::Tune,
+        "Tune",
+        "Keeps singing on the right notes",
+        "icons/tune.svg",
+    ),
     (
         EffectKind::Reverb,
         "Reverb",
@@ -386,55 +445,29 @@ pub const BUILT_INS: [(EffectKind, &str, &str, &str); 12] = [
         "Warmth, tape, grit and air",
         "icons/saturation.svg",
     ),
-    (
-        EffectKind::Gain,
-        "Gain",
-        "Louder or quieter",
-        "icons/gain.svg",
-    ),
-    (
-        EffectKind::HighPass,
-        "High-pass",
-        "Cuts rumble",
-        "icons/cut.svg",
-    ),
-    (
-        EffectKind::Equalizer,
-        "Parametric EQ",
-        "Shapes the tone",
-        "icons/eq.svg",
-    ),
-    (
-        EffectKind::NoiseSuppression,
-        "Noise suppression",
-        "AI, removes background noise",
-        "icons/denoise.svg",
-    ),
-    (
-        EffectKind::Pitch,
-        "Pitch",
-        "Higher or lower, up to two octaves",
-        "icons/pitch.svg",
-    ),
-    (
-        EffectKind::Gate,
-        "Gate",
-        "Silence between words",
-        "icons/gate.svg",
-    ),
-    (
-        EffectKind::Compressor,
-        "Compressor",
-        "Evens out loud and quiet",
-        "icons/compress.svg",
-    ),
-    (
-        EffectKind::Limiter,
-        "Limiter",
-        "Louder, never clips",
-        "icons/limit.svg",
-    ),
 ];
+
+/// Whether an effect can go into the chain of `target`.
+fn fits(kind: EffectKind, target: &ChainTarget) -> bool {
+    match kind {
+        EffectKind::NoiseSuppression => *target == ChainTarget::Mic,
+        // It follows one voice.
+        EffectKind::Tune => match target {
+            ChainTarget::Mic => true,
+            ChainTarget::Channel(id) => id == "input2",
+            ChainTarget::Headphones => false,
+        },
+        _ => true,
+    }
+}
+
+/// Other names people know an effect by.
+fn also_called(item: &Item) -> &'static str {
+    match item.action {
+        Action::AddEffect(EffectKind::Tune) => "autotune auto-tune retune pitch correction singing",
+        _ => "",
+    }
+}
 
 /// Every word of `query` appears in `text`.
 fn matches(query: &str, text: &str) -> bool {
@@ -468,6 +501,10 @@ impl YapApp {
     /// chain already work either way.
     pub fn has_vocal_pack(&self) -> bool {
         self.prefs.flag("VocalEffects", true)
+    }
+
+    pub fn set_vocal_pack(&mut self, on: bool) {
+        self.prefs.set("VocalEffects", json!(on));
     }
 
     /// Puts a chain that comes with yap on the mic, in place of what is there.
@@ -769,7 +806,7 @@ impl YapApp {
             }
             MenuKind::AddEffect => effect_choices(
                 &self.library,
-                target == ChainTarget::Mic,
+                &target,
                 self.has_vocal_pack(),
             ),
             MenuKind::Effect(index) => self.effect_items(&target, *index),
@@ -830,6 +867,7 @@ impl YapApp {
             MenuKind::EqView => self.eq_view_items(),
             MenuKind::MixerView => self.mixer_view_items(),
             MenuKind::EqRange => self.eq_range_items(),
+            MenuKind::TuneKey(target, index) => self.tune_key_items(target, *index),
             MenuKind::MixerAdd => {
                 let mut items = Vec::new();
                 if self
@@ -1112,7 +1150,13 @@ impl YapApp {
             }
         };
         if !menu.query.is_empty() {
-            items.retain(|item| matches(&menu.query, &format!("{} {}", item.title, item.detail)));
+            items.retain(|item| {
+                let also = also_called(item);
+                matches(
+                    &menu.query,
+                    &format!("{} {} {also}", item.title, item.detail),
+                )
+            });
         }
         items
     }
@@ -1392,7 +1436,13 @@ impl YapApp {
             items.retain(|item| {
                 matches(
                     query,
-                    &format!("{} {} {}", item.section, item.title, item.detail),
+                    &format!(
+                        "{} {} {} {}",
+                        item.section,
+                        item.title,
+                        item.detail,
+                        also_called(item)
+                    ),
                 )
             });
         }
@@ -1597,7 +1647,13 @@ impl YapApp {
                 {
                     self.show_tab(MainTab::Mic);
                 }
+                if kind == EffectKind::Tune && self.target() == ChainTarget::Headphones {
+                    self.show_tab(MainTab::Mic);
+                }
                 self.add(new_effect(kind));
+            }
+            Action::TuneKey(target, index, tonic, scale) => {
+                self.set_tune_key(&target, index, tonic, scale);
             }
             Action::LibraryView(view) => self.library.show(view),
             Action::LibraryFilter(field, value) => self.library.choose(field, value),
@@ -2317,7 +2373,12 @@ mod tests {
     fn favorites_stand_first_and_only_once() {
         let mut library = Library::default();
         let rows = |library: &Library, mic: bool| {
-            effect_choices(library, mic, false)
+            let target = if mic {
+                ChainTarget::Mic
+            } else {
+                ChainTarget::Headphones
+            };
+            effect_choices(library, &target, false)
                 .into_iter()
                 .map(|item| (item.section, item.title, item.star.unwrap().1))
                 .collect::<Vec<_>>()
@@ -2354,15 +2415,19 @@ mod tests {
     #[test]
     fn vocal_effects_are_offered_unless_hidden() {
         let names = |vocal| {
-            effect_choices(&Library::default(), true, vocal)
+            effect_choices(&Library::default(), &ChainTarget::Mic, vocal)
                 .into_iter()
                 .filter(|item| item.section == "Vocal effects")
                 .map(|item| item.title)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(true), ["Reverb", "Delay", "Doubler", "Saturation"]);
+        let vocal = ["Tune", "Reverb", "Delay", "Doubler", "Saturation"];
+        assert_eq!(names(true), vocal);
         assert!(names(false).is_empty());
-        let all = effect_choices(&Library::default(), true, true);
+        let all = effect_choices(&Library::default(), &ChainTarget::Mic, true);
         assert_eq!(all.len(), BUILT_INS.len());
+        // What everyone uses stands first.
+        assert_eq!(all[0].title, "Parametric EQ");
+        assert_eq!(all.last().unwrap().section, "Vocal effects");
     }
 }

@@ -71,6 +71,7 @@ fn main() -> ExitCode {
         asio: false,
         asio_driver: None,
         asio_long_buffer: false,
+        direct_monitor: None,
         asio_buffer: Default::default(),
         margin_ms: None,
         cable_delay: CableDelay::Estimate,

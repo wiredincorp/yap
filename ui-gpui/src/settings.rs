@@ -107,10 +107,11 @@ fn section(name: &'static str, p: Palette) -> Div {
 /// A setting: its name and what it does on the left, its control on the right.
 fn row(
     name: impl Into<SharedString>,
-    detail: &'static str,
+    detail: impl Into<SharedString>,
     control: impl IntoElement,
     p: Palette,
 ) -> Div {
+    let detail = detail.into();
     div()
         .min_h(px(48.0))
         .py_1()
@@ -259,12 +260,10 @@ impl YapApp {
             ))
             .child(self.render_page_switches(cx, p));
         let vocal = self.has_vocal_pack();
-        let vocal = self.switch("vocal", vocal, cx, p, |this, on| {
-            this.prefs.set("VocalEffects", json!(on));
-        });
+        let vocal = self.switch("vocal", vocal, cx, p, Self::set_vocal_pack);
         let features = section("Features", p).child(row(
             "Vocal effects",
-            "Reverb, delay, doubler, saturation and the vocal chains. Hidden, the ones you already use keep working.",
+            "Tune, reverb, delay, doubler, saturation and the vocal chains. Hidden, the ones you already use keep working.",
             vocal,
             p,
         ));
@@ -368,6 +367,23 @@ impl YapApp {
                 this.configure(json!({ "monitorTap": TAPS[choice].1 }));
             },
         );
+        // Only an interface with a driver of its own can do this.
+        let capture = self.audio.streams.as_ref().map(|s| s.capture.clone());
+        let capture = capture.unwrap_or_default();
+        let direct = (settings.monitor_direct || capture.asio_driver.is_some()).then(|| {
+            let on = settings.monitor_direct;
+            let switch = self.switch("monitor-direct", on, cx, p, |this, on| {
+                this.play_monitor_directly(on);
+            });
+            let words = match (&capture.direct_refused, on) {
+                (Some(reason), true) => {
+                    format!("Windows plays it for now: {reason}.")
+                }
+                _ => "Skips Windows, for the lowest delay. Effects on what you hear don't apply to your voice."
+                    .to_owned(),
+            };
+            row("Straight through your interface", words, switch, p)
+        });
         let custom = settings.engine_preset == "custom";
         let preset = self.choices(
             "engine",
@@ -521,6 +537,7 @@ impl YapApp {
                     taps,
                     p,
                 ))
+                .children(direct)
                 .child(row(
                     "Warn about echo",
                     "When people in a call can hear themselves or your PC. Turning it on brings back warnings you said never to.",

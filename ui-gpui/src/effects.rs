@@ -157,6 +157,7 @@ pub fn effect_summary(effect: &EffectConfig) -> String {
             )
         }
         EffectKind::NoiseSuppression => NOISE_MODES[noise_mode(effect)].0.into(),
+        EffectKind::Tune => crate::tune_editor::summary(effect),
         EffectKind::Plugin => effect
             .plugin
             .as_ref()
@@ -243,7 +244,7 @@ fn controls(effect: &EffectConfig) -> (Named, Named) {
             &[(Param::Gain, "Loudness"), (Param::Ceiling, "Ceiling")],
             &[(Param::Release, "Release")],
         ),
-        EffectKind::Equalizer | EffectKind::Plugin => (&[], &[]),
+        EffectKind::Equalizer | EffectKind::Plugin | EffectKind::Tune => (&[], &[]),
     }
 }
 
@@ -424,6 +425,7 @@ impl YapApp {
                 .render_eq(target, index, &effect, cx, p)
                 .into_any_element(),
             EffectKind::Plugin => self.render_plugin(&effect, cx, p).into_any_element(),
+            EffectKind::Tune => self.render_tune(target, index, &effect, cx, p),
             _ => self
                 .render_knobs(target, index, &effect, cx, p)
                 .into_any_element(),
@@ -966,10 +968,10 @@ mod tests {
             let effect = crate::presets::new_effect(kind);
             assert_eq!(effect_name(&effect), name);
             assert!(!effect_summary(&effect).is_empty(), "{name}");
-            // Everything but an EQ is a handful of knobs.
+            // Everything but an EQ and Tune is a handful of knobs.
             assert_eq!(
                 controls(&effect).0.is_empty(),
-                kind == EffectKind::Equalizer,
+                matches!(kind, EffectKind::Equalizer | EffectKind::Tune),
                 "{name}"
             );
         }

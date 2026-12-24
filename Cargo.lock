@@ -2854,6 +2854,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-core 0.62.2",
  "yap-eq-design",
+ "yap-tune",
 ]
 
 [[package]]
@@ -6401,6 +6402,10 @@ dependencies = [
  "windows 0.62.2",
  "yap-eq-design",
 ]
+
+[[package]]
+name = "yap-tune"
+version = "1.8.6-a"
 
 [[package]]
 name = "yap-vst3-crash-fixture"

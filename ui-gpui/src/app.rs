@@ -49,6 +49,7 @@ use crate::theme::{BackdropKind, Palette, ThemeMode, Tint, apply_window_backdrop
 use crate::theme_editor::{ColorPart, ThemeEditor};
 use crate::theme_page::ThemeStore;
 use crate::themes::{OWN, Theme, Themes};
+use crate::tune_editor::TuneView;
 use crate::ui::{Tip, quiet, text};
 use crate::update::{RELEASES, Stage, Updater};
 use crate::values::{QUICK_EQ, ValueId};
@@ -287,6 +288,7 @@ pub struct YapApp {
     /// When the tempo button was tapped, newest last.
     pub taps: Vec<Instant>,
     pub eq: EqView,
+    pub tune: TuneView,
     pub compact: bool,
     /// In the compact layout, the editor is open over its list.
     pub detail_open: bool,
@@ -299,6 +301,7 @@ pub struct YapApp {
     pub scrolls: HashMap<&'static str, ScrollHandle>,
     /// The window's width in this frame.
     pub width: f32,
+    pub height: f32,
     pub updater: Updater,
     pub updating: bool,
     pub menu: Option<Menu>,
@@ -470,6 +473,7 @@ impl YapApp {
         let mut app = Self {
             scrolls: HashMap::new(),
             width: 0.0,
+            height: 780.0,
             updater,
             updating: false,
             focus,
@@ -523,6 +527,7 @@ impl YapApp {
             selected_band: 0,
             taps: Vec::new(),
             eq: EqView::default(),
+            tune: TuneView::default(),
             compact: false,
             detail_open: false,
             mixer_fx: None,
@@ -999,6 +1004,7 @@ impl YapApp {
                         | "cables"
                         | "routing"
                         | "eq"
+                        | "tune"
                         | "delay"
                 ) {
                     self.say(error);
@@ -1018,6 +1024,9 @@ impl YapApp {
             "delay" => self.delay = serde_json::from_value(value).ok(),
             "eq" => {
                 return serde_json::from_value(value).is_ok_and(|reading| self.take_eq(&reading));
+            }
+            "tune" => {
+                return serde_json::from_value(value).is_ok_and(|reading| self.take_tune(&reading));
             }
             "levels" => {
                 for (id, peak) in value["levels"].as_object().into_iter().flatten() {
@@ -1158,7 +1167,7 @@ impl YapApp {
                 EngineEvent::Reply { tag, result } => {
                     // These come many times a second, and are drawn with the
                     // levels while those move.
-                    let steady = self.live && matches!(tag, "eq" | "levels" | "sounds");
+                    let steady = self.live && matches!(tag, "eq" | "tune" | "levels" | "sounds");
                     changed |= self.take_reply(tag, result) && !steady;
                 }
                 EngineEvent::Error(error) => self.say(error),
@@ -1253,7 +1262,8 @@ impl YapApp {
     }
 
     fn follow_key(&mut self, now: Instant) {
-        let shown = self.module_shown(Module::Key);
+        // Tune asks for the key too.
+        let shown = self.module_shown(Module::Key) || self.tune.is_shown();
         let source = shown.then(|| self.key_source().to_owned());
         let wanted = source.clone().filter(|id| id != "mic" && id != EVERYTHING);
         if self.listening != wanted && self.engine.is_connected() {
@@ -1311,6 +1321,7 @@ impl YapApp {
             self.engine.request("apps", "apps.list", params);
         }
         self.ask_about_eq();
+        self.ask_about_tune();
         // While nothing runs they only tell which apps are heard.
         let every = if self.meters.running { 40 } else { 250 };
         if mixer && due(&mut self.asked_levels, every) {
@@ -1340,7 +1351,8 @@ impl YapApp {
         }
         // At once when the pointer gets there, and only while it stays.
         let every = if self.delay.is_none() { 60 } else { 500 };
-        if self.delay_hovered && self.is_running() && due(&mut self.asked_delay, every) {
+        let wanted = self.delay_hovered || self.tune.is_shown();
+        if wanted && self.is_running() && due(&mut self.asked_delay, every) {
             self.engine.request("delay", "audio.delay", json!({}));
         }
         let board = self.tab == MainTab::Soundboard && !self.settings_open;
@@ -1373,6 +1385,12 @@ impl YapApp {
         let on = !self.audio.settings.monitor_enabled;
         self.audio.settings.monitor_enabled = on;
         self.configure(json!({ "monitorEnabled": on }));
+    }
+
+    /// Hears the user through the interface's own driver, or through Windows.
+    pub fn play_monitor_directly(&mut self, on: bool) {
+        self.audio.settings.monitor_direct = on;
+        self.configure(json!({ "monitorDirect": on }));
     }
 
     pub fn default_device(&self, flow: &str) -> Option<&AudioDeviceInfo> {
@@ -2422,6 +2440,7 @@ impl Render for YapApp {
         crate::scale::apply(self.scale_choice(), window);
         let viewport = window.viewport_size();
         self.width = dp(viewport.width);
+        self.height = dp(viewport.height);
         self.compact = self.width < 760.0;
         crate::scale::set_density(self.prefs.text("Lists"), self.width, dp(viewport.height));
         self.sync_plugin(window);
