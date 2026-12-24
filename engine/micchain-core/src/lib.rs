@@ -25,4 +25,5 @@ pub mod pcm;
 pub mod pitch;
 pub mod resample;
 pub mod sound_check;
+pub mod tune;
 pub mod windows_output;

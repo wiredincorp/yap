@@ -10,6 +10,7 @@ use crate::denoise::{Suppressor, VOICED, VoiceDetector};
 use crate::dsp::db_to_gain;
 use crate::eq_scope;
 use crate::pitch::PitchShifter;
+use crate::tune::{self, TuneConfig, Tuner};
 use rtrb::Producer;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{FRAC_1_SQRT_2, LN_2, LOG2_10, LOG10_2, PI};
@@ -117,6 +118,8 @@ pub enum EffectKind {
     NoiseSuppression,
     /// Moves the pitch by `semitones`; see [`crate::pitch`].
     Pitch,
+    /// Keeps singing on the right notes; see [`crate::tune`].
+    Tune,
 }
 
 /// One band of a multi-band parametric EQ.
@@ -243,6 +246,9 @@ pub struct EffectConfig {
     /// of the JSON at 0.
     #[serde(skip_serializing_if = "is_zero")]
     pub semitones: f32,
+    /// Tune only. Left out of the JSON by every other effect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tune: Option<TuneConfig>,
     /// A name of its own, such as the headphones a correction is for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -274,6 +280,7 @@ impl Default for EffectConfig {
             bands: None,
             output_db: 0.0,
             semitones: 0.0,
+            tune: None,
             label: None,
             plugin: None,
         }
@@ -284,7 +291,11 @@ impl EffectConfig {
     /// The delay this effect adds at `sample_rate`, in samples, when it is
     /// switched on: a pitch change, or noise suppression in high quality or
     /// inline mode. Plugins report their own; other built-in effects add none.
+    /// Of Tune's, this is only the part that is always there.
     pub fn delay_samples(&self, sample_rate: u32) -> u32 {
+        if self.enabled && self.kind == EffectKind::Tune {
+            return tune::fixed_delay_samples();
+        }
         if self.enabled && self.kind == EffectKind::Pitch && self.semitones != 0.0 {
             return crate::pitch::delay_samples(sample_rate);
         }
@@ -347,6 +358,9 @@ impl ChainConfig {
             }
             if effect.label.as_ref().is_some_and(|label| label.len() > 256) {
                 return Err("an effect's name is too long".into());
+            }
+            if let Some(tune) = &effect.tune {
+                tune.validate()?;
             }
             let bands = effect.bands.as_deref().unwrap_or_default();
             if bands.len() > MAX_EQ_BANDS {
@@ -434,6 +448,7 @@ impl ChainConfig {
         let mut pitches = Vec::new();
         let mut denoisers = Vec::new();
         let mut detectors = Vec::new();
+        let mut tuners = Vec::new();
         // The last noise suppressor that runs, for voice-aware gates after it.
         let mut last_denoiser = None;
         let mut wet = [1.0f64; MAX_EFFECTS];
@@ -445,8 +460,9 @@ impl ChainConfig {
                 if !config.enabled {
                     continue;
                 }
-                // The compressor blends inside its gain computer.
-                if config.kind != EffectKind::Compressor {
+                // The compressor blends inside its gain computer, and two
+                // pitches at once would sound like a choir: Tune corrects less.
+                if !matches!(config.kind, EffectKind::Compressor | EffectKind::Tune) {
                     wet[index] = f64::from(config.mix) / 100.0;
                 }
                 let smoothing = |ms: f32| (-1.0 / (f64::from(ms) * rate / 1000.0)).exp();
@@ -507,6 +523,16 @@ impl ChainConfig {
                     EffectKind::Pitch => {
                         pitches.push(PitchShifter::new(config.semitones, sample_rate));
                         Stage::Pitch(pitches.len() as u8 - 1)
+                    }
+                    EffectKind::Tune => {
+                        let amount = config.mix / 100.0;
+                        match Tuner::new(sample_rate, config.tune.unwrap_or_default(), amount) {
+                            Some(tuner) => {
+                                tuners.push(tuner);
+                                Stage::Tune(tuners.len() as u8 - 1)
+                            }
+                            None => Stage::Bypass,
+                        }
                     }
                     EffectKind::Gate => Stage::Gate {
                         voice: match (config.voice_aware, last_denoiser) {
@@ -606,6 +632,8 @@ impl ChainConfig {
             pitches: pitches.into_boxed_slice(),
             denoisers: denoisers.into_boxed_slice(),
             detectors: detectors.into_boxed_slice(),
+            tuners: tuners.into_boxed_slice(),
+            sample_rate,
             count: self.effects.len(),
             meters: [StageMeter::default(); MAX_EFFECTS],
             wet,
@@ -1142,6 +1170,9 @@ enum Stage {
     Eq(u8),
     /// Index into `PreparedChainData::pitches`.
     Pitch(u8),
+    /// Index into `PreparedChainData::tuners`. Like noise suppression, it runs
+    /// once per block and keeps its state across edits.
+    Tune(u8),
     Gate {
         threshold: f64,
         attack: f64,
@@ -1337,6 +1368,9 @@ struct PreparedChainData {
     /// Voice detectors of voice-aware gates with no noise suppression before
     /// them. Like suppressors, they move to each new chain in order.
     detectors: Box<[Box<VoiceDetector>]>,
+    /// These move to each new chain in order too.
+    tuners: Box<[Tuner]>,
+    sample_rate: u32,
     count: usize,
     meters: [StageMeter; MAX_EFFECTS],
     /// Wet share of each stage, 0 to 1 (the effect's amount); 1 is fully
@@ -1360,8 +1394,8 @@ impl DenoiseSlot {
 
 impl PreparedChain {
     /// What runs once at each position (a plugin slot, or `u8::MAX` for a
-    /// noise suppressor, `u8::MAX - 1` in inline mode and `u8::MAX - 2` in
-    /// high quality mode), so two chains can be compared. Switching mode
+    /// noise suppressor, `u8::MAX - 1` in inline mode, `u8::MAX - 2` in high
+    /// quality mode and `u8::MAX - 3` for Tune), so two chains can be compared. Switching mode
     /// moves the voice, so it counts as a new layout and the whole chain
     /// crossfades.
     fn plugin_layout(&self) -> impl Iterator<Item = Option<u8>> + '_ {
@@ -1374,11 +1408,12 @@ impl PreparedChain {
                     Some(d) if d.inline => u8::MAX - 1,
                     _ => u8::MAX,
                 }),
+                Stage::Tune(_) => Some(u8::MAX - 3),
                 _ => None,
             })
     }
 
-    /// Takes over the running noise suppressors of `live`, in order, so an
+    /// Takes over the running noise suppressors and tuners of `live`, in order, so an
     /// edit doesn't restart them. `live` keeps a frozen copy of each filter
     /// for its fade-out (see [`Suppressor::freeze_from`]). Called on the
     /// audio thread: it swaps pointers and copies buffers, nothing more. The
@@ -1402,12 +1437,30 @@ impl PreparedChain {
         for (new, old) in self.0.detectors.iter_mut().zip(live.0.detectors.iter_mut()) {
             std::mem::swap(new, old);
         }
+        for (new, old) in self.0.tuners.iter_mut().zip(live.0.tuners.iter_mut()) {
+            new.take_over(old);
+        }
         // A plugin's dry path follows its node slot, wherever the plugin moved.
         for new in self.0.delays.iter_mut() {
             if let Some(old) = live.0.delays.iter_mut().find(|old| old.slot == new.slot) {
                 std::mem::swap(new, old);
             }
         }
+    }
+
+    /// Runs Tune at stage `index` on an interleaved block. `key` is what the
+    /// chain is to [`tune::scope`].
+    fn run_tune(&mut self, index: usize, slot: u8, block: &mut [f32], key: u64) {
+        let data = &mut *self.0;
+        let Some(tuner) = data.tuners.get_mut(usize::from(slot)) else {
+            return;
+        };
+        let peak = block.iter().fold(0.0f32, |peak, x| peak.max(x.abs()));
+        let meter = &mut data.meters[index];
+        meter.input = meter.input.max(peak);
+        tuner.process(block);
+        let frames = block.len() / 2;
+        tune::scope::note(key, index, tuner.reading(), frames, data.sample_rate);
     }
 
     /// Runs the noise suppressor at stage `index` on an interleaved block.
@@ -1567,7 +1620,7 @@ impl PreparedChain {
                 && data.dry.len() >= frames * 2
                 && !matches!(
                     data.stages[index],
-                    Stage::Bypass | Stage::Plugin(_) | Stage::Denoise(_)
+                    Stage::Bypass | Stage::Plugin(_) | Stage::Denoise(_) | Stage::Tune(_)
                 );
             let scope = scope.filter(|scope| scope.stage == index);
             if scope.is_some() {
@@ -1581,7 +1634,7 @@ impl PreparedChain {
             match &mut data.stages[index] {
                 // Stages that run once are not part of a segment; an outgoing
                 // chain's passes audio through while it fades.
-                Stage::Bypass | Stage::Plugin(_) | Stage::Denoise(_) => {
+                Stage::Bypass | Stage::Plugin(_) | Stage::Denoise(_) | Stage::Tune(_) => {
                     meter.input = meter.input.max(block_peak(left, right) as f32);
                 }
                 Stage::Gain(gain) => {
@@ -1826,11 +1879,13 @@ impl PreparedChain {
     }
 
     /// End of the run of built-in stages starting at `start`: the next stage
-    /// that runs once per block (a plugin or a noise suppressor).
+    /// that runs once per block (a plugin, a noise suppressor or Tune).
     fn segment_end(&self, start: usize) -> usize {
         self.0.stages[start..self.0.count]
             .iter()
-            .position(|stage| matches!(stage, Stage::Plugin(_) | Stage::Denoise(_)))
+            .position(|stage| {
+                matches!(stage, Stage::Plugin(_) | Stage::Denoise(_) | Stage::Tune(_))
+            })
             .map_or(self.0.count, |offset| start + offset)
     }
 }
@@ -2152,7 +2207,7 @@ impl ChainProcessor {
 
     /// The first stage of the live chain that adds delay: a plugin whose
     /// node reports latency, a pitch change, or noise suppression in inline or
-    /// high quality mode.
+    /// high quality mode. Tune is not one: a singer has to hear it.
     pub fn first_slow_stage(&self) -> Option<usize> {
         let data = &self.active.0;
         data.stages[..data.count]
@@ -2204,6 +2259,7 @@ impl ChainProcessor {
                 block,
                 early,
                 scope,
+                self.scope,
             );
         } else if self.active.same_plugin_layout(&self.previous) {
             self.fade_segments(block, early);
@@ -2218,6 +2274,7 @@ impl ChainProcessor {
                 old,
                 None,
                 None,
+                0,
             );
             // The monitor's early copy comes from the incoming chain alone:
             // the outgoing one passes its plugins through.
@@ -2229,6 +2286,7 @@ impl ChainProcessor {
                 block,
                 early,
                 scope,
+                self.scope,
             );
             for (index, (new, old)) in block
                 .as_chunks_mut::<2>()
@@ -2270,6 +2328,11 @@ impl ChainProcessor {
                         &mut self.scratch.left[..],
                         &mut self.scratch.right[..],
                     );
+                    start += 1;
+                    continue;
+                }
+                Stage::Tune(slot) => {
+                    self.active.run_tune(start, slot, block, self.scope);
                     start += 1;
                     continue;
                 }
@@ -2327,7 +2390,9 @@ fn fade_mix(remaining: u32, index: u32, fade_frames: u32) -> f32 {
     }
 }
 
-/// Without `nodes` the plugins pass the audio through.
+/// Without `nodes` the plugins and Tune pass the audio through. `key` is what
+/// the chain is to the editors' live displays.
+#[allow(clippy::too_many_arguments)]
 fn run(
     chain: &mut PreparedChain,
     mut nodes: Option<&mut [Option<Box<dyn PluginNode>>; MAX_EFFECTS]>,
@@ -2336,6 +2401,7 @@ fn run(
     block: &mut [f32],
     mut early: Option<(usize, &mut [f32])>,
     scope: Option<Scoped>,
+    key: u64,
 ) {
     let frames = block.len() / 2;
     let mut start = 0;
@@ -2353,6 +2419,14 @@ fn run(
             // suppressor had when it moved to the new chain.
             Stage::Denoise(slot) => {
                 chain.run_denoise(start, slot, block, scratch_left, scratch_right);
+                start += 1;
+                continue;
+            }
+            // Its running state has moved to the new chain.
+            Stage::Tune(slot) => {
+                if nodes.is_some() {
+                    chain.run_tune(start, slot, block, key);
+                }
                 start += 1;
                 continue;
             }
@@ -2404,6 +2478,111 @@ mod tests {
         assert_eq!(processor.first_slow_stage(), Some(0));
         config.effects[0].semitones = 25.0;
         assert!(config.validate().is_err());
+    }
+
+    fn tuned(amount: f32) -> ChainConfig {
+        let mut config = chain(EffectKind::Tune);
+        config.effects[0].mix = amount;
+        config.effects[0].tune = Some(TuneConfig::default());
+        config
+    }
+
+    #[test]
+    fn tune_corrects_less_instead_of_blending_and_the_singer_hears_it() {
+        // The stand-in turns the voice around by the amount it is told.
+        let mut processor = ChainProcessor::new(tuned(50.0).prepare(48_000).unwrap(), 48_000);
+        let mut data = [0.5f32; 64];
+        processor.process(&mut data);
+        assert_eq!(
+            data, [-0.25; 64],
+            "a blend with the untouched voice gives 0.125"
+        );
+        assert_eq!(processor.first_slow_stage(), None);
+        assert_eq!(tuned(100.0).effect_latency_samples(48_000), 6);
+        let mut off = tuned(100.0);
+        off.effects[0].enabled = false;
+        assert_eq!(off.effect_latency_samples(48_000), 0);
+    }
+
+    #[test]
+    fn an_edit_never_restarts_tune() {
+        let mut processor = ChainProcessor::new(tuned(100.0).prepare(48_000).unwrap(), 48_000);
+        for block in 1..=40 {
+            if processor.can_update() {
+                // A knob of its own, and now and then another effect before it.
+                let mut edit = tuned(block as f32);
+                if block % 3 == 0 {
+                    edit.effects.insert(0, EffectConfig::default());
+                }
+                processor.replace(edit.prepare(48_000).unwrap());
+            }
+            processor.process(&mut [0.1; 128]);
+            assert_eq!(processor.active.0.tuners[0].reading().note, block);
+        }
+    }
+
+    #[test]
+    fn tune_settings_are_checked_and_left_out_elsewhere() {
+        let mut config = tuned(100.0);
+        assert!(config.validate().is_ok());
+        let text = serde_json::to_string(&config).unwrap();
+        assert!(text.contains(r#""kind":"tune""#) && text.contains(r#""speedMs":12.0"#));
+        assert_eq!(serde_json::from_str::<ChainConfig>(&text).unwrap(), config);
+        assert!(
+            !serde_json::to_string(&chain(EffectKind::Gain))
+                .unwrap()
+                .contains("tune")
+        );
+        for bad in [
+            TuneConfig {
+                speed_ms: f32::NAN,
+                ..Default::default()
+            },
+            TuneConfig {
+                speed_ms: 201.0,
+                ..Default::default()
+            },
+            TuneConfig {
+                tonic: 12,
+                ..Default::default()
+            },
+            TuneConfig {
+                notes: 0x1000,
+                ..Default::default()
+            },
+        ] {
+            config.effects[0].tune = Some(bad);
+            assert!(config.validate().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_tune_display_gets_points_only_while_someone_looks() {
+        let key = 77;
+        let mut processor =
+            ChainProcessor::new(tuned(100.0).prepare(48_000).unwrap(), 48_000).with_scope(key);
+        let mut second = || {
+            for _ in 0..100 {
+                processor.process(&mut [0.1; 960]);
+            }
+        };
+        second();
+        let (points, at) = tune::scope::read(key, 0, None);
+        assert!(points.is_empty(), "nobody looked yet");
+        second();
+        let (points, at) = tune::scope::read(key, 0, Some(at));
+        assert_eq!(points.len(), 33);
+        assert!(
+            points
+                .iter()
+                .all(|p| p.state == tune::TUNED && p.heard == 57.0)
+        );
+        // Not asked again: about a second more, then nothing.
+        second();
+        second();
+        second();
+        let (points, _) = tune::scope::read(key, 0, Some(at));
+        assert_eq!(points.len(), 34);
     }
 
     /// Moving the pitch while talking: no gap and no jump.

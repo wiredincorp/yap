@@ -310,6 +310,9 @@ impl HeadphoneSettings {
                         "noise suppression can only be used on the microphone chain".to_owned()
                     );
                 }
+                EffectKind::Tune => {
+                    return Err("Tune is for one voice, not for what you hear".to_owned());
+                }
                 _ => {}
             }
         }

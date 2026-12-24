@@ -91,6 +91,15 @@ pub fn breakdown(
                 ms: effect.delay_samples(rate) as f32 * 1000.0 / rate as f32,
             })
             .filter(|delay| delay.ms > 0.0),
+            // Mostly the half period of the voice it takes to move a note, so
+            // this is what it was while singing lately.
+            EffectKind::Tune => micchain_core::tune::available().then(|| EffectDelay {
+                kind: EffectKind::Tune,
+                id: None,
+                name: "Tune".to_owned(),
+                ms: micchain_core::tune::usual_delay_ms()
+                    .max(effect.delay_samples(rate) as f32 * 1000.0 / rate as f32),
+            }),
             _ => None,
         })
         .collect();

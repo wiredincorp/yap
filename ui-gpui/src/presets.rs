@@ -74,6 +74,7 @@ pub fn new_effect(kind: EffectKind) -> EffectConfig {
             ]);
         }
         EffectKind::Gate => effect.hold_ms = 60.0,
+        EffectKind::Tune => crate::tune_editor::new_tune(&mut effect),
         _ => {}
     }
     effect

@@ -233,6 +233,9 @@ impl Drop for MeterReader {
 pub struct EngineInfo {
     pub version: String,
     pub pid: u32,
+    /// Whether this copy of yap has Tune.
+    #[serde(default)]
+    pub tune: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1201,6 +1204,7 @@ fn run_session(
     let info: EngineInfo = serde_json::from_value(hello_val).unwrap_or(EngineInfo {
         version: "unknown".into(),
         pid: 0,
+        tune: false,
     });
     let devices: Vec<AudioDeviceInfo> = call_sync("devices.list", json!({}))
         .ok()

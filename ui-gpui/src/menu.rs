@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::app::{ChainTarget, EVERYTHING, Edit, EditTarget, MainTab, SettingsTab, YapApp};
 use crate::cable_install::{Offer, Purpose};
 use crate::cables;
-use crate::chain_types::{EffectConfig, EffectKind, PluginRef};
+use crate::chain_types::{EffectConfig, EffectKind, PluginRef, Scale};
 use crate::eq_editor::{EqEdit, EqSetting};
 use crate::footer::Module;
 use crate::hotkeys;
@@ -50,6 +50,8 @@ pub enum MenuKind {
     Preset,
     AddEffect,
     Effect(usize),
+    /// The key of a Tune effect.
+    TuneKey(ChainTarget, usize),
     MonitorDevice,
     HeadphoneSource,
     HeadphoneOutput,
@@ -152,6 +154,7 @@ pub enum Action {
     ExportPreset(String),
     DeletePreset(String),
     AddEffect(EffectKind),
+    TuneKey(ChainTarget, usize, u8, Scale),
     AddPlugin(Arc<PluginEntry>),
     LibraryView(View),
     LibraryFilter(Field, Option<String>),
@@ -293,7 +296,7 @@ impl Item {
     }
 }
 
-pub const BUILT_INS: [(EffectKind, &str, &str, &str); 8] = [
+pub const BUILT_INS: [(EffectKind, &str, &str, &str); 9] = [
     (
         EffectKind::Gain,
         "Gain",
@@ -325,6 +328,12 @@ pub const BUILT_INS: [(EffectKind, &str, &str, &str); 8] = [
         "icons/pitch.svg",
     ),
     (
+        EffectKind::Tune,
+        "Tune",
+        "Keeps singing on the right notes",
+        "icons/tune.svg",
+    ),
+    (
         EffectKind::Gate,
         "Gate",
         "Silence between words",
@@ -343,6 +352,31 @@ pub const BUILT_INS: [(EffectKind, &str, &str, &str); 8] = [
         "icons/limit.svg",
     ),
 ];
+
+/// Whether an effect is offered for `target`. Without the Singing pack,
+/// Tune is only found by searching for it.
+fn is_offered(app: &YapApp, kind: EffectKind, target: &ChainTarget, searching: bool) -> bool {
+    match kind {
+        EffectKind::NoiseSuppression => *target == ChainTarget::Mic,
+        EffectKind::Tune => {
+            let voice = match target {
+                ChainTarget::Mic => true,
+                ChainTarget::Channel(id) => id == "input2",
+                ChainTarget::Headphones => false,
+            };
+            voice && (app.sings() || searching && app.has_tune())
+        }
+        _ => true,
+    }
+}
+
+/// Other names people know an effect by.
+fn also_called(item: &Item) -> &'static str {
+    match item.action {
+        Action::AddEffect(EffectKind::Tune) => "autotune auto-tune retune pitch correction singing",
+        _ => "",
+    }
+}
 
 /// Every word of `query` appears in `text`.
 fn matches(query: &str, text: &str) -> bool {
@@ -670,7 +704,7 @@ impl YapApp {
                     BUILT_INS
                         .iter()
                         .filter(|(kind, ..)| {
-                            target == ChainTarget::Mic || *kind != EffectKind::NoiseSuppression
+                            is_offered(self, *kind, &target, !menu.query.is_empty())
                         })
                         .map(|(kind, name, detail, glyph)| {
                             item("Built in", *name, Action::AddEffect(*kind))
@@ -742,6 +776,7 @@ impl YapApp {
             MenuKind::EqView => self.eq_view_items(),
             MenuKind::MixerView => self.mixer_view_items(),
             MenuKind::EqRange => self.eq_range_items(),
+            MenuKind::TuneKey(target, index) => self.tune_key_items(target, *index),
             MenuKind::MixerAdd => {
                 let mut items = Vec::new();
                 if self
@@ -1016,7 +1051,13 @@ impl YapApp {
             }
         };
         if !menu.query.is_empty() {
-            items.retain(|item| matches(&menu.query, &format!("{} {}", item.title, item.detail)));
+            items.retain(|item| {
+                let also = also_called(item);
+                matches(
+                    &menu.query,
+                    &format!("{} {} {also}", item.title, item.detail),
+                )
+            });
         }
         items
     }
@@ -1266,7 +1307,10 @@ impl YapApp {
                 )
                 .icon("icons/play.svg")
             }));
-            items.extend(BUILT_INS.iter().map(|(kind, name, _, glyph)| {
+            let built_in = BUILT_INS
+                .iter()
+                .filter(|(kind, ..)| *kind != EffectKind::Tune || self.has_tune());
+            items.extend(built_in.map(|(kind, name, _, glyph)| {
                 item("Add an effect", *name, Action::AddEffect(*kind)).icon(glyph)
             }));
             items.extend(self.library.offered().iter().flatten().map(|group| {
@@ -1281,7 +1325,13 @@ impl YapApp {
             items.retain(|item| {
                 matches(
                     query,
-                    &format!("{} {} {}", item.section, item.title, item.detail),
+                    &format!(
+                        "{} {} {} {}",
+                        item.section,
+                        item.title,
+                        item.detail,
+                        also_called(item)
+                    ),
                 )
             });
         }
@@ -1471,7 +1521,17 @@ impl YapApp {
                 {
                     self.show_tab(MainTab::Mic);
                 }
+                if kind == EffectKind::Tune {
+                    // Someone who looked for it sings.
+                    self.set_sings(true);
+                    if self.target() == ChainTarget::Headphones {
+                        self.show_tab(MainTab::Mic);
+                    }
+                }
                 self.add(new_effect(kind));
+            }
+            Action::TuneKey(target, index, tonic, scale) => {
+                self.set_tune_key(&target, index, tonic, scale);
             }
             Action::LibraryView(view) => self.library.show(view),
             Action::LibraryFilter(field, value) => self.library.choose(field, value),

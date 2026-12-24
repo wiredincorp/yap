@@ -47,6 +47,7 @@ mod theme;
 mod theme_editor;
 mod theme_page;
 mod themes;
+mod tune_editor;
 mod ui;
 mod update;
 mod values;

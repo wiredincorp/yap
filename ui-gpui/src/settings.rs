@@ -258,6 +258,16 @@ impl YapApp {
                 p.text_secondary,
             ))
             .child(self.render_page_switches(cx, p));
+        let features = self.has_tune().then(|| {
+            let on = self.sings();
+            let switch = self.switch("singing", on, cx, p, Self::set_sings);
+            section("Features", p).child(row(
+                "Singing",
+                "Adds Tune to the effects, for staying on the right notes. Off, it takes no processing power.",
+                switch,
+                p,
+            ))
+        });
         let window = section("Window", p)
             // The title bar and backdrop belong to Windows; tell it once chosen.
             .on_mouse_up(
@@ -299,6 +309,7 @@ impl YapApp {
             .flex_col()
             .gap_3()
             .child(pages)
+            .children(features)
             .child(look)
             .child(window)
             .into_any_element()

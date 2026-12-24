@@ -647,7 +647,9 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol": PROTOCOL_VERSION,
                 "pid": std::process::id(),
-                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "presets.manage.v1", "presets.large.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "channels.listen.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "chain.noiseSuppression.inline.v1", "asio.buffer.v1", "mixes.v1", "mixes.user.v1", "apps.output.v1", "chain.noiseSuppression.highQuality.v1", "hotkeys.v1", "apps.channels.v1", "cables.v1", "routing.v1", "eq.scope.v1", "eq.placement.v1"],
+                // Whether the Tune module came with this copy of yap.
+                "tune": micchain_core::tune::available(),
+                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "presets.manage.v1", "presets.large.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "channels.listen.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "chain.noiseSuppression.inline.v1", "asio.buffer.v1", "mixes.v1", "mixes.user.v1", "apps.output.v1", "chain.noiseSuppression.highQuality.v1", "hotkeys.v1", "apps.channels.v1", "cables.v1", "routing.v1", "eq.scope.v1", "eq.placement.v1", "tune.v1"],
             }),
         ),
         method::ENGINE_SHUTDOWN => {
@@ -836,6 +838,10 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 Err(error) => Outgoing::error(Some(id), error_code::DEVICE_ERROR, error),
             }
         }
+        "tune.scope" => match tune_scope(shared, request.params) {
+            Ok(reading) => Outgoing::result(id, reading),
+            Err(error) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, error),
+        },
         "eq.scope" => match eq_scope(shared, request.params) {
             Ok(reading) => Outgoing::result(id, reading),
             Err(error) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, error),
@@ -1175,6 +1181,45 @@ async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) ->
     }
 }
 
+/// The key of a chain an editor looks at: "mic", "headphones" or the ID of a
+/// mixer channel.
+fn chain_key(shared: &Shared, chain: &str) -> Result<u64, String> {
+    use micchain_core::eq_scope;
+    match chain {
+        "mic" => Ok(eq_scope::MIC),
+        "headphones" => Ok(eq_scope::HEADPHONES),
+        id => shared.channels.key_of(id),
+    }
+}
+
+/// What one Tune effect did since it was last asked: see
+/// [`micchain_core::tune::scope`]. Each point is its state, its note, and
+/// what was sung and heard in cents above C-1.
+fn tune_scope(shared: &Shared, params: Value) -> Result<Value, String> {
+    use micchain_core::tune::{self, scope};
+    #[derive(serde::Deserialize)]
+    struct Look {
+        chain: String,
+        index: usize,
+        /// `next` of the last answer.
+        #[serde(default)]
+        after: Option<u32>,
+    }
+    let look: Look = serde_json::from_value(params).map_err(|error| error.to_string())?;
+    let (points, next) = scope::read(chain_key(shared, &look.chain)?, look.index, look.after);
+    let cents = |pitch: f32| (pitch * 100.0).round() as i32;
+    let points: Vec<[i32; 4]> = points
+        .iter()
+        .map(|p| [p.state as i32, p.note, cents(p.sung), cents(p.heard)])
+        .collect();
+    Ok(json!({
+        "available": tune::available(),
+        "everyMs": scope::EVERY_MS,
+        "points": points,
+        "next": next,
+    }))
+}
+
 /// What one equalizer does now: see [`micchain_core::eq_scope`]. Levels are
 /// in tenths of a dB, which keeps an answer short; it is asked for often.
 fn eq_scope(shared: &Shared, params: Value) -> Result<Value, String> {
@@ -1191,11 +1236,7 @@ fn eq_scope(shared: &Shared, params: Value) -> Result<Value, String> {
         speed: eq_scope::Speed,
     }
     let look: Look = serde_json::from_value(params).map_err(|error| error.to_string())?;
-    let chain = match look.chain.as_str() {
-        "mic" => eq_scope::MIC,
-        "headphones" => eq_scope::HEADPHONES,
-        id => shared.channels.key_of(id)?,
-    };
+    let chain = chain_key(shared, &look.chain)?;
     let reading = shared
         .eq_scope
         .lock()

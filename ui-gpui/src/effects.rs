@@ -78,6 +78,7 @@ pub fn effect_summary(effect: &EffectConfig) -> String {
             steps => effect_spec(effect.kind, Param::Semitones).format(steps),
         },
         EffectKind::NoiseSuppression => NOISE_MODES[noise_mode(effect)].0.into(),
+        EffectKind::Tune => crate::tune_editor::summary(effect),
         EffectKind::Plugin => effect
             .plugin
             .as_ref()
@@ -121,7 +122,7 @@ fn controls(kind: EffectKind) -> (Named, Named) {
             &[(Param::Gain, "Loudness"), (Param::Ceiling, "Ceiling")],
             &[(Param::Release, "Release")],
         ),
-        EffectKind::Equalizer | EffectKind::Plugin => (&[], &[]),
+        EffectKind::Equalizer | EffectKind::Plugin | EffectKind::Tune => (&[], &[]),
     }
 }
 
@@ -281,6 +282,7 @@ impl YapApp {
                 .render_eq(target, index, &effect, cx, p)
                 .into_any_element(),
             EffectKind::Plugin => self.render_plugin(&effect, cx, p).into_any_element(),
+            EffectKind::Tune => self.render_tune(target, index, &effect, cx, p),
             _ => self
                 .render_knobs(target, index, &effect, cx, p)
                 .into_any_element(),
