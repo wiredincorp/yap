@@ -27,6 +27,9 @@ use crate::values::{Param, ValueId};
 /// The looks: a name, and how fast each pulls to the note, in milliseconds.
 pub const LOOKS: [(&str, f32); 3] = [("Natural", 60.0), ("Tight", 12.0), ("Robot", 0.0)];
 
+/// The narrowest window with room for the note above the lane.
+const ROOMY: f32 = 960.0;
+
 /// How often the engine is asked what Tune does.
 const ASK: Duration = Duration::from_millis(25);
 /// The points kept: what the widest lane shows and more.
@@ -68,8 +71,9 @@ pub struct TuneView {
     points: VecDeque<Point4>,
     /// Points that have arrived but not scrolled into view.
     ahead: f32,
-    /// The pitch in the middle of the lane, in semitones.
+    /// The pitch in the middle of the lane, in semitones, once there is one.
     middle: f32,
+    placed: bool,
     /// The last note, since when, and its number of cents.
     last: Option<(Point4, Instant)>,
     cents: (i32, Instant),
@@ -87,6 +91,7 @@ impl Default for TuneView {
             points: VecDeque::new(),
             ahead: 0.0,
             middle: 60.0,
+            placed: false,
             last: None,
             cents: (0, Instant::now()),
         }
@@ -104,20 +109,23 @@ impl TuneView {
             self.heard = self.shown.clone();
             self.points.clear();
             self.last = None;
+            self.placed = false;
         }
         self.next = Some(reading.next);
         if reading.every_ms > 0.0 {
             self.every_ms = reading.every_ms;
         }
         for point in &reading.points {
-            if matches!(point[0], TUNED | THROUGH) {
+            // A single point can be a knock or a click of the tongue.
+            if self
+                .points
+                .back()
+                .is_some_and(|last| go_together(last, point))
+            {
                 let first = self.last.is_none();
                 self.last = Some((*point, Instant::now()));
                 if first || self.cents.1.elapsed() > NUMBERS {
                     self.cents = (point[2] - point[1] * 100, Instant::now());
-                }
-                if first {
-                    self.middle = point[1] as f32;
                 }
             }
             self.points.push_back(*point);
@@ -135,16 +143,32 @@ impl TuneView {
         if self.ahead > 5.0 {
             self.ahead = 5.0;
         }
-        // The middle follows what was sung in the last seconds.
-        let recent = self.points.iter().rev().take(130);
-        let notes = recent.filter(|p| matches!(p[0], TUNED | THROUGH));
-        let (low, high) = notes.fold((i32::MAX, i32::MIN), |(low, high), p| {
-            (low.min(p[1]), high.max(p[1]))
-        });
-        if low <= high {
-            let wanted = (low + high) as f32 / 2.0;
-            self.middle += (wanted - self.middle) * (1.0 - (-dt / 0.35).exp());
+        if let Some(wanted) = self.centre() {
+            let share = if self.placed {
+                1.0 - (-dt / 0.35).exp()
+            } else {
+                1.0
+            };
+            self.placed = true;
+            self.middle += (wanted - self.middle) * share;
         }
+    }
+
+    /// The middle of what was sung in the last seconds, without the few
+    /// notes far from the rest.
+    fn centre(&self) -> Option<f32> {
+        let recent = self.points.len().saturating_sub(130);
+        let pairs = self.points.iter().skip(recent);
+        let mut notes: Vec<i32> = pairs
+            .clone()
+            .zip(pairs.skip(1))
+            .filter(|(a, b)| go_together(a, b))
+            .map(|(_, b)| b[1])
+            .collect();
+        notes.sort_unstable();
+        let few = notes.len() / 10;
+        let (low, high) = (notes.get(few)?, notes.get(notes.len() - 1 - few)?);
+        Some((low + high) as f32 / 2.0)
     }
 
     /// The note that shows, while there is one.
@@ -153,6 +177,12 @@ impl TuneView {
             .filter(|(_, at)| at.elapsed() < LINGERS)
             .map(|(point, _)| point)
     }
+}
+
+/// Whether two points in a row are one voice.
+fn go_together(a: &Point4, b: &Point4) -> bool {
+    let sung = |p: &Point4| matches!(p[0], TUNED | THROUGH);
+    sung(a) && sung(b) && (a[2] - b[2]).abs() < 300
 }
 
 /// The notes of a scale on `tonic`, one bit each.
@@ -635,26 +665,36 @@ impl YapApp {
                 .children(slow.map(|words| words.text_center()))
                 .into_any_element();
         }
+        // Beside the effects there is less room than the window suggests.
+        let roomy = self.width >= ROOMY;
         let head = div()
             .flex_none()
             .flex()
             .items_center()
             .gap_3()
-            .child(looks)
-            .child(self.render_tune_readout(p).flex_1().min_w_0())
-            .child(key.w(px(250.0)).flex_none());
+            .child(looks.flex_none());
+        let head = if roomy {
+            head.child(self.render_tune_readout(p).flex_1().min_w_0())
+                .child(key.w(px(250.0)).flex_none())
+        } else {
+            head.child(key.flex_1().min_w_0())
+        };
         div()
+            .id("tune")
             .size_full()
             .min_h_0()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_3()
             .child(head)
-            .child(self.render_lane(&tune, p))
+            .child(self.render_lane(&tune, !roomy, p))
             .child(self.render_tune_notes(target, index, &tune, cx, p))
-            .child(hint(
-                "Click a note to leave it out. Right-click to let it through untouched.",
-            ))
+            .when(self.height >= 680.0, |el| {
+                el.child(hint(
+                    "Click a note to leave it out. Right-click to let it through untouched.",
+                ))
+            })
             .children(slow)
             .child(knobs)
             .into_any_element()
@@ -751,7 +791,7 @@ impl YapApp {
             }))
     }
 
-    fn render_lane(&self, tune: &TuneConfig, p: Palette) -> Div {
+    fn render_lane(&self, tune: &TuneConfig, names_note: bool, p: Palette) -> Div {
         let lane = Lane {
             points: self.tune.points.iter().copied().collect(),
             ahead: self.tune.ahead,
@@ -760,6 +800,7 @@ impl YapApp {
         };
         let middle = self.tune.middle;
         let allowed = lane.allowed;
+        let words = self.tune_words().filter(|_| names_note);
         let empty = !lane.points.iter().any(|p| p[0] >= TUNED);
         // The names sit in the middle of a box of unknown height.
         let names = (-14..=14).filter_map(move |step: i32| {
@@ -831,6 +872,21 @@ impl YapApp {
                     .child(legend(p.text_secondary, 3.0, "You sang"))
                     .child(legend(p.accent, 8.0, "Others hear")),
             )
+            .children(words.map(|(name, off, _)| {
+                div()
+                    .absolute()
+                    .right(px(8.0))
+                    .top(px(8.0))
+                    .px_2()
+                    .py_1()
+                    .rounded(px(6.0))
+                    .bg(p.screen_bg)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(title(name, 14.0, p))
+                    .child(text(off, 11.5, p.text_secondary))
+            }))
             .when(empty, |el| {
                 el.child(
                     div()
@@ -1087,6 +1143,17 @@ mod tests {
         };
         assert!(view.take(&reading));
         assert_eq!((view.points.len(), view.cents.0), (4, 30));
+        // The lane goes to the voice at once, and one stray point after it
+        // moves neither the lane nor the note that shows.
+        view.step(0.01);
+        assert_eq!(view.middle, 57.0);
+        let stray = vec![[TUNED, 84, 8350, 8400], [1, 0, 0, 0]];
+        view.take(&TuneReading {
+            points: stray,
+            ..reading.clone()
+        });
+        view.step(0.5);
+        assert_eq!((view.middle, view.note().unwrap()[1]), (57.0, 57));
         view.shown = Some((ChainTarget::Mic, 1));
         view.take(&TuneReading::default());
         assert!(view.points.is_empty() && view.note().is_none());
