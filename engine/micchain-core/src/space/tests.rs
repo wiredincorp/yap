@@ -115,7 +115,7 @@ fn mono(x: &[f32]) -> impl Iterator<Item = f32> + '_ {
 
 #[test]
 fn the_voice_passes_untouched_and_on_time() {
-    let input = voice(300, -20.0);
+    let input = voice(900, -20.0);
     for kind in KINDS {
         // At no amount, not one bit changes.
         assert_eq!(play(&mut processor(vec![effect(kind, 0.0)]), &input), input);
@@ -203,13 +203,18 @@ fn a_reverb_is_wide_and_its_lows_are_not() {
     // Sides with nothing in common lose 3 dB in mono; ones that cancel lose more.
     let lost = level(wet) - db(mono(wet));
     assert!((1.0..4.0).contains(&lost), "loses {lost:.1} dB in mono");
-    let mut low = Filter::high_cut(90.0, RATE as f32);
+    // Twice, or what comes through from above decides the result.
+    let mut low = [Filter::high_cut(90.0, RATE as f32); 2];
     let lows: Vec<f32> = wet
         .as_chunks::<2>()
         .0
         .iter()
-        .flat_map(|frame| low.run(*frame))
+        .flat_map(|frame| {
+            let once = low[0].run(*frame);
+            low[1].run(once)
+        })
         .collect();
+    println!("in mono: all {lost:.2} dB, lows {:.2} dB", level(&lows) - db(mono(&lows)));
     let lost = level(&lows) - db(mono(&lows));
     assert!(lost < 0.6, "the lows lose {lost:.2} dB in mono");
 }
@@ -241,9 +246,14 @@ fn a_tail_does_not_ring_on_a_note() {
             re * re + im * im
         })
         .collect();
-    let mean = bins.iter().sum::<f64>() / bins.len() as f64;
-    let highest = bins.iter().copied().fold(0.0, f64::max);
-    let stands_out = 10.0 * (highest / mean).log10();
+    // Against its surroundings of 200 Hz: a tail is not equally loud everywhere.
+    let stands_out = (0..bins.len())
+        .map(|index| {
+            let near = &bins[index.saturating_sub(50)..(index + 50).min(bins.len())];
+            10.0 * (bins[index] * near.len() as f64 / near.iter().sum::<f64>()).log10()
+        })
+        .fold(0.0, f64::max);
+    println!("a note stands out by {stands_out:.1} dB");
     // Noise alone reaches about 8 to 10 dB over its mean this way.
     assert!(stands_out < 13.0, "a note stands out by {stands_out:.1} dB");
 }

@@ -1,7 +1,7 @@
-//! The reverb: a feedback delay network of eight lines.
+//! The reverb: a feedback delay network of sixteen lines.
 //!
 //! The voice goes through a low cut, a pre-delay and four allpass filters per
-//! side that smear it into a dense burst. The burst runs round eight delay
+//! side that smear it into a dense burst. The burst runs round sixteen delay
 //! lines that are mixed into each other by a Hadamard matrix, which loses no
 //! energy, so the filters in the lines alone set how long it lasts: Jot's
 //! absorbent filters give the lows the decay time asked for and the highs a
@@ -14,7 +14,8 @@ use super::{Ring, check};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
 
-const LINES: usize = 8;
+/// With fewer, a long tail has so few resonances that single ones are heard.
+const LINES: usize = 16;
 /// Frames between two looks at the drifting lengths.
 const STEP: usize = 16;
 const MAX_PRE_DELAY_MS: f32 = 200.0;
@@ -101,19 +102,28 @@ impl Shape {
     const fn of(style: ReverbStyle) -> Self {
         match style {
             ReverbStyle::Plate => Self {
-                lines: [21.13, 24.71, 28.57, 33.19, 37.93, 42.61, 47.77, 53.39],
+                lines: [
+                    21.13, 24.71, 28.57, 33.19, 37.93, 42.61, 47.77, 53.39, 23.03, 26.87, 30.71,
+                    35.51, 40.19, 45.07, 50.33, 56.81,
+                ],
                 smear: [[3.11, 4.73, 7.93, 11.27], [3.67, 5.29, 7.13, 12.11]],
                 early: 0.55,
                 drift: 0.16,
             },
             ReverbStyle::Hall => Self {
-                lines: [41.27, 47.83, 54.11, 60.89, 67.43, 74.77, 82.31, 89.93],
+                lines: [
+                    41.27, 47.83, 54.11, 60.89, 67.43, 74.77, 82.31, 89.93, 44.53, 51.07, 57.73,
+                    63.97, 70.99, 78.49, 86.17, 94.03,
+                ],
                 smear: [[4.91, 7.57, 11.83, 17.41], [5.63, 8.23, 12.97, 16.33]],
                 early: 0.25,
                 drift: 0.24,
             },
             ReverbStyle::Room => Self {
-                lines: [9.17, 11.39, 13.61, 16.27, 18.79, 21.83, 24.47, 27.89],
+                lines: [
+                    9.17, 11.39, 13.61, 16.27, 18.79, 21.83, 24.47, 27.89, 10.27, 12.53, 14.89,
+                    17.57, 20.23, 23.17, 26.11, 29.63,
+                ],
                 smear: [[1.87, 2.83, 4.79, 6.71], [2.21, 3.19, 4.31, 7.27]],
                 early: 0.7,
                 drift: 0.09,
@@ -215,7 +225,9 @@ pub struct Reverb {
 
 const SMEAR_GAINS: [f32; 4] = [0.72, 0.7, 0.62, 0.58];
 /// How fast each length drifts, in Hz.
-const DRIFT_HZ: [f32; LINES] = [0.31, 0.43, 0.37, 0.59, 0.47, 0.71, 0.53, 0.83];
+const DRIFT_HZ: [f32; LINES] = [
+    0.31, 0.43, 0.37, 0.59, 0.47, 0.71, 0.53, 0.83, 0.67, 0.41, 0.79, 0.35, 0.61, 0.49, 0.89, 0.55,
+];
 
 impl Reverb {
     pub fn new(settings: &Settings, rate: u32) -> Self {
@@ -359,15 +371,17 @@ impl Reverb {
             }
             hadamard(&mut back);
             for (index, line) in self.lines.iter_mut().enumerate() {
-                // Each side feeds four lines.
+                // Each side feeds half of the lines.
                 let sign = if index % 4 < 2 { 1.0 } else { -1.0 };
                 line.put(at, back[index] * spread + sign * burst[index % 2]);
             }
             // Two rows of the same matrix: nothing in common between the sides.
-            let left =
-                out[0] + out[1] - out[2] - out[3] + out[4] + out[5] - out[6] - out[7];
-            let right =
-                out[0] - out[1] - out[2] + out[3] + out[4] - out[5] - out[6] + out[7];
+            let (mut left, mut right) = (0.0, 0.0);
+            for four in out.as_chunks::<4>().0 {
+                let (near, far) = (four[0] - four[2], four[1] - four[3]);
+                left += near + far;
+                right += near - far;
+            }
 
             if self.changing {
                 self.shown -= turn;
@@ -393,10 +407,10 @@ impl Reverb {
 }
 
 /// Mixes the lines into each other: every one goes into every other. Without
-/// the factor of 1/√8 that keeps the energy.
+/// the factor of 1/√16 that keeps the energy.
 #[inline(always)]
 fn hadamard(x: &mut [f32; LINES]) {
-    for half in [4, 2, 1] {
+    for half in [8, 4, 2, 1] {
         for block in (0..LINES).step_by(half * 2) {
             for index in block..block + half {
                 let (a, b) = (x[index], x[index + half]);

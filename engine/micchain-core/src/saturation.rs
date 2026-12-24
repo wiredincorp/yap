@@ -333,9 +333,9 @@ mod tests {
                 for drive in [0.0, 6.0, 12.0, 24.0] {
                     let out = run(style, drive, &input);
                     let change = 20.0 * (rms(&out) / rms(&input)).log10();
-                    // Away from the level it is matched at, a driven voice
-                    // changes less than its input does.
-                    let room = 1.5 + (db + 20.0).abs() * 0.6;
+                    // Driven hard, every voice comes out at the level it is
+                    // matched at, however loud it went in.
+                    let room = 1.5 + (db + 20.0).abs();
                     assert!(
                         change.abs() < room,
                         "{style:?} at {drive} dB and {db} dB: {change:+.2} dB"
@@ -365,7 +365,8 @@ mod tests {
                     let folded = real % f64::from(RATE);
                     let folded = folded.min(f64::from(RATE) - folded);
                     let level = level_at(out, folded) - voice;
-                    if level > worst[which] {
+                    // Above 20 kHz nobody hears it.
+                    if folded < 20_000.0 && level > worst[which] {
                         worst[which] = level;
                     }
                 }
@@ -373,7 +374,7 @@ mod tests {
         }
         println!("folded back: {:.1} dB at 1.2 kHz, {:.1} dB at 5 kHz", worst[0], worst[1]);
         assert!(worst[0] < -70.0, "{worst:?}");
-        assert!(worst[1] < -45.0, "{worst:?}");
+        assert!(worst[1] < -50.0, "{worst:?}");
     }
 
     #[test]
@@ -403,9 +404,11 @@ mod tests {
     #[test]
     fn it_leaves_no_offset() {
         let input = voice(96_000, -14.0);
+        let mean = |x: &[f64]| x.iter().sum::<f64>() / x.len() as f64;
         for style in STYLES {
             let out = &run(style, 18.0, &input)[48_000..];
-            let offset = out.iter().sum::<f64>() / out.len() as f64;
+            // The noise has a mean of its own.
+            let offset = mean(out) - mean(&input[48_000..]);
             assert!(offset.abs() < 0.003, "{style:?}: {offset}");
         }
     }

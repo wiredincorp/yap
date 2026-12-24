@@ -5,7 +5,7 @@
 const FROM_DB: f32 = -48.0;
 const TO_DB: f32 = -24.0;
 const ATTACK_MS: f32 = 4.0;
-const RELEASE_MS: f32 = 220.0;
+const RELEASE_MS: f32 = 120.0;
 /// Frames between two looks at the level.
 const STEP: usize = 16;
 
