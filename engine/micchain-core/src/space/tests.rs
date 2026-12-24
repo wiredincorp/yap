@@ -124,7 +124,10 @@ fn the_voice_passes_untouched_and_on_time() {
         let out = play(&mut processor(vec![effect(kind, 100.0)]), &input);
         assert_eq!(out[..96 * 3], input[..96 * 3], "{kind:?}");
         assert_ne!(out, input);
-        assert_eq!(chain(vec![effect(kind, 100.0)]).effect_latency_samples(RATE), 0);
+        assert_eq!(
+            chain(vec![effect(kind, 100.0)]).effect_latency_samples(RATE),
+            0
+        );
     }
 }
 
@@ -186,7 +189,10 @@ fn every_reverb_is_about_as_loud_as_the_voice_at_full_amount() {
             };
             let wet = added(vec![reverb(config, 100.0)], &input);
             let change = level(&wet[96 * 3000..]) - level(&input[96 * 3000..]);
-            assert!(change.abs() < 4.0, "{style:?} at {decay_s} s: {change:+.1} dB");
+            assert!(
+                change.abs() < 4.0,
+                "{style:?} at {decay_s} s: {change:+.1} dB"
+            );
         }
     }
 }
@@ -214,7 +220,10 @@ fn a_reverb_is_wide_and_its_lows_are_not() {
             low[1].run(once)
         })
         .collect();
-    println!("in mono: all {lost:.2} dB, lows {:.2} dB", level(&lows) - db(mono(&lows)));
+    println!(
+        "in mono: all {lost:.2} dB, lows {:.2} dB",
+        level(&lows) - db(mono(&lows))
+    );
     let lost = level(&lows) - db(mono(&lows));
     assert!(lost < 0.6, "the lows lose {lost:.2} dB in mono");
 }
@@ -424,14 +433,23 @@ fn a_tail_goes_on_through_edits() {
                 .map(|w| (w[2] - w[0]).abs())
                 .fold(0.0, f32::max)
         };
-        assert!(jump(&b) < jump(&a) * 1.5, "{} against {}", jump(&b), jump(&a));
+        assert!(
+            jump(&b) < jump(&a) * 1.5,
+            "{} against {}",
+            jump(&b),
+            jump(&a)
+        );
         let (a, b) = (level(&a[..960]), level(&b[..960]));
         assert!((a - b).abs() < 1.5, "from {a:.1} to {b:.1} dB");
     }
     // The gain before it is not a part of it.
     let mut processor = processor(vec![gain(0.0), reverb(config, 50.0)]);
     play(&mut processor, &voice(1000, -20.0));
-    processor.replace(chain(vec![gain(6.0), reverb(config, 50.0)]).prepare(RATE).unwrap());
+    processor.replace(
+        chain(vec![gain(6.0), reverb(config, 50.0)])
+            .prepare(RATE)
+            .unwrap(),
+    );
     assert!(level(&play(&mut processor, &silence(50))) > -45.0);
 }
 
@@ -457,7 +475,12 @@ fn next_to_each_other_they_can_both_hear_the_voice() {
         vec![delay(plain(), 100.0), off, second]
     };
     let after = |parallel| level(&added(space(parallel), &input)[96 * 150..96 * 200]);
-    assert!(after(false) > after(true) + 12.0, "{} {}", after(false), after(true));
+    assert!(
+        after(false) > after(true) + 12.0,
+        "{} {}",
+        after(false),
+        after(true)
+    );
     // And side by side the order does not matter.
     let mut first = space(true);
     first[0].parallel = true;
@@ -488,12 +511,18 @@ fn the_doubler_is_in_tune_with_itself_and_holds_in_mono() {
         periods.sort_by(f64::total_cmp);
         let measured = f64::from(RATE) / periods[periods.len() / 2];
         let cents = 1200.0 * (measured / hz).log2();
-        assert!((cents - sign * 8.0).abs() < 2.0, "side {of}: {cents:+.1} cents");
+        assert!(
+            (cents - sign * 8.0).abs() < 2.0,
+            "side {of}: {cents:+.1} cents"
+        );
     }
     // From one speaker a doubled voice is neither thinner nor much louder.
     let input = voice(4000, -20.0);
     for mix in [35.0, 60.0, 100.0] {
-        let out = play(&mut processor(vec![effect(EffectKind::Doubler, mix)]), &input);
+        let out = play(
+            &mut processor(vec![effect(EffectKind::Doubler, mix)]),
+            &input,
+        );
         let change = db(mono(&out[96_000..])) - db(mono(&input[96_000..]));
         println!("doubler at {mix}% in mono: {change:+.2} dB");
         assert!((-0.5..3.0).contains(&change), "{change:+.2} dB at {mix}%");
@@ -556,7 +585,10 @@ fn dragging_a_control_makes_no_clicks() {
         }
         let wet: Vec<f32> = out.iter().zip(&tone).map(|(o, i)| o - i).collect();
         let moving = jump(&wet[48_000..]);
-        assert!(moving < still.max(0.0004) * 6.0, "{kind:?}: {moving} against {still}");
+        assert!(
+            moving < still.max(0.0004) * 6.0,
+            "{kind:?}: {moving} against {still}"
+        );
     }
 }
 
@@ -589,7 +621,14 @@ fn settings_out_of_range_never_reach_the_audio() {
     }
     // Chains from before these existed read and write as they did.
     let old = serde_json::to_value(EffectConfig::default()).unwrap();
-    for name in ["reverb", "delay", "doubler", "saturation", "parallel", "character"] {
+    for name in [
+        "reverb",
+        "delay",
+        "doubler",
+        "saturation",
+        "parallel",
+        "character",
+    ] {
         assert!(old.get(name).is_none(), "{name}");
     }
 }

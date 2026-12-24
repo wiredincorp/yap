@@ -193,8 +193,7 @@ impl Saturator {
                     for sample in samples {
                         let x = *sample * self.push;
                         let bent = self.bend(side, x);
-                        *sample =
-                            (CONSOLE_SHARE * bent + (1.0 - CONSOLE_SHARE) * x) * self.level;
+                        *sample = (CONSOLE_SHARE * bent + (1.0 - CONSOLE_SHARE) * x) * self.level;
                     }
                 }
                 SaturationStyle::Tape => {
@@ -372,7 +371,10 @@ mod tests {
                 }
             }
         }
-        println!("folded back: {:.1} dB at 1.2 kHz, {:.1} dB at 5 kHz", worst[0], worst[1]);
+        println!(
+            "folded back: {:.1} dB at 1.2 kHz, {:.1} dB at 5 kHz",
+            worst[0], worst[1]
+        );
         assert!(worst[0] < -70.0, "{worst:?}");
         assert!(worst[1] < -50.0, "{worst:?}");
     }

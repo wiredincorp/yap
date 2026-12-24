@@ -47,7 +47,11 @@ fn switching_between_them_keeps_the_volume() {
         let out = play(&chain.config(), &input);
         let off = loudness(&out) - reference;
         let peak = out.iter().fold(0.0f32, |peak, x| peak.max(x.abs()));
-        println!("{:<11} {off:+.2} LU, peak {:.1} dB", chain.name, 20.0 * peak.log10());
+        println!(
+            "{:<11} {off:+.2} LU, peak {:.1} dB",
+            chain.name,
+            20.0 * peak.log10()
+        );
         assert!(off.abs() <= 1.0, "{}: {off:+.2} LU", chain.name);
         // The limiter is last and holds.
         assert!(peak <= 0.892, "{}: {peak}", chain.name);

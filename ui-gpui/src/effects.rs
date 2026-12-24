@@ -6,9 +6,7 @@ use std::time::{Duration, Instant};
 use gpui::{AnyElement, Context, Div, MouseButton, div, prelude::*};
 
 use crate::app::{ChainTarget, EditTarget, YapApp};
-use crate::chain_types::{
-    Character, EffectConfig, EffectKind, Note, ReverbStyle, SaturationStyle,
-};
+use crate::chain_types::{Character, EffectConfig, EffectKind, Note, ReverbStyle, SaturationStyle};
 use crate::controls::render_reduction;
 use crate::eq_canvas::format_freq;
 use crate::eq_editor::SLOPES;
@@ -37,7 +35,11 @@ const NOISE_MODES: [(&str, &str); 3] = [
 
 /// How a compressor behaves: name and what that means.
 const CHARACTERS: [(Character, &str, &str); 4] = [
-    (Character::Clean, "Clean", "Does just what its settings say."),
+    (
+        Character::Clean,
+        "Clean",
+        "Does just what its settings say.",
+    ),
     (
         Character::Smooth,
         "Smooth",
@@ -160,7 +162,11 @@ pub fn effect_summary(effect: &EffectConfig) -> String {
         EffectKind::Saturation => {
             let saturation = effect.saturation.unwrap_or_default();
             let style = SATURATIONS.iter().find(|s| s.0 == saturation.style);
-            format!("{}, {:.0} dB", style.map_or("", |s| s.1), saturation.drive_db)
+            format!(
+                "{}, {:.0} dB",
+                style.map_or("", |s| s.1),
+                saturation.drive_db
+            )
         }
         EffectKind::NoiseSuppression => NOISE_MODES[noise_mode(effect)].0.into(),
         EffectKind::Plugin => effect
@@ -211,7 +217,10 @@ fn controls(effect: &EffectConfig) -> (Named, Named) {
         EffectKind::Saturation => {
             const MAIN: Named = &[(Param::Drive, "Drive"), (Param::Mix, "Amount")];
             if effect.saturation.unwrap_or_default().style == SaturationStyle::Exciter {
-                (MAIN, &[(Param::Focus, "Highs from"), (Param::Gain, "Output")])
+                (
+                    MAIN,
+                    &[(Param::Focus, "Highs from"), (Param::Gain, "Output")],
+                )
             } else {
                 (MAIN, &[(Param::Gain, "Output")])
             }
@@ -543,8 +552,8 @@ impl YapApp {
                     },
                 );
                 let owner = target.clone();
-                let row = row
-                        .gap_2()
+                let row =
+                    row.gap_2()
                         .items_center()
                         .flex_wrap()
                         .justify_center()
@@ -957,7 +966,9 @@ mod tests {
     fn a_tempo_is_the_mean_of_the_taps() {
         let start = Instant::now();
         let taps = |ms: &[u64]| -> Vec<Instant> {
-            ms.iter().map(|ms| start + Duration::from_millis(*ms)).collect()
+            ms.iter()
+                .map(|ms| start + Duration::from_millis(*ms))
+                .collect()
         };
         assert_eq!(tempo(&taps(&[])), None);
         assert_eq!(tempo(&taps(&[0])), None);

@@ -688,14 +688,9 @@ impl ChainConfig {
         }
         // Built-in stages below full amount keep their input here to blend
         // it back; a chain without any needs no buffer.
-        let dry = if stages
-            .iter()
-            .zip(wet)
-            .any(|(stage, wet)| {
-                wet < 1.0
-                    && !matches!(stage, Stage::Bypass | Stage::Plugin(_) | Stage::Space(_))
-            })
-        {
+        let dry = if stages.iter().zip(wet).any(|(stage, wet)| {
+            wet < 1.0 && !matches!(stage, Stage::Bypass | Stage::Plugin(_) | Stage::Space(_))
+        }) {
             touched(MAX_BLOCK_FRAMES * 2)
         } else {
             Box::default()
@@ -1754,10 +1749,7 @@ impl PreparedChain {
                 && data.dry.len() >= frames * 2
                 && !matches!(
                     data.stages[index],
-                    Stage::Bypass
-                        | Stage::Plugin(_)
-                        | Stage::Denoise(_)
-                        | Stage::Space(_)
+                    Stage::Bypass | Stage::Plugin(_) | Stage::Denoise(_) | Stage::Space(_)
                 );
             let scope = scope.filter(|scope| scope.stage == index);
             if scope.is_some() {
@@ -1797,8 +1789,7 @@ impl PreparedChain {
                     data.saturators[usize::from(*si)].process(left, right);
                 }
                 Stage::Character(ci) => {
-                    let (peak, reduction) =
-                        data.compressors[usize::from(*ci)].process(left, right);
+                    let (peak, reduction) = data.compressors[usize::from(*ci)].process(left, right);
                     meter.input = meter.input.max(peak);
                     meter.reduction_db = meter.reduction_db.max(reduction);
                 }

@@ -167,7 +167,11 @@ pub fn loudness(stereo: &[f32]) -> f64 {
             .iter()
             .filter(|b| **b > over)
             .fold((0.0, 0), |(sum, count), b| (sum + b, count + 1));
-        if count == 0 { 0.0 } else { sum / f64::from(count) }
+        if count == 0 {
+            0.0
+        } else {
+            sum / f64::from(count)
+        }
     };
     let gate = mean(1e-7) * 0.1;
     -0.691 + 10.0 * mean(gate.max(1e-7)).max(1e-12).log10()

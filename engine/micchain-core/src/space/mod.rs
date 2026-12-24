@@ -199,8 +199,6 @@ impl Ring {
         let b = self.get(from);
         let c = self.get(from.wrapping_sub(1));
         let d = self.get(from.wrapping_sub(2));
-        b + 0.5
-            * t
-            * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
+        b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
     }
 }

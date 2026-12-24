@@ -82,7 +82,13 @@ impl Compressor {
                 release * 6.0,
                 settings.knee_db.max(10.0),
             ),
-            Character::Punchy => (0.0, attack * 0.2, release * 0.7, release * 0.7, settings.knee_db),
+            Character::Punchy => (
+                0.0,
+                attack * 0.2,
+                release * 0.7,
+                release * 0.7,
+                settings.knee_db,
+            ),
             Character::Glue => (
                 coefficient(4.0),
                 attack.max(3.0),

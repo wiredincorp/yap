@@ -70,10 +70,7 @@ impl Settings {
         let angle = (1.0 - config.width / 100.0) * FRAC_PI_4;
         Self {
             semitones: config.cents / 100.0,
-            late: [
-                frames(config.spacing_ms),
-                frames(config.spacing_ms * LATER),
-            ],
+            late: [frames(config.spacing_ms), frames(config.spacing_ms * LATER)],
             near: angle.cos(),
             far: angle.sin(),
             low_cut: Filter::low_cut(config.low_cut_hz, rate as f32),
@@ -173,10 +170,7 @@ impl Doubler {
             self.near += steps[0];
             self.far += steps[1];
             let (a, b) = (early.buffer[index] as f32, late.buffer[index] as f32);
-            *frame = [
-                a * self.near + b * self.far,
-                b * self.near + a * self.far,
-            ];
+            *frame = [a * self.near + b * self.far, b * self.near + a * self.far];
         }
     }
 }

@@ -244,7 +244,9 @@ impl Delay {
             // Side to side, the voice enters on the left only and each echo
             // comes back on the other side.
             let into = [
-                voice[0] + (middle - voice[0]) * cross + self.feedback * (echo[0] + (echo[1] - echo[0]) * cross),
+                voice[0]
+                    + (middle - voice[0]) * cross
+                    + self.feedback * (echo[0] + (echo[1] - echo[0]) * cross),
                 voice[1] * (1.0 - cross) + self.feedback * (echo[1] + (echo[0] - echo[1]) * cross),
             ];
             let into = self.settings.low_cut.run(into);

@@ -368,7 +368,14 @@ mod tests {
         let names: Vec<_> = VOCAL_CHAINS.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(
             names,
-            ["Confession", "Lucid", "Sugar Rush", "Halo", "Heartbreak", "Orbit"]
+            [
+                "Confession",
+                "Lucid",
+                "Sugar Rush",
+                "Halo",
+                "Heartbreak",
+                "Orbit"
+            ]
         );
         for (index, chain) in VOCAL_CHAINS.iter().enumerate() {
             let effects = vocal_chain(index).effects;
