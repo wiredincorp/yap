@@ -15,13 +15,14 @@ use serde_json::json;
 
 use crate::app::{ChainTarget, YapApp};
 use crate::chain_types::{EffectConfig, EffectKind, Scale, TuneConfig};
+use crate::delay_card::ms;
 use crate::eq_canvas::{draw_line, fill_shape};
 use crate::icons::icon;
 use crate::key_detector::{Key, NOTES};
 use crate::menu::{Action, Item, MenuKind, item};
 use crate::scale::{dp, px};
 use crate::theme::{Palette, ThemeMode};
-use crate::ui::{button, id, text, title};
+use crate::ui::{button, id, quiet, text, title};
 use crate::values::{Param, ValueId};
 
 /// The looks: a name, and how fast each pulls to the note, in milliseconds.
@@ -29,6 +30,9 @@ pub const LOOKS: [(&str, f32); 3] = [("Natural", 60.0), ("Tight", 12.0), ("Robot
 
 /// The narrowest window with room for the note above the lane.
 const ROOMY: f32 = 960.0;
+
+/// From this many milliseconds on, a singer notices how late they are.
+const NOTICED: f32 = 15.0;
 
 /// How often the engine is asked what Tune does.
 const ASK: Duration = Duration::from_millis(25);
@@ -647,6 +651,7 @@ impl YapApp {
             .flex_none()
         });
 
+        let hearing = self.render_tune_hearing(target, index, &tune, cx, p);
         if compact {
             let ring = self.render_ring(target, index, &tune, cx, p);
             return div()
@@ -663,6 +668,7 @@ impl YapApp {
                 .child(hint("Click a note to leave it out.").text_center())
                 .child(knobs)
                 .children(slow.map(|words| words.text_center()))
+                .children(hearing)
                 .into_any_element();
         }
         // Beside the effects there is less room than the window suggests.
@@ -697,7 +703,93 @@ impl YapApp {
             })
             .children(slow)
             .child(knobs)
+            .children(hearing)
             .into_any_element()
+    }
+
+    /// Who hears which version, and how late the user hears themselves. Only
+    /// the microphone's Tune: nobody sings into an app.
+    fn render_tune_hearing(
+        &mut self,
+        target: &ChainTarget,
+        index: usize,
+        tune: &TuneConfig,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> Option<Div> {
+        if *target != ChainTarget::Mic {
+            return None;
+        }
+        let owner = target.clone();
+        let two = self.switch("tune-two", tune.two_versions, cx, p, move |this, on| {
+            this.update_effect(&owner, index, |effect| {
+                effect.tune.get_or_insert_default().two_versions = on;
+            });
+        });
+        let settings = &self.audio.settings;
+        let listens = settings.monitor_enabled;
+        let words = match (tune.two_versions, listens) {
+            (true, true) => "You hear the quick one. Others get a smoother one, 20 ms later.",
+            (true, false) => {
+                "Others get the smoother one. Listen to yourself to hear the quick one."
+            }
+            (false, _) => "Quick for you, smoother for others.",
+        };
+        let versions = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .min_w_0()
+            .child(two)
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(text("Separate versions", 12.5, p.text_primary))
+                    .child(text(words, 12.0, p.text_secondary)),
+            );
+        let late = self.delay.as_ref().and_then(|delay| delay.monitor_ms);
+        let late = late.filter(|_| listens && self.is_running());
+        let capture = self.audio.streams.as_ref().map(|streams| &streams.capture);
+        // Windows takes most of the time, and this interface can do without.
+        let quicker = late.is_some_and(|late| late > NOTICED)
+            && !settings.monitor_direct
+            && capture.is_some_and(|capture| capture.asio_driver.is_some());
+        let hears = late.map(|late| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    text(
+                        format!("You hear yourself in {}", ms(late)),
+                        12.0,
+                        p.text_secondary,
+                    )
+                    .whitespace_nowrap(),
+                )
+                .when(quicker, |el| {
+                    el.child(
+                        quiet("tune-quicker", p)
+                            .h(px(24.0))
+                            .px(px(6.0))
+                            .child(text("Make it quicker", 12.0, p.accent).whitespace_nowrap())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.play_monitor_directly(true);
+                                cx.notify();
+                            })),
+                    )
+                })
+        });
+        let row = div().flex_none().flex().gap_3();
+        let row = if self.width >= ROOMY {
+            row.items_center().justify_between()
+        } else {
+            row.flex_col().items_start()
+        };
+        Some(row.child(versions).children(hears))
     }
 
     /// "24 cents low", "pulled up".

@@ -13,6 +13,18 @@
   5 ms for a low voice, 2 to 3 for a higher one, and next to nothing the rest of the time.
 - **Only if you sing.** Tune is off until you turn on **Singing** in **Settings › Appearance** or
   search for it. The setup guide now asks what you use yap for and hides the rest.
+- **Separate versions for you and your listeners.** Turn it on and you hear the quick Tune, so
+  singing feels right, while others get a smoother one 20 ms later. It starts notes on pitch and
+  leaves speech alone. Plugins after Tune are then heard by others only.
+
+### Hear yourself without the wait
+
+- **Straight through your interface.** With an ASIO interface, yap can play your voice to its
+  headphones through the interface's own driver, not Windows. On an EVO 8 that took 5 ms, where
+  Windows took 39. Turn it on in **Settings › Output**, or on the Tune page when yap sees that
+  you'd notice. Effects on what you hear don't apply to your voice there.
+- **An honest "Hearing yourself".** The figure under the delay now counts the effects you hear
+  and the headphone path too.
 
 ### Nothing twice
 

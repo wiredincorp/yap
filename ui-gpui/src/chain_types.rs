@@ -44,6 +44,9 @@ pub struct TuneConfig {
     pub notes: u16,
     /// Notes that pass as they are sung.
     pub through: u16,
+    /// The user hears a quick version, and others a careful one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub two_versions: bool,
 }
 
 impl Default for TuneConfig {
@@ -54,6 +57,7 @@ impl Default for TuneConfig {
             scale: Scale::Chromatic,
             notes: 0x0fff,
             through: 0,
+            two_versions: false,
         }
     }
 }

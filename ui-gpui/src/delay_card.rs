@@ -26,7 +26,7 @@ pub struct Delay {
     cable_measured: bool,
     effects: Vec<EffectDelay>,
     /// From the mic to the user's own headphones, while they hear themselves.
-    monitor_ms: Option<f32>,
+    pub monitor_ms: Option<f32>,
     converted: bool,
 }
 
@@ -82,7 +82,7 @@ impl Delay {
     }
 }
 
-fn ms(value: f32) -> String {
+pub fn ms(value: f32) -> String {
     format!("{value:.1} ms")
 }
 
@@ -201,7 +201,7 @@ impl YapApp {
 
     pub fn hover_delay(&mut self, over: bool, cx: &mut Context<Self>) {
         self.delay_hovered = over;
-        if over {
+        if over && !self.tune.is_shown() {
             // Not what it was the last time.
             self.delay = None;
         }

@@ -1340,7 +1340,8 @@ impl YapApp {
         }
         // At once when the pointer gets there, and only while it stays.
         let every = if self.delay.is_none() { 60 } else { 500 };
-        if self.delay_hovered && self.is_running() && due(&mut self.asked_delay, every) {
+        let wanted = self.delay_hovered || self.tune.is_shown();
+        if wanted && self.is_running() && due(&mut self.asked_delay, every) {
             self.engine.request("delay", "audio.delay", json!({}));
         }
         let board = self.tab == MainTab::Soundboard && !self.settings_open;
@@ -1373,6 +1374,12 @@ impl YapApp {
         let on = !self.audio.settings.monitor_enabled;
         self.audio.settings.monitor_enabled = on;
         self.configure(json!({ "monitorEnabled": on }));
+    }
+
+    /// Hears the user through the interface's own driver, or through Windows.
+    pub fn play_monitor_directly(&mut self, on: bool) {
+        self.audio.settings.monitor_direct = on;
+        self.configure(json!({ "monitorDirect": on }));
     }
 
     pub fn default_device(&self, flow: &str) -> Option<&AudioDeviceInfo> {

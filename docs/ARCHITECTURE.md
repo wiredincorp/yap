@@ -365,6 +365,28 @@ docs/                      This document
   setting from an atomic once per buffer and copies into a buffer allocated
   before the stream starts, only while a monitor is attached, so changing it
   reopens nothing.
+- Two versions of Tune (`tune.twoVersions` on the effect, default false): the
+  chain runs the careful version, 20 ms late, and the monitor hears a branch
+  of its own with the quick one. The branch (`PreparedChainData::heard`) is
+  the same chain with the plugins, noise suppressors and pitch changes turned
+  off, because a plugin instance can't run twice. It starts from a copy of the
+  block taken just before Tune, or for `skipSlow` before the first slow effect
+  if that comes earlier, so effects before Tune run once and are heard by
+  both, and plugins after it only by others. The microphone's `ChainProcessor`
+  owns the branch's processor from the start; chain updates bring its next
+  chain, and the old one goes back through the same retire queue. Without a
+  monitor, or with `micOnly`, the branch doesn't run.
+- Direct monitor (engines with `audio.monitorDirect.v1`): with
+  `monitorDirect`, an input on ASIO also opens the outputs that belong to the
+  monitor's headphones, on the same driver, and the callback that reads the
+  mic writes the monitor's mix to them (`passthrough::direct`). What Windows
+  plays on the same headphones is added by the interface. Headphones behind the headphone path are reached themselves, so its
+  effects don't apply. `streams.capture.direct` says which device it is, and
+  `directRefused` why the driver didn't open them; the Windows monitor then
+  plays as before. Turning the setting on or off reopens the input, turning
+  the monitor on or off doesn't. `audio.delay`'s `monitorMs` covers the way to
+  the user's ears: the monitor's path, the effects heard there, and the
+  headphone path when the voice goes through it.
 - The headphone path captures a spare virtual cable by loopback, runs the
   headphone chain (built-in effects only) and plays on the headphones. With
   `headphones.routeWindowsOutput`, the engine makes the cable the Windows
