@@ -33,28 +33,16 @@ const NOISE_MODES: [(&str, &str); 3] = [
     ),
 ];
 
-/// How a compressor behaves: name and what that means.
-const CHARACTERS: [(Character, &str, &str); 4] = [
-    (
-        Character::Clean,
-        "Clean",
-        "Does just what its settings say.",
-    ),
-    (
-        Character::Smooth,
-        "Smooth",
-        "Follows loudness and lets go slowly. Good for singing.",
-    ),
-    (
-        Character::Punchy,
-        "Punchy",
-        "Grabs peaks at once, with a little grit.",
-    ),
-    (
-        Character::Glue,
-        "Glue",
-        "Holds on through a phrase, so it sits together.",
-    ),
+/// How a compressor behaves. No words under it: the meter needs the room.
+const CHARACTERS: [(Character, &str); 4] = [
+    // Does just what its settings say.
+    (Character::Clean, "Clean"),
+    // Follows loudness and lets go slowly.
+    (Character::Smooth, "Smooth"),
+    // Grabs peaks at once, with a little grit.
+    (Character::Punchy, "Punchy"),
+    // Holds on through a phrase.
+    (Character::Glue, "Glue"),
 ];
 
 const REVERBS: [(ReverbStyle, &str, &str); 3] = [
@@ -579,12 +567,7 @@ impl YapApp {
                         });
                     },
                 );
-                Some(
-                    stacked()
-                        .child(row)
-                        .child(characters)
-                        .child(note(CHARACTERS[active.unwrap_or(0)].2, p)),
-                )
+                Some(stacked().child(row).child(characters))
             }
             EffectKind::Reverb => {
                 let style = effect.reverb.unwrap_or_default().style;
