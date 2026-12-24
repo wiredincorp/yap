@@ -267,6 +267,7 @@ impl YapApp {
                 switch,
                 p,
             ))
+            .children(self.render_tune_left(cx, p))
         });
         let window = section("Window", p)
             // The title bar and backdrop belong to Windows; tell it once chosen.

@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     1. Unless -SkipBuild: runs ../build.ps1 -Configuration Release (engine + app + tests).
-    2. Copies yap.exe and yap-engine.exe to dist\stage.
+    2. Copies yap.exe and yap-engine.exe to dist\stage, and Tune if asked.
     3. Compiles installer\yap.iss with Inno Setup's ISCC.exe.
 
     The installer does not install the kernel driver, bundle a vendor cable or
@@ -15,13 +15,16 @@
     ./installer/build-installer.ps1 -SkipBuild       # reuse an existing Release build
     ./installer/build-installer.ps1 -StageOnly       # stop after staging (no Inno Setup needed)
     ./installer/build-installer.ps1 -IsccPath 'C:\tools\Inno Setup 7\ISCC.exe'
+    ./installer/build-installer.ps1 -TuneFolder <folder with yap_tune.dll and its LICENSE>
 #>
 [CmdletBinding()]
 param(
     [switch]$SkipBuild,
     [switch]$SkipTests,
     [switch]$StageOnly,
-    [string]$IsccPath
+    [string]$IsccPath,
+    # Tune is a separate module with its own licence. yap works without it.
+    [string]$TuneFolder
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,6 +75,13 @@ foreach ($name in 'yap.exe', 'yap-engine.exe') {
     Copy-Item $built $stage
 }
 Write-Host "Staged yap.exe and yap-engine.exe into $stage"
+if ($TuneFolder) {
+    $licenses = New-Item -ItemType Directory -Force (Join-Path $stage 'licenses')
+    Copy-Item (Join-Path $TuneFolder 'yap_tune.dll') $stage
+    Copy-Item (Join-Path $TuneFolder 'LICENSE') (Join-Path $licenses 'LICENSE-TUNE')
+    Write-Host 'Staged Tune.'
+}
+else { Write-Host 'Without Tune: no -TuneFolder given.' }
 
 if ($StageOnly) { return }
 

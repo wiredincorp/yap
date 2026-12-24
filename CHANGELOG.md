@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Tune
+
+- **Tune keeps your voice on the right notes, live.** Pick **Natural**, **Tight** or **Robot**,
+  choose the key or let yap take it from the music, and sing. **Speed** sets how fast it pulls,
+  **Amount** how far.
+- **See what you sing.** Your notes and what others hear scroll past together. In a small window
+  they become a ring. Click a note to leave it out, or right-click to let it through untouched.
+- **As late as it has to be.** Tune waits for about half a wave of your voice while it corrects:
+  5 ms for a low voice, 2 to 3 for a higher one, and next to nothing the rest of the time.
+- **Only if you sing.** Tune is off until you turn on **Singing** in **Settings › Appearance** or
+  search for it. The setup guide now asks what you use yap for and hides the rest.
+
 ### Nothing twice
 
 - **Apps are heard once.** An app you raise in the mixer went on playing on its own output, so

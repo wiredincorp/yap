@@ -416,6 +416,57 @@ impl YapApp {
             .set("Singing", json!(if on { "on" } else { "off" }));
     }
 
+    /// Every Tune effect there is, last first, so each can be removed in turn.
+    fn tunes(&self) -> Vec<(ChainTarget, usize)> {
+        let channels = self.channels.channels.iter();
+        std::iter::once(ChainTarget::Mic)
+            .chain(channels.map(|c| ChainTarget::Channel(c.id.clone())))
+            .flat_map(|target| {
+                let effects = &self.chain(&target).effects;
+                let tunes = (0..effects.len())
+                    .rev()
+                    .filter(|i| effects[*i].kind == EffectKind::Tune);
+                let tunes: Vec<_> = tunes.map(|i| (target.clone(), i)).collect();
+                tunes
+            })
+            .collect()
+    }
+
+    /// Turning Singing off changes nothing that is heard. If Tune is still
+    /// used, this says so and offers to remove it.
+    pub fn render_tune_left(&self, cx: &mut Context<Self>, p: Palette) -> Option<Div> {
+        if self.sings() || self.tunes().is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .min_h(px(40.0))
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    text(
+                        "Tune is still in your effects and keeps working.",
+                        12.5,
+                        p.text_secondary,
+                    )
+                    .flex_1()
+                    .min_w_0(),
+                )
+                .child(
+                    button("remove-tune", p)
+                        .flex_none()
+                        .child("Remove Tune")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            for (target, index) in this.tunes() {
+                                this.remove_effect(&target, index, -1.0);
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
     pub fn ask_about_tune(&mut self) {
         let view = &mut self.tune;
         let Some((target, index)) = view.shown.clone() else {
@@ -554,6 +605,17 @@ impl YapApp {
                 if compact { 66.0 } else { 78.0 },
             ));
         let hint = |words: &'static str| text(words, 12.0, p.text_tertiary).flex_none();
+        // Nothing else in yap delays the voice as much, and Tune is for live use.
+        let slow = self.chain(target).effects.iter();
+        let slow = slow.filter(|e| e.enabled).any(|e| e.high_quality);
+        let slow = slow.then(|| {
+            text(
+                "Noise suppression is on High quality, which delays your voice by 55 ms. For singing, choose another.",
+                12.0,
+                p.amber,
+            )
+            .flex_none()
+        });
 
         if compact {
             let ring = self.render_ring(target, index, &tune, cx, p);
@@ -570,6 +632,7 @@ impl YapApp {
                 .child(ring)
                 .child(hint("Click a note to leave it out.").text_center())
                 .child(knobs)
+                .children(slow.map(|words| words.text_center()))
                 .into_any_element();
         }
         let head = div()
@@ -592,6 +655,7 @@ impl YapApp {
             .child(hint(
                 "Click a note to leave it out. Right-click to let it through untouched.",
             ))
+            .children(slow)
             .child(knobs)
             .into_any_element()
     }
