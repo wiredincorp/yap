@@ -64,6 +64,7 @@ use crate::pcm::SampleFormat;
 use crate::resample::{DriftResampler, TAPS};
 
 mod cable_output;
+mod direct;
 pub mod trials;
 
 pub(crate) use cable_output::device_format;
@@ -125,6 +126,12 @@ pub struct PassthroughConfig {
     /// Audio kept in reserve beyond the worst case seen, in milliseconds.
     /// `None` uses the default; only diagnostics set it.
     pub margin_ms: Option<f32>,
+    /// The playback endpoint ID of headphones the monitor should reach
+    /// through the input's own ASIO driver, past Windows. The driver's outputs
+    /// are opened with the input, and stay silent until
+    /// [`Passthrough::attach_direct_monitor`]. When that isn't possible the
+    /// input runs without them; see [`StreamInfo::direct`].
+    pub direct_monitor: Option<String>,
     /// How the delay is worked out when the main output is a virtual cable.
     pub cable_delay: CableDelay,
     /// Initial output gain, linear.
@@ -168,10 +175,28 @@ pub struct StreamInfo {
     /// Why exclusive mode was asked for but not used; the stream is shared.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exclusive_fallback: Option<String>,
+    /// The headphones this ASIO input can play to directly, when
+    /// [`PassthroughConfig::direct_monitor`] asked for them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct: Option<DirectOutput>,
+    /// Why it can't, when they were asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct_refused: Option<String>,
     /// For a virtual cable's playback side, the endpoint ID of its recording
     /// side, which other apps use as a microphone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cable_recording: Option<String>,
+}
+
+/// Headphones on the outputs of the input's own ASIO driver.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectOutput {
+    pub device_id: String,
+    pub device_name: String,
+    /// From the microphone to the headphones, as the driver reports it for
+    /// the buffers in use: both of them and its converters.
+    pub latency_ms: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -474,8 +499,25 @@ impl Shared {
 /// A second output fed from the same capture and the same processed chain.
 /// Owned by the capture thread while attached.
 struct Tap {
-    feed: Feed,
+    way: Way,
     shared: Arc<Shared>,
+}
+
+/// How a monitor's sound gets to its device.
+enum Way {
+    /// To a render thread of its own, through a ring.
+    Feed(Feed),
+    /// Out in the ASIO buffer being filled now.
+    Direct(direct::DirectOut),
+}
+
+impl Tap {
+    fn push(&mut self, stereo: &[f32], time: Option<(u64, u64)>) {
+        match &mut self.way {
+            Way::Feed(feed) => feed.push(stereo, time, &self.shared),
+            Way::Direct(out) => out.push(stereo),
+        }
+    }
 }
 
 enum TapCommand {
@@ -521,8 +563,22 @@ impl Taps {
     fn take(&mut self, commands: &mut Consumer<TapCommand>, processor: &mut ChainProcessor) {
         while let Ok(command) = commands.pop() {
             let old: Option<Box<dyn Send>> = match command {
-                TapCommand::Attach(new) => self.monitor.replace(new).map(|old| old as _),
-                TapCommand::Detach => self.monitor.take().map(|old| old as _),
+                TapCommand::Attach(mut new) => {
+                    if let (Way::Direct(new), Some(Way::Direct(old))) =
+                        (&mut new.way, self.monitor.as_ref().map(|tap| &tap.way))
+                    {
+                        new.go_on_from(old);
+                    }
+                    self.monitor.replace(new).map(|old| old as _)
+                }
+                TapCommand::Detach => match self.monitor.as_mut().map(|tap| &mut tap.way) {
+                    // It fades out first; see `play_direct`.
+                    Some(Way::Direct(out)) => {
+                        out.leave();
+                        None
+                    }
+                    _ => self.monitor.take().map(|old| old as _),
+                },
                 TapCommand::AttachMix(new) => {
                     if let Some(index) = self.mixes.iter().position(|tap| tap.id == new.id) {
                         Some(std::mem::replace(&mut self.mixes[index], new) as _)
@@ -542,6 +598,21 @@ impl Taps {
             if let Some(old) = old {
                 processor.retire(Retired::Other(old));
             }
+        }
+    }
+
+    /// Plays a direct monitor in the driver's outputs, which are silent
+    /// without one. Called once everything of this block was pushed.
+    fn play_direct(&mut self, outputs: &mut [&mut [f32]], processor: &mut ChainProcessor) {
+        let Some(tap) = &mut self.monitor else { return };
+        let Way::Direct(out) = &mut tap.way else {
+            return;
+        };
+        out.play(outputs, &tap.shared);
+        if out.left()
+            && let Some(old) = self.monitor.take()
+        {
+            processor.retire(Retired::Other(old));
         }
     }
 
@@ -788,6 +859,7 @@ impl Passthrough {
                 driver: config.asio_driver.clone(),
                 long_buffer: config.asio_long_buffer,
                 buffer: config.asio_buffer,
+                direct: config.direct_monitor.clone(),
             };
             spawn_stream_thread("micchain-capture", move || {
                 capture_thread(
@@ -1174,13 +1246,50 @@ impl Passthrough {
         let shared = Arc::clone(&monitor.shared);
         if self
             .taps
-            .push(TapCommand::Attach(Box::new(Tap { feed, shared })))
+            .push(TapCommand::Attach(Box::new(Tap {
+                way: Way::Feed(feed),
+                shared,
+            })))
             .is_err()
         {
             close_output(monitor);
             return Err(AudioError::new("the monitor output could not be attached"));
         }
         self.monitor = Some(monitor);
+        Ok(())
+    }
+
+    /// Plays the monitor through the input's own ASIO driver, in place of any
+    /// other monitor. Only with [`StreamInfo::direct`]; opens nothing.
+    pub fn attach_direct_monitor(&mut self, gain: f32) -> Result<(), AudioError> {
+        let capture = &self.info.capture;
+        let Some(direct) = capture.direct.clone() else {
+            return Err(AudioError::new("the input can't play to your headphones"));
+        };
+        let info = StreamInfo {
+            device_id: direct.device_id,
+            device_name: direct.device_name,
+            channels: ENGINE_CHANNELS as u16,
+            stream_latency_ms: direct.latency_ms,
+            ..capture.clone()
+        };
+        self.detach_monitor();
+        let shared = Arc::new(Shared::new(gain.max(0.0), false));
+        shared
+            .delay_bits
+            .store(direct.latency_ms.to_bits(), Ordering::Relaxed);
+        let out = direct::DirectOut::new(info.period_frames as usize, info.sample_rate);
+        self.taps
+            .push(TapCommand::Attach(Box::new(Tap {
+                way: Way::Direct(out),
+                shared: Arc::clone(&shared),
+            })))
+            .map_err(|_| AudioError::new("the monitor output could not be attached"))?;
+        self.monitor = Some(Monitor {
+            shared,
+            info,
+            thread: None,
+        });
         Ok(())
     }
 
@@ -2245,6 +2354,8 @@ fn open_stream(
                 exclusive: is_exclusive,
                 asio_driver: None,
                 asio_fallback: None,
+                direct: None,
+                direct_refused: None,
                 asio_tried: None,
                 asio_buffer: None,
                 exclusive_fallback,
@@ -2422,6 +2533,8 @@ struct AsioChoice {
     long_buffer: bool,
     /// Which of the driver's buffer sizes to ask for.
     buffer: asio::BufferChoice,
+    /// The playback endpoint whose outputs to open along with the input.
+    direct: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2674,7 +2787,7 @@ fn run_capture(
                         None => {
                             if let Some(tap) = &mut taps.monitor {
                                 let heard = early.map_or(&*stereo, |early| &*early);
-                                tap.feed.push(heard, timed, &tap.shared);
+                                tap.push(heard, timed);
                             }
                         }
                     }
@@ -2765,12 +2878,12 @@ fn find_driver<'a>(drivers: &'a [asio::DriverEntry], name: &str) -> Option<&'a a
         .find(|driver| driver.name.eq_ignore_ascii_case(name.trim()))
 }
 
-/// The 0-based driver input an endpoint starts at. The endpoint's label
+/// The 0-based driver channel an endpoint starts at. The endpoint's label
 /// names its first channel: "Loop-back 1/2 (Audient EVO8)" starts at the
 /// input called "Loop-back 1 (L)", which on that interface is the fifth.
 /// Without a matching name, the number alone counts: "Analogue 1 + 2
 /// (Focusrite USB Audio)" starts at input 1, which a Focusrite confirmed.
-fn first_input(endpoint_name: &str, inputs: &[asio::ChannelEntry]) -> usize {
+fn first_channel(endpoint_name: &str, channels: &[asio::ChannelEntry]) -> usize {
     let label = endpoint_name.split(" (").next().unwrap_or(endpoint_name);
     // "Mic | Line 3/4" is "Mic | Line" and 3.
     let split = |text: &str| -> (String, Option<usize>) {
@@ -2784,10 +2897,10 @@ fn first_input(endpoint_name: &str, inputs: &[asio::ChannelEntry]) -> usize {
         (text[..at].trim().to_lowercase(), number)
     };
     let (stem, number) = split(label);
-    let named = inputs.iter().position(|input| {
-        let name = input.name.to_lowercase();
-        let (_, input_number) = split(&input.name);
-        !stem.is_empty() && name.starts_with(&stem) && input_number == number
+    let named = channels.iter().position(|channel| {
+        let name = channel.name.to_lowercase();
+        let (_, channel_number) = split(&channel.name);
+        !stem.is_empty() && name.starts_with(&stem) && channel_number == number
     });
     named.unwrap_or_else(|| number.map_or(0, |n| n.saturating_sub(1)))
 }
@@ -2864,7 +2977,7 @@ fn asio_inputs(
     if available == 0 {
         return Err("the ASIO driver has no inputs".into());
     }
-    let mut first = first_input(endpoint_name, inputs);
+    let mut first = first_channel(endpoint_name, inputs);
     if chosen && first >= available {
         first = 0;
     }
@@ -2919,7 +3032,7 @@ fn asio_capture(
     on_failure: &Arc<dyn Fn(AudioError) + Send + Sync>,
 ) -> Result<(), String> {
     let _apartment = ComApartment::enter_single_threaded()?;
-    let driver = asio::Driver::open(&route.entry)?;
+    let mut driver = asio::Driver::open(&route.entry)?;
     let info = driver.info()?;
     let rate = info.sample_rate;
     if !(8_000.0..=768_000.0).contains(&rate) || rate.fract() != 0.0 {
@@ -2942,12 +3055,31 @@ fn asio_capture(
         channels,
         route.chosen,
     )?;
-    let config = asio::StreamConfig {
+    let mut config = asio::StreamConfig {
         rate,
         frames,
         inputs,
         outputs: Vec::new(),
     };
+    // The outputs are a bonus: without them the input runs as ever.
+    let (mut headphones, mut direct_refused) = (None, None);
+    if let Some(device_id) = &choice.direct {
+        let tried = direct::outputs(device_id, &route.entry, &info.outputs).and_then(
+            |(outputs, device_name)| {
+                config.outputs = outputs;
+                asio::AsioStream::create(driver, &config, Box::new(Idle))?;
+                Ok(device_name)
+            },
+        );
+        match tried {
+            Ok(device_name) => headphones = Some((device_id.clone(), device_name)),
+            Err(reason) => {
+                config.outputs.clear();
+                direct_refused = Some(reason);
+            }
+        }
+        driver = asio::Driver::open(&route.entry)?;
+    }
     // A driver that refuses these buffers does so now, while WASAPI can
     // still take over. The trial stream is never started, so dropping it
     // only disposes of its buffers.
@@ -2978,6 +3110,12 @@ fn asio_capture(
         asio_tried: None,
         asio_buffer: Some(state),
         exclusive_fallback: None,
+        direct: headphones.map(|(device_id, device_name)| DirectOutput {
+            device_id,
+            device_name,
+            latency_ms: (latencies.0 + latencies.1) as f32 * 1000.0 / rate as f32,
+        }),
+        direct_refused,
         cable_recording: None,
     }));
     let Ok(start) = go.recv() else {
@@ -3171,7 +3309,7 @@ struct AsioCapture {
 }
 
 impl asio::Process for AsioCapture {
-    fn process(&mut self, inputs: &[&[f32]], _outputs: &mut [&mut [f32]], now: Option<u64>) {
+    fn process(&mut self, inputs: &[&[f32]], outputs: &mut [&mut [f32]], now: Option<u64>) {
         self.taps.take(&mut self.commands, &mut self.processor);
         let frames = inputs
             .first()
@@ -3211,6 +3349,7 @@ impl asio::Process for AsioCapture {
             (checking, &*check_out),
             timed,
         );
+        self.taps.play_direct(outputs, &mut self.processor);
         self.feed.push(stereo, timed, &self.shared);
         self.shared
             .capture_frames
@@ -3243,7 +3382,7 @@ fn mix_into_taps(
                     } else {
                         piece
                     };
-                    tap.feed.push(out, time, &tap.shared);
+                    tap.push(out, time);
                 }
                 at += piece.len();
             }
@@ -4112,6 +4251,8 @@ mod tests {
             asio_tried: None,
             asio_buffer: None,
             exclusive_fallback: None,
+            direct: None,
+            direct_refused: None,
             cable_recording: None,
         }
     }
@@ -4164,6 +4305,7 @@ mod tests {
             driver: None,
             long_buffer,
             buffer,
+            ..Default::default()
         }
     }
 
@@ -4403,14 +4545,14 @@ mod tests {
             "Loop-back 1 (L)",
             "Loop-back 2 (R)",
         ]);
-        assert_eq!(first_input("Mic | Line 1/2 (Audient EVO8)", &evo8), 0);
-        assert_eq!(first_input("Mic | Line 3/4 (Audient EVO8)", &evo8), 2);
-        assert_eq!(first_input("Mic | Line 4 (Audient EVO8)", &evo8), 3);
-        assert_eq!(first_input("Loop-back 1/2 (Audient EVO8)", &evo8), 4);
-        assert_eq!(first_input("Loop-back 2 (Audient EVO8)", &evo8), 5);
+        assert_eq!(first_channel("Mic | Line 1/2 (Audient EVO8)", &evo8), 0);
+        assert_eq!(first_channel("Mic | Line 3/4 (Audient EVO8)", &evo8), 2);
+        assert_eq!(first_channel("Mic | Line 4 (Audient EVO8)", &evo8), 3);
+        assert_eq!(first_channel("Loop-back 1/2 (Audient EVO8)", &evo8), 4);
+        assert_eq!(first_channel("Loop-back 2 (Audient EVO8)", &evo8), 5);
         let focusrite = inputs(&["Mic/Line/Inst 1", "Mic/Line/Inst 2"]);
         assert_eq!(
-            first_input("Analogue 1 + 2 (3- Focusrite USB Audio)", &focusrite),
+            first_channel("Analogue 1 + 2 (3- Focusrite USB Audio)", &focusrite),
             0
         );
     }
@@ -5092,6 +5234,7 @@ mod tests {
             asio: true,
             asio_driver: None,
             asio_long_buffer: false,
+            direct_monitor: None,
             asio_buffer: Default::default(),
             margin_ms: Some(1.0),
             cable_delay: CableDelay::Estimate,

@@ -141,6 +141,10 @@ pub struct AudioSettings {
     /// delay, or the microphone alone. Less delay in the headphones for fewer
     /// effects heard there; the stream always gets the whole chain.
     pub monitor_tap: MonitorTap,
+    /// Play the monitor through the input's own ASIO driver when the
+    /// headphones are on the same interface: a few milliseconds in place of
+    /// Windows' twenty and more. The headphones' own effects don't apply.
+    pub monitor_direct: bool,
     /// `None` in files from before presets: the options then decide. Absent
     /// in a file means `None`, not the default of a fresh install.
     #[serde(default)]
@@ -373,6 +377,7 @@ impl Default for AudioSettings {
             monitor_enabled: false,
             monitor_device_id: None,
             monitor_tap: MonitorTap::FullChain,
+            monitor_direct: false,
             engine_preset: Some(EnginePreset::Auto),
             margin_ms: EngineOptions::AUTO.margin_ms,
             cable_delay: CableDelay::Estimate,
@@ -409,6 +414,7 @@ pub struct AudioSettingsPatch {
     #[serde(deserialize_with = "present")]
     pub monitor_device_id: Option<Option<String>>,
     pub monitor_tap: Option<MonitorTap>,
+    pub monitor_direct: Option<bool>,
     pub engine_preset: Option<EnginePreset>,
     pub margin_ms: Option<f32>,
     pub cable_delay: Option<CableDelay>,
@@ -541,6 +547,9 @@ impl AudioSettings {
         if let Some(tap) = patch.monitor_tap {
             self.monitor_tap = tap;
         }
+        if let Some(direct) = patch.monitor_direct {
+            self.monitor_direct = direct;
+        }
         if let Some(gain_db) = patch.gain_db {
             self.gain_db = gain_db;
         }
@@ -580,6 +589,7 @@ impl AudioSettings {
                 PatchEffect::Streams
             } else if self.monitor_enabled != before.monitor_enabled
                 || self.monitor_device_id != before.monitor_device_id
+                || self.monitor_direct != before.monitor_direct
             {
                 PatchEffect::Monitoring
             } else if *self != before {
@@ -614,6 +624,22 @@ impl AudioSettings {
             InputChannelMode::Mix => InputChannels::Mix,
             InputChannelMode::Stereo => InputChannels::Stereo,
         }
+    }
+
+    /// The playback endpoint the monitor should reach through the input's own
+    /// ASIO driver, or `None` when it shouldn't. `default` is Windows' default
+    /// output. What plays to the source of the headphone path is heard on its
+    /// headphones, so those are meant then.
+    pub fn direct_monitor<'a>(&'a self, default: Option<&'a str>) -> Option<&'a str> {
+        if !(self.monitor_direct && self.monitor_enabled && self.engine().asio) {
+            return None;
+        }
+        let device = self.monitor_device_id.as_deref().or(default)?;
+        let phones = &self.headphones;
+        if phones.enabled && phones.source_device_id.as_deref() == Some(device) {
+            return phones.output_device_id.as_deref();
+        }
+        Some(device)
     }
 
     /// The options the audio path runs with.
@@ -1413,6 +1439,35 @@ mod tests {
         settings.monitor_device_id = Some("headphones".into());
         save(&path, &settings).unwrap();
         assert_eq!(load(&path), (settings, None));
+    }
+
+    #[test]
+    fn a_direct_monitor_means_the_headphones_that_are_heard() {
+        let mut settings = AudioSettings {
+            monitor_enabled: true,
+            ..Default::default()
+        };
+        assert_eq!(settings.direct_monitor(Some("speakers")), None);
+        assert_eq!(
+            settings.apply(patch(r#"{"monitorDirect":true}"#)).unwrap(),
+            PatchEffect::Monitoring
+        );
+        assert_eq!(settings.direct_monitor(Some("speakers")), Some("speakers"));
+        assert_eq!(settings.direct_monitor(None), None);
+        settings.monitor_device_id = Some("phones".into());
+        assert_eq!(settings.direct_monitor(Some("speakers")), Some("phones"));
+        // Windows plays to a cable that yap plays on the headphones.
+        settings.monitor_device_id = None;
+        settings.headphones.enabled = true;
+        settings.headphones.source_device_id = Some("cable".into());
+        settings.headphones.output_device_id = Some("phones".into());
+        assert_eq!(settings.direct_monitor(Some("cable")), Some("phones"));
+        assert_eq!(settings.direct_monitor(Some("phones")), Some("phones"));
+        settings.monitor_enabled = false;
+        assert_eq!(settings.direct_monitor(Some("cable")), None);
+        settings.monitor_enabled = true;
+        settings.apply(patch(r#"{"asio":false}"#)).unwrap();
+        assert_eq!(settings.direct_monitor(Some("cable")), None);
     }
 
     #[test]

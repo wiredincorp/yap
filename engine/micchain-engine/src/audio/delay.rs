@@ -137,6 +137,8 @@ mod tests {
             asio_tried: None,
             asio_buffer: None,
             exclusive_fallback: None,
+            direct: None,
+            direct_refused: None,
             cable_recording: None,
         }
     }
