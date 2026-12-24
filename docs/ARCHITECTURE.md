@@ -388,7 +388,15 @@ docs/                      This document
   the monitor, app groups not. Levels are atomics the audio thread ramps
   across a piece; the monitor's mix has a buffer made with the bus's player.
   Saved in `channels.json` (`stream`/`monitor` per channel, `mic`). Design:
-  [ADR 0002](adr/0002-monitor-and-stream-mix.md).
+  [ADR 0002](adr/0002-monitor-and-stream-mix.md). An app is held out of a mix
+  whose listeners hear it already: `held` on the channel, worked out in
+  `once.rs`. `tools/double-probe.py` counts how often a sound arrives.
+- One app, one entry: a program that is only a part of the app that started it
+  (`discord_media.exe`, `steamwebhelper.exe`, a WebView2) goes by the name of
+  that app everywhere, for its sound is in the app's recording already.
+  `same_app.rs` has the rule: the app's folder, its name and its maker. What an
+  app merely opened, such as a game or a browser, stays apart. Helpers shared by
+  themselves before are taken in by their app at startup (`app_strips::merge`).
 - The user's own mixes (engines with `mixes.user.v1`): up to four more mixes,
   each with a level for the mic and every channel and up to four outputs of
   its own, opened like the monitor (shared mode, fed from the capture thread,

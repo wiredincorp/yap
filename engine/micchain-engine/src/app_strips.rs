@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use crate::channels::{ChannelPatch, Channels, DEFAULT_GROUP};
-use crate::sounds::AppAudio;
+use crate::sounds::{AppAudio, TakenIn};
 
 /// Shares an app at these levels, or changes them once it is shared. They are
 /// in place before any of its sound arrives, so it never starts out loud.
@@ -35,6 +35,9 @@ pub fn share(
         Some(id) => id,
         None => make_room(channels, apps, &HashSet::new(), &route.name, None)?,
     };
+    if !route.enabled {
+        channels.hold_unseen(&id);
+    }
     channels.set(ChannelPatch {
         id: id.clone(),
         stream,
@@ -77,6 +80,19 @@ fn make_room(
     })
 }
 
+/// Makes one app of those that were kept apart though one is only a part of
+/// the other, such as Discord and its media engine (see `same_app`). What was
+/// heard of them stays as loud.
+pub fn merge(channels: &Channels, apps: &AppAudio) {
+    for (part, main) in apps.helpers() {
+        match apps.take_in(&part, &main) {
+            TakenIn::Done => {}
+            TakenIn::Renamed(id, name) => channels.rename_group(&id, &name),
+            TakenIn::Merged(from, into, by) => channels.merge_group(&from, &into, by),
+        }
+    }
+}
+
 /// Gives each shared app that has none, or shares one, a channel of its own.
 /// `inherit`: it starts out like the group it was in, not from scratch.
 ///
@@ -117,6 +133,8 @@ pub fn separate(channels: &Channels, apps: &AppAudio, inherit: bool) {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::app_output::AppOutput;
     use crate::channels::MAX_GROUPS;
@@ -231,6 +249,63 @@ mod tests {
         share(&channels, &apps, "music.exe", None, (Some(0.02), Some(0.0))).unwrap();
         assert_eq!(group_of(&apps, "music.exe").unwrap(), id);
         assert_eq!(level(&id), (0.02, 0.0, false));
+    }
+
+    #[test]
+    fn a_helper_and_its_app_become_one() {
+        let folder = std::env::temp_dir().join(format!("yap-merge-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("apps.json");
+        let route = |exe: &str, group: &str, on: bool| {
+            json!({ "exe": exe, "name": exe, "enabled": on, "gain": 1.0, "group": group,
+                "path": format!(r"C:\Apps\Chat\{exe}") })
+        };
+        // Whether the app was shared as well, or only its helper.
+        for both in [true, false] {
+            let channels = Channels::for_test();
+            let app = channels.add_group("Chat", None).unwrap();
+            let helper = channels.add_group("Chat Helper", None).unwrap();
+            let set = |id: &str, stream, monitor| {
+                let (stream, monitor) = (Some(stream), Some(monitor));
+                let id = id.to_owned();
+                let patch = ChannelPatch {
+                    id,
+                    stream,
+                    monitor,
+                    ..ChannelPatch::default()
+                };
+                channels.set(patch).unwrap();
+            };
+            set(&app, 0.2, 0.6);
+            set(&helper, 0.7, 0.1);
+            let routes = json!([
+                route("chat_media.exe", &helper, true),
+                route("chat.exe", &app, both)
+            ]);
+            std::fs::write(&file, routes.to_string()).unwrap();
+            let apps = AppAudio::open(Some(file.clone()), AppOutput::open(None, None));
+            merge(&channels, &apps);
+
+            let routes = apps.routes();
+            assert_eq!(routes.len(), 1);
+            assert_eq!(
+                (routes[0].exe.as_str(), routes[0].enabled),
+                ("chat.exe", true)
+            );
+            let own = routes[0].group.clone().unwrap();
+            let list = channels.list();
+            let strip = list.iter().find(|c| c.id == own).unwrap();
+            // As loud as the louder one was.
+            let levels = if both { (0.7, 0.6) } else { (0.7, 0.1) };
+            assert_eq!((strip.stream, strip.monitor), levels);
+            assert!(!strip.name.contains("Helper"));
+            assert_eq!(channels.has_group(&helper), !both);
+            // And it stays that way.
+            assert!(apps.helpers().is_empty());
+            let again = AppAudio::open(Some(file.clone()), AppOutput::open(None, None));
+            assert_eq!(again.routes().len(), 1);
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

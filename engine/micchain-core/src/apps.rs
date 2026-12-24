@@ -18,11 +18,12 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
     AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
     AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, ActivateAudioInterfaceAsync, AudioSessionStateActive,
-    DEVICE_STATE_ACTIVE, EDataFlow, IActivateAudioInterfaceAsyncOperation,
-    IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
-    IAudioCaptureClient, IAudioClient, IAudioSessionControl2, IAudioSessionManager2,
-    IMMDeviceEnumerator, MMDeviceEnumerator, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
-    VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVEFORMATEX, eCapture, eRender,
+    AudioSessionStateInactive, DEVICE_STATE_ACTIVE, EDataFlow,
+    IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
+    IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient,
+    IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator,
+    PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+    WAVEFORMATEX, eCapture, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
@@ -51,6 +52,8 @@ pub struct AudioSession {
     pub audible: bool,
     /// The devices its active sessions are on, by endpoint ID.
     pub devices: Vec<String>,
+    /// The devices it has sessions on that are silent for now, likewise.
+    pub idle_devices: Vec<String>,
 }
 
 /// Quieter than this, about -66 dB, is silence.
@@ -107,9 +110,11 @@ fn sessions_on(flow: EDataFlow) -> Result<Vec<AudioSession>, String> {
                 if pid == 0 {
                     continue;
                 }
-                let active = session
-                    .GetState()
-                    .is_ok_and(|state| state == AudioSessionStateActive);
+                let state = session.GetState();
+                let active = state
+                    .as_ref()
+                    .is_ok_and(|state| *state == AudioSessionStateActive);
+                let idle = state.is_ok_and(|state| state == AudioSessionStateInactive);
                 let audible = active
                     && session
                         .cast::<IAudioMeterInformation>()
@@ -121,17 +126,23 @@ fn sessions_on(flow: EDataFlow) -> Result<Vec<AudioSession>, String> {
                         active: false,
                         audible: false,
                         devices: Vec::new(),
+                        idle_devices: Vec::new(),
                     });
                     found.len() - 1
                 });
                 let known = &mut found[at];
                 known.active |= active;
                 known.audible |= audible;
+                let list = if active {
+                    &mut known.devices
+                } else {
+                    &mut known.idle_devices
+                };
                 if let Some(id) = id
                     .as_ref()
-                    .filter(|id| active && !known.devices.contains(id))
+                    .filter(|id| (active || idle) && !list.contains(id))
                 {
-                    known.devices.push(id.clone());
+                    list.push(id.clone());
                 }
             }
         }

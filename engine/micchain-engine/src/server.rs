@@ -67,6 +67,8 @@ struct Shared {
     channels: Arc<crate::channels::Channels>,
     hotkeys: Arc<Hotkeys>,
     eq_scope: std::sync::Mutex<micchain_core::eq_scope::EqScope>,
+    /// Devices changed, here or in Windows: apps may be heard elsewhere now.
+    look_again: Arc<Notify>,
 }
 
 pub struct Server {
@@ -140,6 +142,7 @@ impl Server {
             exit_when_idle: config.exit_when_idle,
             sounds: Arc::new(crate::sounds::Sounds::default()),
             eq_scope: std::sync::Mutex::default(),
+            look_again: Arc::default(),
             apps: Arc::new(crate::sounds::AppAudio::open(
                 config
                     .settings_path
@@ -176,21 +179,28 @@ impl Server {
                 }
             });
         }
+        crate::app_strips::merge(&shared.channels, &shared.apps);
         crate::app_strips::separate(&shared.channels, &shared.apps, true);
         // Routed apps and the second input follow the microphone path: their
         // captures start once audio runs (at its rate) and once the app or
         // device is there, and stop with them. Channel chains follow its rate.
         // Apps taken off the speakers follow their captures, and need to
-        // know which outputs are heard.
+        // know which outputs are heard. What an app plays where yap is heard
+        // too is held back (see `once`).
         {
+            let moved = Arc::clone(&shared.look_again);
             let apps = Arc::clone(&shared.apps);
             let channels = Arc::clone(&shared.channels);
             let audio = shared.audio.clone();
             let devices = Arc::clone(&shared.devices);
             tokio::spawn(async move {
                 loop {
-                    tokio::time::sleep(Duration::from_millis(1500)).await;
-                    let state = if apps.output().active() {
+                    tokio::select! {
+                        () = tokio::time::sleep(Duration::from_millis(1500)) => {}
+                        () = moved.notified() => {}
+                    }
+                    let look = matters_where_apps_play(&channels, &apps);
+                    let state = if look || apps.output().active() {
                         audio.state().await
                     } else {
                         None
@@ -199,12 +209,17 @@ impl Server {
                     let channels = Arc::clone(&channels);
                     let devices = Arc::clone(&devices);
                     let _ = tokio::task::spawn_blocking(move || {
-                        if let Some(state) = state
+                        if apps.output().active()
+                            && let Some(state) = &state
                             && let Ok(list) = devices.list()
                         {
-                            let context = output_context(&list, &state, &channels.mixes());
+                            let context = output_context(&list, state, &channels.mixes());
                             apps.output().set_context(context);
                         }
+                        if look && let Some(state) = &state {
+                            crate::once::look(&channels, &apps, state);
+                        }
+                        crate::app_strips::merge(&channels, &apps);
                         apps.reconcile();
                         channels.reconcile();
                     })
@@ -415,6 +430,7 @@ async fn watch_devices(shared: Arc<Shared>, changes: Arc<Notify>) {
             }
         }
 
+        shared.look_again.notify_one();
         if shared.events.receiver_count() == 0 {
             continue;
         }
@@ -427,6 +443,15 @@ async fn watch_devices(shared: Arc<Shared>, changes: Arc<Notify>) {
             Err(error) => crate::warn!("device change: failed to list devices: {error}"),
         }
     }
+}
+
+/// Whether an app is shared and up in a mix while audio runs. Only then does
+/// yap ask Windows where the apps play.
+fn matters_where_apps_play(
+    channels: &crate::channels::Channels,
+    apps: &crate::sounds::AppAudio,
+) -> bool {
+    micchain_core::mix::Bus::get().rate().is_some() && apps.any_shared() && channels.any_app_up()
 }
 
 async fn list_devices(shared: &Shared) -> Result<Vec<AudioDevice>, DeviceError> {
@@ -673,13 +698,22 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 Err(error) => {
                     Outgoing::error(Some(id), error_code::INVALID_PARAMS, error.to_string())
                 }
-                Ok(patch) => match shared.audio.configure_headphones(patch).await {
-                    Some(Ok(state)) => Outgoing::result(id, json!(state)),
-                    Some(Err(message)) => {
-                        Outgoing::error(Some(id), error_code::INVALID_PARAMS, message)
+                Ok(patch) => {
+                    let elsewhere = patch.enabled.is_some()
+                        || patch.source_device_id.is_some()
+                        || patch.output_device_id.is_some();
+                    let done = shared.audio.configure_headphones(patch).await;
+                    if elsewhere {
+                        shared.look_again.notify_one();
                     }
-                    None => stopping(),
-                },
+                    match done {
+                        Some(Ok(state)) => Outgoing::result(id, json!(state)),
+                        Some(Err(message)) => {
+                            Outgoing::error(Some(id), error_code::INVALID_PARAMS, message)
+                        }
+                        None => stopping(),
+                    }
+                }
             }
         }
         "presets.list" | "presets.save" | "presets.load" | "presets.export" | "presets.import"
@@ -907,13 +941,21 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 Err(error) => {
                     Outgoing::error(Some(id), error_code::INVALID_PARAMS, error.to_string())
                 }
-                Ok(patch) => match shared.audio.configure_in_turn(patch).await {
-                    Some(Ok(state)) => Outgoing::result(id, json!(state)),
-                    Some(Err(message)) => {
-                        Outgoing::error(Some(id), error_code::INVALID_PARAMS, message)
+                Ok(patch) => {
+                    let elsewhere =
+                        patch.monitor_device_id.is_some() || patch.render_device_id.is_some();
+                    let done = shared.audio.configure_in_turn(patch).await;
+                    if elsewhere {
+                        shared.look_again.notify_one();
                     }
-                    None => stopping(),
-                },
+                    match done {
+                        Some(Ok(state)) => Outgoing::result(id, json!(state)),
+                        Some(Err(message)) => {
+                            Outgoing::error(Some(id), error_code::INVALID_PARAMS, message)
+                        }
+                        None => stopping(),
+                    }
+                }
             }
         }
         other => Outgoing::error(
@@ -1038,7 +1080,8 @@ async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) ->
     let listen = params.get("listen").and_then(Value::as_bool) == Some(true);
     let output_patch = (method == "apps.setOutput").then(|| params.clone());
     // A new quiet output is checked against what is heard right now.
-    let audio_state = if output_patch.is_some() {
+    // So is where an app plays that starts to be shared.
+    let audio_state = if output_patch.is_some() || (method == "apps.set" && enabled == Some(true)) {
         shared.audio.state().await
     } else {
         None
@@ -1049,6 +1092,10 @@ async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) ->
         let state = |sounds: &crate::sounds::Sounds| {
             let bus = micchain_core::mix::Bus::get();
             json!({ "playing": sounds.playing(), "volume": bus.volume(), "running": bus.rate().is_some() })
+        };
+        let look = || match &audio_state {
+            Some(state) => crate::once::look(&channels, &apps, state),
+            None => channels.set_places(None),
         };
         match method.as_str() {
             "sounds.play" => {
@@ -1084,7 +1131,10 @@ async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) ->
                 }
                 // With levels it is shared at those, from its first sound on.
                 if enabled == Some(true) && (levels.0.is_some() || levels.1.is_some()) {
-                    crate::app_strips::share(&channels, &apps, &exe, name, levels)?;
+                    let shared = crate::app_strips::share(&channels, &apps, &exe, name, levels);
+                    // Also after an error, which must not leave it held back.
+                    look();
+                    shared?;
                     return Ok(
                         json!({ "apps": apps.list(listen), "output": apps.output().state() }),
                     );
@@ -1098,6 +1148,7 @@ async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) ->
                     off_speakers,
                 )?;
                 crate::app_strips::separate(&channels, &apps, false);
+                look();
                 Ok(json!({ "apps": apps.list(listen), "output": apps.output().state() }))
             }
             "apps.setOutput" => {
@@ -1168,7 +1219,19 @@ async fn channels_request(shared: &Shared, method: &str, params: Value, id: u64)
     let channels = Arc::clone(&shared.channels);
     let apps = Arc::clone(&shared.apps);
     let method = method.to_owned();
+    // The first app to be raised: nothing has looked where they play yet.
+    let first = matches!(method.as_str(), "channels.set" | "mixes.set")
+        && !matters_where_apps_play(&channels, &apps)
+        && apps.any_shared();
+    let audio_state = if first {
+        shared.audio.state().await
+    } else {
+        None
+    };
     let work = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        if let Some(state) = &audio_state {
+            crate::once::look(&channels, &apps, state);
+        }
         let list = |channels: &crate::channels::Channels| {
             json!({
                 "channels": channels.list(),

@@ -492,6 +492,7 @@ mod tests {
             },
             streams: None,
             monitor_error: None,
+            monitor_device: None,
             plugins: Vec::new(),
             plugins_suspended: None,
             plugin_latency_samples: 0,
