@@ -47,6 +47,14 @@
   can stand there too: right-click the footer and choose **Headphones**.
 - **A simpler Headphones page.** The headphones, volume and switch stand on the page itself.
 
+### Lighter in the background
+
+- **Sounds give their memory back.** Every soundboard sound you played stayed in memory, twice,
+  until yap closed. yap now keeps the latest ones only, up to 24 MB, and lets go of them three
+  minutes after you last played them.
+- **Less work while it waits.** yap finds out which apps run in a fraction of the time (on
+  Windows 11 24H2 and later), and asks Windows for its devices only when they change.
+
 ## 1.8.6-a
 
 yap's window uses much less of your processor. Nothing looks or works differently, and
