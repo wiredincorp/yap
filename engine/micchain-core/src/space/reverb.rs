@@ -16,7 +16,7 @@ use std::f32::consts::TAU;
 
 /// With fewer, a long tail has so few resonances that single ones are heard.
 const LINES: usize = 16;
-/// Frames between two looks at the drifting lengths.
+/// Frames that are worked out together, with one look at the drifting lengths.
 const STEP: usize = 16;
 const MAX_PRE_DELAY_MS: f32 = 200.0;
 /// How far `size` stretches the lines, at 0 and at 100 percent.
@@ -180,21 +180,44 @@ impl Settings {
     }
 }
 
+/// The latest [`STEP`] samples of something.
+type Run = [f32; STEP];
+
 /// Lets every frequency through and spreads it in time.
 #[derive(Clone)]
 struct Smear {
     ring: Ring,
+    /// At least [`STEP`], so a run never needs what it is just making.
     delay: usize,
 }
 
 impl Smear {
     #[inline(always)]
-    fn run(&mut self, at: usize, x: f32, gain: f32) -> f32 {
-        let old = self.ring.get(at.wrapping_sub(self.delay));
-        let kept = x - gain * old;
-        self.ring.put(at, kept);
-        old + gain * kept
+    fn run(&mut self, at: usize, frames: usize, x: &mut Run, gain: f32) {
+        let old: Run = self.ring.get_all(at.wrapping_sub(self.delay));
+        let kept: Run = std::array::from_fn(|n| x[n] - gain * old[n]);
+        self.ring.put_all(at, &kept[..frames]);
+        *x = std::array::from_fn(|n| old[n] + gain * kept[n]);
     }
+}
+
+/// What `ring` holds `delay` before each of the positions from `at` on, with
+/// `step` more delay from each to the next. The delay is longer than a run.
+#[inline(always)]
+fn read_run(ring: &Ring, at: usize, delay: f32, step: f32) -> Run {
+    let whole = delay as usize;
+    let last = delay + step * (STEP - 1) as f32;
+    if last as usize != whole {
+        return std::array::from_fn(|n| ring.read(at.wrapping_add(n), delay + step * n as f32));
+    }
+    // Between the same samples all along, as nearly always.
+    let near: [f32; STEP + 3] = ring.get_all(at.wrapping_sub(whole + 2));
+    let start = delay - whole as f32;
+    std::array::from_fn(|n| {
+        let t = start + step * n as f32;
+        let (d, c, b, a) = (near[n], near[n + 1], near[n + 2], near[n + 3]);
+        b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
+    })
 }
 
 #[derive(Clone)]
@@ -246,7 +269,7 @@ impl Reverb {
             smear: std::array::from_fn(|side| {
                 std::array::from_fn(|index| Smear {
                     ring: Ring::new(frames(hall.smear[side][index])),
-                    delay: 1,
+                    delay: STEP,
                 })
             }),
             lines: std::array::from_fn(|index| {
@@ -270,7 +293,7 @@ impl Reverb {
         let shape = Shape::of(self.settings.style);
         for (side, lengths) in self.smear.iter_mut().zip(shape.smear) {
             for (smear, ms) in side.iter_mut().zip(lengths) {
-                smear.delay = ((ms * self.rate / 1000.0) as usize).max(1);
+                smear.delay = ((ms * self.rate / 1000.0) as usize).max(STEP);
             }
         }
         self.lengths = self.settings.lengths;
@@ -306,116 +329,129 @@ impl Reverb {
         self.duck.run(wet, key);
     }
 
+    /// Up to [`STEP`] frames. Every delay in here is longer than that, so each
+    /// stage can do all of them before the next one starts.
     fn process_step(&mut self, chunk: &mut [f32]) {
-        let frames = (chunk.len() / 2) as f32;
+        let (chunk, _) = chunk.as_chunks_mut::<2>();
+        let frames = chunk.len();
+        let at = self.at;
         // Where the lines read at the end of this step.
         let shape = Shape::of(self.settings.style);
         let drift = shape.drift * self.rate / 1000.0;
         // A new size arrives over about a tenth of a second.
-        let glide = 1.0 - (-frames / (0.1 * self.rate)).exp();
-        let mut steps = [0.0; LINES];
+        let glide = 1.0 - (-(frames as f32) / (0.1 * self.rate)).exp();
+        self.level += (self.settings.level - self.level) * glide;
+
+        let mut input = [[0.0; STEP]; 2];
+        for (index, frame) in chunk.iter().enumerate() {
+            let frame = self.settings.low_cut.run(*frame);
+            let frame = self.settings.high_cut.run(frame);
+            input[0][index] = frame[0];
+            input[1][index] = frame[1];
+        }
+        let burst = self.burst(at, frames, &input);
+
+        let mut out = [[0.0; STEP]; LINES];
         for index in 0..LINES {
             if !self.changing {
                 self.lengths[index] += (self.settings.lengths[index] - self.lengths[index]) * glide;
             }
             self.phase[index] =
-                (self.phase[index] + TAU * DRIFT_HZ[index] * frames / self.rate) % TAU;
+                (self.phase[index] + TAU * DRIFT_HZ[index] * frames as f32 / self.rate) % TAU;
             let target = self.lengths[index] + drift * (1.0 + self.phase[index].sin());
-            steps[index] = (target - self.reads[index]) / frames;
+            let from = self.reads[index];
+            let step = (target - from) / frames as f32;
+            out[index] = read_run(&self.lines[index], at, from + step, step);
+            self.reads[index] = target;
         }
-        self.level += (self.settings.level - self.level) * glide;
+        let mut back = [[0.0; STEP]; LINES];
+        // Line by line within a frame: a line waits for its last sample, the
+        // lines don't wait for each other.
+        for n in 0..frames {
+            for index in 0..LINES {
+                let (x, pole) = (out[index][n], self.settings.pole[index]);
+                self.damped[index] = x + pole * (self.damped[index] - x);
+                back[index][n] = self.damped[index] * self.settings.keep[index];
+            }
+        }
+        hadamard(&mut back);
+        let spread = (1.0 / LINES as f32).sqrt();
+        for (index, line) in self.lines.iter_mut().enumerate() {
+            // Each side feeds half of the lines.
+            let sign = if index % 4 < 2 { 1.0 } else { -1.0 };
+            let (back, burst) = (&back[index], &burst[index % 2]);
+            let into: Run = std::array::from_fn(|n| back[n] * spread + sign * burst[n]);
+            line.put_all(at, &into[..frames]);
+        }
+
+        // Two rows of the same matrix: nothing in common between the sides.
+        let (mut left, mut right) = ([0.0; STEP], [0.0; STEP]);
+        for four in out.as_chunks::<4>().0 {
+            for n in 0..STEP {
+                let (near, far) = (four[0][n] - four[2][n], four[1][n] - four[3][n]);
+                left[n] += near + far;
+                right[n] += near - far;
+            }
+        }
         let turn = 1000.0 / (SWAP_MS * self.rate);
-        let fade = 1000.0 / (30.0 * self.rate);
+        let turn = if self.changing { -turn } else { turn };
+        let tail = self.level * spread;
+        let early = shape.early * 0.7;
+        for (n, frame) in chunk.iter_mut().enumerate() {
+            self.shown = (self.shown + turn).clamp(0.0, 1.0);
+            *frame = self.mono.run([
+                (left[n] * tail + burst[0][n] * early) * self.shown,
+                (right[n] * tail + burst[1][n] * early) * self.shown,
+            ]);
+        }
+        if self.changing && self.shown <= 0.0 {
+            self.take_style();
+            self.reads = self.lengths;
+        }
+        self.at = at.wrapping_add(frames);
+    }
+
+    /// The voice after the pre-delay, smeared into a dense burst.
+    fn burst(&mut self, at: usize, frames: usize, input: &[Run; 2]) -> [Run; 2] {
         if self.pre_fade >= 1.0 {
             self.pre_delay = self.pre_next;
             self.pre_next = self.settings.pre_delay as usize;
-            self.pre_fade = if self.pre_next == self.pre_delay {
-                1.0
-            } else {
-                0.0
-            };
+            if self.pre_next != self.pre_delay {
+                self.pre_fade = 0.0;
+            }
         }
-        let spread = (1.0 / LINES as f32).sqrt();
-
-        for frame in chunk.as_chunks_mut::<2>().0 {
-            let at = self.at;
-            let input = self.settings.low_cut.run(*frame);
-            let input = self.settings.high_cut.run(input);
-            let mut burst = [0.0; 2];
-            for side in 0..2 {
-                self.pre[side].put(at, input[side]);
-                let mut x = self.pre[side].get(at.wrapping_sub(self.pre_delay));
-                if self.pre_fade < 1.0 {
-                    let next = self.pre[side].get(at.wrapping_sub(self.pre_next));
-                    x += (next - x) * self.pre_fade;
+        let fade = 1000.0 / (30.0 * self.rate);
+        let from = self.pre_fade;
+        let burst = std::array::from_fn(|side| {
+            self.pre[side].put_all(at, &input[side][..frames]);
+            let mut x: Run = self.pre[side].get_all(at.wrapping_sub(self.pre_delay));
+            if from < 1.0 {
+                let next: Run = self.pre[side].get_all(at.wrapping_sub(self.pre_next));
+                for n in 0..STEP {
+                    x[n] += (next[n] - x[n]) * (from + fade * n as f32).min(1.0);
                 }
-                for (smear, gain) in self.smear[side].iter_mut().zip(SMEAR_GAINS) {
-                    x = smear.run(at, x, gain);
-                }
-                burst[side] = x;
             }
-            if self.pre_fade < 1.0 {
-                self.pre_fade = (self.pre_fade + fade).min(1.0);
+            for (smear, gain) in self.smear[side].iter_mut().zip(SMEAR_GAINS) {
+                smear.run(at, frames, &mut x, gain);
             }
-
-            let mut out = [0.0; LINES];
-            for index in 0..LINES {
-                self.reads[index] += steps[index];
-                out[index] = self.lines[index].read(at, self.reads[index]);
-            }
-            let mut back = [0.0; LINES];
-            for index in 0..LINES {
-                let pole = self.settings.pole[index];
-                self.damped[index] = out[index] + pole * (self.damped[index] - out[index]);
-                back[index] = self.damped[index] * self.settings.keep[index];
-            }
-            hadamard(&mut back);
-            for (index, line) in self.lines.iter_mut().enumerate() {
-                // Each side feeds half of the lines.
-                let sign = if index % 4 < 2 { 1.0 } else { -1.0 };
-                line.put(at, back[index] * spread + sign * burst[index % 2]);
-            }
-            // Two rows of the same matrix: nothing in common between the sides.
-            let (mut left, mut right) = (0.0, 0.0);
-            for four in out.as_chunks::<4>().0 {
-                let (near, far) = (four[0] - four[2], four[1] - four[3]);
-                left += near + far;
-                right += near - far;
-            }
-
-            if self.changing {
-                self.shown -= turn;
-                if self.shown <= 0.0 {
-                    self.shown = 0.0;
-                    self.take_style();
-                    // The drift of the new lengths takes over at the next step.
-                    self.reads = self.lengths;
-                    steps = [0.0; LINES];
-                }
-            } else if self.shown < 1.0 {
-                self.shown = (self.shown + turn).min(1.0);
-            }
-            let tail = self.level * spread;
-            let early = shape.early * 0.7;
-            *frame = self.mono.run([
-                (left * tail + burst[0] * early) * self.shown,
-                (right * tail + burst[1] * early) * self.shown,
-            ]);
-            self.at = at.wrapping_add(1);
-        }
+            x
+        });
+        self.pre_fade = (from + fade * frames as f32).min(1.0);
+        burst
     }
 }
 
 /// Mixes the lines into each other: every one goes into every other. Without
 /// the factor of 1/√16 that keeps the energy.
 #[inline(always)]
-fn hadamard(x: &mut [f32; LINES]) {
+fn hadamard(x: &mut [Run; LINES]) {
     for half in [8, 4, 2, 1] {
-        for block in (0..LINES).step_by(half * 2) {
-            for index in block..block + half {
-                let (a, b) = (x[index], x[index + half]);
-                x[index] = a + b;
-                x[index + half] = a - b;
+        for block in x.chunks_exact_mut(half * 2) {
+            let (first, second) = block.split_at_mut(half);
+            for (a, b) in first.iter_mut().zip(second) {
+                for (a, b) in a.iter_mut().zip(b) {
+                    (*a, *b) = (*a + *b, *a - *b);
+                }
             }
         }
     }

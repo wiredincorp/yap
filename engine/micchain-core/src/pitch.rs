@@ -153,53 +153,69 @@ impl PitchShifter {
 
     pub fn process(&mut self, left: &mut [f64], right: &mut [f64]) {
         for (l, r) in left.iter_mut().zip(right) {
-            let mut frame = [*l, *r];
-            if let Some(stages) = &mut self.low_pass {
-                for stage in stages {
-                    for (channel, sample) in frame.iter_mut().enumerate() {
-                        *sample = stage.run(channel, *sample);
-                    }
-                }
-            }
-            let mask = self.ring.len() - 1;
-            self.ring[self.written & mask] = frame.map(|s| s as f32);
-            self.written = self.written.wrapping_add(1);
-
-            let mut out = self.read(self.delay);
-            if self.fading > 0 {
-                let old = self.read(self.leaving);
-                let share = self.fading as f64 / (self.fade + 1) as f64;
-                for (out, old) in out.iter_mut().zip(old) {
-                    *out += (old - *out) * share;
-                }
-                self.fading -= 1;
-                self.leaving += 1.0 - self.ratio;
-            }
-            [*l, *r] = out;
-
-            self.delay += 1.0 - self.ratio;
-            let up = self.ratio > 1.0;
-            let least = self.least();
-            let out_of_room = if up {
-                self.delay <= least
-            } else {
-                self.delay >= least + self.longest as f64
-            };
-            if self.fading == 0 && out_of_room {
-                let jump = self.best_jump(up) as f64;
-                self.leaving = self.delay;
-                self.delay += if up { jump } else { -jump };
-                self.fading = self.fade;
-            }
+            [*l, *r] = self.shift([*l, *r]);
         }
     }
 
-    /// The frame `delay` behind the newest, between samples by a cubic.
-    fn read(&self, delay: f64) -> [f64; 2] {
+    /// For a single channel; the other one stays silent.
+    pub fn process_mono(&mut self, samples: &mut [f64]) {
+        for sample in samples {
+            [*sample] = self.shift([*sample]);
+        }
+    }
+
+    #[inline(always)]
+    fn shift<const N: usize>(&mut self, mut frame: [f64; N]) -> [f64; N] {
+        if let Some(stages) = &mut self.low_pass {
+            for stage in stages {
+                for (channel, sample) in frame.iter_mut().enumerate() {
+                    *sample = stage.run(channel, *sample);
+                }
+            }
+        }
         let mask = self.ring.len() - 1;
-        let whole = delay.ceil();
-        let t = whole - delay;
-        let at = self.written.wrapping_sub(1 + whole as usize);
+        for (kept, sample) in self.ring[self.written & mask].iter_mut().zip(frame) {
+            *kept = sample as f32;
+        }
+        self.written = self.written.wrapping_add(1);
+
+        let mut out = self.read(self.delay);
+        if self.fading > 0 {
+            let old: [f64; N] = self.read(self.leaving);
+            let share = self.fading as f64 / (self.fade + 1) as f64;
+            for (out, old) in out.iter_mut().zip(old) {
+                *out += (old - *out) * share;
+            }
+            self.fading -= 1;
+            self.leaving += 1.0 - self.ratio;
+        }
+        self.delay += 1.0 - self.ratio;
+        let up = self.ratio > 1.0;
+        let least = self.least();
+        let out_of_room = if up {
+            self.delay <= least
+        } else {
+            self.delay >= least + self.longest as f64
+        };
+        if self.fading == 0 && out_of_room {
+            let jump = self.best_jump(up) as f64;
+            self.leaving = self.delay;
+            self.delay += if up { jump } else { -jump };
+            self.fading = self.fade;
+        }
+        out
+    }
+
+    /// The frame `delay` behind the newest, between samples by a cubic.
+    #[inline(always)]
+    fn read<const N: usize>(&self, delay: f64) -> [f64; N] {
+        let mask = self.ring.len() - 1;
+        // Rounded up. `ceil` is a call into a library on the processors yap
+        // is built for.
+        let mut whole = delay as usize;
+        whole += usize::from(whole as f64 != delay);
+        let t = whole as f64 - delay;
+        let at = self.written.wrapping_sub(1 + whole);
         let p = [
             self.ring[at.wrapping_sub(1) & mask],
             self.ring[at & mask],

@@ -188,6 +188,30 @@ impl Ring {
         self.0[at & (self.0.len() - 1)]
     }
 
+    /// Stores `samples` from position `at` on.
+    #[inline(always)]
+    fn put_all(&mut self, at: usize, samples: &[f32]) {
+        let start = at & (self.0.len() - 1);
+        let first = samples.len().min(self.0.len() - start);
+        let settled = |x: &f32| if x.abs() < 1e-18 { 0.0 } else { *x };
+        for (kept, sample) in self.0[start..start + first].iter_mut().zip(samples) {
+            *kept = settled(sample);
+        }
+        for (kept, sample) in self.0.iter_mut().zip(&samples[first..]) {
+            *kept = settled(sample);
+        }
+    }
+
+    /// The samples from position `at` on.
+    #[inline(always)]
+    fn get_all<const N: usize>(&self, at: usize) -> [f32; N] {
+        let start = at & (self.0.len() - 1);
+        if let Some(whole) = self.0.get(start..start + N) {
+            return std::array::from_fn(|index| whole[index]);
+        }
+        std::array::from_fn(|index| self.get(at.wrapping_add(index)))
+    }
+
     /// The sample `delay` (at least 2) before position `at`, between samples
     /// by a cubic.
     #[inline(always)]

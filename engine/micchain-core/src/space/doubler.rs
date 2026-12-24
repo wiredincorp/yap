@@ -93,7 +93,6 @@ pub struct Doubler {
     glide: f32,
     at: usize,
     takes: [Take; 2],
-    unused: Box<[f64; MAX_BLOCK_FRAMES]>,
     near: f32,
     far: f32,
 }
@@ -116,7 +115,6 @@ impl Doubler {
             glide: 1.0 / (0.08 * rate as f32),
             at: 0,
             takes: std::array::from_fn(take),
-            unused: Box::new([0.0; MAX_BLOCK_FRAMES]),
             near: settings.near,
             far: settings.far,
         }
@@ -147,10 +145,7 @@ impl Doubler {
         self.settings.low_cut.settle();
         let glide = 1.0 - (-(frames as f32) * self.glide).exp();
         for (take, late) in self.takes.iter_mut().zip(self.settings.late) {
-            // The shifter works on two sides; the other one is silent.
-            self.unused[..frames].fill(0.0);
-            take.shifter
-                .process(&mut take.buffer[..frames], &mut self.unused[..frames]);
+            take.shifter.process_mono(&mut take.buffer[..frames]);
             let target = (late - take.shifter.typical_delay() as f32).max(2.0);
             let step = (target - take.wait) * glide / frames.max(1) as f32;
             for (index, sample) in take.buffer[..frames].iter_mut().enumerate() {

@@ -252,14 +252,16 @@ impl Delay {
             let into = self.settings.low_cut.run(into);
             let into = self.settings.high_cut.run(into);
             for side in 0..2 {
-                let x = into[side];
+                let mut x = into[side];
                 let driven = x * push;
-                let before = self.before[side];
+                if self.settings.drive > 0.0 {
+                    let before = self.before[side];
+                    // Only what the drive changes goes through it, so an
+                    // undriven loop stays as it is.
+                    let changed = soft_clip(driven, before) - 0.5 * (driven + before);
+                    x += self.settings.drive * changed / push;
+                }
                 self.before[side] = driven;
-                // Only what the drive changes goes through it, so an undriven
-                // loop stays as it is.
-                let changed = soft_clip(driven, before) - 0.5 * (driven + before);
-                let x = x + self.settings.drive * changed / push;
                 self.lines[side].put(at, x);
             }
             let near = 0.5 + 0.5 * (1.0 - cross * (1.0 - APART));
