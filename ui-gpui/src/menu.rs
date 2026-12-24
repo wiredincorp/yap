@@ -27,7 +27,7 @@ use crate::mixer::MixerView;
 use crate::mixes::MAX_MIXES;
 use crate::plugins::{Field, Library, PluginGroup, View};
 use crate::presets::{STARTERS, VOCAL_CHAINS, new_effect, starter, vocal_chain};
-use crate::scale::{dp, pick, px};
+use crate::scale::{dp, pick, px, title_height};
 use crate::store::{PAD_COLORS, PluginEntry, new_id};
 use crate::theme::{Palette, take_keyboard};
 use crate::theme_page::ThemeEdit;
@@ -2079,6 +2079,8 @@ impl YapApp {
         } else {
             (right - width).max(8.0)
         };
+        // A small window has no room to look for an effect beside its chain.
+        let full = searchable && self.compact;
         let t = (menu.opened.elapsed().as_secs_f32() / 0.12).min(1.0);
         self.animating |= t < 1.0;
         let ease = 1.0 - (1.0 - t).powi(3);
@@ -2170,6 +2172,7 @@ impl YapApp {
                 .id("menu-behind")
                 .absolute()
                 .inset_0()
+                .when(full, |el| el.top(px(title_height())))
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
@@ -2183,14 +2186,19 @@ impl YapApp {
                     div()
                         .id("menu")
                         .absolute()
-                        .left(px(x))
-                        .top(px(y))
-                        .w(px(width))
-                        .h(px(height))
-                        .p(px(PADDING))
-                        .rounded(px(12.0))
-                        .bg(p.dialog_bg)
-                        .shadow_lg()
+                        .map(|el| {
+                            if full {
+                                return Self::filling(el, p);
+                            }
+                            el.left(px(x))
+                                .top(px(y))
+                                .w(px(width))
+                                .h(px(height))
+                                .p(px(PADDING))
+                                .rounded(px(12.0))
+                                .bg(p.dialog_bg)
+                                .shadow_lg()
+                        })
                         .opacity(ease)
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2202,7 +2210,12 @@ impl YapApp {
                                 .inset_0(),
                         )
                         .when(searchable, |el| {
-                            el.child(self.render_filter(&query, "Search effects and plugins", p))
+                            el.child(self.render_filter(
+                                &query,
+                                "Search effects and plugins",
+                                cx,
+                                p,
+                            ))
                         })
                         .child(div().relative().flex_1().min_h_0().child(list)),
                 ),
@@ -2235,8 +2248,14 @@ impl YapApp {
         &self,
         query: &str,
         hint: &'static str,
+        cx: &mut Context<Self>,
         p: Palette,
     ) -> impl IntoElement + use<> {
+        let line = if query.is_empty() {
+            text(hint, 13.0, p.text_tertiary)
+        } else {
+            Self::typed_line((query.to_owned(), false), 13.0, p)
+        };
         div()
             .h(px(row_height() - 2.0))
             .mb(px(4.0))
@@ -2248,11 +2267,28 @@ impl YapApp {
             .items_center()
             .gap_2()
             .child(icon("icons/search.svg", px(14.0), p.text_secondary))
-            .child(if query.is_empty() {
-                text(hint, 13.0, p.text_tertiary)
-            } else {
-                Self::typed_line((query.to_owned(), false), 13.0, p)
-            })
+            .child(line.flex_1().min_w_0().truncate())
+            .child(
+                quiet("close-list", p)
+                    .size(px(24.0))
+                    .flex_none()
+                    .rounded(px(6.0))
+                    .child(icon("icons/close.svg", px(12.0), p.text_secondary))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu = None;
+                        this.search = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    })),
+            )
+    }
+
+    /// A list that has a small window to itself, under the title bar.
+    fn filling<T: Styled>(list: T, p: Palette) -> T {
+        list.inset_0()
+            .px(px(12.0))
+            .pb(px(8.0))
+            .bg(p.window_bg.alpha(1.0))
     }
 
     pub fn render_search(
@@ -2298,14 +2334,16 @@ impl YapApp {
         }
         let query = search.query.clone();
         self.search = Some(search);
+        let full = self.compact;
         Some(
             div()
                 .id("search-behind")
                 .absolute()
                 .inset_0()
+                .when(full, |el| el.top(px(title_height())))
                 .occlude()
                 .opacity(ease)
-                .children(self.blurred.clone().map(|image| {
+                .children(self.blurred.clone().filter(|_| !full).map(|image| {
                     img(image)
                         .absolute()
                         .inset_0()
@@ -2332,14 +2370,19 @@ impl YapApp {
                 )
                 .child(
                     div()
-                        .relative()
-                        .top(px(8.0 * (1.0 - ease)))
-                        .w(px(width))
-                        .h(px(height))
-                        .p_2()
-                        .rounded(px(14.0))
-                        .bg(p.dialog_bg)
-                        .shadow_xl()
+                        .map(|el| {
+                            if full {
+                                return Self::filling(el.absolute(), p);
+                            }
+                            el.relative()
+                                .top(px(8.0 * (1.0 - ease)))
+                                .w(px(width))
+                                .h(px(height))
+                                .p_2()
+                                .rounded(px(14.0))
+                                .bg(p.dialog_bg)
+                                .shadow_xl()
+                        })
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .flex()
@@ -2347,6 +2390,7 @@ impl YapApp {
                         .child(self.render_filter(
                             &query,
                             "Search pages, effects, presets and sounds",
+                            cx,
                             p,
                         ))
                         .child(div().relative().flex_1().min_h_0().child(list)),

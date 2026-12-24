@@ -42,7 +42,7 @@ use crate::plugin_host::PluginHost;
 use crate::plugins::Library;
 use crate::routing::Warnings;
 use crate::rows::{RowDrag, Rows, index_after_move};
-use crate::scale::{dense, dp, px};
+use crate::scale::{dp, px, title_height};
 use crate::scenes::SILENT;
 use crate::screens::{ScreenDrag, ScreenState};
 use crate::store::{Prefs, Soundboard};
@@ -2123,7 +2123,7 @@ impl YapApp {
         });
         let menu = (!tabs_fit).then(|| self.render_page_picker(cx, p));
         div()
-            .h(px(if dense() { 42.0 } else { 50.0 }))
+            .h(px(title_height()))
             .flex_none()
             .w_full()
             .flex()

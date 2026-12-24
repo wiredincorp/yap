@@ -27,6 +27,8 @@
 - **Large numbers you can turn.** Drag or scroll them, click to type, or double-click the picture
   to reset. Shift makes any drag finer.
 - **Add effect starts with the EQ**, and the vocal effects come after the rest.
+- **Searching gets the whole window** when it is small, in **Add effect** and in the search at the
+  top. Both have an X to close them.
 
 ### Hear yourself without the wait
 
