@@ -258,6 +258,16 @@ impl YapApp {
                 p.text_secondary,
             ))
             .child(self.render_page_switches(cx, p));
+        let vocal = self.has_vocal_pack();
+        let vocal = self.switch("vocal", vocal, cx, p, |this, on| {
+            this.prefs.set("VocalEffects", json!(on));
+        });
+        let features = section("Features", p).child(row(
+            "Vocal effects",
+            "Reverb, delay, doubler, saturation and the vocal chains. Hidden, the ones you already use keep working.",
+            vocal,
+            p,
+        ));
         let window = section("Window", p)
             // The title bar and backdrop belong to Windows; tell it once chosen.
             .on_mouse_up(
@@ -299,6 +309,7 @@ impl YapApp {
             .flex_col()
             .gap_3()
             .child(pages)
+            .child(features)
             .child(look)
             .child(window)
             .into_any_element()

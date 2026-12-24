@@ -1,0 +1,88 @@
+[
+  {
+    "name": "Confession",
+    "detail": "Close, dark and quiet, like a secret",
+    "effects": [
+      {"kind": "highPass", "frequencyHz": 65.0, "slopeDb": 12.0},
+      {"kind": "equalizer", "frequencyHz": 1000.0, "bands": [{"shape": "bell", "frequencyHz": 320.0, "gainDb": -2.5, "q": 1.1}, {"shape": "lowShelf", "frequencyHz": 150.0, "gainDb": 1.5, "q": 0.707}, {"shape": "highShelf", "frequencyHz": 8500.0, "gainDb": -2.0, "q": 0.707}]},
+      {"kind": "compressor", "thresholdDb": -26.0, "ratio": 3.0, "kneeDb": 10.0, "attackMs": 12.0, "releaseMs": 160.0, "gainDb": 4.0, "character": "smooth"},
+      {"kind": "saturation", "mix": 60.0, "saturation": {"style": "tape", "driveDb": 10.0}},
+      {"kind": "equalizer", "frequencyHz": 1000.0, "bands": [{"shape": "bell", "frequencyHz": 3200.0, "gainDb": 1.5, "q": 0.9}, {"shape": "bell", "frequencyHz": 6200.0, "gainDb": 0.0, "q": 2.0, "rangeDb": -5.0, "thresholdDb": -30.0}]},
+      {"kind": "delay", "mix": 10.0, "delay": {"timeMs": 95.0, "feedback": 0.0, "lowCutHz": 250.0, "highCutHz": 3200.0, "drive": 30.0, "duckDb": 0.0}},
+      {"kind": "reverb", "mix": 13.0, "reverb": {"style": "room", "decayS": 0.6, "preDelayMs": 6.0, "size": 35.0, "highCutHz": 4500.0, "lowCutHz": 220.0, "duckDb": 0.0}, "parallel": true},
+      {"kind": "limiter", "gainDb": 2.0, "ceilingDb": -1.0, "releaseMs": 150.0}
+    ]
+  },
+  {
+    "name": "Lucid",
+    "detail": "Wide and clear, with echoes between the words",
+    "effects": [
+      {"kind": "highPass", "frequencyHz": 95.0, "slopeDb": 18.0},
+      {"kind": "equalizer", "frequencyHz": 1000.0, "bands": [{"shape": "bell", "frequencyHz": 300.0, "gainDb": -2.0, "q": 1.0}]},
+      {"kind": "compressor", "thresholdDb": -24.0, "ratio": 3.5, "kneeDb": 8.0, "attackMs": 8.0, "releaseMs": 140.0, "gainDb": 4.0, "character": "smooth"},
+      {"kind": "equalizer", "frequencyHz": 1000.0, "bands": [{"shape": "bell", "frequencyHz": 4200.0, "gainDb": 1.5, "q": 0.8}, {"shape": "highShelf", "frequencyHz": 11000.0, "gainDb": 2.5, "q": 0.707}, {"shape": "bell", "frequencyHz": 6800.0, "gainDb": 0.0, "q": 2.0, "rangeDb": -6.0, "thresholdDb": -30.0}]},
+      {"kind": "doubler", "mix": 38.0, "doubler": {"cents": 9.0, "spacingMs": 13.0, "width": 100.0, "lowCutHz": 200.0}},
+      {"kind": "delay", "mix": 22.0, "delay": {"note": "dottedEighth", "bpm": 120.0, "feedback": 38.0, "pingPong": true, "lowCutHz": 350.0, "highCutHz": 6000.0, "drive": 10.0, "duckDb": 9.0}, "parallel": true},
+      {"kind": "reverb", "mix": 24.0, "reverb": {"style": "hall", "decayS": 2.8, "preDelayMs": 45.0, "size": 60.0, "highCutHz": 9500.0, "lowCutHz": 260.0, "duckDb": 5.0}, "parallel": true},
+      {"kind": "limiter", "gainDb": 2.0, "ceilingDb": -1.0, "releaseMs": 140.0}
+    ]
+  },
+  {
+    "name": "Sugar Rush",
+    "detail": "Bright, tight and shiny",
+    "effects": [
+      {"kind": "highPass", "frequencyHz": 130.0, "slopeDb": 18.0},
+      {"kind": "equalizer", "frequencyHz": 1000.0, "bands": [{"shape": "bell", "frequencyHz": 420.0, "gainDb": -3.0, "q": 1.0}]},
+      {"kind": "compressor", "thresholdDb": -28.0, "ratio": 5.0, "kneeDb": 4.0, "attackMs": 4.0, "releaseMs": 80.0, "gainDb": 7.0, "character": "punchy"},
+      {"kind": "saturation", "mix": 55.0, "saturation": {"style": "exciter", "driveDb": 18.0, "focusHz": 3800.0}},
+      {"kind": "equalizer", "frequencyHz": 1000.0, "bands": [{"shape": "bell", "frequencyHz": 3000.0, "gainDb": 1.5, "q": 0.9}, {"shape": "highShelf", "frequencyHz": 10000.0, "gainDb": 2.0, "q": 0.707}, {"shape": "bell", "frequencyHz": 7200.0, "gainDb": 0.0, "q": 2.0, "rangeDb": -8.0, "thresholdDb": -30.0}]},
+      {"kind": "doubler", "mix": 48.0, "doubler": {"cents": 12.0, "spacingMs": 11.0, "width": 100.0, "lowCutHz": 260.0}},
+      {"kind": "delay", "mix": 9.0, "delay": {"note": "sixteenth", "bpm": 150.0, "feedback": 12.0, "lowCutHz": 500.0, "highCutHz": 7000.0, "drive": 0.0, "duckDb": 6.0}, "parallel": true},
+      {"kind": "reverb", "mix": 15.0, "reverb": {"style": "plate", "decayS": 0.9, "preDelayMs": 12.0, "size": 35.0, "highCutHz": 11000.0, "lowCutHz": 350.0, "duckDb": 0.0}, "parallel": true},
+      {"kind": "limiter", "gainDb": 3.0, "ceilingDb": -1.0, "releaseMs": 90.0}
+    ]
+  },
+  {
+    "name": "Halo",
+    "detail": "A bright plate that blooms behind you",
+    "effects": [
+      {"kind": "highPass", "frequencyHz": 110.0, "slopeDb": 18.0},
+      {"kind": "equalizer", "frequencyHz": 1000.0, "bands": [{"shape": "bell", "frequencyHz": 280.0, "gainDb": -2.0, "q": 1.0}]},
+      {"kind": "compressor", "thresholdDb": -24.0, "ratio": 3.0, "kneeDb": 10.0, "attackMs": 10.0, "releaseMs": 180.0, "gainDb": 4.0, "character": "smooth"},
+      {"kind": "equalizer", "frequencyHz": 1000.0, "bands": [{"shape": "highShelf", "frequencyHz": 10500.0, "gainDb": 3.0, "q": 0.707}, {"shape": "bell", "frequencyHz": 7000.0, "gainDb": 0.0, "q": 2.0, "rangeDb": -6.0, "thresholdDb": -30.0}]},
+      {"kind": "doubler", "mix": 26.0, "doubler": {"cents": 7.0, "spacingMs": 16.0, "width": 100.0, "lowCutHz": 200.0}},
+      {"kind": "reverb", "mix": 34.0, "reverb": {"style": "plate", "decayS": 2.8, "preDelayMs": 38.0, "size": 70.0, "highCutHz": 12000.0, "lowCutHz": 300.0, "duckDb": 6.0}, "parallel": true},
+      {"kind": "reverb", "mix": 12.0, "reverb": {"style": "hall", "decayS": 5.0, "preDelayMs": 80.0, "size": 85.0, "highCutHz": 7000.0, "lowCutHz": 350.0, "duckDb": 9.0}, "parallel": true},
+      {"kind": "limiter", "gainDb": 2.0, "ceilingDb": -1.0, "releaseMs": 160.0}
+    ]
+  },
+  {
+    "name": "Heartbreak",
+    "detail": "Warm and worn, with a long goodbye",
+    "effects": [
+      {"kind": "highPass", "frequencyHz": 85.0, "slopeDb": 12.0},
+      {"kind": "equalizer", "frequencyHz": 1000.0, "bands": [{"shape": "bell", "frequencyHz": 350.0, "gainDb": -2.0, "q": 1.0}, {"shape": "bell", "frequencyHz": 1200.0, "gainDb": 1.0, "q": 0.8}]},
+      {"kind": "compressor", "thresholdDb": -26.0, "ratio": 4.0, "kneeDb": 8.0, "attackMs": 10.0, "releaseMs": 150.0, "gainDb": 6.0, "character": "glue"},
+      {"kind": "saturation", "mix": 55.0, "saturation": {"style": "tube", "driveDb": 11.0}},
+      {"kind": "equalizer", "frequencyHz": 1000.0, "bands": [{"shape": "bell", "frequencyHz": 3800.0, "gainDb": 1.5, "q": 0.9}, {"shape": "bell", "frequencyHz": 6500.0, "gainDb": 0.0, "q": 2.0, "rangeDb": -6.0, "thresholdDb": -30.0}]},
+      {"kind": "delay", "mix": 18.0, "delay": {"note": "quarter", "bpm": 80.0, "feedback": 35.0, "lowCutHz": 300.0, "highCutHz": 3500.0, "drive": 35.0, "duckDb": 10.0}},
+      {"kind": "reverb", "mix": 22.0, "reverb": {"style": "hall", "decayS": 2.4, "preDelayMs": 30.0, "size": 50.0, "highCutHz": 6000.0, "lowCutHz": 240.0, "duckDb": 4.0}},
+      {"kind": "limiter", "gainDb": 2.0, "ceilingDb": -1.0, "releaseMs": 150.0}
+    ]
+  },
+  {
+    "name": "Orbit",
+    "detail": "Drifting echoes in a very large space",
+    "effects": [
+      {"kind": "highPass", "frequencyHz": 120.0, "slopeDb": 18.0},
+      {"kind": "equalizer", "frequencyHz": 1000.0, "bands": [{"shape": "bell", "frequencyHz": 300.0, "gainDb": -2.5, "q": 1.0}, {"shape": "highShelf", "frequencyHz": 9000.0, "gainDb": -1.0, "q": 0.707}]},
+      {"kind": "compressor", "thresholdDb": -25.0, "ratio": 4.0, "kneeDb": 8.0, "attackMs": 8.0, "releaseMs": 160.0, "gainDb": 5.5, "character": "glue"},
+      {"kind": "saturation", "mix": 65.0, "saturation": {"style": "tape", "driveDb": 14.0}},
+      {"kind": "equalizer", "frequencyHz": 1000.0, "bands": [{"shape": "bell", "frequencyHz": 2600.0, "gainDb": 1.5, "q": 0.8}, {"shape": "bell", "frequencyHz": 6500.0, "gainDb": 0.0, "q": 2.0, "rangeDb": -5.0, "thresholdDb": -30.0}]},
+      {"kind": "doubler", "mix": 28.0, "doubler": {"cents": 11.0, "spacingMs": 20.0, "width": 100.0, "lowCutHz": 200.0}},
+      {"kind": "delay", "mix": 28.0, "delay": {"note": "quarter", "bpm": 100.0, "feedback": 55.0, "pingPong": true, "lowCutHz": 400.0, "highCutHz": 4000.0, "drive": 50.0, "duckDb": 9.0}},
+      {"kind": "reverb", "mix": 28.0, "reverb": {"style": "hall", "decayS": 5.5, "preDelayMs": 20.0, "size": 90.0, "highCutHz": 6500.0, "lowCutHz": 300.0, "duckDb": 6.0}},
+      {"kind": "limiter", "gainDb": 2.0, "ceilingDb": -1.0, "releaseMs": 160.0}
+    ]
+  }
+]

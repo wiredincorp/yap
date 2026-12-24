@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::app::{ChainTarget, EVERYTHING, Edit, EditTarget, MainTab, SettingsTab, YapApp};
 use crate::cable_install::{Offer, Purpose};
 use crate::cables;
-use crate::chain_types::{EffectConfig, EffectKind, PluginRef};
+use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, PluginRef};
 use crate::eq_editor::{EqEdit, EqSetting};
 use crate::footer::Module;
 use crate::hotkeys;
@@ -26,7 +26,7 @@ use crate::levels::LevelStyle;
 use crate::mixer::MixerView;
 use crate::mixes::MAX_MIXES;
 use crate::plugins::{Field, Library, PluginGroup, View};
-use crate::presets::{STARTERS, new_effect, starter};
+use crate::presets::{STARTERS, VOCAL_CHAINS, new_effect, starter, vocal_chain};
 use crate::scale::{dp, pick, px};
 use crate::store::{PAD_COLORS, PluginEntry, new_id};
 use crate::theme::{Palette, take_keyboard};
@@ -147,6 +147,7 @@ pub enum Action {
     StopCable,
     LoadPreset(String),
     LoadStarter(usize),
+    LoadVocalChain(usize),
     NamePreset,
     RenamePreset(String),
     DuplicatePreset(String),
@@ -312,8 +313,9 @@ fn built_in_key(kind: EffectKind) -> String {
 }
 
 /// What "Add effect" offers: the favorites first, then the rest of what comes
-/// with yap and, for the mic, the plugins.
-fn effect_choices(library: &Library, mic: bool) -> Vec<Item> {
+/// with yap and, for the mic, the plugins. Without `vocal`, the vocal effects
+/// are left out.
+fn effect_choices(library: &Library, mic: bool, vocal: bool) -> Vec<Item> {
     let plugins = |section: &'static str, groups: &[Arc<PluginGroup>], on: bool| -> Vec<Item> {
         let row = |group: &Arc<PluginGroup>| {
             item(
@@ -330,10 +332,15 @@ fn effect_choices(library: &Library, mic: bool) -> Vec<Item> {
     let (mut items, built_in): (Vec<Item>, Vec<Item>) = BUILT_INS
         .iter()
         .filter(|(kind, ..)| mic || *kind != EffectKind::NoiseSuppression)
+        .filter(|(kind, ..)| vocal || !kind.is_vocal())
         .map(|(kind, name, detail, glyph)| {
             let key = built_in_key(*kind);
             let on = library.is_favorite(&key);
-            let section = if on { "Favorites" } else { "Built in" };
+            let section = match (on, kind.is_vocal()) {
+                (true, _) => "Favorites",
+                (false, true) => "Vocal effects",
+                (false, false) => "Built in",
+            };
             item(section, *name, Action::AddEffect(*kind))
                 .detail(*detail)
                 .icon(glyph)
@@ -354,7 +361,31 @@ fn effect_choices(library: &Library, mic: bool) -> Vec<Item> {
     items
 }
 
-pub const BUILT_INS: [(EffectKind, &str, &str, &str); 8] = [
+pub const BUILT_INS: [(EffectKind, &str, &str, &str); 12] = [
+    (
+        EffectKind::Reverb,
+        "Reverb",
+        "Plate, hall or room",
+        "icons/reverb.svg",
+    ),
+    (
+        EffectKind::Delay,
+        "Delay",
+        "Slap, echo or ping-pong",
+        "icons/delay.svg",
+    ),
+    (
+        EffectKind::Doubler,
+        "Doubler",
+        "Wider, like two more takes",
+        "icons/doubler.svg",
+    ),
+    (
+        EffectKind::Saturation,
+        "Saturation",
+        "Warmth, tape, grit and air",
+        "icons/saturation.svg",
+    ),
     (
         EffectKind::Gain,
         "Gain",
@@ -433,6 +464,21 @@ const PADDING: f32 = 6.0;
 const MAX_HEIGHT: f32 = 600.0;
 
 impl YapApp {
+    /// Whether the vocal effects and chains are offered. Ones that are in a
+    /// chain already work either way.
+    pub fn has_vocal_pack(&self) -> bool {
+        self.prefs.flag("VocalEffects", true)
+    }
+
+    /// Puts a chain that comes with yap on the mic, in place of what is there.
+    fn load_mic_chain(&mut self, chain: ChainConfig) {
+        self.mic_chain = chain;
+        self.preset = None;
+        self.prefs.set("Preset", Value::Null);
+        self.select(&ChainTarget::Mic, 0);
+        self.chain_changed(&ChainTarget::Mic);
+    }
+
     pub fn open_menu(&mut self, kind: MenuKind, anchor: &str, window: &Window) {
         let same = self.menu.as_ref().is_some_and(|menu| menu.anchor == anchor);
         self.menu = (!same).then(|| Menu {
@@ -706,12 +752,26 @@ impl YapApp {
                             .danger(),
                     );
                 }
+                if self.has_vocal_pack() {
+                    items.extend(VOCAL_CHAINS.iter().enumerate().map(|(index, chain)| {
+                        item(
+                            "Vocal chains",
+                            chain.name.clone(),
+                            Action::LoadVocalChain(index),
+                        )
+                        .detail(chain.detail.clone())
+                    }));
+                }
                 items.extend(STARTERS.iter().enumerate().map(|(index, (name, detail))| {
                     item("Comes with yap", *name, Action::LoadStarter(index)).detail(*detail)
                 }));
                 items
             }
-            MenuKind::AddEffect => effect_choices(&self.library, target == ChainTarget::Mic),
+            MenuKind::AddEffect => effect_choices(
+                &self.library,
+                target == ChainTarget::Mic,
+                self.has_vocal_pack(),
+            ),
             MenuKind::Effect(index) => self.effect_items(&target, *index),
             MenuKind::ImportEq => vec![
                 item("", "Paste", Action::PasteEq)
@@ -1302,7 +1362,22 @@ impl YapApp {
                 )
                 .icon("icons/play.svg")
             }));
-            items.extend(BUILT_INS.iter().map(|(kind, name, _, glyph)| {
+            let vocal = self.has_vocal_pack();
+            if vocal {
+                items.extend(VOCAL_CHAINS.iter().enumerate().map(|(index, chain)| {
+                    item(
+                        "Vocal chains",
+                        chain.name.clone(),
+                        Action::LoadVocalChain(index),
+                    )
+                    .detail(chain.detail.clone())
+                    .icon("icons/sparkle.svg")
+                }));
+            }
+            let built_in = BUILT_INS
+                .iter()
+                .filter(|(kind, ..)| vocal || !kind.is_vocal());
+            items.extend(built_in.map(|(kind, name, _, glyph)| {
                 item("Add an effect", *name, Action::AddEffect(*kind)).icon(glyph)
             }));
             items.extend(self.library.offered().iter().flatten().map(|group| {
@@ -1496,13 +1571,8 @@ impl YapApp {
                 self.prefs.set("Preset", json!(name));
                 self.preset = Some(name);
             }
-            Action::LoadStarter(index) => {
-                self.mic_chain = starter(index);
-                self.preset = None;
-                self.prefs.set("Preset", Value::Null);
-                self.select(&ChainTarget::Mic, 0);
-                self.chain_changed(&ChainTarget::Mic);
-            }
+            Action::LoadStarter(index) => self.load_mic_chain(starter(index)),
+            Action::LoadVocalChain(index) => self.load_mic_chain(vocal_chain(index)),
             Action::NamePreset => {
                 self.show_tab(MainTab::Mic);
                 let name = self.preset.clone().unwrap_or_else(|| "My voice".into());
@@ -2247,7 +2317,7 @@ mod tests {
     fn favorites_stand_first_and_only_once() {
         let mut library = Library::default();
         let rows = |library: &Library, mic: bool| {
-            effect_choices(library, mic)
+            effect_choices(library, mic, false)
                 .into_iter()
                 .map(|item| (item.section, item.title, item.star.unwrap().1))
                 .collect::<Vec<_>>()
@@ -2264,12 +2334,13 @@ mod tests {
         assert_eq!(mic[0], ("Favorites", "Gate".into(), true));
         assert_eq!(mic[1], ("Favorites", "Noise suppression".into(), true));
         assert_eq!(mic[2].0, "Built in");
-        assert_eq!(mic.len(), BUILT_INS.len());
+        let vocal = BUILT_INS.iter().filter(|b| b.0.is_vocal()).count();
+        assert_eq!(mic.len(), BUILT_INS.len() - vocal);
 
         // Headphones do not offer noise suppression, starred or not.
         let headphones = rows(&library, false);
         assert_eq!(headphones[0].1, "Gate");
-        assert_eq!(headphones.len(), BUILT_INS.len() - 1);
+        assert_eq!(headphones.len(), BUILT_INS.len() - vocal - 1);
         assert!(
             headphones
                 .iter()
@@ -2278,5 +2349,20 @@ mod tests {
 
         library.toggle_favorite(&built_in_key(EffectKind::Gate));
         assert_eq!(rows(&library, false)[0].0, "Built in");
+    }
+
+    #[test]
+    fn vocal_effects_are_offered_unless_hidden() {
+        let names = |vocal| {
+            effect_choices(&Library::default(), true, vocal)
+                .into_iter()
+                .filter(|item| item.section == "Vocal effects")
+                .map(|item| item.title)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(true), ["Reverb", "Delay", "Doubler", "Saturation"]);
+        assert!(names(false).is_empty());
+        let all = effect_choices(&Library::default(), true, true);
+        assert_eq!(all.len(), BUILT_INS.len());
     }
 }

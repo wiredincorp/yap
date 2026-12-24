@@ -97,6 +97,60 @@ fn live_processing_and_swaps_do_not_allocate() {
 }
 
 #[test]
+fn the_vocal_effects_do_not_allocate() {
+    use micchain_core::character::Character;
+    let effect = |kind, parallel| EffectConfig {
+        kind,
+        parallel,
+        mix: 40.0,
+        ..Default::default()
+    };
+    let one = ChainConfig {
+        bypassed: false,
+        effects: vec![
+            EffectConfig {
+                character: Character::Smooth,
+                ..effect(EffectKind::Compressor, false)
+            },
+            effect(EffectKind::Saturation, false),
+            effect(EffectKind::Doubler, false),
+            effect(EffectKind::Delay, true),
+            effect(EffectKind::Reverb, true),
+            effect(EffectKind::Limiter, false),
+        ],
+    };
+    // Values that glide, another style, another order, and one less.
+    let mut two = one.clone();
+    two.effects[4].reverb = Some(micchain_core::space::ReverbConfig {
+        style: micchain_core::space::ReverbStyle::Hall,
+        size: 90.0,
+        pre_delay_ms: 80.0,
+        ..Default::default()
+    });
+    let mut three = two.clone();
+    three.effects.swap(2, 4);
+    let mut four = one.clone();
+    four.effects.remove(3);
+    let prepared = [one, two, three, four].map(|c| c.prepare(48_000).unwrap());
+    let mut processor = ChainProcessor::new(prepared[0].clone(), 48_000);
+    let mut swaps: Vec<_> = (0..200).map(|i| prepared[i % 4].clone()).collect();
+    let mut block = [0.0f32; 960];
+    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    TRACK.with(|track| track.set(true));
+    for index in 0..200 {
+        for (at, sample) in block.iter_mut().enumerate() {
+            *sample = ((index * 960 + at) as f32 * 0.013).sin() * 0.2;
+        }
+        // Without a return queue the replaced chain is freed here, which only
+        // counts allocations.
+        processor.replace(swaps.pop().unwrap());
+        processor.process(&mut block);
+    }
+    TRACK.with(|track| track.set(false));
+    assert_eq!(ALLOCATIONS.load(Ordering::Relaxed), before);
+}
+
+#[test]
 fn high_quality_noise_suppression_hands_audio_over_without_allocating() {
     let config = ChainConfig {
         bypassed: false,

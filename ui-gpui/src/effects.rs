@@ -1,19 +1,25 @@
 //! An effect chain and the editor of its selected effect: the Mic page, and
 //! what the Headphones page and the mixer's channels show for theirs.
 
+use std::time::{Duration, Instant};
+
 use gpui::{AnyElement, Context, Div, MouseButton, div, prelude::*};
 
 use crate::app::{ChainTarget, EditTarget, YapApp};
-use crate::chain_types::{EffectConfig, EffectKind};
+use crate::chain_types::{
+    Character, EffectConfig, EffectKind, Note, ReverbStyle, SaturationStyle,
+};
 use crate::controls::render_reduction;
 use crate::eq_canvas::format_freq;
 use crate::eq_editor::SLOPES;
 use crate::icons::icon;
 use crate::menu::{Action, BUILT_INS, MenuKind};
-use crate::presets::{STYLES, apply_style, auto_makeup, style_of};
+use crate::presets::{
+    DELAYS, STYLES, apply_style, auto_makeup, delay_style, set_delay_style, style_of,
+};
 use crate::scale::px;
 use crate::theme::Palette;
-use crate::ui::{button, card, icon_button, text, title};
+use crate::ui::{button, card, icon_button, lit_button, text, title};
 use crate::values::{Param, ValueId, effect_spec};
 
 /// The noise suppression modes: name and what each costs.
@@ -28,6 +34,61 @@ const NOISE_MODES: [(&str, &str); 3] = [
         "Best with noise under your voice. More CPU, about 55 ms later.",
     ),
 ];
+
+/// How a compressor behaves: name and what that means.
+const CHARACTERS: [(Character, &str, &str); 4] = [
+    (Character::Clean, "Clean", "Does just what its settings say."),
+    (
+        Character::Smooth,
+        "Smooth",
+        "Follows loudness and lets go slowly. Good for singing.",
+    ),
+    (
+        Character::Punchy,
+        "Punchy",
+        "Grabs peaks at once, with a little grit.",
+    ),
+    (
+        Character::Glue,
+        "Glue",
+        "Holds on through a phrase, so it sits together.",
+    ),
+];
+
+const REVERBS: [(ReverbStyle, &str, &str); 3] = [
+    (ReverbStyle::Plate, "Plate", "Dense and bright right away."),
+    (ReverbStyle::Hall, "Hall", "Large, and slow to build."),
+    (ReverbStyle::Room, "Room", "Small and close."),
+];
+
+const SATURATIONS: [(SaturationStyle, &str, &str); 4] = [
+    (SaturationStyle::Tube, "Tube", "Warm and full."),
+    (SaturationStyle::Console, "Console", "Subtle glue."),
+    (SaturationStyle::Tape, "Tape", "Soft highs, thick mids."),
+    (
+        SaturationStyle::Exciter,
+        "Air",
+        "Adds sparkle to the highs and leaves the rest alone.",
+    ),
+];
+
+const NOTES: [(Note, &str); 7] = [
+    (Note::Free, "Free"),
+    (Note::Half, "1/2"),
+    (Note::Quarter, "1/4"),
+    (Note::DottedEighth, "1/8."),
+    (Note::Eighth, "1/8"),
+    (Note::EighthTriplet, "1/8T"),
+    (Note::Sixteenth, "1/16"),
+];
+
+/// The tempo of a few taps in a row, once there are two.
+fn tempo(taps: &[Instant]) -> Option<f32> {
+    let (first, last) = (taps.first()?, taps.last()?);
+    let beats = taps.len().checked_sub(1).filter(|beats| *beats > 0)?;
+    let seconds = last.duration_since(*first).as_secs_f32() / beats as f32;
+    (seconds > 0.0).then(|| (60.0 / seconds).clamp(40.0, 240.0).round())
+}
 
 pub fn effect_name(effect: &EffectConfig) -> String {
     if let Some(label) = &effect.label {
@@ -77,6 +138,30 @@ pub fn effect_summary(effect: &EffectConfig) -> String {
             12.0 => "An octave up".into(),
             steps => effect_spec(effect.kind, Param::Semitones).format(steps),
         },
+        EffectKind::Reverb => {
+            let reverb = effect.reverb.unwrap_or_default();
+            let style = REVERBS.iter().find(|r| r.0 == reverb.style);
+            format!("{}, {:.1} s", style.map_or("", |r| r.1), reverb.decay_s)
+        }
+        EffectKind::Delay => {
+            let delay = effect.delay.unwrap_or_default();
+            let name = DELAYS[delay_style(&delay)];
+            match NOTES.iter().find(|(note, _)| *note == delay.note) {
+                Some((note, length)) if *note != Note::Free => {
+                    format!("{name}, {length} at {:.0}", delay.bpm)
+                }
+                _ => format!("{name}, {:.0} ms", delay.time_ms),
+            }
+        }
+        EffectKind::Doubler => {
+            let doubler = effect.doubler.unwrap_or_default();
+            format!("{:.0} cents, {:.0} ms", doubler.cents, doubler.spacing_ms)
+        }
+        EffectKind::Saturation => {
+            let saturation = effect.saturation.unwrap_or_default();
+            let style = SATURATIONS.iter().find(|s| s.0 == saturation.style);
+            format!("{}, {:.0} dB", style.map_or("", |s| s.1), saturation.drive_db)
+        }
         EffectKind::NoiseSuppression => NOISE_MODES[noise_mode(effect)].0.into(),
         EffectKind::Plugin => effect
             .plugin
@@ -89,8 +174,48 @@ pub fn effect_summary(effect: &EffectConfig) -> String {
 type Named = &'static [(Param, &'static str)];
 
 /// The controls of a built-in effect: the ones that matter most first and large.
-fn controls(kind: EffectKind) -> (Named, Named) {
-    match kind {
+fn controls(effect: &EffectConfig) -> (Named, Named) {
+    match effect.kind {
+        EffectKind::Reverb => (
+            &[(Param::Mix, "Amount"), (Param::Decay, "Length")],
+            &[
+                (Param::PreDelay, "Starts after"),
+                (Param::Size, "Size"),
+                (Param::LowCut, "Cut below"),
+                (Param::HighCut, "Cut above"),
+                (Param::Duck, "Ducking"),
+            ],
+        ),
+        EffectKind::Delay => {
+            const FINE: Named = &[
+                (Param::Feedback, "Repeats"),
+                (Param::LowCut, "Cut below"),
+                (Param::HighCut, "Cut above"),
+                (Param::Drive, "Grit"),
+                (Param::Duck, "Ducking"),
+            ];
+            if effect.delay.unwrap_or_default().note == Note::Free {
+                (&[(Param::Mix, "Amount"), (Param::Time, "Time")], FINE)
+            } else {
+                (&[(Param::Mix, "Amount"), (Param::Bpm, "Tempo")], FINE)
+            }
+        }
+        EffectKind::Doubler => (
+            &[(Param::Mix, "Amount"), (Param::Cents, "Detune")],
+            &[
+                (Param::Spacing, "Spacing"),
+                (Param::Width, "Width"),
+                (Param::LowCut, "Cut below"),
+            ],
+        ),
+        EffectKind::Saturation => {
+            const MAIN: Named = &[(Param::Drive, "Drive"), (Param::Mix, "Amount")];
+            if effect.saturation.unwrap_or_default().style == SaturationStyle::Exciter {
+                (MAIN, &[(Param::Focus, "Highs from"), (Param::Gain, "Output")])
+            } else {
+                (MAIN, &[(Param::Gain, "Output")])
+            }
+        }
         EffectKind::Gain => (&[(Param::Gain, "Gain")], &[]),
         EffectKind::NoiseSuppression => (&[(Param::Range, "Maximum reduction")], &[]),
         EffectKind::Pitch => (&[(Param::Semitones, "Pitch")], &[]),
@@ -123,6 +248,27 @@ fn controls(kind: EffectKind) -> (Named, Named) {
         ),
         EffectKind::Equalizer | EffectKind::Plugin => (&[], &[]),
     }
+}
+
+/// Rows of choices under the knobs, one below the other.
+fn stacked() -> Div {
+    div().flex().flex_col().items_center().gap_2()
+}
+
+fn side_by_side() -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_center()
+        .gap_2()
+}
+
+/// What a choice means, under it.
+fn note(words: &'static str, p: Palette) -> Div {
+    text(words, 12.5, p.text_secondary)
+        .max_w(px(420.0))
+        .text_center()
 }
 
 impl YapApp {
@@ -313,7 +459,7 @@ impl YapApp {
         cx: &mut Context<Self>,
         p: Palette,
     ) -> impl IntoElement + use<> {
-        let (main, fine) = controls(effect.kind);
+        let (main, fine) = controls(effect);
         let compact = self.compact;
         let size = match (main.len(), fine.is_empty(), compact) {
             (1, true, false) => 260.0,
@@ -397,8 +543,8 @@ impl YapApp {
                     },
                 );
                 let owner = target.clone();
-                Some(
-                    row.gap_2()
+                let row = row
+                        .gap_2()
                         .items_center()
                         .flex_wrap()
                         .justify_center()
@@ -409,7 +555,77 @@ impl YapApp {
                                 });
                                 cx.notify();
                             }),
-                        )),
+                        ));
+                let owner = target.clone();
+                let active = CHARACTERS.iter().position(|c| c.0 == effect.character);
+                let characters = self.choices(
+                    "character",
+                    &CHARACTERS.map(|c| c.1),
+                    active,
+                    cx,
+                    p,
+                    move |this, choice| {
+                        this.update_effect(&owner, index, |e| {
+                            e.character = CHARACTERS[choice].0;
+                        });
+                    },
+                );
+                Some(
+                    stacked()
+                        .child(row)
+                        .child(characters)
+                        .child(note(CHARACTERS[active.unwrap_or(0)].2, p)),
+                )
+            }
+            EffectKind::Reverb => {
+                let style = effect.reverb.unwrap_or_default().style;
+                let active = REVERBS.iter().position(|r| r.0 == style);
+                let owner = target.clone();
+                let row = self.choices(
+                    "reverb",
+                    &REVERBS.map(|r| r.1),
+                    active,
+                    cx,
+                    p,
+                    move |this, choice| {
+                        this.update_effect(&owner, index, |e| {
+                            e.reverb.get_or_insert_default().style = REVERBS[choice].0;
+                        });
+                    },
+                );
+                Some(
+                    stacked()
+                        .child(row)
+                        .child(note(REVERBS[active.unwrap_or(0)].2, p))
+                        .children(self.render_hears(target, index, effect, cx, p)),
+                )
+            }
+            EffectKind::Doubler => Some(
+                stacked()
+                    .child(note("Keep Amount under half to stay up front.", p))
+                    .children(self.render_hears(target, index, effect, cx, p)),
+            ),
+            EffectKind::Delay => Some(self.render_delay_choices(target, index, effect, cx, p)),
+            EffectKind::Saturation => {
+                let style = effect.saturation.unwrap_or_default().style;
+                let active = SATURATIONS.iter().position(|s| s.0 == style);
+                let owner = target.clone();
+                let row = self.choices(
+                    "saturation",
+                    &SATURATIONS.map(|s| s.1),
+                    active,
+                    cx,
+                    p,
+                    move |this, choice| {
+                        this.update_effect(&owner, index, |e| {
+                            e.saturation.get_or_insert_default().style = SATURATIONS[choice].0;
+                        });
+                    },
+                );
+                Some(
+                    stacked()
+                        .child(row)
+                        .child(note(SATURATIONS[active.unwrap_or(0)].2, p)),
                 )
             }
             EffectKind::NoiseSuppression => {
@@ -460,6 +676,158 @@ impl YapApp {
             .when(reduces, |el| {
                 el.child(self.render_reduction_meter(effect.kind, p))
             })
+    }
+
+    /// The kind of delay, the tempo it keeps, and what it echoes.
+    fn render_delay_choices(
+        &mut self,
+        target: &ChainTarget,
+        index: usize,
+        effect: &EffectConfig,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> Div {
+        let delay = effect.delay.unwrap_or_default();
+        let owner = target.clone();
+        let style = self.choices(
+            "delay",
+            &DELAYS,
+            Some(delay_style(&delay)),
+            cx,
+            p,
+            move |this, choice| {
+                this.update_effect(&owner, index, |e| {
+                    set_delay_style(e.delay.get_or_insert_default(), choice);
+                });
+            },
+        );
+        let owner = target.clone();
+        let notes = self.choices(
+            "note",
+            &NOTES.map(|(_, name)| name),
+            NOTES.iter().position(|(note, _)| *note == delay.note),
+            cx,
+            p,
+            move |this, choice| {
+                this.update_effect(&owner, index, |e| {
+                    e.delay.get_or_insert_default().note = NOTES[choice].0;
+                });
+            },
+        );
+        let owner = target.clone();
+        let tap = (delay.note != Note::Free).then(|| {
+            button("tap-tempo", p)
+                .child("Tap tempo")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let now = Instant::now();
+                    // A pause starts a new count.
+                    if this
+                        .taps
+                        .last()
+                        .is_some_and(|last| now - *last > Duration::from_secs(2))
+                    {
+                        this.taps.clear();
+                    }
+                    this.taps.push(now);
+                    if this.taps.len() > 8 {
+                        this.taps.remove(0);
+                    }
+                    if let Some(bpm) = tempo(&this.taps) {
+                        this.update_effect(&owner, index, |e| {
+                            e.delay.get_or_insert_default().bpm = bpm;
+                        });
+                    }
+                    cx.notify();
+                }))
+        });
+        let owner = target.clone();
+        let what = self.choices(
+            "throw",
+            &["Echo everything", "Only when I throw"],
+            Some(usize::from(delay.throw)),
+            cx,
+            p,
+            move |this, choice| {
+                this.update_effect(&owner, index, |e| {
+                    let delay = e.delay.get_or_insert_default();
+                    delay.throw = choice == 1;
+                    delay.throwing = false;
+                });
+            },
+        );
+        let throw = delay.throw.then(|| {
+            let hold = |on: bool| {
+                let owner = target.clone();
+                move |this: &mut Self, cx: &mut Context<Self>| {
+                    let throwing = this
+                        .chain(&owner)
+                        .effects
+                        .get(index)
+                        .and_then(|e| e.delay)
+                        .is_some_and(|d| d.throwing);
+                    if throwing != on {
+                        this.update_effect(&owner, index, |e| {
+                            e.delay.get_or_insert_default().throwing = on;
+                        });
+                        cx.notify();
+                    }
+                }
+            };
+            let (down, up, out) = (hold(true), hold(false), hold(false));
+            lit_button("throw-now", delay.throwing, p)
+                .child("Hold to throw")
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| down(this, cx)),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| up(this, cx)),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| out(this, cx)),
+                )
+        });
+        stacked()
+            .child(style)
+            .child(side_by_side().child(notes).children(tap))
+            .child(side_by_side().child(what).children(throw))
+            .children(self.render_hears(target, index, effect, cx, p))
+    }
+
+    /// Whether a reverb, delay or doubler hears what another one right before
+    /// it made. Nothing when there is none.
+    fn render_hears(
+        &mut self,
+        target: &ChainTarget,
+        index: usize,
+        effect: &EffectConfig,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> Option<Div> {
+        let before = self.chain(target).effects.get(..index)?;
+        let before = before.iter().rev().find(|e| e.enabled)?;
+        if !before.kind.is_space() {
+            return None;
+        }
+        let with = format!("Voice and {}", effect_name(before).to_lowercase());
+        let owner = target.clone();
+        let choices = self.choices(
+            "hears",
+            &[with.as_str(), "Voice only"],
+            Some(usize::from(effect.parallel)),
+            cx,
+            p,
+            move |this, choice| {
+                this.update_effect(&owner, index, |e| e.parallel = choice == 1);
+            },
+        );
+        Some(
+            side_by_side()
+                .child(text("Hears", 12.5, p.text_secondary))
+                .child(choices),
+        )
     }
 
     fn render_reduction_meter(&self, kind: EffectKind, p: Palette) -> Div {
@@ -578,5 +946,38 @@ impl YapApp {
                         )))
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tempo_is_the_mean_of_the_taps() {
+        let start = Instant::now();
+        let taps = |ms: &[u64]| -> Vec<Instant> {
+            ms.iter().map(|ms| start + Duration::from_millis(*ms)).collect()
+        };
+        assert_eq!(tempo(&taps(&[])), None);
+        assert_eq!(tempo(&taps(&[0])), None);
+        assert_eq!(tempo(&taps(&[0, 500])), Some(120.0));
+        assert_eq!(tempo(&taps(&[0, 480, 1010, 1500])), Some(120.0));
+        assert_eq!(tempo(&taps(&[0, 1])), Some(240.0));
+    }
+
+    #[test]
+    fn every_effect_says_what_it_is_set_to() {
+        for (kind, name, ..) in BUILT_INS {
+            let effect = crate::presets::new_effect(kind);
+            assert_eq!(effect_name(&effect), name);
+            assert!(!effect_summary(&effect).is_empty(), "{name}");
+            // Everything but an EQ is a handful of knobs.
+            assert_eq!(
+                controls(&effect).0.is_empty(),
+                kind == EffectKind::Equalizer,
+                "{name}"
+            );
+        }
     }
 }

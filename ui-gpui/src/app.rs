@@ -284,6 +284,8 @@ pub struct YapApp {
     editor_at: Instant,
     editor_dir: f32,
     pub selected_band: usize,
+    /// When the tempo button was tapped, newest last.
+    pub taps: Vec<Instant>,
     pub eq: EqView,
     pub compact: bool,
     /// In the compact layout, the editor is open over its list.
@@ -519,6 +521,7 @@ impl YapApp {
             editor_at: long_ago,
             editor_dir: 0.0,
             selected_band: 0,
+            taps: Vec::new(),
             eq: EqView::default(),
             compact: false,
             detail_open: false,

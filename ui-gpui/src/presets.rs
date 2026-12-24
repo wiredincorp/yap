@@ -1,7 +1,37 @@
 //! Chains and compressor settings that come with yap. They use only built-in
 //! effects; saving one keeps a copy of your own.
 
-use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, EqBand, EqShape};
+use std::sync::LazyLock;
+
+use serde::Deserialize;
+
+use crate::chain_types::{
+    ChainConfig, DelayConfig, DoublerConfig, EffectConfig, EffectKind, EqBand, EqShape, Note,
+    ReverbConfig, SaturationConfig,
+};
+
+/// A whole vocal sound, kept as data in `assets/vocal-chains.json`. The
+/// engine's tests check that each one fits it and how loud it is.
+#[derive(Debug, Clone, Deserialize)]
+pub struct VocalChain {
+    pub name: String,
+    pub detail: String,
+    pub effects: Vec<EffectConfig>,
+}
+
+pub static VOCAL_CHAINS: LazyLock<Vec<VocalChain>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../assets/vocal-chains.json")).unwrap_or_default()
+});
+
+pub fn vocal_chain(index: usize) -> ChainConfig {
+    ChainConfig {
+        bypassed: false,
+        effects: VOCAL_CHAINS
+            .get(index)
+            .map(|chain| chain.effects.clone())
+            .unwrap_or_default(),
+    }
+}
 
 /// Threshold, ratio, knee, attack, release.
 pub const STYLES: [(&str, [f32; 5]); 5] = [
@@ -11,6 +41,40 @@ pub const STYLES: [(&str, [f32; 5]); 5] = [
     ("Squash", [-28.0, 6.0, 4.0, 3.0, 90.0]),
     ("Peaks", [-12.0, 8.0, 2.0, 2.0, 80.0]),
 ];
+
+/// What a delay is called, told from its settings: one short echo, repeating
+/// ones, or ones that take turns on each side.
+pub const DELAYS: [&str; 3] = ["Slap", "Echo", "Ping-pong"];
+
+pub fn delay_style(delay: &DelayConfig) -> usize {
+    if delay.ping_pong {
+        2
+    } else if delay.note == Note::Free && delay.time_ms <= 180.0 && delay.feedback <= 15.0 {
+        0
+    } else {
+        1
+    }
+}
+
+/// Switches between them, and leaves alone what already fits.
+pub fn set_delay_style(delay: &mut DelayConfig, style: usize) {
+    if delay_style(delay) == style {
+        return;
+    }
+    let was_slap = delay_style(delay) == 0;
+    delay.ping_pong = style == 2;
+    if style == 0 {
+        delay.note = Note::Free;
+        delay.time_ms = 110.0;
+        delay.feedback = 0.0;
+        delay.duck_db = 0.0;
+    } else if was_slap {
+        let usual = DelayConfig::default();
+        delay.time_ms = usual.time_ms;
+        delay.feedback = usual.feedback;
+        delay.duck_db = usual.duck_db;
+    }
+}
 
 /// The gain that makes up for what a threshold and ratio take away.
 pub fn auto_makeup(threshold: f32, ratio: f32) -> f32 {
@@ -74,6 +138,19 @@ pub fn new_effect(kind: EffectKind) -> EffectConfig {
             ]);
         }
         EffectKind::Gate => effect.hold_ms = 60.0,
+        EffectKind::Reverb => {
+            effect.mix = 25.0;
+            effect.reverb = Some(ReverbConfig::default());
+        }
+        EffectKind::Delay => {
+            effect.mix = 25.0;
+            effect.delay = Some(DelayConfig::default());
+        }
+        EffectKind::Doubler => {
+            effect.mix = 35.0;
+            effect.doubler = Some(DoublerConfig::default());
+        }
+        EffectKind::Saturation => effect.saturation = Some(SaturationConfig::default()),
         _ => {}
     }
     effect
@@ -270,6 +347,39 @@ mod tests {
 
     fn kind_at(chain: &ChainConfig, kind: EffectKind) -> Option<usize> {
         chain.effects.iter().position(|e| e.kind == kind)
+    }
+
+    #[test]
+    fn delay_styles_can_be_told_apart_and_switched() {
+        let mut delay = DelayConfig::default();
+        assert_eq!(delay_style(&delay), 1);
+        for style in [0, 1, 2, 0, 2, 1] {
+            set_delay_style(&mut delay, style);
+            assert_eq!(delay_style(&delay), style);
+        }
+        // An echo in step with a tempo stays in step on both sides.
+        delay.note = Note::DottedEighth;
+        set_delay_style(&mut delay, 2);
+        assert_eq!((delay.note, delay_style(&delay)), (Note::DottedEighth, 2));
+    }
+
+    #[test]
+    fn vocal_chains_are_there_and_end_safely() {
+        let names: Vec<_> = VOCAL_CHAINS.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Confession", "Lucid", "Sugar Rush", "Halo", "Heartbreak", "Orbit"]
+        );
+        for (index, chain) in VOCAL_CHAINS.iter().enumerate() {
+            let effects = vocal_chain(index).effects;
+            assert!(!chain.detail.is_empty());
+            assert_eq!(effects[0].kind, EffectKind::HighPass, "{}", chain.name);
+            assert_eq!(effects.last().unwrap().kind, EffectKind::Limiter);
+            assert!(effects.iter().any(|e| e.kind.is_space()));
+            // They show off what comes with yap, so they need no plugins.
+            assert!(effects.iter().all(|e| e.kind != EffectKind::Plugin));
+        }
+        assert!(vocal_chain(99).effects.is_empty());
     }
 
     #[test]
