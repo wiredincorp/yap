@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Vocal effects
+
+- **Reverb.** Plate, hall or room, from a short space to a twelve-second one. It can wait before
+  it starts, leave out the lows, and step back while you talk.
+- **Delay.** A slap, repeating echoes, or ping-pong from side to side. Set a time, or a tempo with
+  **Tap tempo** and a note length. **Only when I throw** echoes just the words you hold the button
+  for.
+- **Doubler.** Two more takes of you, slightly out of tune, to either side. It holds up when
+  someone listens in mono.
+- **Saturation.** Tube, console and tape warmth, or **Air** for sparkle on the highs. Driving it
+  harder doesn't make you louder.
+- **Compressor characters.** **Smooth**, **Punchy** and **Glue** beside the clean one you know.
+- **Your voice stays on time.** None of these holds your voice back: reverb, echoes and doubles
+  are added next to it. Two in a row can each hear just your voice instead of each other.
+- **Six vocal chains** in **Presets**: Confession, Lucid, Sugar Rush, Halo, Heartbreak and Orbit.
+  They are about as loud as the other presets.
+- Don't need them? Turn off **Vocal effects** in Settings, Appearance.
+
 ### Soundboard tracks
 
 - **Trimming keeps the track.** The trim editor's play button hears the part that plays, and

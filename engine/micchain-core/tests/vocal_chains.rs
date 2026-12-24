@@ -69,3 +69,81 @@ fn they_hold_from_one_speaker() {
         assert!(lost < 1.5, "{} loses {lost:.2} LU in mono", chain.name);
     }
 }
+
+/// The app describes chains with types of its own.
+#[path = "../../../ui-gpui/src/chain_types.rs"]
+#[allow(dead_code)]
+mod app;
+
+#[test]
+fn the_app_and_the_engine_mean_the_same() {
+    use app::EffectKind as Kind;
+    // Everything filled in, and nothing at a value that is left out.
+    let mut effect = app::EffectConfig {
+        parallel: true,
+        reverb: Some(app::ReverbConfig::default()),
+        delay: Some(app::DelayConfig {
+            ping_pong: true,
+            throw: true,
+            throwing: true,
+            ..Default::default()
+        }),
+        doubler: Some(app::DoublerConfig::default()),
+        saturation: Some(app::SaturationConfig::default()),
+        ..Default::default()
+    };
+    for kind in [Kind::Reverb, Kind::Delay, Kind::Doubler, Kind::Saturation] {
+        for (style, saturation) in [
+            (app::ReverbStyle::Plate, app::SaturationStyle::Tube),
+            (app::ReverbStyle::Hall, app::SaturationStyle::Console),
+            (app::ReverbStyle::Room, app::SaturationStyle::Tape),
+            (app::ReverbStyle::Room, app::SaturationStyle::Exciter),
+        ] {
+            effect.kind = kind;
+            effect.reverb.as_mut().unwrap().style = style;
+            effect.saturation.as_mut().unwrap().style = saturation;
+            let sent = serde_json::to_value(&effect).unwrap();
+            let read: micchain_core::chain::EffectConfig =
+                serde_json::from_value(sent.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&read).unwrap(), sent);
+        }
+    }
+    use app::{Character, Note};
+    for character in [Character::Smooth, Character::Punchy, Character::Glue] {
+        effect.character = character;
+        for note in [
+            Note::Free,
+            Note::Half,
+            Note::Quarter,
+            Note::DottedEighth,
+            Note::Eighth,
+            Note::EighthTriplet,
+            Note::Sixteenth,
+        ] {
+            effect.delay.as_mut().unwrap().note = note;
+            let sent = serde_json::to_value(&effect).unwrap();
+            let read: micchain_core::chain::EffectConfig =
+                serde_json::from_value(sent.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&read).unwrap(), sent);
+        }
+    }
+    // What one leaves out, the other fills in with the same.
+    let same = |ours: serde_json::Value, theirs: serde_json::Value| assert_eq!(ours, theirs);
+    use micchain_core::{saturation as s, space};
+    same(
+        serde_json::to_value(app::ReverbConfig::default()).unwrap(),
+        serde_json::to_value(space::ReverbConfig::default()).unwrap(),
+    );
+    same(
+        serde_json::to_value(app::DelayConfig::default()).unwrap(),
+        serde_json::to_value(space::DelayConfig::default()).unwrap(),
+    );
+    same(
+        serde_json::to_value(app::DoublerConfig::default()).unwrap(),
+        serde_json::to_value(space::DoublerConfig::default()).unwrap(),
+    );
+    same(
+        serde_json::to_value(app::SaturationConfig::default()).unwrap(),
+        serde_json::to_value(s::SaturationConfig::default()).unwrap(),
+    );
+}
