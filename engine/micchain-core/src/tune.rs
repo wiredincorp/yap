@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 /// The version of the interface below. Any change to it needs a new one, in
 /// the module too.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MODULE: &str = "yap_tune.dll";
 
 /// The slowest correction, in milliseconds.
@@ -50,6 +50,10 @@ pub struct TuneConfig {
     pub notes: u16,
     /// Notes that pass as they are sung.
     pub through: u16,
+    /// The user hears a quick version, and everyone else a careful one that
+    /// is 20 ms later and surer of every note.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub two_versions: bool,
 }
 
 impl Default for TuneConfig {
@@ -60,6 +64,7 @@ impl Default for TuneConfig {
             scale: Scale::Chromatic,
             notes: ALL_NOTES,
             through: 0,
+            two_versions: false,
         }
     }
 }
@@ -109,8 +114,9 @@ pub const THROUGH: u32 = 3;
 
 /// The functions of the module.
 struct Module {
-    fixed_delay: unsafe extern "C" fn() -> u32,
-    create: unsafe extern "C" fn(u32) -> *mut c_void,
+    /// Both take the sample rate, and whether it is the careful version.
+    fixed_delay: unsafe extern "C" fn(u32, u32) -> u32,
+    create: unsafe extern "C" fn(u32, u32) -> *mut c_void,
     destroy: unsafe extern "C" fn(*mut c_void),
     set: unsafe extern "C" fn(*mut c_void, *const RawSettings),
     process: unsafe extern "C" fn(*mut c_void, *mut f32, usize),
@@ -176,10 +182,13 @@ pub fn available() -> bool {
 }
 
 /// What Tune always holds the voice back by, in samples. While it moves a
-/// note it adds half a period of the voice on average; see [`usual_delay_ms`].
-pub fn fixed_delay_samples() -> u32 {
-    // SAFETY: takes nothing and only returns a number.
-    module().map_or(0, |module| unsafe { (module.fixed_delay)() })
+/// note, the quick version adds half a period of the voice on average; see
+/// [`usual_delay_ms`]. The careful one goes as much to either side of this.
+pub fn fixed_delay_samples(sample_rate: u32, careful: bool) -> u32 {
+    // SAFETY: takes numbers and only returns one.
+    module().map_or(0, |module| unsafe {
+        (module.fixed_delay)(sample_rate, u32::from(careful))
+    })
 }
 
 /// One voice being corrected.
@@ -199,7 +208,7 @@ impl Tuner {
     pub fn new(sample_rate: u32, config: TuneConfig, amount: f32) -> Option<Self> {
         let module = module()?;
         // SAFETY: any rate is fine.
-        let state = unsafe { (module.create)(sample_rate) };
+        let state = unsafe { (module.create)(sample_rate, u32::from(config.two_versions)) };
         if state.is_null() {
             return None;
         }
@@ -212,6 +221,11 @@ impl Tuner {
         };
         tuner.set(config, amount);
         Some(tuner)
+    }
+
+    /// Which of the two it is stays as it was made.
+    pub fn is_careful(&self) -> bool {
+        self.config.two_versions
     }
 
     /// `amount` goes from 0 to 1.
@@ -231,7 +245,7 @@ impl Tuner {
     /// Goes on as another one was, with this one's settings: what an edit of
     /// the chain does, so the voice never restarts.
     pub fn take_over(&mut self, running: &mut Self) {
-        if self.sample_rate != running.sample_rate {
+        if self.sample_rate != running.sample_rate || self.is_careful() != running.is_careful() {
             return;
         }
         std::mem::swap(&mut self.state, &mut running.state);
@@ -275,6 +289,9 @@ pub mod scope {
 
     use super::{Reading, TUNED};
 
+    /// What the chain of the user's own quick version is called here.
+    pub(crate) const HEARD: u64 = u64::MAX - 2;
+
     /// How far apart the points are, in milliseconds.
     pub const EVERY_MS: u32 = 30;
     /// The points kept: more than are ever asked for at once.
@@ -291,8 +308,9 @@ pub mod scope {
         written: AtomicU32,
         /// State, note, what was sung and what came out.
         points: [[AtomicU32; 4]; RING],
-        /// How late the microphone's voice usually is, in milliseconds.
-        usual: AtomicU32,
+        /// How late the microphone's voice usually is for others, and in the
+        /// quick version for the user, in milliseconds.
+        usual: [AtomicU32; 2],
     }
 
     static PROBE: Probe = Probe {
@@ -302,22 +320,30 @@ pub mod scope {
         since: AtomicU32::new(0),
         written: AtomicU32::new(0),
         points: [const { [const { AtomicU32::new(0) }; 4] }; RING],
-        usual: AtomicU32::new(0),
+        usual: [const { AtomicU32::new(0) }; 2],
     };
 
     /// Called on the audio thread after every block.
     #[inline]
     pub(crate) fn note(key: u64, stage: usize, reading: Reading, frames: usize, rate: u32) {
-        if key == crate::eq_scope::MIC && reading.state == TUNED {
-            let usual = f32::from_bits(PROBE.usual.load(Ordering::Relaxed));
+        let whose = match key {
+            crate::eq_scope::MIC => Some(&PROBE.usual[0]),
+            HEARD => Some(&PROBE.usual[1]),
+            _ => None,
+        };
+        if let Some(slot) = whose
+            && reading.state == TUNED
+        {
+            let usual = f32::from_bits(slot.load(Ordering::Relaxed));
             // Two seconds of singing settle it.
             let share = (frames as f32 / rate as f32 / 2.0).min(1.0);
-            let next = if usual == 0.0 {
+            // So far off, it is the other version now.
+            let next = if usual == 0.0 || (usual - reading.delay_ms).abs() > 12.0 {
                 reading.delay_ms
             } else {
                 usual + (reading.delay_ms - usual) * share
             };
-            PROBE.usual.store(next.to_bits(), Ordering::Relaxed);
+            slot.store(next.to_bits(), Ordering::Relaxed);
         }
         let left = PROBE.left.load(Ordering::Relaxed);
         if left == 0
@@ -384,24 +410,32 @@ pub mod scope {
     /// How late the microphone's voice usually comes out of Tune, from what
     /// was sung lately; 0 until something was.
     pub fn usual_delay_ms() -> f32 {
-        f32::from_bits(PROBE.usual.load(Ordering::Relaxed))
+        f32::from_bits(PROBE.usual[0].load(Ordering::Relaxed))
+    }
+
+    /// The same for the quick version the user hears of two.
+    pub fn usual_heard_ms() -> f32 {
+        f32::from_bits(PROBE.usual[1].load(Ordering::Relaxed))
     }
 }
-pub use scope::usual_delay_ms;
+pub use scope::{usual_delay_ms, usual_heard_ms};
 
 /// Stands in for the module in this crate's tests: turns the voice around
 /// and counts the blocks it has heard, so a restart shows.
 #[cfg(test)]
 fn load() -> Option<Module> {
     struct Fake {
+        /// The careful one is twice as loud, so a test can tell.
+        loud: f32,
         amount: f32,
         blocks: i32,
     }
-    extern "C" fn fixed_delay() -> u32 {
-        6
+    extern "C" fn fixed_delay(rate: u32, careful: u32) -> u32 {
+        if careful == 0 { 6 } else { rate / 50 }
     }
-    extern "C" fn create(_: u32) -> *mut c_void {
+    extern "C" fn create(_: u32, careful: u32) -> *mut c_void {
         let fake = Fake {
+            loud: 1.0 + careful as f32,
             amount: 0.0,
             blocks: 0,
         };
@@ -417,7 +451,7 @@ fn load() -> Option<Module> {
         let fake = unsafe { &mut *fake.cast::<Fake>() };
         fake.blocks += 1;
         for sample in unsafe { std::slice::from_raw_parts_mut(stereo, frames * 2) } {
-            *sample *= -fake.amount;
+            *sample *= -fake.amount * fake.loud;
         }
     }
     unsafe extern "C" fn reading(fake: *const c_void, reading: *mut Reading) {

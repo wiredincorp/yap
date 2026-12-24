@@ -2757,11 +2757,7 @@ fn run_capture(
                         shared.chain_updates.fetch_add(1, Ordering::Relaxed);
                     }
                     // Without a monitor there is nobody to hear an earlier tap.
-                    let point = if taps.monitor.is_some() {
-                        shared.monitor_tap()
-                    } else {
-                        MonitorTap::FullChain
-                    };
+                    let point = taps.monitor.is_some().then(|| shared.monitor_tap());
                     let early = &mut early_buffer[..stereo.len()];
                     let early = processor
                         .process_with_monitor(stereo, point, early)
@@ -3327,11 +3323,7 @@ impl asio::Process for AsioCapture {
             self.processor.apply(update);
             self.shared.chain_updates.fetch_add(1, Ordering::Relaxed);
         }
-        let point = if self.taps.monitor.is_some() {
-            self.shared.monitor_tap()
-        } else {
-            MonitorTap::FullChain
-        };
+        let point = (self.taps.monitor.is_some()).then(|| self.shared.monitor_tap());
         let early = &mut self.early[..stereo.len()];
         let early = self
             .processor
