@@ -715,7 +715,8 @@ impl YapApp {
                     .absolute()
                     .left(px(12.0))
                     .top(px(y - 8.0))
-                    .line_height(px(16.0)),
+                    .line_height(px(16.0))
+                    .whitespace_nowrap(),
             )
         });
         let legend = |color: Hsla, tall: f32, words: &'static str| {
