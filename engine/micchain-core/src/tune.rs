@@ -343,7 +343,11 @@ mod fake {
     impl Tuner {
         pub fn new(_: u32, version: Version) -> Self {
             Self {
-                loud: if version == Version::Careful { 2.0 } else { 1.0 },
+                loud: if version == Version::Careful {
+                    2.0
+                } else {
+                    1.0
+                },
                 amount: 0.0,
                 blocks: 0,
             }

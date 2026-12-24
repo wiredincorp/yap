@@ -1580,7 +1580,7 @@ impl YapApp {
 const TILTS: [f32; 4] = [0.0, 3.0, 4.5, 6.0];
 
 /// Where a frequency is over the width of the graph, 0 to 1.
-fn across(hz: f32) -> f32 {
+pub fn across(hz: f32) -> f32 {
     ((f64::from(hz) / MIN_FREQ).ln() / (MAX_FREQ / MIN_FREQ).ln()) as f32
 }
 

@@ -39,6 +39,8 @@ mod presets;
 mod routing;
 mod rows;
 mod scale;
+mod scenes;
+mod screens;
 mod settings;
 mod soundboard;
 mod store;

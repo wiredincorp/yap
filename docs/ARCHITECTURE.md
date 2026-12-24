@@ -274,6 +274,8 @@ their code is copied into MicChain.
 ```
 engine/micchain-core/      Rust library: discovery, WASAPI capture/render, gain and sample mapping
 engine/micchain-engine/    Rust binary: control protocol, audio controller, tray, settings and soak tool
+engine/eq-design/          Rust library: the EQ's filters, for the engine and the app's graph
+engine/tune/               Rust library: Tune's pitch tracking and correction, no dependencies
 ui-gpui/                   The app: GPUI window, engine client, updater
 app/                       The WinUI app used up to 1.5.0-a, no longer built
 driver/                    Separate WaveRT driver, shared transport tests and tooling
@@ -378,6 +380,13 @@ docs/                      This document
   setting from an atomic once per buffer and copies into a buffer allocated
   before the stream starts, only while a monitor is attached, so changing it
   reopens nothing.
+- Effect pages: every built-in effect but the EQ and Tune is described by
+  `page()` in [`screens.rs`](../ui-gpui/src/screens.rs) (the values in its
+  display, its dials, what a drag sets) and drawn by
+  [`scenes.rs`](../ui-gpui/src/scenes.rs). The pictures use the engine's own
+  curves, and light up from the level each stage measures at its input
+  (`stage_input_db` in the analysis block), kept as one column per 33 ms. A
+  mixer channel's chain isn't measured, so its pictures show the settings only.
 - Two versions of Tune (`tune.twoVersions` on the effect, default false): the
   chain runs the careful version, 20 ms late, and the monitor hears a branch
   of its own with the quick one. The branch (`PreparedChainData::heard`) is

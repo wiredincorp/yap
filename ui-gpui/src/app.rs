@@ -43,6 +43,8 @@ use crate::plugins::Library;
 use crate::routing::Warnings;
 use crate::rows::{RowDrag, Rows, index_after_move};
 use crate::scale::{dense, dp, px};
+use crate::scenes::SILENT;
+use crate::screens::{ScreenDrag, ScreenState};
 use crate::store::{Prefs, Soundboard};
 use crate::strips::{StripDrag, Strips};
 use crate::theme::{BackdropKind, Palette, ThemeMode, Tint, apply_window_backdrop, take_keyboard};
@@ -160,6 +162,8 @@ pub enum Drag {
     },
     /// Something in the graph of an EQ.
     Eq(EqDrag),
+    /// The picture of another effect.
+    Screen(ScreenDrag),
     Trim {
         clip: String,
         end: bool,
@@ -227,7 +231,8 @@ pub struct YapApp {
     pub strip_meters: HashMap<String, (f32, Meter)>,
     pub analysis: Option<AnalysisFrame>,
     pub hp_analysis: Option<AnalysisFrame>,
-    pub reduction: f32,
+    /// What the selected effect's display remembers.
+    pub screen: ScreenState,
 
     pub tab: MainTab,
     pub settings_open: bool,
@@ -285,8 +290,6 @@ pub struct YapApp {
     editor_at: Instant,
     editor_dir: f32,
     pub selected_band: usize,
-    /// When the tempo button was tapped, newest last.
-    pub taps: Vec<Instant>,
     pub eq: EqView,
     pub tune: TuneView,
     pub compact: bool,
@@ -490,7 +493,7 @@ impl YapApp {
             strip_meters: HashMap::new(),
             analysis: None,
             hp_analysis: None,
-            reduction: 0.0,
+            screen: ScreenState::default(),
             tab: launch.tab,
             settings_open: launch.settings.is_some(),
             settings_tab: launch.settings.unwrap_or(SettingsTab::Appearance),
@@ -525,7 +528,6 @@ impl YapApp {
             editor_at: long_ago,
             editor_dir: 0.0,
             selected_band: 0,
-            taps: Vec::new(),
             eq: EqView::default(),
             tune: TuneView::default(),
             compact: false,
@@ -1505,6 +1507,7 @@ impl YapApp {
                     self.trim(clip, *end, at);
                 }
             }
+            Drag::Screen(drag) => self.drag_screen(drag, position, fine),
             // Taken above.
             Drag::Eq(_) => {}
             Drag::Row(drag) => Self::drag_row(drag, position),
@@ -1815,15 +1818,16 @@ impl YapApp {
         } else {
             &self.analysis
         };
-        let wanted = match target {
-            ChainTarget::Channel(_) => 0.0,
-            _ => frame
-                .as_ref()
-                .and_then(|f| f.stage_reduction_db.get(index))
-                .map_or(0.0, |db| -db),
-        };
-        let time = if wanted > self.reduction { 0.015 } else { 0.09 };
-        self.reduction += (wanted.max(0.0) - self.reduction) * (1.0 - (-dt / time).exp());
+        // A mixer channel's chain is not measured stage by stage.
+        let measured = frame
+            .as_ref()
+            .filter(|_| !matches!(target, ChainTarget::Channel(_)));
+        let stage = |stages: &[f32], rest| stages.get(index).copied().unwrap_or(rest);
+        let level = measured.map_or(SILENT, |f| stage(&f.stage_input_db, SILENT));
+        let turned = measured.map_or(0.0, |f| -stage(&f.stage_reduction_db, 0.0));
+        self.live |= self
+            .screen
+            .step(&target, index, [level, turned.max(0.0)], dt);
     }
 
     fn sync_plugin(&mut self, window: &Window) {

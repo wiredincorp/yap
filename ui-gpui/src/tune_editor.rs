@@ -527,10 +527,11 @@ impl YapApp {
         let compact = self.compact;
 
         let owner = target.clone();
-        let looks = self.choices(
+        let looks = self.screen_keys(
             "tune-look",
             &LOOKS.map(|(name, _)| name),
             look_of(&tune),
+            p.accent,
             cx,
             p,
             move |this, choice| {
@@ -540,25 +541,17 @@ impl YapApp {
             },
         );
         let key = self.render_tune_key(target, index, &tune, cx, p);
-        let mut knob = |param, label, size| {
+        let mut dial = |param, label| {
             let value = ValueId::Effect(target.clone(), index, param);
-            self.knob(value, label, size, p.accent, cx, p)
+            self.encoder(value, label, p.accent, 58.0, true, cx, p)
         };
         let knobs = div()
             .flex_none()
             .flex()
             .justify_center()
             .gap(px(if compact { 44.0 } else { 90.0 }))
-            .child(knob(
-                Param::Speed,
-                "Speed",
-                if compact { 66.0 } else { 78.0 },
-            ))
-            .child(knob(
-                Param::Mix,
-                "Amount",
-                if compact { 66.0 } else { 78.0 },
-            ));
+            .child(dial(Param::Speed, "speed"))
+            .child(dial(Param::Mix, "amount"));
         let hint = |words: &'static str| text(words, 12.0, p.text_tertiary).flex_none();
         // Nothing else in yap delays the voice as much, and Tune is for live use.
         let slow = self.chain(target).effects.iter();
@@ -599,7 +592,7 @@ impl YapApp {
             .flex()
             .items_center()
             .gap_3()
-            .child(looks.flex_none());
+            .child(looks.w(px(250.0)));
         let head = if roomy {
             head.child(self.render_tune_readout(p).flex_1().min_w_0())
                 .child(key.w(px(250.0)).flex_none())
@@ -618,9 +611,10 @@ impl YapApp {
             .child(self.render_lane(&tune, !roomy, p))
             .child(self.render_tune_notes(target, index, &tune, cx, p))
             .when(self.height >= if roomy { 680.0 } else { 760.0 }, |el| {
-                el.child(hint(
-                    "Click a note to leave it out. Right-click to let it through untouched.",
-                ))
+                el.child(
+                    hint("Click a note to leave it out. Right-click to let it through untouched.")
+                        .text_center(),
+                )
             })
             .children(slow)
             .child(knobs)

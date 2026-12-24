@@ -314,7 +314,7 @@ pub fn effect_spec(kind: EffectKind, param: Param) -> Spec {
     }
 }
 
-fn effect_field(effect: &mut EffectConfig, param: Param) -> &mut f32 {
+pub fn effect_field(effect: &mut EffectConfig, param: Param) -> &mut f32 {
     match param {
         Param::Gain => &mut effect.gain_db,
         Param::Frequency => &mut effect.frequency_hz,

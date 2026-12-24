@@ -789,6 +789,9 @@ impl YapApp {
                             .danger(),
                     );
                 }
+                items.extend(STARTERS.iter().enumerate().map(|(index, (name, detail))| {
+                    item("Comes with yap", *name, Action::LoadStarter(index)).detail(*detail)
+                }));
                 if self.has_vocal_pack() {
                     items.extend(VOCAL_CHAINS.iter().enumerate().map(|(index, chain)| {
                         item(
@@ -799,16 +802,9 @@ impl YapApp {
                         .detail(chain.detail.clone())
                     }));
                 }
-                items.extend(STARTERS.iter().enumerate().map(|(index, (name, detail))| {
-                    item("Comes with yap", *name, Action::LoadStarter(index)).detail(*detail)
-                }));
                 items
             }
-            MenuKind::AddEffect => effect_choices(
-                &self.library,
-                &target,
-                self.has_vocal_pack(),
-            ),
+            MenuKind::AddEffect => effect_choices(&self.library, &target, self.has_vocal_pack()),
             MenuKind::Effect(index) => self.effect_items(&target, *index),
             MenuKind::ImportEq => vec![
                 item("", "Paste", Action::PasteEq)

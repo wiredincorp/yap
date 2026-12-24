@@ -60,6 +60,8 @@ changelog.
 
 - **Effects:** noise suppression, high-pass, gate, equalizer (up to 16 bands),
   compressor, gain, limiter, and pitch up to two octaves up or down.
+- **Vocal effects:** Tune keeps your voice on the right notes, live. Reverb, delay,
+  doubler and saturation come with six ready-made vocal chains.
 - **Your plugins:** VST3 and VST2 plugins run in the same list, with their own
   windows. Each one is tried in a separate process first. If one crashes, the
   rest keeps playing.

@@ -111,6 +111,7 @@ impl AnalysisReader {
                 sequence: seq1,
                 input: take(0, SPECTRUM_BINS),
                 output: take(SPECTRUM_BINS, SPECTRUM_BINS),
+                stage_input_db: take(2 * SPECTRUM_BINS, MAX_STAGES),
                 stage_reduction_db: take(2 * SPECTRUM_BINS + MAX_STAGES, MAX_STAGES),
             };
             if block.sequence.load(Ordering::Acquire) == seq1 {
@@ -122,12 +123,13 @@ impl AnalysisReader {
 }
 
 /// One published analysis frame: log-spaced spectra in dB before and after the
-/// chain, and each effect's gain reduction (0 or negative).
+/// chain, and each effect's input level and gain reduction (0 or negative).
 #[derive(Debug, Clone, Default)]
 pub struct AnalysisFrame {
     pub sequence: u64,
     pub input: Vec<f32>,
     pub output: Vec<f32>,
+    pub stage_input_db: Vec<f32>,
     pub stage_reduction_db: Vec<f32>,
 }
 

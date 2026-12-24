@@ -18,6 +18,16 @@
   singing feels right, while others get a smoother one 20 ms later. It starts notes on pitch and
   leaves speech alone. Plugins after Tune are then heard by others only.
 
+### Every effect has its own page
+
+- **See what it does, and drag it.** The other effects now have a display like the EQ's. Pull a
+  reverb's walls back, move an echo to its note, stand your doubles further apart, or drag a
+  gate's line to where your voice starts. Your voice lights the picture as you talk, and what an
+  effect takes away stays behind in grey.
+- **Large numbers you can turn.** Drag or scroll them, click to type, or double-click the picture
+  to reset. Shift makes any drag finer.
+- **Add effect starts with the EQ**, and the vocal effects come after the rest.
+
 ### Hear yourself without the wait
 
 - **Straight through your interface.** With an ASIO interface, yap can play your voice to its
@@ -32,7 +42,7 @@
 - **Reverb.** Plate, hall or room, from a short space to a twelve-second one. It can wait before
   it starts, leave out the lows, and step back while you talk.
 - **Delay.** A slap, repeating echoes, or ping-pong from side to side. Set a time, or a tempo with
-  **Tap tempo** and a note length. **Only when I throw** echoes just the words you hold the button
+  **Tap tempo** and a note length. **Throws only** echoes just the words you hold the button
   for.
 - **Doubler.** Two more takes of you, slightly out of tune, to either side. It holds up when
   someone listens in mono.

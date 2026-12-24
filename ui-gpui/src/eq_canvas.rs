@@ -181,7 +181,7 @@ fn plot_area(graph: Bounds<Pixels>) -> Bounds<Pixels> {
 }
 
 /// The value between points of the spectrum, on a smooth curve through them.
-fn spectrum_at(bins: &[f32], t: f32) -> f32 {
+pub fn spectrum_at(bins: &[f32], t: f32) -> f32 {
     let at = t.clamp(0.0, 1.0) * (bins.len() - 1) as f32;
     let (i, f) = (at as isize, at.fract());
     let bin = |i: isize| bins[i.clamp(0, bins.len() as isize - 1) as usize];
@@ -230,9 +230,9 @@ pub fn fill_shape(points: &[Point<Pixels>], color: Hsla, window: &mut Window) {
 }
 
 /// From one column of the spectrum to the next, and how much of it is lit.
-const COLUMN: (f32, f32) = (6.0, 4.5);
+pub const COLUMN: (f32, f32) = (6.0, 4.5);
 /// From one segment of a column to the next, and the gap between them.
-const SEGMENT: (f32, f32) = (4.0, 1.0);
+pub const SEGMENT: (f32, f32) = (4.0, 1.0);
 
 /// How many segments of each column a spectrum lights.
 fn segments(levels: &[f32], depth: f32, width: f32, height: f32) -> Vec<usize> {
