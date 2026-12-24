@@ -45,6 +45,19 @@ edits build a new chain off-thread and hand it over by pointer swap. The thread
 runs under MMCSS (`Pro Audio`), as Microsoft recommends for low-latency WASAPI
 clients.
 
+**Vocal effects** ([`space`](../engine/micchain-core/src/space/mod.rs),
+[`saturation`](../engine/micchain-core/src/saturation.rs),
+[`character`](../engine/micchain-core/src/character.rs)). Reverb, delay and doubler are sends:
+the output is the untouched voice plus the wet sound times `mix`, so none of them adds latency.
+Neighbours marked `parallel` each hear the voice from before the first of them. Their buffers are
+far too large to build twice for one moved slider, so an edit hands the running effect to the new
+chain and its tail goes on. Saturation uses first-order antiderivative antialiasing instead of
+oversampling: a sixth of a sample of delay, and folded tones below 20 kHz stay 50 dB under a loud
+5 kHz tone. The six vocal chains are data
+([`vocal-chains.json`](../assets/vocal-chains.json)), tested against the loudness of the
+Clean voice preset. `cargo run --release -p micchain-core --example vocal_report` prints what each
+costs.
+
 Capture and render endpoints on different hardware run on different clocks, so
 any sink on another device needs drift compensation (adaptive resampling). It uses a windowed-sinc resampler (flat to 18 kHz) steered by measured delay; see section 9. A
 driver we own can follow the engine's clock instead, which removes that
