@@ -11,6 +11,12 @@ mod chain_types;
 #[allow(dead_code)]
 #[path = "../../../ui-gpui/src/presets.rs"]
 mod presets;
+/// What presets.rs needs of the app's editor, which draws and so stays out.
+mod tune_editor {
+    pub fn new_tune(effect: &mut crate::chain_types::EffectConfig) {
+        effect.tune = Some(crate::chain_types::TuneConfig::default());
+    }
+}
 
 use chain_types::EffectKind as App;
 use engine::EffectKind as Engine;
@@ -27,6 +33,11 @@ fn to_engine(kind: App) -> Engine {
         App::Plugin => Engine::Plugin,
         App::NoiseSuppression => Engine::NoiseSuppression,
         App::Pitch => Engine::Pitch,
+        App::Reverb => Engine::Reverb,
+        App::Delay => Engine::Delay,
+        App::Doubler => Engine::Doubler,
+        App::Saturation => Engine::Saturation,
+        App::Tune => Engine::Tune,
     }
 }
 
@@ -42,10 +53,15 @@ fn to_app(kind: Engine) -> App {
         Engine::Plugin => App::Plugin,
         Engine::NoiseSuppression => App::NoiseSuppression,
         Engine::Pitch => App::Pitch,
+        Engine::Reverb => App::Reverb,
+        Engine::Delay => App::Delay,
+        Engine::Doubler => App::Doubler,
+        Engine::Saturation => App::Saturation,
+        Engine::Tune => App::Tune,
     }
 }
 
-const KINDS: [App; 9] = [
+const KINDS: [App; 14] = [
     App::Gain,
     App::HighPass,
     App::Equalizer,
@@ -55,6 +71,11 @@ const KINDS: [App; 9] = [
     App::Plugin,
     App::NoiseSuppression,
     App::Pitch,
+    App::Reverb,
+    App::Delay,
+    App::Doubler,
+    App::Saturation,
+    App::Tune,
 ];
 
 /// What the engine makes of a chain from the app, and the other way around.
@@ -115,6 +136,49 @@ fn every_setting_survives_the_way_to_the_engine() {
         }]),
         output_db: 13.5,
         semitones: 14.5,
+        character: chain_types::Character::Glue,
+        parallel: true,
+        reverb: Some(chain_types::ReverbConfig {
+            style: chain_types::ReverbStyle::Hall,
+            decay_s: 1.5,
+            pre_delay_ms: 2.5,
+            size: 3.5,
+            high_cut_hz: 4.5,
+            low_cut_hz: 5.5,
+            duck_db: 6.5,
+        }),
+        delay: Some(chain_types::DelayConfig {
+            time_ms: 1.5,
+            note: chain_types::Note::DottedEighth,
+            bpm: 2.5,
+            feedback: 3.5,
+            ping_pong: true,
+            low_cut_hz: 4.5,
+            high_cut_hz: 5.5,
+            drive: 6.5,
+            duck_db: 7.5,
+            throw: true,
+            throwing: true,
+        }),
+        doubler: Some(chain_types::DoublerConfig {
+            cents: 1.5,
+            spacing_ms: 2.5,
+            width: 3.5,
+            low_cut_hz: 4.5,
+        }),
+        saturation: Some(chain_types::SaturationConfig {
+            style: chain_types::SaturationStyle::Exciter,
+            drive_db: 1.5,
+            focus_hz: 2.5,
+        }),
+        tune: Some(chain_types::TuneConfig {
+            speed_ms: 1.5,
+            tonic: 2,
+            scale: chain_types::Scale::Blues,
+            notes: 3,
+            through: 4,
+            two_versions: true,
+        }),
         label: Some("label".into()),
         plugin: Some(chain_types::PluginRef {
             id: "id".into(),
@@ -142,5 +206,10 @@ fn the_engine_takes_every_starter_preset() {
         let chain = serde_json::to_value(presets::starter(index)).unwrap();
         let chain: engine::ChainConfig = serde_json::from_value(chain).unwrap();
         assert_eq!(chain.validate(), Ok(()), "{name}");
+    }
+    for index in 0..presets::VOCAL_CHAINS.len() {
+        let chain = serde_json::to_value(presets::vocal_chain(index)).unwrap();
+        let chain: engine::ChainConfig = serde_json::from_value(chain).unwrap();
+        assert_eq!(chain.validate(), Ok(()), "vocal chain {index}");
     }
 }

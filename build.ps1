@@ -61,7 +61,7 @@ function Invoke-Step([string]$Name, [scriptblock]$Step) {
 }
 
 # What each worktree compiles itself. Everything else is a dependency.
-$members = 'yap-eq-design', 'micchain-core', 'micchain-engine', 'yap-vst3-crash-fixture', 'yap-gpui'
+$members = 'yap-eq-design', 'yap-tune', 'micchain-core', 'micchain-engine', 'yap-vst3-crash-fixture', 'yap-gpui'
 
 # Cargo tells our crates in two worktrees apart only by file times. In a shared
 # folder it can therefore call another worktree's code up to date and hand out
