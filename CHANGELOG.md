@@ -1,9 +1,18 @@
 # Changelog
 
-## 1.10.0-a
+## 1.9.1
 
-Tune is here: live pitch correction, built in and open. With it come vocal effects, a page of
-its own for every effect, and a faster way to hear yourself. yap is still an alpha.
+yap's first stable release. Tune is here: live pitch correction, built in and open. With it come
+vocal effects, a page of its own for every effect, and a faster way to hear yourself.
+
+### Stable
+
+- **Off the test channel.** Copies on either update channel get this version. Unless you chose
+  **Pre-release** in **Settings › About**, yap now offers you finished versions only.
+- **Shared presets can only use your own plugins.** An imported preset could name any file on your
+  PC or a network, and picking the preset ran it. yap now takes a plugin only from your plugin
+  list, finds it even when it is installed somewhere else, and says what it left out. If you
+  imported presets from people you don't know, delete them and import them again.
 
 ### Tune
 
