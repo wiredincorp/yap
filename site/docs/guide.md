@@ -30,6 +30,7 @@ Press `Ctrl+1` for **Mic**. Open **Presets** and pick a starting point such as *
 - **Set the amount:** point at the effect's icon and scroll. With `Ctrl` held, scrolling works anywhere on the effect.
 - **Edit:** click it. In the EQ, drag the dots, and use **Band** to add up to sixteen. More on that below.
 - **Change your pitch:** add **Pitch** and turn the knob, or pick an octave up or down. It adds about 10 ms of delay.
+- **Stay on the notes:** add **Tune**, pick **Natural**, **Tight** or **Robot**, and choose the key. Click a note to leave it out.
 
 ### The EQ
 
