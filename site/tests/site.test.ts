@@ -17,23 +17,23 @@ function walkFiles(dir: string): string[] {
 }
 
 describe('release fallback and selection', () => {
-  test('fallback pins verified v1.8.6-a release asset', () => {
-    expect(VERSION).toBe('1.8.6-a');
+  test('fallback pins verified v1.9.0-a release asset', () => {
+    expect(VERSION).toBe('1.9.0-a');
     expect(DOWNLOAD_URL).toBe(
-      `${GITHUB_URL}/releases/download/v1.8.6-a/yap-setup-1.8.6-a-x64-unsigned.exe`,
+      `${GITHUB_URL}/releases/download/v1.9.0-a/yap-setup-1.9.0-a-x64-unsigned.exe`,
     );
-    expect(SPECS.find(([k]) => k === 'Version')?.[1]).toBe('1.8.6-a');
+    expect(SPECS.find(([k]) => k === 'Version')?.[1]).toBe('1.9.0-a');
   });
 
   test('pickRelease skips drafts, ignores foreign URLs, and selects newest installer', () => {
     const picked = pickRelease([
       {
         draft: true,
-        tag_name: 'v1.8.6-a',
+        tag_name: 'v1.9.0-a',
         assets: [
           {
-            name: 'yap-setup-1.8.6-a-x64-unsigned.exe',
-            browser_download_url: `${GITHUB_URL}/releases/download/v1.8.6-a/yap-setup-1.8.6-a-x64-unsigned.exe`,
+            name: 'yap-setup-1.9.0-a-x64-unsigned.exe',
+            browser_download_url: `${GITHUB_URL}/releases/download/v1.9.0-a/yap-setup-1.9.0-a-x64-unsigned.exe`,
           },
         ],
       },

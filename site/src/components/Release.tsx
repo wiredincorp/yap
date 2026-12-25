@@ -3,9 +3,9 @@ import { m } from 'motion/react';
 const EASE = [0.16, 1, 0.3, 1] as const;
 
 const POINTS = [
-  { value: 'Any', label: 'Your colours', note: 'Ready-made themes, your own, or one from Open VSX' },
-  { value: 'Link', label: 'Sounds from the web', note: 'Paste a link to fill a soundboard pad' },
-  { value: '3 sizes', label: 'Your mixer', note: 'Small, medium or large strips, or fit to the window' },
+  { value: 'Once', label: 'No more doubles', note: 'yap leaves its own copy out where an app already plays' },
+  { value: '1 strip', label: 'For each app', note: 'Discord, Steam and others come with their helpers' },
+  { value: '24 MB', label: 'For played sounds', note: 'The most they keep, and they let go of it after three minutes' },
 ];
 
 /** What the newest version changed: three facts and the rest, with the short film about the app. */
@@ -13,11 +13,11 @@ export function Release() {
   return (
     <section id="new" className="bg-paper px-5 py-24 md:px-10 md:py-40">
       <div className="mx-auto max-w-[1400px]">
-        <p className="label text-ink/60">02 · New in 1.8.5 and 1.8.6</p>
+        <p className="label text-ink/60">02 · New in 1.9</p>
         <h2 className="display mt-5 text-[16vw] md:text-[7vw] lg:text-[6.5rem]">
-          Your own
+          Hear it
           <br />
-          <span className="text-ink/50">colours.</span>
+          <span className="text-ink/50">once.</span>
         </h2>
 
         <m.video
@@ -47,8 +47,8 @@ export function Release() {
         </dl>
 
         <p className="mt-10 max-w-2xl text-[17px] leading-snug text-ink/70 md:text-[20px]">
-          The equalizer has a new display, the footer parts go where you drag them, and a right-click on the logo checks
-          for updates. 1.8.6 makes the window much lighter on your processor. Themes come from{' '}
+          The mixer is calmer and lines up, you can turn off the pages you don't use, and yap warns you when a shared
+          screen would play an app twice. Themes come from{' '}
           <a href="https://open-vsx.org" className="underline">
             Open VSX
           </a>
