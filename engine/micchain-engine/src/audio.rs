@@ -957,10 +957,18 @@ impl Controller {
                 Ok(self.preset_list())
             }
             PresetCommand::Load(name) => {
-                let mut chain = crate::presets::parse(&self.presets.export(&name)?)?.chain;
+                let (mut chain, left_out) = self.presets.load(&name)?;
+                if !left_out.is_empty() {
+                    warn!(
+                        "a preset was loaded without {}: not in the plugin list",
+                        left_out.join(", ")
+                    );
+                }
                 // Fresh instances, created from the preset's own plugin state.
                 PluginManager::renew_ids(&mut chain);
-                Ok(json!(self.set_chain(chain).await?))
+                let mut state = json!(self.set_chain(chain).await?);
+                state["leftOut"] = json!(left_out);
+                Ok(state)
             }
             PresetCommand::Export(name) => Ok(json!({ "json": self.presets.export(&name)? })),
             PresetCommand::Import(text) => {
