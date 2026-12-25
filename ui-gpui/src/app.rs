@@ -1105,6 +1105,14 @@ impl YapApp {
                 self.engine.request("cables", "cables.list", json!({}));
             }
             "preset.load" => {
+                let left_out: Vec<String> =
+                    serde_json::from_value(value["leftOut"].clone()).unwrap_or_default();
+                if !left_out.is_empty() {
+                    self.say(format!(
+                        "Loaded without {}: not in your plugins. Scan for plugins, then pick the preset again.",
+                        left_out.join(", ")
+                    ));
+                }
                 if let Ok(state) = serde_json::from_value(value) {
                     self.last_edit -= EDIT_SETTLE;
                     self.take_state(state);

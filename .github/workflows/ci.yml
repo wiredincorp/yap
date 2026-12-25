@@ -10,6 +10,7 @@
 #     not set, so those tests report "skipping" and pass.
 #   * native UI harness scripts under tools/ (need an interactive desktop).
 #   * the WaveRT kernel driver under driver/ (needs the WDK and test signing).
+# Actions are pinned to a commit, so a moved tag cannot change what runs here.
 # Nothing is signed. See docs/DISTRIBUTION.md.
 name: CI
 
@@ -40,21 +41,22 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Install Rust (stable, MSVC)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           components: rustfmt, clippy
 
       # A failed run still saves the compiled dependencies, so the next try
       # doesn't start over. (A cancelled run saves nothing.)
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
         with:
           tool: cargo-deny
 
@@ -84,7 +86,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
       - name: Upload unsigned installer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: yap-setup-unsigned
           path: dist/yap-setup-*-x64-unsigned.exe

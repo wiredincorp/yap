@@ -382,7 +382,10 @@ fn find(pre_releases: bool) -> Result<Option<Release>, String> {
 }
 
 pub fn hash(path: &Path) -> Result<String, String> {
-    let mut file = fs::File::open(path).map_err(|error| error.to_string())?;
+    hash_file(&mut fs::File::open(path).map_err(|error| error.to_string())?)
+}
+
+pub fn hash_file(file: &mut fs::File) -> Result<String, String> {
     let (mut hasher, mut buffer) = (Sha256::new(), vec![0; 1 << 16]);
     loop {
         match file.read(&mut buffer).map_err(|error| error.to_string())? {
