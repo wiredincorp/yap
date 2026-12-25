@@ -96,7 +96,8 @@ fn every_kind_has_the_same_name_and_defaults() {
             serde_json::to_value(kind).unwrap(),
             serde_json::to_value(to_engine(kind)).unwrap()
         );
-        let (in_engine, in_app) = both_ways(&json!({ "effects": [{ "kind": kind }] }));
+        let (in_engine, in_app) =
+            both_ways(&json!({ "bypassed": false, "effects": [{ "kind": kind }] }));
         assert_eq!(in_engine, in_app, "{kind:?}");
     }
 }
