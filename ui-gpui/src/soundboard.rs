@@ -73,6 +73,12 @@ impl YapApp {
             self.say("Start audio to play sounds.");
             return;
         }
+        self.play_region(clip);
+    }
+
+    /// Plays the part of a sound its trim keeps, or stops it. Audio must be
+    /// running, or on its way: the engine says so if it is not.
+    pub fn play_region(&mut self, clip: &str) {
         if self.playing.iter().any(|sound| sound.id == clip) {
             self.engine
                 .request("sounds", "sounds.stop", json!({ "id": clip }));
@@ -82,6 +88,45 @@ impl YapApp {
             let params = self.sound_params(clip);
             // Its own tag: asking for what plays stays quiet about errors, this must not.
             self.engine.request("sound.played", "sounds.play", params);
+        }
+    }
+
+    /// The trim editor's play button: hear the part that is kept. Right after
+    /// a download audio may not run yet, so start it and play once it does
+    /// instead of refusing.
+    pub fn preview_clip(&mut self, clip: &str) {
+        if self.is_running() {
+            self.pending_preview = None;
+            self.play_region(clip);
+        } else if self.pending_preview.as_deref() == Some(clip) {
+            self.pending_preview = None;
+        } else {
+            self.pending_preview = Some(clip.to_owned());
+            self.engine.start_audio();
+            self.say("Starting audio…");
+        }
+    }
+
+    /// Whether the whole track stays, so it can be trimmed again and cut
+    /// into more sounds. Remembered; off keeps only the part that plays.
+    pub fn keep_full_track(&self) -> bool {
+        self.prefs.flag("KeepFullTrack", true)
+    }
+
+    pub fn set_keep_full_track(&mut self, keep: bool) {
+        self.prefs.set("KeepFullTrack", json!(keep));
+    }
+
+    /// Another sound from the same track, trimmed as this one is now, ready
+    /// to trim to a different part.
+    pub fn duplicate_clip(&mut self, clip: &str, cx: &mut Context<Self>) {
+        match self.board.duplicate(clip) {
+            Some(made) => {
+                let id = made.id.clone();
+                self.edit_sound(&id, cx);
+                self.say("Made another sound from this track. Trim it to its part.");
+            }
+            None => self.say(format!("The soundboard holds up to {MAX_SOUNDS} sounds.")),
         }
     }
 
@@ -803,12 +848,14 @@ impl YapApp {
     ) -> Option<AnyElement> {
         let clip = self.board.clip(clip_id)?.clone();
         let playing = self.playing.iter().any(|s| s.id == clip.id);
-        let (play, reset, cut, choose) = (
+        let (play, reset, cut, choose, again) = (
+            clip.id.clone(),
             clip.id.clone(),
             clip.id.clone(),
             clip.id.clone(),
             clip.id.clone(),
         );
+        let keep = self.keep_full_track();
         let trimmed = clip.length_ms() < clip.duration_ms - 1.0;
         let hint = move |says: &'static str| {
             move |_: &mut Window, cx: &mut gpui::App| cx.new(|_| Tip(says.into(), p)).into()
@@ -857,8 +904,9 @@ impl YapApp {
                         px(17.0),
                         p.on_accent,
                     ))
+                    .tooltip(hint("Hear the part that plays"))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.play_sound(&play);
+                        this.preview_clip(&play);
                         cx.notify();
                     })),
             )
@@ -892,7 +940,7 @@ impl YapApp {
             .child(
                 div()
                     .flex()
-                    .when(trimmed, |el| {
+                    .when(trimmed && !keep, |el| {
                         el.child(
                             icon_button("cut-clip", "icons/scissors.svg", p.text_secondary, p)
                                 .tooltip(hint("Keep only this part, for good"))
@@ -901,7 +949,9 @@ impl YapApp {
                                     cx.notify();
                                 })),
                         )
-                        .child(
+                    })
+                    .when(trimmed, |el| {
+                        el.child(
                             icon_button("reset-trim", "icons/reset.svg", p.text_secondary, p)
                                 .tooltip(hint("Play all of it again"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -929,6 +979,43 @@ impl YapApp {
                 .gap_3()
                 .child(head)
                 .child(self.render_wave(&clip, cx, p))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(self.switch("keep-track", keep, cx, p, |this, on| {
+                            this.set_keep_full_track(on);
+                        }))
+                        .child(text(
+                            "Keep the full track to cut more sounds later",
+                            12.5,
+                            p.text_secondary,
+                        ))
+                        .child(div().flex_1())
+                        .when(keep, |el| {
+                            el.child(
+                                button("another-sound", p)
+                                    .child(icon("icons/plus.svg", px(13.0), p.accent))
+                                    .child("Make another sound")
+                                    .tooltip(hint(
+                                        "Another pad from this track, to trim differently",
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.duplicate_clip(&again, cx);
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(!keep && trimmed, |el| {
+                            el.child(text(
+                                "The scissors keep only this part, for good.",
+                                12.0,
+                                p.text_tertiary,
+                            ))
+                        }),
+                )
                 .into_any_element(),
         )
     }

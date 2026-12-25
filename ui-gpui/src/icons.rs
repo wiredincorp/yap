@@ -49,6 +49,7 @@ const WAVE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 
 const LIST_VIEW: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2.5 4.5H13.5M2.5 8H13.5M2.5 11.5H13.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>"#;
 
 const I_CHEVRON_DOWN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4 6.2L8 10.2L12 6.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+const I_CHEVRON_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M6.2 4L10.2 8L6.2 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const I_CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3.2 8.4L6.6 11.8L12.8 4.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const I_CLOSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4 4L12 12M12 4L4 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const I_TRASH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4 5H12L11.3 12.6A1.2 1.2 0 0 1 10.1 13.7H5.9A1.2 1.2 0 0 1 4.7 12.6Z" fill="currentColor" fill-opacity="0.26"/><path d="M2.6 4.6H13.4M6 4.4V3.2A.8.8 0 0 1 6.8 2.4H9.2A.8.8 0 0 1 10 3.2V4.4M4 4.8L4.7 12.6A1.2 1.2 0 0 0 5.9 13.7H10.1A1.2 1.2 0 0 0 11.3 12.6L12 4.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
@@ -88,6 +89,11 @@ const I_DENOISE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 const I_PLUGIN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M5.7 1.8V4.8M10.3 1.8V4.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.2 4.9H11.8A.6.6 0 0 1 12.4 5.5V7.3A4.4 4.4 0 0 1 3.6 7.3V5.5A.6.6 0 0 1 4.2 4.9Z" fill="currentColor" fill-opacity="0.26" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 11.8V14.3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const I_KEYBOARD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3.4 3.8H12.6A1.8 1.8 0 0 1 14.4 5.6V10.4A1.8 1.8 0 0 1 12.6 12.2H3.4A1.8 1.8 0 0 1 1.6 10.4V5.6A1.8 1.8 0 0 1 3.4 3.8Z" fill="currentColor" fill-opacity="0.26" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="4.6" cy="6.7" r="0.85" fill="currentColor"/><circle cx="8" cy="6.7" r="0.85" fill="currentColor"/><circle cx="11.4" cy="6.7" r="0.85" fill="currentColor"/><path d="M5.6 9.6H10.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const I_PITCH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4.6 13V3.2M2 5.8L4.6 3.2L7.2 5.8M11.4 3V12.8M8.8 10.2L11.4 12.8L14 10.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+const I_REVERB: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="4.2" cy="8" r="1.9" fill="currentColor" fill-opacity="0.26" stroke="currentColor" stroke-width="1.4"/><path d="M8.2 4.7A5 5 0 0 1 8.2 11.3M11.2 2.9A8.4 8.4 0 0 1 11.2 13.1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>"##;
+const I_DELAY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2.6 3V13M6.4 4.8V11.2M10.2 6.2V9.8M13.6 7.3V8.7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>"##;
+const I_DOUBLER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.4" fill="currentColor" fill-opacity="0.26" stroke="currentColor" stroke-width="1.4"/><path d="M4.4 4.4A5 5 0 0 0 4.4 11.6M11.6 4.4A5 5 0 0 1 11.6 11.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>"##;
+const I_SATURATION: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 1.9C8.6 4.6 12.2 6 12.2 9.6A4.2 4.2 0 0 1 3.8 9.6C3.8 7.9 4.8 7 5.5 6C6 7 6.6 7.3 7 7.2C7.5 5.6 7.2 3.6 8 1.9Z" fill="currentColor" fill-opacity="0.26" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>"##;
+const I_TUNE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2.4 11.6H4.8M6.8 8H9.2M11.2 4.4H13.6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>"##;
 const I_GEAR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="4.3" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><path d="M8 3.4V1.6M8 14.4V12.6M3.4 8H1.6M14.4 8H12.6M4.75 4.75L3.5 3.5M12.5 12.5L11.25 11.25M4.75 11.25L3.5 12.5M12.5 3.5L11.25 4.75" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>"##;
 const I_INFO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.1" fill="currentColor" fill-opacity="0.26" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.6V11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8" cy="5.1" r="1" fill="currentColor"/></svg>"##;
 const I_APPEARANCE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2A6 6 0 0 1 8 14Z" fill="currentColor"/></svg>"##;
@@ -120,6 +126,7 @@ impl AssetSource for YapAssets {
             "icons/wave.svg" => Some(WAVE),
             "icons/list.svg" => Some(LIST_VIEW),
             "icons/chevron-down.svg" => Some(I_CHEVRON_DOWN),
+            "icons/chevron-right.svg" => Some(I_CHEVRON_RIGHT),
             "icons/check.svg" => Some(I_CHECK),
             "icons/close.svg" => Some(I_CLOSE),
             "icons/trash.svg" => Some(I_TRASH),
@@ -159,6 +166,11 @@ impl AssetSource for YapAssets {
             "icons/plugin.svg" => Some(I_PLUGIN),
             "icons/keyboard.svg" => Some(I_KEYBOARD),
             "icons/pitch.svg" => Some(I_PITCH),
+            "icons/reverb.svg" => Some(I_REVERB),
+            "icons/delay.svg" => Some(I_DELAY),
+            "icons/doubler.svg" => Some(I_DOUBLER),
+            "icons/saturation.svg" => Some(I_SATURATION),
+            "icons/tune.svg" => Some(I_TUNE),
             "icons/gear.svg" => Some(I_GEAR),
             "icons/info.svg" => Some(I_INFO),
             "icons/appearance.svg" => Some(I_APPEARANCE),

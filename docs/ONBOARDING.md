@@ -1,7 +1,7 @@
 # Setup guide and sound check
 
 The setup guide walks someone who has just installed yap from "nothing happens"
-to "Discord hears my processed voice" in five short steps. Each step asks for one
+to "Discord hears my processed voice" in six short steps. Each step asks for one
 decision and can be skipped. The guide only changes what the main window can
 change, through the same code, and uses the same words.
 
@@ -15,14 +15,21 @@ with everything behind it dimmed. Open it again from **Settings › About** or w
 |---|---|---|
 | 1 | Welcome to yap | Start, or skip |
 | 2 | Your microphone | Which mic, with a live meter and the level check |
-| 3 | Your sound | A starting preset, and the sound check |
-| 4 | Be heard in other apps | Which virtual cable, and the mic to choose in Discord |
-| 5 | All set | Open yap, or go back to a step that needs work |
+| 3 | What will you use yap for? | Which pages and effects to show |
+| 4 | Your sound | A starting preset, and the sound check |
+| 5 | Be heard in other apps | Which virtual cable, and the mic to choose in Discord |
+| 6 | All set | Open yap, or go back to a step that needs work |
 
 The microphone step starts audio so there is a level to see. Without a virtual
 cable the output is the speakers, so it mutes the output first. Closing the guide
 always undoes that mute, and stops the audio it started if there is still no
 cable to play to.
+
+**What will you use yap for?** starts from what is shown now, so going on without
+touching it changes nothing. Talking always stays. Streaming and recording is the
+Mixer and Soundboard pages. Singing is the vocal effects, Tune among them, and the
+vocal chains. Hiding something never changes the sound: what is already in use
+stays and keeps working.
 
 Picking a sound replaces the current effects, and the step says so when there are
 any.

@@ -98,8 +98,7 @@ pub struct Palette {
     pub scrim_bg: Hsla,
     /// The unlit part of meters, sliders, knobs and switches.
     pub rail: Hsla,
-    /// The bodies of knobs and faders.
-    pub dial: Hsla,
+    /// The caps of faders and sliders.
     pub cap: Hsla,
     pub amber: Hsla,
     pub red: Hsla,
@@ -244,7 +243,6 @@ impl Palette {
             dialog_bg,
             scrim_bg: color(Layer::Scrim),
             rail: color(Layer::Rail),
-            dial: color(Layer::Dial),
             cap: color(Layer::Cap),
             amber: color(Layer::Amber),
             red: color(Layer::Red),

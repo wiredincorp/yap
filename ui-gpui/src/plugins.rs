@@ -367,8 +367,12 @@ impl Library {
         }
     }
 
+    pub fn is_favorite(&self, key: &str) -> bool {
+        self.shelf.favorites.iter().any(|known| known == key)
+    }
+
     pub fn toggle_favorite(&mut self, key: &str) {
-        let on = !self.shelf.favorites.iter().any(|known| known == key);
+        let on = !self.is_favorite(key);
         self.change(|shelf| shelf.favorite(key, on));
     }
 

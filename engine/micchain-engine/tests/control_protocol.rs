@@ -337,6 +337,7 @@ async fn audio_starts_out_stopped_with_default_settings() {
             "monitorEnabled": false,
             "monitorDeviceId": null,
             "monitorTap": "fullChain",
+            "monitorDirect": false,
             "enginePreset": "auto",
             "marginMs": 1.0,
             "cableDelay": "estimate",

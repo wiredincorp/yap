@@ -54,6 +54,8 @@ pub struct SoakOptions {
     /// Attach the monitor tap: `Some(None)` uses the default playback device.
     /// It plays at zero gain unless `audible` is set.
     pub monitor: Option<Option<String>>,
+    /// Play that monitor, a chosen device, through the input's ASIO driver.
+    pub direct: bool,
 }
 
 /// The monitor output of a soak run.
@@ -125,6 +127,7 @@ pub fn run(options: &SoakOptions) -> Result<SoakReport, String> {
             asio: options.asio,
             asio_driver: options.asio_driver.clone(),
             asio_long_buffer: options.asio_long_buffer,
+            direct_monitor: options.monitor.clone().flatten().filter(|_| options.direct),
             asio_buffer: options.asio_buffer,
             margin_ms: options.margin_ms,
             cable_delay: options.cable_delay,
@@ -151,9 +154,17 @@ pub fn run(options: &SoakOptions) -> Result<SoakReport, String> {
     let monitor_gain = if options.audible { 1.0 } else { 0.0 };
     let monitor_stream = match &options.monitor {
         Some(device) => {
-            passthrough
-                .attach_monitor(device.as_deref(), monitor_gain)
-                .map_err(|e| format!("the monitor could not be attached: {e}"))?;
+            if options.direct {
+                let refused = passthrough.info().capture.direct_refused.clone();
+                passthrough
+                    .attach_direct_monitor(monitor_gain)
+                    .map_err(|e| refused.unwrap_or_else(|| e.to_string()))
+            } else {
+                passthrough
+                    .attach_monitor(device.as_deref(), monitor_gain)
+                    .map_err(|e| e.to_string())
+            }
+            .map_err(|e| format!("the monitor could not be attached: {e}"))?;
             passthrough.monitor_info().cloned()
         }
         None => None,
