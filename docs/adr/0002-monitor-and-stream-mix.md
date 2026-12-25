@@ -146,9 +146,9 @@ keeps one more stereo piece (`MAX_BLOCK_FRAMES` frames) for the monitor mix.
   for app groups), or into the headphones without reaching the stream; a
   soundboard can be previewed in the monitor only.
 - Raising an app group's monitor level played those apps twice in the
-  headphones: once from the app, once from yap a little later. Since the
-  release after 1.8.6 yap holds its own copy back wherever the app is heard
-  already (below). Taking an app off the speakers is F8.
+  headphones: once from the app, once from yap a little later. Since
+  1.9.0 yap holds its own copy back wherever the app is heard already
+  (below). Taking an app off the speakers is F8.
 - Turning the mic's stream level down takes the voice out of the stream while
   the channels stay in it.
 - While another path holds the bus's player (only for an instant during a

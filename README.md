@@ -16,11 +16,22 @@ yap cleans up your mic before anyone hears it. Pick your mic, add effects or
 your own plugins, and Discord, OBS and your games hear the result. It is free,
 for Windows 11.
 
-**Version 1.8.6-a** · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
+**Version 1.9.0-a** · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
 
 > [!NOTE]
 > yap is in **alpha**. It works day to day, but expect rough edges and changes
 > between builds. Please [report bugs and ideas](https://github.com/wiredincorp/yap/issues).
+
+## New in 1.9
+
+- **Apps are heard once.** yap knows where each app plays and leaves its own copy out
+  there, so nothing doubles in your headphones or in your virtual mic.
+- **A calmer mixer.** An app and its helper programs are one strip, everything lines up,
+  and the mixer turns into a list when its strips would not all fit.
+- **Only the pages you use.** Turn off Headphones, Mixer or Soundboard in
+  **Settings › Appearance**.
+- **Lighter in the background.** Soundboard sounds give their memory back, and yap does less
+  while it waits.
 
 ## New in 1.8.5
 
@@ -133,7 +144,7 @@ The screenshots use sample data.
 
 ## Install
 
-1. Get `yap-setup-1.8.6-a-x64-unsigned.exe` from
+1. Get `yap-setup-1.9.0-a-x64-unsigned.exe` from
    [Releases](https://github.com/wiredincorp/yap/releases).
 2. Run it. It installs for your account only, with no admin prompt.
 3. Windows may ask you to confirm, because the installer is not code-signed yet.

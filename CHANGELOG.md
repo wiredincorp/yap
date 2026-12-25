@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.9.0-a
+
+Each app is heard once, the mixer is calmer, and yap takes less memory and does less work
+in the background. yap is still an alpha.
 
 ### Nothing twice
 
