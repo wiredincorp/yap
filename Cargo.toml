@@ -3,7 +3,7 @@ resolver = "3"
 members = ["engine/eq-design", "engine/micchain-core", "engine/micchain-engine", "engine/vst3-crash-fixture", "ui-gpui"]
 
 [workspace.package]
-version = "1.8.6-a"
+version = "1.9.0-a"
 edition = "2024"
 rust-version = "1.88"
 publish = false

@@ -1015,7 +1015,7 @@ fn cable(
         let played = clock_log.windows(2).find_map(|w| {
             let (a, b) = (w[0], w[1]);
             (a.0 <= k as f64 && (k as f64) < b.0 && b.0 > a.0)
-                .then(|| a.1 + (b.1 - a.1) * (k as f64 - a.0) / (b.0 - a.0))
+                .then_some(a.1 + (b.1 - a.1) * (k as f64 - a.0) / (b.0 - a.0))
         });
         let found = (|| {
             let (_, readable) = packet_of(&recorded.arrivals, j)?;
