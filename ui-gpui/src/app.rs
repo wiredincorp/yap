@@ -42,13 +42,16 @@ use crate::plugin_host::PluginHost;
 use crate::plugins::Library;
 use crate::routing::Warnings;
 use crate::rows::{RowDrag, Rows, index_after_move};
-use crate::scale::{dense, dp, px};
+use crate::scale::{dp, px, title_height};
+use crate::scenes::SILENT;
+use crate::screens::{ScreenDrag, ScreenState};
 use crate::store::{Prefs, Soundboard};
 use crate::strips::{StripDrag, Strips};
 use crate::theme::{BackdropKind, Palette, ThemeMode, Tint, apply_window_backdrop, take_keyboard};
 use crate::theme_editor::{ColorPart, ThemeEditor};
 use crate::theme_page::ThemeStore;
 use crate::themes::{OWN, Theme, Themes};
+use crate::tune_editor::TuneView;
 use crate::ui::{Tip, quiet, text};
 use crate::update::{RELEASES, Stage, Updater};
 use crate::values::{QUICK_EQ, ValueId};
@@ -159,6 +162,8 @@ pub enum Drag {
     },
     /// Something in the graph of an EQ.
     Eq(EqDrag),
+    /// The picture of another effect.
+    Screen(ScreenDrag),
     Trim {
         clip: String,
         end: bool,
@@ -226,7 +231,8 @@ pub struct YapApp {
     pub strip_meters: HashMap<String, (f32, Meter)>,
     pub analysis: Option<AnalysisFrame>,
     pub hp_analysis: Option<AnalysisFrame>,
-    pub reduction: f32,
+    /// What the selected effect's display remembers.
+    pub screen: ScreenState,
 
     pub tab: MainTab,
     pub settings_open: bool,
@@ -285,6 +291,7 @@ pub struct YapApp {
     editor_dir: f32,
     pub selected_band: usize,
     pub eq: EqView,
+    pub tune: TuneView,
     pub compact: bool,
     /// In the compact layout, the editor is open over its list.
     pub detail_open: bool,
@@ -297,6 +304,7 @@ pub struct YapApp {
     pub scrolls: HashMap<&'static str, ScrollHandle>,
     /// The window's width in this frame.
     pub width: f32,
+    pub height: f32,
     pub updater: Updater,
     pub updating: bool,
     pub menu: Option<Menu>,
@@ -318,6 +326,8 @@ pub struct YapApp {
     pub save_board: bool,
     pub playing: Vec<SoundPlaying>,
     pub selected_clip: Option<String>,
+    /// A trim preview asked for while audio was stopped, played once it runs.
+    pub pending_preview: Option<String>,
     pub waves: HashMap<String, Vec<f32>>,
     /// The part of the wave that shows, as shares of the whole sound.
     pub wave_view: (f64, f64),
@@ -466,6 +476,7 @@ impl YapApp {
         let mut app = Self {
             scrolls: HashMap::new(),
             width: 0.0,
+            height: 780.0,
             updater,
             updating: false,
             focus,
@@ -482,7 +493,7 @@ impl YapApp {
             strip_meters: HashMap::new(),
             analysis: None,
             hp_analysis: None,
-            reduction: 0.0,
+            screen: ScreenState::default(),
             tab: launch.tab,
             settings_open: launch.settings.is_some(),
             settings_tab: launch.settings.unwrap_or(SettingsTab::Appearance),
@@ -518,6 +529,7 @@ impl YapApp {
             editor_dir: 0.0,
             selected_band: 0,
             eq: EqView::default(),
+            tune: TuneView::default(),
             compact: false,
             detail_open: false,
             mixer_fx: None,
@@ -538,6 +550,7 @@ impl YapApp {
             save_board: false,
             playing: Vec::new(),
             selected_clip: None,
+            pending_preview: None,
             waves: HashMap::new(),
             wave_view: (0.0, 1.0),
             importing: 0,
@@ -993,6 +1006,7 @@ impl YapApp {
                         | "cables"
                         | "routing"
                         | "eq"
+                        | "tune"
                         | "delay"
                 ) {
                     self.say(error);
@@ -1012,6 +1026,9 @@ impl YapApp {
             "delay" => self.delay = serde_json::from_value(value).ok(),
             "eq" => {
                 return serde_json::from_value(value).is_ok_and(|reading| self.take_eq(&reading));
+            }
+            "tune" => {
+                return serde_json::from_value(value).is_ok_and(|reading| self.take_tune(&reading));
             }
             "levels" => {
                 for (id, peak) in value["levels"].as_object().into_iter().flatten() {
@@ -1039,6 +1056,11 @@ impl YapApp {
             }
             "sounds" | "sound.played" => {
                 if let Ok(state) = serde_json::from_value::<SoundboardState>(value) {
+                    if state.running
+                        && let Some(clip) = self.pending_preview.take()
+                    {
+                        self.play_region(&clip);
+                    }
                     let before = std::mem::replace(&mut self.playing, state.playing);
                     for sound in &mut self.playing {
                         sound.reported = sound.progress;
@@ -1147,7 +1169,7 @@ impl YapApp {
                 EngineEvent::Reply { tag, result } => {
                     // These come many times a second, and are drawn with the
                     // levels while those move.
-                    let steady = self.live && matches!(tag, "eq" | "levels" | "sounds");
+                    let steady = self.live && matches!(tag, "eq" | "tune" | "levels" | "sounds");
                     changed |= self.take_reply(tag, result) && !steady;
                 }
                 EngineEvent::Error(error) => self.say(error),
@@ -1242,7 +1264,8 @@ impl YapApp {
     }
 
     fn follow_key(&mut self, now: Instant) {
-        let shown = self.module_shown(Module::Key);
+        // Tune asks for the key too.
+        let shown = self.module_shown(Module::Key) || self.tune.is_shown();
         let source = shown.then(|| self.key_source().to_owned());
         let wanted = source.clone().filter(|id| id != "mic" && id != EVERYTHING);
         if self.listening != wanted && self.engine.is_connected() {
@@ -1300,6 +1323,7 @@ impl YapApp {
             self.engine.request("apps", "apps.list", params);
         }
         self.ask_about_eq();
+        self.ask_about_tune();
         // While nothing runs they only tell which apps are heard.
         let every = if self.meters.running { 40 } else { 250 };
         if mixer && due(&mut self.asked_levels, every) {
@@ -1329,7 +1353,8 @@ impl YapApp {
         }
         // At once when the pointer gets there, and only while it stays.
         let every = if self.delay.is_none() { 60 } else { 500 };
-        if self.delay_hovered && self.is_running() && due(&mut self.asked_delay, every) {
+        let wanted = self.delay_hovered || self.tune.is_shown();
+        if wanted && self.is_running() && due(&mut self.asked_delay, every) {
             self.engine.request("delay", "audio.delay", json!({}));
         }
         let board = self.tab == MainTab::Soundboard && !self.settings_open;
@@ -1362,6 +1387,12 @@ impl YapApp {
         let on = !self.audio.settings.monitor_enabled;
         self.audio.settings.monitor_enabled = on;
         self.configure(json!({ "monitorEnabled": on }));
+    }
+
+    /// Hears the user through the interface's own driver, or through Windows.
+    pub fn play_monitor_directly(&mut self, on: bool) {
+        self.audio.settings.monitor_direct = on;
+        self.configure(json!({ "monitorDirect": on }));
     }
 
     pub fn default_device(&self, flow: &str) -> Option<&AudioDeviceInfo> {
@@ -1476,6 +1507,7 @@ impl YapApp {
                     self.trim(clip, *end, at);
                 }
             }
+            Drag::Screen(drag) => self.drag_screen(drag, position, fine),
             // Taken above.
             Drag::Eq(_) => {}
             Drag::Row(drag) => Self::drag_row(drag, position),
@@ -1786,15 +1818,16 @@ impl YapApp {
         } else {
             &self.analysis
         };
-        let wanted = match target {
-            ChainTarget::Channel(_) => 0.0,
-            _ => frame
-                .as_ref()
-                .and_then(|f| f.stage_reduction_db.get(index))
-                .map_or(0.0, |db| -db),
-        };
-        let time = if wanted > self.reduction { 0.015 } else { 0.09 };
-        self.reduction += (wanted.max(0.0) - self.reduction) * (1.0 - (-dt / time).exp());
+        // A mixer channel's chain is not measured stage by stage.
+        let measured = frame
+            .as_ref()
+            .filter(|_| !matches!(target, ChainTarget::Channel(_)));
+        let stage = |stages: &[f32], rest| stages.get(index).copied().unwrap_or(rest);
+        let level = measured.map_or(SILENT, |f| stage(&f.stage_input_db, SILENT));
+        let turned = measured.map_or(0.0, |f| -stage(&f.stage_reduction_db, 0.0));
+        self.live |= self
+            .screen
+            .step(&target, index, [level, turned.max(0.0)], dt);
     }
 
     fn sync_plugin(&mut self, window: &Window) {
@@ -1928,8 +1961,9 @@ impl YapApp {
             .relative()
             .occlude()
             .min_w_0()
-            .px_2()
-            .gap_2()
+            .pl(px(5.0))
+            .pr_2()
+            .gap(px(6.0))
             .when(open, |el| el.bg(p.quiet_hover_bg))
             .child(self.track("pages"))
             .child(icon(glyph, px(16.0), p.accent))
@@ -1970,7 +2004,11 @@ impl YapApp {
             .flex_none()
             .items_center()
             .gap_1()
-            .pl_2()
+            .pl(px(if tabs_fit || self.settings_open {
+                8.0
+            } else {
+                13.0
+            }))
             .when(self.settings_open, |el| {
                 el.child(
                     quiet("back", p)
@@ -1985,7 +2023,8 @@ impl YapApp {
             .children(update)
             .child(
                 quiet("logo", p)
-                    .px_2()
+                    // The page's name stands right beside it where there are no tabs.
+                    .px(px(if tabs_fit { 8.0 } else { 3.0 }))
                     .gap_2()
                     .on_mouse_down(
                         MouseButton::Right,
@@ -2090,7 +2129,7 @@ impl YapApp {
         });
         let menu = (!tabs_fit).then(|| self.render_page_picker(cx, p));
         div()
-            .h(px(if dense() { 42.0 } else { 50.0 }))
+            .h(px(title_height()))
             .flex_none()
             .w_full()
             .flex()
@@ -2107,7 +2146,7 @@ impl YapApp {
             .child(left)
             .child(
                 // Leaves the rest of the bar to drag the window by.
-                div().flex_1().min_w_0().flex().pl_1().children(menu),
+                div().flex_1().min_w_0().flex().children(menu),
             )
             .children(tabs)
             .child(tools)
@@ -2411,6 +2450,7 @@ impl Render for YapApp {
         crate::scale::apply(self.scale_choice(), window);
         let viewport = window.viewport_size();
         self.width = dp(viewport.width);
+        self.height = dp(viewport.height);
         self.compact = self.width < 760.0;
         crate::scale::set_density(self.prefs.text("Lists"), self.width, dp(viewport.height));
         self.sync_plugin(window);

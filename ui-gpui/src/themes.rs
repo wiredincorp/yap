@@ -26,7 +26,6 @@ pub enum Layer {
     ButtonHover,
     Hover,
     Rail,
-    Dial,
     Cap,
     Text,
     TextSoft,
@@ -70,7 +69,7 @@ const fn layer(
     }
 }
 
-pub const COUNT: usize = 33;
+pub const COUNT: usize = 32;
 
 /// Every layer, in the order of [`Layer`].
 pub const LAYERS: [LayerInfo; COUNT] = [
@@ -97,7 +96,6 @@ pub const LAYERS: [LayerInfo; COUNT] = [
     ),
     layer(Layer::Hover, "Controls", "hover", "Rows, pointed at"),
     layer(Layer::Rail, "Controls", "rail", "Rails and meters, unlit"),
-    layer(Layer::Dial, "Controls", "dial", "Knobs"),
     layer(Layer::Cap, "Controls", "cap", "Fader caps"),
     layer(Layer::Text, "Text", "text", "Text"),
     layer(Layer::TextSoft, "Text", "textSoft", "Second line"),
@@ -373,12 +371,11 @@ impl Seed {
         set(Layer::ButtonHover, film(ink, 0.15));
         set(Layer::Hover, film(ink, 0.07));
         set(Layer::Rail, film(ink, 0.14));
-        let (dial, cap) = if self.light {
-            (solid(0xFFFFFF), solid(0xFFFFFF))
+        let cap = if self.light {
+            solid(0xFFFFFF)
         } else {
-            (film(0, 0.25), solid(mix(canvas, ink, 0.32)))
+            solid(mix(canvas, ink, 0.32))
         };
-        set(Layer::Dial, dial);
         set(Layer::Cap, cap);
         set(Layer::Text, solid(ink));
         set(Layer::TextSoft, solid(soft));
@@ -486,7 +483,6 @@ pub fn own_theme(light: bool, tint: Tint, backdrop: BackdropKind) -> Theme {
         (Layer::ButtonHover, pick(0x0F172A1C, 0xFFFFFF26)),
         (Layer::Hover, pick(0x0F172A0D, 0xFFFFFF12)),
         (Layer::Rail, pick(0x0F172A1F, 0xFFFFFF24)),
-        (Layer::Dial, pick(0xFFFFFFFF, 0x00000040)),
         (Layer::Cap, pick(0xFFFFFFFF, 0x5A5F65FF)),
         (Layer::Text, pick(0x111418FF, 0xF4F6F8FF)),
         (Layer::TextSoft, pick(0x525B66FF, 0xB4BCC7FF)),

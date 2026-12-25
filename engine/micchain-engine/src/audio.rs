@@ -444,6 +444,7 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
         opened: None,
         monitor_opening: Patience::default(),
         monitor_opened: None,
+        direct_asked: None,
         plugin_hung: false,
         plugins,
         last_plugin_save: Instant::now(),
@@ -507,6 +508,8 @@ struct Controller {
     opened: Option<OpenedWith>,
     monitor_opening: Patience,
     monitor_opened: Option<Option<String>>,
+    /// The headphones the running input was asked to open with itself.
+    direct_asked: Option<String>,
     /// Whether clients were told that a plugin hangs.
     plugin_hung: bool,
     plugins: PluginManager,
@@ -1014,12 +1017,22 @@ impl Controller {
             running.delay(),
             running.info(),
             &self.settings.chain,
+            self.settings.monitor_tap,
             |id| self.plugins.latency_samples(id),
         );
+        // Through the headphone path, its own delay comes on top.
+        let beyond = running
+            .monitor_info()
+            .and_then(|info| {
+                let chain = &self.settings.headphones.chain;
+                self.headphones.beyond_ms(&info.device_id, chain)
+            })
+            .unwrap_or(0.0);
         delay.monitor_ms = running
             .monitor_stats()
             .map(|stats| stats.latency_ms)
-            .filter(|ms| *ms > 0.0);
+            .filter(|ms| *ms > 0.0)
+            .map(|ms| ms + delay.heard_effects_ms + beyond);
         Ok(delay)
     }
 
@@ -1156,6 +1169,9 @@ impl Controller {
             // Note the chosen devices' names now, so they can be found again
             // even if audio is off.
             self.resolve_saved_devices().await;
+        }
+        if effect == PatchEffect::Monitoring && self.direct_needs_reopen().await {
+            effect = PatchEffect::Streams;
         }
         match effect {
             PatchEffect::Nothing => return Ok(self.state()),
@@ -1350,7 +1366,11 @@ impl Controller {
             render: &running.info().render.device_id,
             failed: running.has_failed(),
         });
-        match main_action(&self.settings, self.defaults.as_ref(), streams) {
+        let mut action = main_action(&self.settings, self.defaults.as_ref(), streams);
+        if matches!(action, MainAction::Keep) && self.direct_needs_reopen().await {
+            action = MainAction::Restart;
+        }
+        match action {
             MainAction::Stop => {
                 self.stop().await;
                 return;
@@ -1529,6 +1549,10 @@ impl Controller {
             return;
         }
         self.opened = Some(devices);
+        if self.settings.monitor_direct && self.settings.monitor_device_id.is_none() {
+            self.refresh_defaults().await;
+        }
+        self.direct_asked = self.direct_monitor();
         let options = self.settings.engine();
         let config = PassthroughConfig {
             chain: self.settings.chain.clone(),
@@ -1542,6 +1566,7 @@ impl Controller {
             asio: options.asio,
             asio_driver: self.settings.asio_driver.clone(),
             asio_long_buffer: options.asio_long_buffer,
+            direct_monitor: self.direct_asked.clone(),
             asio_buffer: self.settings.asio_buffer,
             margin_ms: Some(options.margin_ms),
             cable_delay: match options.cable_delay {
@@ -1712,6 +1737,71 @@ impl Controller {
             .force_monitor(self.sound_check.wants_monitor());
     }
 
+    /// The headphones the monitor should reach through the input's driver.
+    fn direct_monitor(&self) -> Option<String> {
+        let default = self.defaults.as_ref().and_then(|ids| ids.render.as_deref());
+        self.settings.direct_monitor(default).map(str::to_owned)
+    }
+
+    /// Whether the running input has to be opened again to reach other
+    /// headphones, or to let go of its outputs. Turning the monitor off
+    /// doesn't: that would interrupt the microphone each time.
+    async fn direct_needs_reopen(&mut self) -> bool {
+        let on_asio = |running: &Passthrough| running.info().capture.asio_driver.is_some();
+        if !self.running.as_ref().is_some_and(on_asio) {
+            return false;
+        }
+        if !self.settings.monitor_direct {
+            return self.direct_asked.is_some();
+        }
+        if self.settings.monitor_enabled && self.settings.monitor_device_id.is_none() {
+            self.refresh_defaults().await;
+        }
+        let wanted = self.direct_monitor();
+        wanted.is_some() && wanted != self.direct_asked
+    }
+
+    /// Keeps the monitor on the input's own driver while it should and can be
+    /// there. `false` leaves it to Windows.
+    fn reconcile_direct_monitor(&mut self) -> bool {
+        let default = self.defaults.as_ref().and_then(|ids| ids.render.as_deref());
+        let wanted = self.settings.direct_monitor(default);
+        let gain = db_to_gain(self.settings.gain_db);
+        let Some(running) = &mut self.running else {
+            return false;
+        };
+        let direct = &running.info().capture.direct;
+        let attached = running
+            .monitor_info()
+            .is_some_and(|info| info.asio_driver.is_some());
+        // The same sound from the main output would double it.
+        let doubled =
+            !self.settings.muted && wanted == Some(running.info().render.device_id.as_str());
+        if wanted.is_none()
+            || direct.as_ref().map(|direct| direct.device_id.as_str()) != wanted
+            || doubled
+        {
+            if attached {
+                self.stop_monitor();
+            }
+            return false;
+        }
+        if attached {
+            return true;
+        }
+        self.lifecycle.monitor_detached();
+        match running.attach_direct_monitor(gain) {
+            Ok(()) => {
+                self.lifecycle.clear_monitor_error();
+                true
+            }
+            Err(error) => {
+                warn!("the monitor could not play through the interface: {error}");
+                false
+            }
+        }
+    }
+
     async fn reconcile_monitor(&mut self) {
         if self.settings.enabled
             && self.lifecycle.monitor_wanted(&self.settings)
@@ -1722,6 +1812,9 @@ impl Controller {
                 self.invalidate_defaults();
             }
             self.refresh_defaults().await;
+        }
+        if self.reconcile_direct_monitor() {
+            return;
         }
         let attached = self.running.as_ref().and_then(|running| {
             running.monitor_info().map(|info| MonitorStream {
@@ -1878,6 +1971,8 @@ mod tests {
             asio_tried: None,
             asio_buffer: None,
             exclusive_fallback: None,
+            direct: None,
+            direct_refused: None,
             cable_recording: None,
         }
     }

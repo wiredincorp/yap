@@ -181,7 +181,7 @@ fn plot_area(graph: Bounds<Pixels>) -> Bounds<Pixels> {
 }
 
 /// The value between points of the spectrum, on a smooth curve through them.
-fn spectrum_at(bins: &[f32], t: f32) -> f32 {
+pub fn spectrum_at(bins: &[f32], t: f32) -> f32 {
     let at = t.clamp(0.0, 1.0) * (bins.len() - 1) as f32;
     let (i, f) = (at as isize, at.fract());
     let bin = |i: isize| bins[i.clamp(0, bins.len() as isize - 1) as usize];
@@ -191,7 +191,7 @@ fn spectrum_at(bins: &[f32], t: f32) -> f32 {
     b + 0.5 * f * (c - a + f * (2.0 * a - 5.0 * b + 4.0 * c - d + f * (3.0 * (b - c) + d - a)))
 }
 
-fn draw_line(points: &[Point<Pixels>], width: f32, color: Hsla, window: &mut Window) {
+pub fn draw_line(points: &[Point<Pixels>], width: f32, color: Hsla, window: &mut Window) {
     let Some((first, rest)) = points.split_first() else {
         return;
     };
@@ -214,7 +214,7 @@ fn fill_under(points: &[Point<Pixels>], base: Pixels, color: Hsla, window: &mut 
 }
 
 /// Fills a closed outline.
-fn fill_shape(points: &[Point<Pixels>], color: Hsla, window: &mut Window) {
+pub fn fill_shape(points: &[Point<Pixels>], color: Hsla, window: &mut Window) {
     let Some((first, rest)) = points.split_first() else {
         return;
     };
@@ -230,9 +230,9 @@ fn fill_shape(points: &[Point<Pixels>], color: Hsla, window: &mut Window) {
 }
 
 /// From one column of the spectrum to the next, and how much of it is lit.
-const COLUMN: (f32, f32) = (6.0, 4.5);
+pub const COLUMN: (f32, f32) = (6.0, 4.5);
 /// From one segment of a column to the next, and the gap between them.
-const SEGMENT: (f32, f32) = (4.0, 1.0);
+pub const SEGMENT: (f32, f32) = (4.0, 1.0);
 
 /// How many segments of each column a spectrum lights.
 fn segments(levels: &[f32], depth: f32, width: f32, height: f32) -> Vec<usize> {

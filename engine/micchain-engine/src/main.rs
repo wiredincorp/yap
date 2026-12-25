@@ -57,6 +57,7 @@ SOAK OPTIONS:
     --monitor            Also attach the monitor tap on the default playback device
                          (zero gain unless --audible); reports its cost per thread
     --monitor-device <ID>  Like --monitor, on the given playback endpoint
+    --direct               Play that monitor through the input's ASIO driver
 ";
 
 /// What the user sees when they double-click the app next to the engine.
@@ -146,6 +147,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
                     input_channels: InputChannels::Stereo,
                     trace_render: false,
                     monitor: None,
+                    direct: false,
                 });
             }
             "--audible"
@@ -157,6 +159,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
             | "--trace-render"
             | "--monitor"
             | "--monitor-device"
+            | "--direct"
             | "--exclusive-capture"
             | "--exclusive-render"
             | "--no-asio"
@@ -201,6 +204,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
                         options.render_device = Some(value("a playback device ID")?)
                     }
                     "--trace-render" => options.trace_render = true,
+                    "--direct" => options.direct = true,
                     "--mix" => options.input_channels = InputChannels::Mix,
                     "--monitor" => options.monitor = Some(options.monitor.take().flatten()),
                     "--monitor-device" => {

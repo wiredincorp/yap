@@ -8,14 +8,14 @@ use std::time::Instant;
 
 use gpui::{
     Bounds, Context, FontWeight, KeyDownEvent, MouseButton, Pixels, RenderImage, ScrollHandle,
-    Window, canvas, div, img, prelude::*,
+    SharedString, Window, canvas, div, img, prelude::*,
 };
 use serde_json::{Value, json};
 
 use crate::app::{ChainTarget, EVERYTHING, Edit, EditTarget, MainTab, SettingsTab, YapApp};
 use crate::cable_install::{Offer, Purpose};
 use crate::cables;
-use crate::chain_types::{EffectConfig, EffectKind, PluginRef};
+use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, PluginRef, Scale};
 use crate::eq_editor::{EqEdit, EqSetting};
 use crate::footer::Module;
 use crate::hotkeys;
@@ -25,14 +25,14 @@ use crate::ipc::AudioDeviceInfo;
 use crate::levels::LevelStyle;
 use crate::mixer::MixerView;
 use crate::mixes::MAX_MIXES;
-use crate::plugins::{Field, PluginGroup, View};
-use crate::presets::{STARTERS, new_effect, starter};
-use crate::scale::{dp, pick, px};
+use crate::plugins::{Field, Library, PluginGroup, View};
+use crate::presets::{STARTERS, VOCAL_CHAINS, new_effect, starter, vocal_chain};
+use crate::scale::{dp, pick, px, title_height};
 use crate::store::{PAD_COLORS, PluginEntry, new_id};
 use crate::theme::{Palette, take_keyboard};
 use crate::theme_page::ThemeEdit;
 use crate::themes::OWN;
-use crate::ui::{id, text};
+use crate::ui::{Tip, id, quiet, text};
 use crate::update::{ISSUES, REPOSITORY, Stage};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +50,8 @@ pub enum MenuKind {
     Preset,
     AddEffect,
     Effect(usize),
+    /// The key of a Tune effect.
+    TuneKey(ChainTarget, usize),
     MonitorDevice,
     HeadphoneSource,
     HeadphoneOutput,
@@ -94,6 +96,8 @@ pub struct Menu {
     pub anchor: String,
     pub query: String,
     pub index: Option<usize>,
+    /// The keyboard is on the star of the row at `index`, not on the row.
+    on_star: bool,
     opened: Instant,
     scroll: ScrollHandle,
     /// Where it was last drawn.
@@ -145,6 +149,7 @@ pub enum Action {
     StopCable,
     LoadPreset(String),
     LoadStarter(usize),
+    LoadVocalChain(usize),
     NamePreset,
     RenamePreset(String),
     DuplicatePreset(String),
@@ -152,6 +157,9 @@ pub enum Action {
     ExportPreset(String),
     DeletePreset(String),
     AddEffect(EffectKind),
+    /// Closes a category of "Add effect" to its heading, or opens it again.
+    Fold(&'static str),
+    TuneKey(ChainTarget, usize, u8, Scale),
     AddPlugin(Arc<PluginEntry>),
     LibraryView(View),
     LibraryFilter(Field, Option<String>),
@@ -189,6 +197,7 @@ pub enum Action {
     RenameSound(String),
     ColorSound(String, Option<&'static str>),
     EditSound(String),
+    DuplicateSound(String),
     DeleteSound(String),
     ImportSounds,
     /// Gets a sound from a web page.
@@ -235,6 +244,11 @@ pub struct Item {
     taken: bool,
     /// A colour shown as a swatch; the inner `None` is no colour.
     swatch: Option<Option<u32>>,
+    /// The star at its end: its key in the plugin library's favorites, and
+    /// whether it is one.
+    star: Option<(String, bool)>,
+    /// The heading of a category that folds: whether it is open.
+    heading: Option<bool>,
     pub action: Action,
 }
 
@@ -249,13 +263,17 @@ pub fn item(section: &'static str, title: impl Into<String>, action: Action) -> 
         danger: false,
         taken: false,
         swatch: None,
+        star: None,
+        heading: None,
         action,
     }
 }
 
 impl Item {
     fn height(&self) -> f32 {
-        if self.detail.is_empty() {
+        if self.heading.is_some() {
+            SECTION
+        } else if self.detail.is_empty() {
             line_height()
         } else {
             row_height()
@@ -291,9 +309,108 @@ impl Item {
         self.danger = true;
         self
     }
+
+    fn star(mut self, key: String, on: bool) -> Self {
+        self.star = Some((key, on));
+        self
+    }
 }
 
-pub const BUILT_INS: [(EffectKind, &str, &str, &str); 8] = [
+/// A built-in effect's key among the favorites. Plugins have `VENDOR|NAME`.
+fn built_in_key(kind: EffectKind) -> String {
+    let name = json!(kind);
+    format!("yap:{}", name.as_str().unwrap_or_default())
+}
+
+/// What "Add effect" offers: the favorites first, then the rest of what comes
+/// with yap and, for the mic, the plugins. Without `vocal`, the vocal effects
+/// are left out.
+fn effect_choices(library: &Library, target: &ChainTarget, vocal: bool) -> Vec<Item> {
+    let mic = *target == ChainTarget::Mic;
+    let plugins = |section: &'static str, groups: &[Arc<PluginGroup>], on: bool| -> Vec<Item> {
+        let row = |group: &Arc<PluginGroup>| {
+            item(
+                section,
+                group.name.clone(),
+                Action::AddPlugin(group.preferred().clone()),
+            )
+            .detail(group.vendor.clone())
+            .icon("icons/plugin.svg")
+            .star(group.key.clone(), on)
+        };
+        groups.iter().map(row).collect()
+    };
+    let (mut items, built_in): (Vec<Item>, Vec<Item>) = BUILT_INS
+        .iter()
+        .filter(|(kind, ..)| fits(*kind, target))
+        .filter(|(kind, ..)| vocal || !kind.is_vocal())
+        .map(|(kind, name, detail, glyph)| {
+            let key = built_in_key(*kind);
+            let on = library.is_favorite(&key);
+            let section = match (on, kind.is_vocal()) {
+                (true, _) => "Favorites",
+                (false, true) => "Vocal effects",
+                (false, false) => "Built in",
+            };
+            item(section, *name, Action::AddEffect(*kind))
+                .detail(*detail)
+                .icon(glyph)
+                .star(key, on)
+        })
+        .partition(|item| item.section == "Favorites");
+    if !mic {
+        items.sort_by_key(|item| item.title.to_lowercase());
+        items.extend(built_in);
+        return items;
+    }
+    let [favorites, recent, rest] = library.offered();
+    items.extend(plugins("Favorites", &favorites, true));
+    items.sort_by_key(|item| item.title.to_lowercase());
+    items.extend(built_in);
+    items.extend(plugins("Recently used", &recent, false));
+    items.extend(plugins("Plugins", &rest, false));
+    items
+}
+
+/// Puts a heading above each category, and leaves out the rows of the `closed`
+/// ones.
+fn fold(items: Vec<Item>, closed: &[&str]) -> Vec<Item> {
+    let mut folded: Vec<Item> = Vec::new();
+    for group in split_sections(items) {
+        let section = group[0].section;
+        let open = !closed.contains(&section);
+        let mut heading = item(section, section, Action::Fold(section));
+        heading.heading = Some(open);
+        if !open {
+            heading.detail = group.len().to_string();
+        }
+        folded.push(heading);
+        if open {
+            folded.extend(group);
+        }
+    }
+    folded
+}
+
+fn split_sections(items: Vec<Item>) -> Vec<Vec<Item>> {
+    let mut groups: Vec<Vec<Item>> = Vec::new();
+    for item in items {
+        match groups.last_mut() {
+            Some(group) if group[0].section == item.section => group.push(item),
+            _ => groups.push(vec![item]),
+        }
+    }
+    groups
+}
+
+/// In the order "Add effect" shows them: the vocal effects last.
+pub const BUILT_INS: [(EffectKind, &str, &str, &str); 13] = [
+    (
+        EffectKind::Equalizer,
+        "Parametric EQ",
+        "Shapes the tone",
+        "icons/eq.svg",
+    ),
     (
         EffectKind::Gain,
         "Gain",
@@ -307,22 +424,10 @@ pub const BUILT_INS: [(EffectKind, &str, &str, &str); 8] = [
         "icons/cut.svg",
     ),
     (
-        EffectKind::Equalizer,
-        "Parametric EQ",
-        "Shapes the tone",
-        "icons/eq.svg",
-    ),
-    (
         EffectKind::NoiseSuppression,
         "Noise suppression",
         "AI, removes background noise",
         "icons/denoise.svg",
-    ),
-    (
-        EffectKind::Pitch,
-        "Pitch",
-        "Higher or lower, up to two octaves",
-        "icons/pitch.svg",
     ),
     (
         EffectKind::Gate,
@@ -342,7 +447,65 @@ pub const BUILT_INS: [(EffectKind, &str, &str, &str); 8] = [
         "Louder, never clips",
         "icons/limit.svg",
     ),
+    (
+        EffectKind::Pitch,
+        "Pitch",
+        "Higher or lower, up to two octaves",
+        "icons/pitch.svg",
+    ),
+    (
+        EffectKind::Tune,
+        "Tune",
+        "Keeps singing on the right notes",
+        "icons/tune.svg",
+    ),
+    (
+        EffectKind::Reverb,
+        "Reverb",
+        "Plate, hall or room",
+        "icons/reverb.svg",
+    ),
+    (
+        EffectKind::Delay,
+        "Delay",
+        "Slap, echo or ping-pong",
+        "icons/delay.svg",
+    ),
+    (
+        EffectKind::Doubler,
+        "Doubler",
+        "Wider, like two more takes",
+        "icons/doubler.svg",
+    ),
+    (
+        EffectKind::Saturation,
+        "Saturation",
+        "Warmth, tape, grit and air",
+        "icons/saturation.svg",
+    ),
 ];
+
+/// Whether an effect can go into the chain of `target`.
+fn fits(kind: EffectKind, target: &ChainTarget) -> bool {
+    match kind {
+        EffectKind::NoiseSuppression => *target == ChainTarget::Mic,
+        // It follows one voice.
+        EffectKind::Tune => match target {
+            ChainTarget::Mic => true,
+            ChainTarget::Channel(id) => id == "input2",
+            ChainTarget::Headphones => false,
+        },
+        _ => true,
+    }
+}
+
+/// Other names people know an effect by.
+fn also_called(item: &Item) -> &'static str {
+    match item.action {
+        Action::AddEffect(EffectKind::Tune) => "autotune auto-tune retune pitch correction singing",
+        _ => "",
+    }
+}
 
 /// Every word of `query` appears in `text`.
 fn matches(query: &str, text: &str) -> bool {
@@ -370,8 +533,50 @@ const SECTION: f32 = 28.0;
 const DIVIDER: f32 = 13.0;
 const PADDING: f32 = 6.0;
 const MAX_HEIGHT: f32 = 600.0;
+/// The setting with the closed categories of "Add effect".
+const CLOSED: &str = "ClosedCategories";
 
 impl YapApp {
+    /// Whether the vocal effects and chains are offered. Ones that are in a
+    /// chain already work either way.
+    pub fn has_vocal_pack(&self) -> bool {
+        self.prefs.flag("VocalEffects", true)
+    }
+
+    pub fn set_vocal_pack(&mut self, on: bool) {
+        self.prefs.set("VocalEffects", json!(on));
+    }
+
+    /// The categories of "Add effect" that are closed.
+    fn closed_categories(&self) -> Vec<&str> {
+        let closed = self.prefs.get(CLOSED).and_then(Value::as_array);
+        closed
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect()
+    }
+
+    fn fold_category(&mut self, section: &str) {
+        let mut closed = self.closed_categories();
+        let count = closed.len();
+        closed.retain(|name| *name != section);
+        if closed.len() == count {
+            closed.push(section);
+        }
+        let closed = json!(closed);
+        self.prefs.set(CLOSED, closed);
+    }
+
+    /// Puts a chain that comes with yap on the mic, in place of what is there.
+    fn load_mic_chain(&mut self, chain: ChainConfig) {
+        self.mic_chain = chain;
+        self.preset = None;
+        self.prefs.set("Preset", Value::Null);
+        self.select(&ChainTarget::Mic, 0);
+        self.chain_changed(&ChainTarget::Mic);
+    }
+
     pub fn open_menu(&mut self, kind: MenuKind, anchor: &str, window: &Window) {
         let same = self.menu.as_ref().is_some_and(|menu| menu.anchor == anchor);
         self.menu = (!same).then(|| Menu {
@@ -379,6 +584,7 @@ impl YapApp {
             anchor: anchor.to_owned(),
             query: String::new(),
             index: None,
+            on_star: false,
             opened: Instant::now(),
             scroll: ScrollHandle::new(),
             bounds: Rc::default(),
@@ -647,43 +853,19 @@ impl YapApp {
                 items.extend(STARTERS.iter().enumerate().map(|(index, (name, detail))| {
                     item("Comes with yap", *name, Action::LoadStarter(index)).detail(*detail)
                 }));
-                items
-            }
-            MenuKind::AddEffect => {
-                let plugins = |section: &'static str, groups: &[Arc<PluginGroup>]| -> Vec<Item> {
-                    let row = |group: &Arc<PluginGroup>| {
+                if self.has_vocal_pack() {
+                    items.extend(VOCAL_CHAINS.iter().enumerate().map(|(index, chain)| {
                         item(
-                            section,
-                            group.name.clone(),
-                            Action::AddPlugin(group.preferred().clone()),
+                            "Vocal chains",
+                            chain.name.clone(),
+                            Action::LoadVocalChain(index),
                         )
-                        .detail(group.vendor.clone())
-                        .icon("icons/plugin.svg")
-                    };
-                    groups.iter().map(row).collect()
-                };
-                let offered = (target == ChainTarget::Mic).then(|| self.library.offered());
-                let mut items = offered
-                    .as_ref()
-                    .map_or_else(Vec::new, |[favorites, ..]| plugins("Favorites", favorites));
-                items.extend(
-                    BUILT_INS
-                        .iter()
-                        .filter(|(kind, ..)| {
-                            target == ChainTarget::Mic || *kind != EffectKind::NoiseSuppression
-                        })
-                        .map(|(kind, name, detail, glyph)| {
-                            item("Built in", *name, Action::AddEffect(*kind))
-                                .detail(*detail)
-                                .icon(glyph)
-                        }),
-                );
-                if let Some([_, recent, rest]) = &offered {
-                    items.extend(plugins("Recently used", recent));
-                    items.extend(plugins("Plugins", rest));
+                        .detail(chain.detail.clone())
+                    }));
                 }
                 items
             }
+            MenuKind::AddEffect => effect_choices(&self.library, &target, self.has_vocal_pack()),
             MenuKind::Effect(index) => self.effect_items(&target, *index),
             MenuKind::ImportEq => vec![
                 item("", "Paste", Action::PasteEq)
@@ -742,6 +924,7 @@ impl YapApp {
             MenuKind::EqView => self.eq_view_items(),
             MenuKind::MixerView => self.mixer_view_items(),
             MenuKind::EqRange => self.eq_range_items(),
+            MenuKind::TuneKey(target, index) => self.tune_key_items(target, *index),
             MenuKind::MixerAdd => {
                 let mut items = Vec::new();
                 if self
@@ -975,6 +1158,14 @@ impl YapApp {
                     item("", "Volume and trim", Action::EditSound(clip.clone()))
                         .icon("icons/wave.svg"),
                 );
+                items.push(
+                    item(
+                        "",
+                        "Make another sound from this track",
+                        Action::DuplicateSound(clip.clone()),
+                    )
+                    .icon("icons/plus.svg"),
+                );
                 let pictured = self.board.clip(clip).is_some_and(|c| c.image.is_some());
                 let picture = if pictured {
                     "Change picture…"
@@ -1016,7 +1207,18 @@ impl YapApp {
             }
         };
         if !menu.query.is_empty() {
-            items.retain(|item| matches(&menu.query, &format!("{} {}", item.title, item.detail)));
+            items.retain(|item| {
+                let also = also_called(item);
+                matches(
+                    &menu.query,
+                    &format!("{} {} {also}", item.title, item.detail),
+                )
+            });
+        } else if menu.kind == MenuKind::AddEffect
+            && items.iter().any(|item| item.section != items[0].section)
+        {
+            // Searching looks into the closed ones too.
+            items = fold(items, &self.closed_categories());
         }
         items
     }
@@ -1266,7 +1468,22 @@ impl YapApp {
                 )
                 .icon("icons/play.svg")
             }));
-            items.extend(BUILT_INS.iter().map(|(kind, name, _, glyph)| {
+            let vocal = self.has_vocal_pack();
+            if vocal {
+                items.extend(VOCAL_CHAINS.iter().enumerate().map(|(index, chain)| {
+                    item(
+                        "Vocal chains",
+                        chain.name.clone(),
+                        Action::LoadVocalChain(index),
+                    )
+                    .detail(chain.detail.clone())
+                    .icon("icons/sparkle.svg")
+                }));
+            }
+            let built_in = BUILT_INS
+                .iter()
+                .filter(|(kind, ..)| vocal || !kind.is_vocal());
+            items.extend(built_in.map(|(kind, name, _, glyph)| {
                 item("Add an effect", *name, Action::AddEffect(*kind)).icon(glyph)
             }));
             items.extend(self.library.offered().iter().flatten().map(|group| {
@@ -1281,7 +1498,13 @@ impl YapApp {
             items.retain(|item| {
                 matches(
                     query,
-                    &format!("{} {} {}", item.section, item.title, item.detail),
+                    &format!(
+                        "{} {} {} {}",
+                        item.section,
+                        item.title,
+                        item.detail,
+                        also_called(item)
+                    ),
                 )
             });
         }
@@ -1335,7 +1558,28 @@ impl YapApp {
                         None => 0,
                     };
                     menu.index = Some(next);
+                    menu.on_star = false;
                     menu.scroll.scroll_to_item(next);
+                }
+                "right" | "left" => {
+                    let row = menu.index.and_then(|index| items.get(index));
+                    menu.on_star = key == "right" && row.is_some_and(|item| item.star.is_some());
+                }
+                "enter" | "space" if menu.on_star => {
+                    let row = menu.index.and_then(|index| items.get(index));
+                    if let Some((star, _)) = row.and_then(|item| item.star.clone()) {
+                        self.library.toggle_favorite(&star);
+                        // The row moved; the keyboard goes with it.
+                        menu.index = self
+                            .menu_items(&menu)
+                            .iter()
+                            .position(|item| matches!(&item.star, Some((key, _)) if *key == star));
+                        // It has none in a closed category.
+                        menu.on_star = menu.index.is_some();
+                        if let Some(index) = menu.index {
+                            menu.scroll.scroll_to_item(index);
+                        }
+                    }
                 }
                 "enter" => {
                     let index = menu.index.unwrap_or(0);
@@ -1352,6 +1596,7 @@ impl YapApp {
                         && Self::type_filter(&mut menu.query, event, cx)
                     {
                         menu.index = None;
+                        menu.on_star = false;
                     }
                 }
             }
@@ -1409,6 +1654,10 @@ impl YapApp {
                 self.prefs.set("MixerQuiet", json!(on));
                 self.menu = menu;
             }
+            Action::Fold(section) => {
+                self.fold_category(section);
+                self.menu = menu;
+            }
             // These stay open, to try one after the other.
             Action::FooterModule(module) => {
                 self.toggle_module(module);
@@ -1440,13 +1689,8 @@ impl YapApp {
                 self.prefs.set("Preset", json!(name));
                 self.preset = Some(name);
             }
-            Action::LoadStarter(index) => {
-                self.mic_chain = starter(index);
-                self.preset = None;
-                self.prefs.set("Preset", Value::Null);
-                self.select(&ChainTarget::Mic, 0);
-                self.chain_changed(&ChainTarget::Mic);
-            }
+            Action::LoadStarter(index) => self.load_mic_chain(starter(index)),
+            Action::LoadVocalChain(index) => self.load_mic_chain(vocal_chain(index)),
             Action::NamePreset => {
                 self.show_tab(MainTab::Mic);
                 let name = self.preset.clone().unwrap_or_else(|| "My voice".into());
@@ -1471,7 +1715,13 @@ impl YapApp {
                 {
                     self.show_tab(MainTab::Mic);
                 }
+                if kind == EffectKind::Tune && self.target() == ChainTarget::Headphones {
+                    self.show_tab(MainTab::Mic);
+                }
                 self.add(new_effect(kind));
+            }
+            Action::TuneKey(target, index, tonic, scale) => {
+                self.set_tune_key(&target, index, tonic, scale);
             }
             Action::LibraryView(view) => self.library.show(view),
             Action::LibraryFilter(field, value) => self.library.choose(field, value),
@@ -1578,6 +1828,7 @@ impl YapApp {
                 }
             }
             Action::EditSound(id) => self.edit_sound(&id, cx),
+            Action::DuplicateSound(id) => self.duplicate_clip(&id, cx),
             Action::DeleteSound(id) => {
                 self.engine
                     .request("sounds", "sounds.stop", json!({ "id": id }));
@@ -1676,13 +1927,19 @@ impl YapApp {
         key: String,
         item: &Item,
         highlighted: bool,
+        on_star: bool,
         cx: &mut Context<Self>,
         p: Palette,
     ) -> impl IntoElement + use<> {
         let action = item.action.clone();
         let ink = if item.danger { p.red } else { p.text_primary };
+        let row = SharedString::from(key.clone());
+        let star = item.star.as_ref().map(|(favorite, on)| {
+            self.render_star(favorite, *on, highlighted, on_star, row.clone(), cx, p)
+        });
         div()
             .id(id(key))
+            .group(row)
             .h(px(item.height()))
             .flex_none()
             .px_2()
@@ -1739,11 +1996,95 @@ impl YapApp {
             .when(item.checked, |el| {
                 el.child(icon("icons/check.svg", px(14.0), p.accent))
             })
+            .children(star)
             .when(!item.taken, |el| {
                 el.on_click(
                     cx.listener(move |this, _, window, cx| this.run(action.clone(), window, cx)),
                 )
             })
+    }
+
+    /// The heading of a category, which closes and opens it.
+    fn render_heading(
+        &self,
+        item: &Item,
+        open: bool,
+        highlighted: bool,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> impl IntoElement + use<> {
+        let action = item.action.clone();
+        let glyph = if open {
+            "icons/chevron-down.svg"
+        } else {
+            "icons/chevron-right.svg"
+        };
+        div()
+            .id(id(format!("category {}", item.section)))
+            .h(px(item.height()))
+            .px_2()
+            .rounded(px(8.0))
+            .flex()
+            .items_center()
+            .gap_2()
+            .cursor_pointer()
+            .when(highlighted, |el| el.bg(p.quiet_hover_bg))
+            .hover(move |s| s.bg(p.quiet_hover_bg))
+            .child(
+                text(item.title.clone(), 11.0, p.text_tertiary)
+                    .flex_1()
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            // How many a closed one holds.
+            .child(text(item.detail.clone(), 11.0, p.text_tertiary))
+            .child(icon(glyph, px(11.0), p.text_secondary))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run(action.clone(), window, cx);
+                cx.notify();
+            }))
+    }
+
+    /// The star at the end of a row. Only a favorite's shows by itself; the
+    /// others come up with the row under the pointer or the keyboard.
+    #[allow(clippy::too_many_arguments)]
+    fn render_star(
+        &self,
+        favorite: &str,
+        on: bool,
+        highlighted: bool,
+        on_star: bool,
+        row: SharedString,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> impl IntoElement + use<> {
+        let (glyph, ink, tip) = if on {
+            ("icons/star-full.svg", p.accent, "Remove from favorites")
+        } else {
+            ("icons/star.svg", p.text_secondary, "Add to favorites")
+        };
+        let key = favorite.to_owned();
+        quiet(id(format!("favorite {favorite}")), p)
+            .size(px(28.0))
+            .px_0()
+            .flex_none()
+            .when(on_star, |el| el.bg(p.button_bg))
+            .when(!on && !highlighted, |el| {
+                el.opacity(0.0).group_hover(row, |s| s.opacity(1.0))
+            })
+            .child(icon(glyph, px(14.0), ink))
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.into(), p)).into())
+            // Not a click on the row, which adds the effect.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.library.toggle_favorite(&key);
+                // Rows moved, so the keyboard's place is another row now.
+                if let Some(menu) = &mut this.menu {
+                    menu.index = None;
+                    menu.on_star = false;
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }))
     }
 
     /// The colours, side by side; they need no names.
@@ -1815,6 +2156,7 @@ impl YapApp {
             names.dedup();
             names.len()
         };
+        let folds = items.iter().any(|item| item.heading.is_some());
         let searchable = menu.kind == MenuKind::AddEffect;
         let filter = if searchable { row_height() + 2.0 } else { 0.0 };
         let wanted = 2.0 * PADDING
@@ -1831,7 +2173,11 @@ impl YapApp {
                 0.0
             }
             + if sections > 1 {
-                sections as f32 * SECTION + (sections - 1) as f32 * DIVIDER
+                (if folds {
+                    0.0
+                } else {
+                    sections as f32 * SECTION
+                }) + (sections - 1) as f32 * DIVIDER
             } else {
                 0.0
             };
@@ -1850,6 +2196,8 @@ impl YapApp {
         } else {
             (right - width).max(8.0)
         };
+        // A small window has no room to look for an effect beside its chain.
+        let full = searchable && self.compact;
         let t = (menu.opened.elapsed().as_secs_f32() / 0.12).min(1.0);
         self.animating |= t < 1.0;
         let ease = 1.0 - (1.0 - t).powi(3);
@@ -1895,7 +2243,7 @@ impl YapApp {
                                 .child(line),
                         )
                     })
-                    .when(header, |el| {
+                    .when(header && !folds, |el| {
                         let plus = more_cables && item.section == VIRTUAL_MIC;
                         el.child(
                             text(item.section, 11.0, p.text_tertiary)
@@ -1909,7 +2257,21 @@ impl YapApp {
                                 .when(plus, |el| el.child(self.render_more_cables(cx, p))),
                         )
                     })
-                    .child(self.render_row(format!("menu {index}"), item, highlighted, cx, p)),
+                    .child(match item.heading {
+                        Some(open) => self
+                            .render_heading(item, open, highlighted, cx, p)
+                            .into_any_element(),
+                        None => self
+                            .render_row(
+                                format!("menu {index}"),
+                                item,
+                                highlighted,
+                                highlighted && menu.on_star,
+                                cx,
+                                p,
+                            )
+                            .into_any_element(),
+                    }),
             );
         }
         if items.is_empty() {
@@ -1934,6 +2296,7 @@ impl YapApp {
                 .id("menu-behind")
                 .absolute()
                 .inset_0()
+                .when(full, |el| el.top(px(title_height())))
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1947,14 +2310,19 @@ impl YapApp {
                     div()
                         .id("menu")
                         .absolute()
-                        .left(px(x))
-                        .top(px(y))
-                        .w(px(width))
-                        .h(px(height))
-                        .p(px(PADDING))
-                        .rounded(px(12.0))
-                        .bg(p.dialog_bg)
-                        .shadow_lg()
+                        .map(|el| {
+                            if full {
+                                return Self::filling(el, p);
+                            }
+                            el.left(px(x))
+                                .top(px(y))
+                                .w(px(width))
+                                .h(px(height))
+                                .p(px(PADDING))
+                                .rounded(px(12.0))
+                                .bg(p.dialog_bg)
+                                .shadow_lg()
+                        })
                         .opacity(ease)
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1966,7 +2334,12 @@ impl YapApp {
                                 .inset_0(),
                         )
                         .when(searchable, |el| {
-                            el.child(self.render_filter(&query, "Search effects and plugins", p))
+                            el.child(self.render_filter(
+                                &query,
+                                "Search effects and plugins",
+                                cx,
+                                p,
+                            ))
                         })
                         .child(div().relative().flex_1().min_h_0().child(list)),
                 ),
@@ -1999,8 +2372,14 @@ impl YapApp {
         &self,
         query: &str,
         hint: &'static str,
+        cx: &mut Context<Self>,
         p: Palette,
     ) -> impl IntoElement + use<> {
+        let line = if query.is_empty() {
+            text(hint, 13.0, p.text_tertiary)
+        } else {
+            Self::typed_line((query.to_owned(), false), 13.0, p)
+        };
         div()
             .h(px(row_height() - 2.0))
             .mb(px(4.0))
@@ -2012,11 +2391,28 @@ impl YapApp {
             .items_center()
             .gap_2()
             .child(icon("icons/search.svg", px(14.0), p.text_secondary))
-            .child(if query.is_empty() {
-                text(hint, 13.0, p.text_tertiary)
-            } else {
-                Self::typed_line((query.to_owned(), false), 13.0, p)
-            })
+            .child(line.flex_1().min_w_0().truncate())
+            .child(
+                quiet("close-list", p)
+                    .size(px(24.0))
+                    .flex_none()
+                    .rounded(px(6.0))
+                    .child(icon("icons/close.svg", px(12.0), p.text_secondary))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu = None;
+                        this.search = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    })),
+            )
+    }
+
+    /// A list that has a small window to itself, under the title bar.
+    fn filling<T: Styled>(list: T, p: Palette) -> T {
+        list.inset_0()
+            .px(px(12.0))
+            .pb(px(8.0))
+            .bg(p.window_bg.alpha(1.0))
     }
 
     pub fn render_search(
@@ -2042,7 +2438,14 @@ impl YapApp {
             .flex_col();
         for (index, item) in items.iter().enumerate().take(120) {
             let highlighted = index == search.index;
-            list = list.child(self.render_row(format!("search {index}"), item, highlighted, cx, p));
+            list = list.child(self.render_row(
+                format!("search {index}"),
+                item,
+                highlighted,
+                false,
+                cx,
+                p,
+            ));
         }
         if items.is_empty() {
             list = list.child(
@@ -2055,14 +2458,16 @@ impl YapApp {
         }
         let query = search.query.clone();
         self.search = Some(search);
+        let full = self.compact;
         Some(
             div()
                 .id("search-behind")
                 .absolute()
                 .inset_0()
+                .when(full, |el| el.top(px(title_height())))
                 .occlude()
                 .opacity(ease)
-                .children(self.blurred.clone().map(|image| {
+                .children(self.blurred.clone().filter(|_| !full).map(|image| {
                     img(image)
                         .absolute()
                         .inset_0()
@@ -2089,14 +2494,19 @@ impl YapApp {
                 )
                 .child(
                     div()
-                        .relative()
-                        .top(px(8.0 * (1.0 - ease)))
-                        .w(px(width))
-                        .h(px(height))
-                        .p_2()
-                        .rounded(px(14.0))
-                        .bg(p.dialog_bg)
-                        .shadow_xl()
+                        .map(|el| {
+                            if full {
+                                return Self::filling(el.absolute(), p);
+                            }
+                            el.relative()
+                                .top(px(8.0 * (1.0 - ease)))
+                                .w(px(width))
+                                .h(px(height))
+                                .p_2()
+                                .rounded(px(14.0))
+                                .bg(p.dialog_bg)
+                                .shadow_xl()
+                        })
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .flex()
@@ -2104,6 +2514,7 @@ impl YapApp {
                         .child(self.render_filter(
                             &query,
                             "Search pages, effects, presets and sounds",
+                            cx,
                             p,
                         ))
                         .child(div().relative().flex_1().min_h_0().child(list)),
@@ -2120,5 +2531,83 @@ mod tests {
     fn a_filter_matches_every_word_anywhere() {
         assert!(matches("tune auto", "Auto-Tune Pro Antares"));
         assert!(!matches("tune waves", "Auto-Tune Pro Antares"));
+    }
+
+    #[test]
+    fn favorites_stand_first_and_only_once() {
+        let mut library = Library::default();
+        let rows = |library: &Library, mic: bool| {
+            let target = if mic {
+                ChainTarget::Mic
+            } else {
+                ChainTarget::Headphones
+            };
+            effect_choices(library, &target, false)
+                .into_iter()
+                .map(|item| (item.section, item.title, item.star.unwrap().1))
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            rows(&library, true)
+                .iter()
+                .all(|(section, _, on)| *section == "Built in" && !on)
+        );
+
+        library.toggle_favorite(&built_in_key(EffectKind::NoiseSuppression));
+        library.toggle_favorite(&built_in_key(EffectKind::Gate));
+        let mic = rows(&library, true);
+        assert_eq!(mic[0], ("Favorites", "Gate".into(), true));
+        assert_eq!(mic[1], ("Favorites", "Noise suppression".into(), true));
+        assert_eq!(mic[2].0, "Built in");
+        let vocal = BUILT_INS.iter().filter(|b| b.0.is_vocal()).count();
+        assert_eq!(mic.len(), BUILT_INS.len() - vocal);
+
+        // Headphones do not offer noise suppression, starred or not.
+        let headphones = rows(&library, false);
+        assert_eq!(headphones[0].1, "Gate");
+        assert_eq!(headphones.len(), BUILT_INS.len() - vocal - 1);
+        assert!(
+            headphones
+                .iter()
+                .all(|(_, title, _)| title != "Noise suppression")
+        );
+
+        library.toggle_favorite(&built_in_key(EffectKind::Gate));
+        assert_eq!(rows(&library, false)[0].0, "Built in");
+    }
+
+    #[test]
+    fn a_closed_category_keeps_its_heading() {
+        let all = || effect_choices(&Library::default(), &ChainTarget::Mic, true);
+        let open = fold(all(), &[]);
+        assert_eq!(open.len(), all().len() + 2);
+        assert_eq!(open[0].heading, Some(true));
+
+        let closed = fold(all(), &["Built in"]);
+        let vocal = BUILT_INS.iter().filter(|b| b.0.is_vocal()).count();
+        assert_eq!(closed[0].heading, Some(false));
+        assert_eq!(closed[0].detail, (BUILT_INS.len() - vocal).to_string());
+        assert_eq!(closed[1].title, "Vocal effects");
+        assert_eq!(closed[1].heading, Some(true));
+        assert_eq!(closed.len(), 2 + vocal);
+    }
+
+    #[test]
+    fn vocal_effects_are_offered_unless_hidden() {
+        let names = |vocal| {
+            effect_choices(&Library::default(), &ChainTarget::Mic, vocal)
+                .into_iter()
+                .filter(|item| item.section == "Vocal effects")
+                .map(|item| item.title)
+                .collect::<Vec<_>>()
+        };
+        let vocal = ["Tune", "Reverb", "Delay", "Doubler", "Saturation"];
+        assert_eq!(names(true), vocal);
+        assert!(names(false).is_empty());
+        let all = effect_choices(&Library::default(), &ChainTarget::Mic, true);
+        assert_eq!(all.len(), BUILT_INS.len());
+        // What everyone uses stands first.
+        assert_eq!(all[0].title, "Parametric EQ");
+        assert_eq!(all.last().unwrap().section, "Vocal effects");
     }
 }

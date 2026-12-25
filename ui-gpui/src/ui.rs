@@ -2,14 +2,12 @@
 //! hovered and selected states differ by background alone.
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, FontWeight, Hsla, MouseButton, MouseDownEvent,
-    ScrollEvent, SharedString, Stateful, canvas, div, prelude::*,
+    Context, Div, ElementId, FontWeight, Hsla, MouseButton, MouseDownEvent, ScrollEvent,
+    SharedString, Stateful, canvas, div, prelude::*,
 };
 
 use crate::app::{Drag, EditTarget, YapApp};
-use crate::controls::{
-    SLIDER_INSET, render_encoder, render_rotary_knob, render_slider, render_vertical_fader,
-};
+use crate::controls::{SLIDER_INSET, render_encoder, render_slider, render_vertical_fader};
 use crate::icons::icon;
 use crate::menu::MenuKind;
 use crate::scale::{dp, px};
@@ -360,7 +358,7 @@ impl YapApp {
         }))
     }
 
-    fn on_value_wheel(&mut self, value: &ValueId, event: &ScrollEvent) {
+    pub fn on_value_wheel(&mut self, value: &ValueId, event: &ScrollEvent) {
         let lines = dp(event.delta.pixel_delta(px(1.0)).y);
         let lines = if event.delta.precise() {
             lines / 40.0
@@ -375,7 +373,6 @@ impl YapApp {
 
     /// The part of a knob that is turned.
     fn dial(&self, value: &ValueId, size: f32, cx: &mut Context<Self>) -> Stateful<Div> {
-        let large = size >= 130.0;
         let (pressed, wheel) = (value.clone(), value.clone());
         div()
             .id(id(format!("knob {value:?}")))
@@ -397,7 +394,7 @@ impl YapApp {
                             id: pressed.clone(),
                             y: dp(event.position.y),
                             moved: false,
-                            center: large,
+                            center: false,
                         });
                     }
                     cx.notify();
@@ -410,8 +407,9 @@ impl YapApp {
             }))
     }
 
-    /// A flat knob, turned like any other. Its value is in a display, or
-    /// under it.
+    /// A flat knob: drag up and down (Shift for finer steps), scroll,
+    /// right-click or double-click to reset. Its value is in a display, or
+    /// under it, where a click types another.
     #[allow(clippy::too_many_arguments)]
     pub fn encoder(
         &self,
@@ -436,61 +434,6 @@ impl YapApp {
             )
             .child(text(label, 11.0, p.text_secondary).whitespace_nowrap())
             .children(number.then(|| self.value_chip(&value, 12.0, cx, p).mt(px(-6.0))))
-    }
-
-    /// A knob: drag up and down (Shift for finer steps), scroll, right-click
-    /// (or double-click) to reset, click its number to type. A large one shows the number inside.
-    pub fn knob(
-        &self,
-        value: ValueId,
-        label: &'static str,
-        size: f32,
-        color: Hsla,
-        cx: &mut Context<Self>,
-        p: Palette,
-    ) -> AnyElement {
-        let spec = self.spec(&value);
-        let norm = spec.norm(self.value(&value));
-        let large = size >= 130.0;
-        let dial =
-            self.dial(&value, size, cx)
-                .child(render_rotary_knob(norm, spec.rest(), color, p));
-        if large {
-            let typing = self.typing(&EditTarget::Value(value.clone()));
-            let number = size * 0.125;
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_1()
-                .child(
-                    dial.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(match typing {
-                                Some(line) => Self::typed_line(line, number, p),
-                                None => title(self.value_text(&value), number, p),
-                            }),
-                    ),
-                )
-                .child(text(label, 14.0, p.text_secondary))
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_1()
-                .min_w(px(82.0))
-                .child(text(label, 12.0, p.text_secondary))
-                .child(dial)
-                .child(self.value_chip(&value, 12.5, cx, p))
-                .into_any_element()
-        }
     }
 
     pub fn slider(&self, value: ValueId, cx: &mut Context<Self>, p: Palette) -> Stateful<Div> {

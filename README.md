@@ -16,13 +16,25 @@ yap cleans up your mic before anyone hears it. Pick your mic, add effects or
 your own plugins, and Discord, OBS and your games hear the result. It is free,
 for Windows 11.
 
-**Version 1.9.0-a** · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
+**Version 1.10.0-a** · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
 
 > [!NOTE]
 > yap is in **alpha**. It works day to day, but expect rough edges and changes
 > between builds. Please [report bugs and ideas](https://github.com/wiredincorp/yap/issues).
 
+## New in 1.10
+
+- **Tune.** Keeps your voice on the right notes, live, from natural to robot. Its code is
+  open: [`engine/tune`](engine/tune).
+- **Vocal effects.** Reverb, delay, doubler and saturation, compressor characters and six
+  ready-made vocal chains.
+- **Every effect has its own page**, with a picture you drag like the equalizer's.
+- **Hear yourself without the wait.** With an ASIO interface, your voice can go straight to
+  its headphones.
+- **Trim a sound again any time.** The soundboard can keep the full track.
+
 ## New in 1.9
+
 
 - **Apps are heard once.** yap knows where each app plays and leaves its own copy out
   there, so nothing doubles in your headphones or in your virtual mic.
@@ -71,6 +83,8 @@ changelog.
 
 - **Effects:** noise suppression, high-pass, gate, equalizer (up to 16 bands),
   compressor, gain, limiter, and pitch up to two octaves up or down.
+- **Vocal effects:** Tune keeps your voice on the right notes, live. Reverb, delay,
+  doubler and saturation come with six ready-made vocal chains.
 - **Your plugins:** VST3 and VST2 plugins run in the same list, with their own
   windows. Each one is tried in a separate process first. If one crashes, the
   rest keeps playing.
@@ -78,8 +92,9 @@ changelog.
   effect's icon to set how much of it you hear.
 - **Equalizer:** see the sound before and after it, grab a peak to make a band,
   and let bands move only when the sound gets loud.
-- **Presets:** start from Clean voice, Broadcast, Podcast, Noisy room or Game
-  chat, then save your own. Rename, copy, import and export them.
+- **Presets:** start from Clean voice, Broadcast, Podcast, Noisy room, Game
+  chat, Meeting or Singing, then save your own. Rename, copy, import and
+  export them.
 - **Noise suppression** has three settings, from no added delay to the most
   removal. See [how it works](docs/NOISE-SUPPRESSION.md).
 
@@ -144,7 +159,7 @@ The screenshots use sample data.
 
 ## Install
 
-1. Get `yap-setup-1.9.0-a-x64-unsigned.exe` from
+1. Get `yap-setup-1.10.0-a-x64-unsigned.exe` from
    [Releases](https://github.com/wiredincorp/yap/releases).
 2. Run it. It installs for your account only, with no admin prompt.
 3. Windows may ask you to confirm, because the installer is not code-signed yet.

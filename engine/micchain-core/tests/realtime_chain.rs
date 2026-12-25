@@ -1,4 +1,5 @@
-use micchain_core::chain::{ChainConfig, ChainProcessor, EffectConfig, EffectKind};
+use micchain_core::chain::{ChainConfig, ChainProcessor, EffectConfig, EffectKind, MonitorTap};
+use micchain_core::tune::TuneConfig;
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
@@ -94,6 +95,121 @@ fn live_processing_and_swaps_do_not_allocate() {
     }
     TRACK.with(|track| track.set(false));
     assert_eq!(ALLOCATIONS.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn both_versions_of_tune_run_and_switch_without_allocating() {
+    let config = |two_versions| ChainConfig {
+        bypassed: false,
+        effects: vec![
+            EffectConfig {
+                kind: EffectKind::Gate,
+                ..Default::default()
+            },
+            EffectConfig {
+                kind: EffectKind::Tune,
+                tune: Some(TuneConfig {
+                    two_versions,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            EffectConfig {
+                kind: EffectKind::Compressor,
+                ..Default::default()
+            },
+        ],
+    };
+    let mut swaps: Vec<_> = (0..200)
+        .map(|index| config(index % 4 < 2).prepare(48_000).unwrap())
+        .collect();
+    let (retired, _kept) = rtrb::RingBuffer::new(1_000);
+    let mut processor = ChainProcessor::new(config(false).prepare(48_000).unwrap(), 48_000)
+        .with_scope(micchain_core::eq_scope::MIC)
+        .with_retired(retired);
+    let (mut block, mut early) = ([0.0f32; 512], [0.0f32; 512]);
+    let mut time = 0;
+    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    TRACK.with(|track| track.set(true));
+    while let Some(next) = swaps.pop() {
+        processor.replace(next);
+        for frame in block.as_chunks_mut::<2>().0 {
+            *frame = [(time as f32 * 0.03).sin() * 0.2; 2];
+            time += 1;
+        }
+        processor.process_with_monitor(&mut block, Some(MonitorTap::FullChain), &mut early);
+    }
+    TRACK.with(|track| track.set(false));
+    assert_eq!(ALLOCATIONS.load(Ordering::Relaxed), before);
+    // As loud as the same sound gets without Tune.
+    let mut plain = config(true);
+    plain.effects[1].enabled = false;
+    let mut plain = ChainProcessor::new(plain.prepare(48_000).unwrap(), 48_000);
+    let mut same = [0.0f32; 512];
+    let loudest = |block: &[f32]| block.iter().fold(0.0f32, |most, v| most.max(v.abs()));
+    for start in 0..200 {
+        for (index, frame) in same.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            *frame = [((start * 256 + index) as f32 * 0.03).sin() * 0.2; 2];
+        }
+        plain.process(&mut same);
+    }
+    let (heard, sent, same) = (loudest(&early), loudest(&block), loudest(&same));
+    eprintln!("heard {heard}, sent {sent}, without Tune {same}");
+    assert!(heard > same * 0.7, "the user hears it: {heard} of {same}");
+}
+
+#[test]
+fn the_vocal_effects_do_not_allocate() {
+    use micchain_core::character::Character;
+    let effect = |kind, parallel| EffectConfig {
+        kind,
+        parallel,
+        mix: 40.0,
+        ..Default::default()
+    };
+    let one = ChainConfig {
+        bypassed: false,
+        effects: vec![
+            EffectConfig {
+                character: Character::Smooth,
+                ..effect(EffectKind::Compressor, false)
+            },
+            effect(EffectKind::Saturation, false),
+            effect(EffectKind::Doubler, false),
+            effect(EffectKind::Delay, true),
+            effect(EffectKind::Reverb, true),
+            effect(EffectKind::Limiter, false),
+        ],
+    };
+    // Values that glide, another style, another order, and one less.
+    let mut two = one.clone();
+    two.effects[4].reverb = Some(micchain_core::space::ReverbConfig {
+        style: micchain_core::space::ReverbStyle::Hall,
+        size: 90.0,
+        pre_delay_ms: 80.0,
+        ..Default::default()
+    });
+    let mut three = two.clone();
+    three.effects.swap(2, 4);
+    let mut four = one.clone();
+    four.effects.remove(3);
+    let prepared = [one, two, three, four].map(|c| c.prepare(48_000).unwrap());
+    let mut processor = ChainProcessor::new(prepared[0].clone(), 48_000);
+    let mut swaps: Vec<_> = (0..200).map(|i| prepared[i % 4].clone()).collect();
+    let mut block = [0.0f32; 960];
+    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    TRACK.with(|track| track.set(true));
+    for index in 0..200 {
+        for (at, sample) in block.iter_mut().enumerate() {
+            *sample = ((index * 960 + at) as f32 * 0.013).sin() * 0.2;
+        }
+        // Without a return queue the replaced chain is freed here, which only
+        // counts allocations.
+        processor.replace(swaps.pop().unwrap());
+        processor.process(&mut block);
+    }
+    TRACK.with(|track| track.set(false));
+    assert_eq!(ALLOCATIONS.load(Ordering::Relaxed), before);
 }
 
 #[test]

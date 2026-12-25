@@ -4,7 +4,7 @@
 use serde_json::json;
 
 use crate::app::{ChainTarget, YapApp};
-use crate::chain_types::{EffectConfig, EffectKind};
+use crate::chain_types::{DelayConfig, DoublerConfig, EffectConfig, EffectKind, ReverbConfig};
 use crate::eq_canvas::{format_freq, freq_to_note, note_to_freq};
 use crate::idle_apps::idle_app;
 use crate::links::read_time;
@@ -26,6 +26,27 @@ pub enum Param {
     /// The level of a whole EQ.
     Output,
     Semitones,
+    /// How long a reverb lasts.
+    Decay,
+    PreDelay,
+    Size,
+    /// Where the lows and highs of a wet sound end.
+    LowCut,
+    HighCut,
+    /// How far a wet sound steps back for the voice.
+    Duck,
+    /// The time between echoes, or the tempo they keep.
+    Time,
+    Bpm,
+    Feedback,
+    /// How hard a delay's loop or a saturation is driven.
+    Drive,
+    Focus,
+    Cents,
+    Spacing,
+    Width,
+    /// How long Tune takes to pull to the note.
+    Speed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -61,6 +82,8 @@ pub enum ValueId {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Unit {
     Db,
+    /// Decibels of something there is none or some of.
+    Amount,
     Hz,
     Ms,
     Ratio,
@@ -71,6 +94,10 @@ pub enum Unit {
     Time,
     /// Whole steps of pitch.
     Semitones,
+    /// Hundredths of one.
+    Cents,
+    Seconds,
+    Bpm,
     Plain,
 }
 
@@ -156,6 +183,8 @@ impl Spec {
             Unit::Db if value.abs() < 0.05 => "0.0 dB".into(),
             Unit::Db if self.max > 0.0 => format!("{value:+.1} dB"),
             Unit::Db => format!("{value:.1} dB"),
+            Unit::Amount if value < 0.05 => "Off".into(),
+            Unit::Amount => format!("{value:.1} dB"),
             Unit::Hz => format_freq(value),
             Unit::Ms if value >= 1000.0 => format!("{:.2} s", value / 1000.0),
             Unit::Ms if value < 10.0 => format!("{value:.1} ms"),
@@ -172,6 +201,9 @@ impl Spec {
             Unit::Fraction => format!("{:.0}%", value * 100.0),
             Unit::Semitones if value.abs() < 0.5 => "0 st".into(),
             Unit::Semitones => format!("{value:+.0} st"),
+            Unit::Cents => format!("{value:.0} ct"),
+            Unit::Seconds => format!("{value:.1} s"),
+            Unit::Bpm => format!("{value:.0} BPM"),
             Unit::Plain => format!("{value:.2}"),
         }
     }
@@ -201,6 +233,7 @@ impl Spec {
             Unit::Hz if suffix.starts_with('k') => number * 1000.0,
             Unit::Ms if suffix.starts_with('s') => number * 1000.0,
             Unit::Fraction => number / 100.0,
+            Unit::Seconds if suffix.starts_with('m') => number / 1000.0,
             _ => number,
         };
         value.is_finite().then(|| value.clamp(self.min, self.max))
@@ -230,7 +263,14 @@ pub fn effect_spec(kind: EffectKind, param: Param) -> Spec {
         Param::Release => log(5.0, 2000.0, 100.0, Unit::Ms),
         Param::Ceiling => linear(-24.0, 0.0, -1.0, Unit::Db),
         Param::Knee => linear(0.0, 24.0, 6.0, Unit::Db),
-        Param::Mix => linear(0.0, 100.0, 100.0, Unit::Percent),
+        Param::Mix => {
+            let usual = match kind {
+                EffectKind::Reverb | EffectKind::Delay => 25.0,
+                EffectKind::Doubler => 35.0,
+                _ => 100.0,
+            };
+            linear(0.0, 100.0, usual, Unit::Percent)
+        }
         Param::Range => Spec {
             flipped: true,
             ..linear(-100.0, 0.0, -100.0, Unit::Db)
@@ -238,10 +278,43 @@ pub fn effect_spec(kind: EffectKind, param: Param) -> Spec {
         Param::Hold => linear(0.0, 2000.0, 60.0, Unit::Ms),
         Param::Output => bipolar(30.0),
         Param::Semitones => linear(-24.0, 24.0, 0.0, Unit::Semitones),
+        Param::Decay => log(0.2, 12.0, 1.8, Unit::Seconds),
+        Param::PreDelay => linear(0.0, 200.0, 20.0, Unit::Ms),
+        Param::Size => linear(0.0, 100.0, 50.0, Unit::Percent),
+        Param::LowCut => {
+            let usual = if kind == EffectKind::Reverb {
+                180.0
+            } else {
+                200.0
+            };
+            log(20.0, 1000.0, usual, Unit::Hz)
+        }
+        Param::HighCut => {
+            let usual = if kind == EffectKind::Reverb {
+                9000.0
+            } else {
+                5000.0
+            };
+            log(1000.0, 20_000.0, usual, Unit::Hz)
+        }
+        Param::Duck => {
+            let usual = if kind == EffectKind::Delay { 6.0 } else { 0.0 };
+            linear(0.0, 24.0, usual, Unit::Amount)
+        }
+        Param::Time => log(10.0, 2000.0, 320.0, Unit::Ms),
+        Param::Bpm => linear(40.0, 240.0, 120.0, Unit::Bpm),
+        Param::Feedback => linear(0.0, 95.0, 30.0, Unit::Percent),
+        Param::Drive if kind == EffectKind::Delay => linear(0.0, 100.0, 20.0, Unit::Percent),
+        Param::Drive => linear(0.0, 36.0, 9.0, Unit::Amount),
+        Param::Focus => log(1000.0, 10_000.0, 3500.0, Unit::Hz),
+        Param::Cents => linear(0.0, 25.0, 8.0, Unit::Cents),
+        Param::Spacing => linear(9.0, 40.0, 14.0, Unit::Ms),
+        Param::Width => linear(0.0, 100.0, 100.0, Unit::Percent),
+        Param::Speed => linear(0.0, 200.0, 12.0, Unit::Ms),
     }
 }
 
-fn effect_field(effect: &mut EffectConfig, param: Param) -> &mut f32 {
+pub fn effect_field(effect: &mut EffectConfig, param: Param) -> &mut f32 {
     match param {
         Param::Gain => &mut effect.gain_db,
         Param::Frequency => &mut effect.frequency_hz,
@@ -257,7 +330,47 @@ fn effect_field(effect: &mut EffectConfig, param: Param) -> &mut f32 {
         Param::Hold => &mut effect.hold_ms,
         Param::Output => &mut effect.output_db,
         Param::Semitones => &mut effect.semitones,
+        Param::Decay => &mut reverb(effect).decay_s,
+        Param::PreDelay => &mut reverb(effect).pre_delay_ms,
+        Param::Size => &mut reverb(effect).size,
+        Param::LowCut => match effect.kind {
+            EffectKind::Reverb => &mut reverb(effect).low_cut_hz,
+            EffectKind::Delay => &mut delay(effect).low_cut_hz,
+            _ => &mut doubler(effect).low_cut_hz,
+        },
+        Param::HighCut => match effect.kind {
+            EffectKind::Reverb => &mut reverb(effect).high_cut_hz,
+            _ => &mut delay(effect).high_cut_hz,
+        },
+        Param::Duck => match effect.kind {
+            EffectKind::Reverb => &mut reverb(effect).duck_db,
+            _ => &mut delay(effect).duck_db,
+        },
+        Param::Time => &mut delay(effect).time_ms,
+        Param::Bpm => &mut delay(effect).bpm,
+        Param::Feedback => &mut delay(effect).feedback,
+        Param::Drive => match effect.kind {
+            EffectKind::Delay => &mut delay(effect).drive,
+            _ => &mut effect.saturation.get_or_insert_default().drive_db,
+        },
+        Param::Focus => &mut effect.saturation.get_or_insert_default().focus_hz,
+        Param::Cents => &mut doubler(effect).cents,
+        Param::Spacing => &mut doubler(effect).spacing_ms,
+        Param::Width => &mut doubler(effect).width,
+        Param::Speed => &mut effect.tune.get_or_insert_default().speed_ms,
     }
+}
+
+fn reverb(effect: &mut EffectConfig) -> &mut ReverbConfig {
+    effect.reverb.get_or_insert_default()
+}
+
+fn delay(effect: &mut EffectConfig) -> &mut DelayConfig {
+    effect.delay.get_or_insert_default()
+}
+
+fn doubler(effect: &mut EffectConfig) -> &mut DoublerConfig {
+    effect.doubler.get_or_insert_default()
 }
 
 /// The quick headphone EQ's sliders: name, frequency and shape.
@@ -360,7 +473,8 @@ impl YapApp {
         if spec.rest() > 0.0 && value.abs() < 0.12 {
             value = 0.0;
         }
-        if spec.unit == Unit::Semitones {
+        let whole = matches!(id, ValueId::Effect(_, _, Param::Speed));
+        if whole || matches!(spec.unit, Unit::Semitones | Unit::Bpm) {
             value = value.round();
         }
         match id {
@@ -473,6 +587,8 @@ impl YapApp {
                 format!("{} · {}", spec.format(value), freq_to_note(value))
             }
             ValueId::Effect(_, _, Param::Range) if value <= -99.95 => "All".into(),
+            ValueId::Effect(_, _, Param::Speed) if value < 0.5 => "At once".into(),
+            ValueId::Effect(_, _, Param::Speed) => format!("{value:.0} ms"),
             _ => spec.format(value),
         }
     }
