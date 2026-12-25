@@ -8,6 +8,7 @@
 //! open the vendor's page, and yap takes over once the cable is there.
 
 use std::fs;
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,7 +18,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
+use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
 use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -29,12 +32,14 @@ use crate::icons::icon;
 use crate::scale::px;
 use crate::theme::Palette;
 use crate::ui::{button, id, source_link, text, title};
-use crate::update::{CREATE_NO_WINDOW, curl, hash};
+use crate::update::{CREATE_NO_WINDOW, curl, hash, hash_file};
 
 /// VB-Audio's package, pinned to one version. A package that differs
 /// is not opened: the vendor's page is, where the newer one is.
 const PACKAGE: &str = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip";
 const PACKAGE_SHA256: &str = "bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90";
+/// All of its files, as `seal` sums them up.
+const UNPACKED_SHA256: &str = "f2265f80476b5ae9c68e99b56d1680fb266aae90e40947930a9b8738c2ede7ea";
 const SETUP: &str = "VBCABLE_Setup_x64.exe";
 /// The notice VB-Audio's licence asks for.
 pub const NOTICE: &str =
@@ -140,7 +145,8 @@ impl Installer {
         }
         let progress = Arc::clone(&self.progress);
         std::thread::spawn(move || {
-            let result = fetch().and_then(|setup| {
+            // The files stay open, so locked, until the setup is closed.
+            let result = fetch().and_then(|(setup, _locked)| {
                 *progress.lock().unwrap() = Progress::Installing;
                 run_setup(&setup).map_err(|error| (error, false))
             });
@@ -152,8 +158,9 @@ impl Installer {
     }
 }
 
-/// Downloads, checks and unpacks the package. Returns its setup program.
-fn fetch() -> Result<PathBuf, (String, bool)> {
+/// Downloads, checks and unpacks the package. Returns its setup program and
+/// its locked files.
+fn fetch() -> Result<(PathBuf, Vec<fs::File>), (String, bool)> {
     let failed = |error: String| (error, true);
     let local = std::env::var_os("LOCALAPPDATA")
         .ok_or_else(|| failed("There is no folder for the download.".into()))?;
@@ -191,11 +198,38 @@ fn fetch() -> Result<PathBuf, (String, bool)> {
         .status()
         .map_err(|error| failed(error.to_string()))?;
     let setup = unpacked.join(SETUP);
-    if status.success() && setup.is_file() {
-        Ok(setup)
-    } else {
-        Err(failed("The download could not be unpacked.".into()))
+    match seal(&unpacked) {
+        Ok((sum, files)) if status.success() && sum == UNPACKED_SHA256 => Ok((setup, files)),
+        _ => Err(failed("The download could not be unpacked.".into())),
     }
+}
+
+/// Opens every file of a folder so that no program can change, replace or
+/// remove it while it is open, and sums up their names and contents. The setup
+/// runs as administrator from a folder that any program of the user can write
+/// to, so what was checked has to stay what runs.
+fn seal(folder: &Path) -> Result<(String, Vec<fs::File>), String> {
+    let mut paths = fs::read_dir(folder)
+        .and_then(|entries| {
+            entries
+                .map(|e| Ok(e?.path()))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|error| error.to_string())?;
+    paths.sort();
+    let (mut sum, mut files) = (Sha256::new(), Vec::new());
+    for path in paths {
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .open(&path)
+            .map_err(|error| error.to_string())?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        sum.update(format!("{} {name}\n", hash_file(&mut file)?));
+        files.push(file);
+    }
+    let sum = sum.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Ok((sum, files))
 }
 
 /// Opens the vendor's setup as administrator, which Windows asks the user
@@ -530,6 +564,32 @@ impl YapApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sealed_folder_stays_what_was_checked() {
+        let folder = std::env::temp_dir().join(format!("yap-seal-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (setup, other) = (folder.join("a.exe"), folder.join("b.sys"));
+        fs::write(&setup, "one").unwrap();
+        fs::write(&other, "two").unwrap();
+        let (sum, files) = seal(&folder).unwrap();
+        assert!(fs::write(&setup, "bad").is_err());
+        assert!(fs::remove_file(&other).is_err());
+        assert!(fs::rename(&other, folder.join("c.sys")).is_err());
+        assert!(fs::rename(&folder, folder.with_extension("old")).is_err());
+        // Reading, as the setup does, still works.
+        assert_eq!(fs::read(&setup).unwrap(), b"one");
+        assert_eq!(seal(&folder).unwrap().0, sum);
+        drop(files);
+        // One more file, or another content, is another package.
+        fs::write(folder.join("version.dll"), "").unwrap();
+        assert_ne!(seal(&folder).unwrap().0, sum);
+        fs::remove_file(folder.join("version.dll")).unwrap();
+        assert_eq!(seal(&folder).unwrap().0, sum);
+        fs::write(&other, "bad").unwrap();
+        assert_ne!(seal(&folder).unwrap().0, sum);
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn offers_what_is_not_installed() {

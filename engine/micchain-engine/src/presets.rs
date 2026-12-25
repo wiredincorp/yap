@@ -41,6 +41,46 @@ pub fn parse(text: &str) -> Result<Preset, String> {
     Ok(preset)
 }
 
+/// A plugin of the user's own, as the app's scan lists it (plugin-scan.json).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OwnPlugin {
+    path: String,
+    class_id: String,
+}
+
+/// Leaves only plugins from `own` in a chain and returns the names of the
+/// others. A plugin is a program: a preset from someone else may ask for one
+/// the user has, wherever it is on this PC, but never say which file to run.
+fn keep_own_plugins(chain: &mut ChainConfig, own: &[OwnPlugin]) -> Vec<String> {
+    let mut left_out = Vec::new();
+    chain.effects.retain_mut(|effect| {
+        let Some(plugin) = &mut effect.plugin else {
+            return true;
+        };
+        let same = |entry: &&OwnPlugin| {
+            !plugin.class_id.is_empty() && entry.class_id.eq_ignore_ascii_case(&plugin.class_id)
+        };
+        let found = own
+            .iter()
+            .filter(same)
+            .find(|entry| entry.path.eq_ignore_ascii_case(&plugin.path))
+            .or_else(|| own.iter().find(same));
+        if let Some(entry) = found {
+            plugin.path.clone_from(&entry.path);
+            return true;
+        }
+        let name: String = plugin.name.trim().chars().take(60).collect();
+        left_out.push(if name.is_empty() {
+            "a plugin".into()
+        } else {
+            name
+        });
+        false
+    });
+    left_out
+}
+
 pub struct PresetStore {
     folder: Option<PathBuf>,
     documents: BTreeMap<String, String>,
@@ -92,6 +132,20 @@ impl PresetStore {
             .get(name)
             .cloned()
             .ok_or_else(|| "preset not found".into())
+    }
+    /// A preset's chain, ready to run, and the plugins it had to leave out
+    /// because the user doesn't have them. The saved preset keeps them.
+    pub fn load(&self, name: &str) -> Result<(ChainConfig, Vec<String>), String> {
+        let mut chain = parse(&self.export(name)?)?.chain;
+        // The app keeps its list next to the presets folder.
+        let own: Vec<OwnPlugin> = self
+            .folder
+            .as_ref()
+            .and_then(|folder| fs::read_to_string(folder.with_file_name("plugin-scan.json")).ok())
+            .and_then(|text| serde_json::from_str(text.trim_start_matches('\u{feff}')).ok())
+            .unwrap_or_default();
+        let left_out = keep_own_plugins(&mut chain, &own);
+        Ok((chain, left_out))
     }
     pub fn import(&mut self, text: String) -> Result<Preset, String> {
         let preset = parse(&text)?;
@@ -168,6 +222,52 @@ mod tests {
         assert_eq!(reopened.list().len(), 201);
         assert_eq!(reopened.export("large").unwrap(), text);
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_preset_runs_only_plugins_the_user_has() {
+        let root =
+            std::env::temp_dir().join(format!("micchain-presets-own-{}", std::process::id()));
+        let class = "0123456789ABCDEF0123456789ABCDEF";
+        let elsewhere = r"\\server\share\Mine.vst3";
+        let mut store = PresetStore::open(Some(root.join("presets")));
+        let mut load = |path: &str, class: &str, name: &str| {
+            let text = serde_json::json!({ "version": 1, "name": "voice", "chain": {
+                "bypassed": false,
+                "effects": [{ "kind": "gain" }, { "kind": "plugin", "plugin": {
+                    "path": path, "classId": class, "name": name, "state": "AB+/",
+                }}],
+            }})
+            .to_string();
+            store.import(text.clone()).unwrap();
+            let (chain, left_out) = store.load("voice").unwrap();
+            // What is saved stays as it was.
+            assert_eq!(store.export("voice").unwrap(), text);
+            let plugin = chain.effects.get(1).and_then(|e| e.plugin.clone());
+            assert_eq!(chain.effects.len(), 2 - left_out.len());
+            (plugin, left_out)
+        };
+        // Without a list nothing is the user's.
+        assert_eq!(load(r"C:\VST3\Mine.vst3", class, "Mine").1, ["Mine"]);
+        let entry =
+            |path: &str| serde_json::json!({ "path": path, "classId": class, "name": "Mine" });
+        let own = serde_json::json!([entry(r"C:\VST3\Mine.vst3"), entry(r"D:\VST3\Mine.vst3")]);
+        fs::write(root.join("plugin-scan.json"), own.to_string()).unwrap();
+        // One the user has runs from where it is here, with its settings.
+        let (plugin, left_out) = load(elsewhere, &class.to_lowercase(), "Mine");
+        let plugin = plugin.unwrap();
+        assert_eq!(plugin.path, r"C:\VST3\Mine.vst3");
+        assert_eq!(plugin.state.as_deref(), Some("AB+/"));
+        assert!(left_out.is_empty());
+        // The very same file stays.
+        let (plugin, _) = load(r"d:\vst3\mine.VST3", class, "Mine");
+        assert_eq!(plugin.unwrap().path, r"D:\VST3\Mine.vst3");
+        // Any other is left out, even one with the path of a plugin here.
+        for path in [elsewhere, r"C:\VST3\Mine.vst3", r"C:\Downloads\a.png"] {
+            assert_eq!(load(path, &"F".repeat(32), "Theirs").1, ["Theirs"]);
+        }
+        assert_eq!(load(elsewhere, &"F".repeat(32), " ").1, ["a plugin"]);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

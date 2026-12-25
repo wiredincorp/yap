@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Old presets are safe too.** yap now checks a preset's plugins each time you pick it, in the app
+  or from the tray, so a preset you imported before 1.9.1 can't run someone else's file either. It
+  runs without a plugin you don't have, says which, and uses it again once a scan finds it.
+- **VB-CABLE's setup is guarded.** yap checks every file of it and keeps them locked until you
+  close the setup, so no other program can swap one before it runs as administrator.
+
 ## 1.9.1
 
 yap's first stable release. Tune is here: live pitch correction, built in and open. With it come
