@@ -45,6 +45,19 @@ edits build a new chain off-thread and hand it over by pointer swap. The thread
 runs under MMCSS (`Pro Audio`), as Microsoft recommends for low-latency WASAPI
 clients.
 
+**Vocal effects** ([`space`](../engine/micchain-core/src/space/mod.rs),
+[`saturation`](../engine/micchain-core/src/saturation.rs),
+[`character`](../engine/micchain-core/src/character.rs)). Reverb, delay and doubler are sends:
+the output is the untouched voice plus the wet sound times `mix`, so none of them adds latency.
+Neighbours marked `parallel` each hear the voice from before the first of them. Their buffers are
+far too large to build twice for one moved slider, so an edit hands the running effect to the new
+chain and its tail goes on. Saturation uses first-order antiderivative antialiasing instead of
+oversampling: a sixth of a sample of delay, and folded tones below 20 kHz stay 50 dB under a loud
+5 kHz tone. The six vocal chains are data
+([`vocal-chains.json`](../assets/vocal-chains.json)), tested against the loudness of the
+Clean voice preset. `cargo run --release -p micchain-core --example vocal_report` prints what each
+costs.
+
 Capture and render endpoints on different hardware run on different clocks, so
 any sink on another device needs drift compensation (adaptive resampling). It uses a windowed-sinc resampler (flat to 18 kHz) steered by measured delay; see section 9. A
 driver we own can follow the engine's clock instead, which removes that
@@ -261,6 +274,8 @@ their code is copied into MicChain.
 ```
 engine/micchain-core/      Rust library: discovery, WASAPI capture/render, gain and sample mapping
 engine/micchain-engine/    Rust binary: control protocol, audio controller, tray, settings and soak tool
+engine/eq-design/          Rust library: the EQ's filters, for the engine and the app's graph
+engine/tune/               Rust library: Tune's pitch tracking and correction, no dependencies
 ui-gpui/                   The app: GPUI window, engine client, updater
 app/                       The WinUI app used up to 1.5.0-a, no longer built
 driver/                    Separate WaveRT driver, shared transport tests and tooling
@@ -365,6 +380,35 @@ docs/                      This document
   setting from an atomic once per buffer and copies into a buffer allocated
   before the stream starts, only while a monitor is attached, so changing it
   reopens nothing.
+- Effect pages: every built-in effect but the EQ and Tune is described by
+  `page()` in [`screens.rs`](../ui-gpui/src/screens.rs) (the values in its
+  display, its dials, what a drag sets) and drawn by
+  [`scenes.rs`](../ui-gpui/src/scenes.rs). The pictures use the engine's own
+  curves, and light up from the level each stage measures at its input
+  (`stage_input_db` in the analysis block), kept as one column per 33 ms. A
+  mixer channel's chain isn't measured, so its pictures show the settings only.
+- Two versions of Tune (`tune.twoVersions` on the effect, default false): the
+  chain runs the careful version, 20 ms late, and the monitor hears a branch
+  of its own with the quick one. The branch (`PreparedChainData::heard`) is
+  the same chain with the plugins, noise suppressors and pitch changes turned
+  off, because a plugin instance can't run twice. It starts from a copy of the
+  block taken just before Tune, or for `skipSlow` before the first slow effect
+  if that comes earlier, so effects before Tune run once and are heard by
+  both, and plugins after it only by others. The microphone's `ChainProcessor`
+  owns the branch's processor from the start; chain updates bring its next
+  chain, and the old one goes back through the same retire queue. Without a
+  monitor, or with `micOnly`, the branch doesn't run.
+- Direct monitor (engines with `audio.monitorDirect.v1`): with
+  `monitorDirect`, an input on ASIO also opens the outputs that belong to the
+  monitor's headphones, on the same driver, and the callback that reads the
+  mic writes the monitor's mix to them (`passthrough::direct`). What Windows
+  plays on the same headphones is added by the interface. Headphones behind the headphone path are reached themselves, so its
+  effects don't apply. `streams.capture.direct` says which device it is, and
+  `directRefused` why the driver didn't open them; the Windows monitor then
+  plays as before. Turning the setting on or off reopens the input, turning
+  the monitor on or off doesn't. `audio.delay`'s `monitorMs` covers the way to
+  the user's ears: the monitor's path, the effects heard there, and the
+  headphone path when the voice goes through it.
 - The headphone path captures a spare virtual cable by loopback, runs the
   headphone chain (built-in effects only) and plays on the headphones. With
   `headphones.routeWindowsOutput`, the engine makes the cable the Windows

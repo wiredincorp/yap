@@ -2,7 +2,7 @@
 
 // Shown until GitHub says which release is newest (see release.ts), and whenever it can't.
 // It must name a published release, so its installer link works.
-export const VERSION = '1.8.6-a';
+export const VERSION = '1.9.1';
 
 export const WIREDIN_URL = 'https://wiredin.dev';
 
@@ -72,14 +72,14 @@ export const SPECS: [string, string][] = [
   ['Platform', 'Windows 11 x64'],
   ['Interface', 'Native, drawn on the GPU (GPUI, Rust)'],
   ['Audio engine', 'Rust, separate process'],
-  ['Effects', 'Noise suppression, high-pass, gate, 16-band EQ, compressor, gain, limiter, pitch'],
+  ['Effects', 'Noise suppression, high-pass, gate, 16-band EQ, compressor, gain, limiter, pitch, Tune, reverb, delay, doubler, saturation'],
   ['Plugins', 'VST3 and VST2, sandboxed before joining the chain'],
   ['Routing', 'VB-CABLE, Virtual Audio Cable, Steam'],
-  ['Presets', 'Five starting points, plus your own'],
+  ['Presets', 'Seven starting points and six vocal chains, plus your own'],
   ['Appearance', 'Light, dark, system · Solid, Mica, Mica Alt, Acrylic'],
   ['Soundboard', 'Up to 96 sounds'],
   ['Hotkeys', 'From any app, with side mouse buttons'],
-  ['Status', 'Alpha'],
+  ['Status', 'Stable'],
   ['Install', 'About 47 MB, per user, no admin prompt'],
   ['License', 'MIT OR Apache-2.0'],
 ];

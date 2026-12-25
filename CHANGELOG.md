@@ -1,6 +1,105 @@
 # Changelog
 
-## Unreleased
+## 1.9.1
+
+yap's first stable release. Tune is here: live pitch correction, built in and open. With it come
+vocal effects, a page of its own for every effect, and a faster way to hear yourself.
+
+### Stable
+
+- **Off the test channel.** Copies on either update channel get this version. Unless you chose
+  **Pre-release** in **Settings › About**, yap now offers you finished versions only.
+- **Shared presets can only use your own plugins.** An imported preset could name any file on your
+  PC or a network, and picking the preset ran it. yap now takes a plugin only from your plugin
+  list, finds it even when it is installed somewhere else, and says what it left out. If you
+  imported presets from people you don't know, delete them and import them again.
+
+### Tune
+
+- **Tune keeps your voice on the right notes, live.** Pick **Natural**, **Tight** or **Robot**,
+  choose the key or let yap take it from the music, and sing. **Speed** sets how fast it pulls,
+  **Amount** how far.
+- **See what you sing.** Your notes and what others hear scroll past together. In a small window
+  they become a ring. Click a note to leave it out, or right-click to let it through untouched.
+- **As late as it has to be.** Tune waits for about half a wave of your voice while it corrects:
+  5 ms for a low voice, 2 to 3 for a higher one, and next to nothing the rest of the time.
+- **Built in, and open.** Tune comes with yap like every other effect, under **Vocal effects** in
+  **Add effect**, and its code is in yap's repository. The setup guide now asks what you use yap
+  for and hides the rest.
+- **Separate versions for you and your listeners.** Turn it on and you hear the quick Tune, so
+  singing feels right, while others get a smoother one 20 ms later. It starts notes on pitch and
+  leaves speech alone. Plugins after Tune are then heard by others only.
+
+### Every effect has its own page
+
+- **See what it does, and drag it.** The other effects now have a display like the EQ's. Pull a
+  reverb's walls back, move an echo to its note, stand your doubles further apart, or drag a
+  gate's line to where your voice starts. Your voice lights the picture as you talk, and what an
+  effect takes away stays behind in grey.
+- **Large numbers you can turn.** Drag or scroll them, click to type, or double-click the picture
+  to reset. Shift makes any drag finer.
+- **Add effect starts with the EQ**, and the vocal effects come after the rest.
+- **Searching gets the whole window** when it is small, in **Add effect** and in the search at the
+  top. Both have an X to close them.
+- **Close the categories you don't need** in **Add effect** by clicking their names. They stay
+  closed next time, and searching still finds what is in them.
+- The page's name sits closer to the logo in a small window.
+
+### Hear yourself without the wait
+
+- **Straight through your interface.** With an ASIO interface, yap can play your voice to its
+  headphones through the interface's own driver, not Windows. On an EVO 8 that took 5 ms, where
+  Windows took 39. Turn it on in **Settings › Output**, or on the Tune page when yap sees that
+  you'd notice. Effects on what you hear don't apply to your voice there.
+- **An honest "Hearing yourself".** The figure under the delay now counts the effects you hear
+  and the headphone path too.
+
+### Vocal effects
+
+- **Reverb.** Plate, hall or room, from a short space to a twelve-second one. It can wait before
+  it starts, leave out the lows, and step back while you talk.
+- **Delay.** A slap, repeating echoes, or ping-pong from side to side. Set a time, or a tempo with
+  **Tap tempo** and a note length. **Throws only** echoes just the words you hold the button
+  for.
+- **Doubler.** Two more takes of you, slightly out of tune, to either side. It holds up when
+  someone listens in mono.
+- **Saturation.** Tube, console and tape warmth, or **Air** for sparkle on the highs. Driving it
+  harder doesn't make you louder.
+- **Compressor characters.** **Smooth**, **Punchy** and **Glue** beside the clean one you know.
+- **Your voice stays on time.** None of these holds your voice back: reverb, echoes and doubles
+  are added next to it. Two in a row can each hear just your voice instead of each other.
+- **Six vocal chains** in **Presets**: Confession, Lucid, Sugar Rush, Halo, Heartbreak and Orbit.
+  They are about as loud as the other presets.
+- Don't need them? Turn off **Vocal effects** in Settings, Appearance.
+
+### Soundboard tracks
+
+- **Trimming keeps the track.** The trim editor's play button hears the part that plays, and
+  starts audio first if it was stopped. With **Keep the full track** on (in the editor and in
+  Settings), a trimmed sound keeps the whole download: trim it again any time, or **Make
+  another sound** to cut a different part of the same track into its own pad. Turn it off if
+  you would rather keep only the part that plays; the scissors then do that, for good.
+
+### Favorite effects
+
+- **Keep the effects you use on top.** Point at anything in **Add effect** and click its star.
+  Favorites stand first in the list, for the effects that come with yap as well as plugins.
+  With the keyboard, go to a row, press the right arrow and then Enter.
+
+### Presets that agree on volume
+
+- **Switching presets no longer jumps.** Clean voice, Broadcast, Podcast, Noisy room, Game
+  chat and the new **Meeting** starter all land at the same level, so you can change your
+  mind mid-sentence. **Singing** joins them too, gentler, so your dynamics stay yours.
+  Chains you saved are untouched.
+- **Clearer, less harsh.** Presence and softer S sounds now sit after the compressor, gates
+  ease down instead of chopping word tails, and Game chat stops cutting the bottom out of
+  your voice. The compressor styles are gentler as well; Squash and Peaks stay for play.
+
+## 1.9.0-a
+
+Each app is heard once, the mixer is calmer, and yap takes less memory and does less work
+in the background. yap is still an alpha.
 
 ### Nothing twice
 

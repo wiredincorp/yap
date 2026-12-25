@@ -8,6 +8,7 @@ use gpui::{Context, PathPromptOptions};
 use serde_json::{Value, json};
 
 use crate::app::YapApp;
+use crate::store::{PluginEntry, read_data};
 
 /// The name inside a preset's document.
 fn name_in(document: &str) -> Option<String> {
@@ -20,6 +21,42 @@ fn with_name(document: &str, name: &str) -> Option<String> {
     let mut value: Value = serde_json::from_str(document.trim_start_matches('\u{feff}')).ok()?;
     *value.get_mut("name")? = json!(name);
     Some(value.to_string())
+}
+
+/// The document with only plugins from `own`, the user's plugin list, and the
+/// names of those left out. A plugin is a program: a preset from someone else
+/// may ask for one the user has, wherever it is on this PC, but never say which
+/// file to run.
+fn with_own_plugins(document: &str, own: &[PluginEntry]) -> Option<(String, Vec<String>)> {
+    let mut value: Value = serde_json::from_str(document.trim_start_matches('\u{feff}')).ok()?;
+    let effects = value.get_mut("chain")?.get_mut("effects")?.as_array_mut()?;
+    let mut missing = Vec::new();
+    effects.retain_mut(|effect| {
+        let Some(plugin) = effect.get_mut("plugin").filter(|p| !p.is_null()) else {
+            return true;
+        };
+        let text = |key: &str| plugin[key].as_str().unwrap_or_default();
+        let (path, class) = (text("path"), text("classId"));
+        let same =
+            |entry: &&PluginEntry| !class.is_empty() && entry.class_id.eq_ignore_ascii_case(class);
+        let found = own
+            .iter()
+            .filter(same)
+            .find(|entry| entry.path.eq_ignore_ascii_case(path))
+            .or_else(|| own.iter().find(same));
+        if let Some(entry) = found {
+            plugin["path"] = json!(entry.path);
+            return true;
+        }
+        let name: String = text("name").trim().chars().take(60).collect();
+        missing.push(if name.is_empty() {
+            "a plugin".into()
+        } else {
+            name
+        });
+        false
+    });
+    Some((value.to_string(), missing))
 }
 
 /// `name`, or "name 2" and so on when that is taken.
@@ -187,13 +224,17 @@ impl YapApp {
     /// number, so an import never replaces anything.
     pub fn import_preset_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         let mut taken = self.presets.clone();
+        let own: Vec<PluginEntry> = read_data("plugin-scan.json").unwrap_or_default();
         for path in paths {
             let document = std::fs::read_to_string(path).unwrap_or_default();
             let Some(name) = name_in(&document).map(|name| free_name(name.trim(), &taken)) else {
                 self.say(format!("{} isn't a yap preset.", file_name(path)));
                 continue;
             };
-            let Some(document) = with_name(&document, &name) else {
+            let Some((document, missing)) =
+                with_name(&document, &name).and_then(|text| with_own_plugins(&text, &own))
+            else {
+                self.say(format!("{} isn't a yap preset.", file_name(path)));
                 continue;
             };
             taken.push(name.clone());
@@ -203,9 +244,14 @@ impl YapApp {
                 cx,
                 move |this, value, _| {
                     this.take_preset_names(&value);
-                    this.say(format!(
-                        "Imported “{name}”. Pick it from the presets to use it."
-                    ));
+                    this.say(if missing.is_empty() {
+                        format!("Imported “{name}”. Pick it from the presets to use it.")
+                    } else {
+                        format!(
+                            "Imported “{name}” without {}: not in your plugins. Scan for plugins, then import it again.",
+                            missing.join(", ")
+                        )
+                    });
                 },
             );
         }
@@ -257,6 +303,54 @@ mod tests {
         assert!(renamed.contains(r#""effects":[]"#) && renamed.contains(r#""version":1"#));
         assert_eq!(name_in(r#"{"name":"Not a preset"}"#), None);
         assert_eq!(name_in("nonsense"), None);
+    }
+
+    #[test]
+    fn an_imported_preset_runs_only_plugins_the_user_has() {
+        let class = "0123456789ABCDEF0123456789ABCDEF";
+        let entry = |path: &str, class: &str| PluginEntry {
+            path: path.into(),
+            class_id: class.into(),
+            name: "Mine".into(),
+            vendor: String::new(),
+            sub_categories: String::new(),
+        };
+        let own = [
+            entry(r"C:\VST3\Mine.vst3", class),
+            entry(r"D:\VST3\Mine.vst3", class),
+        ];
+        let import = |plugin: Value| {
+            let document = json!({ "version": 1, "name": "Voice", "chain": {
+                "bypassed": false,
+                "effects": [{ "kind": "gain" }, { "kind": "plugin", "plugin": plugin }],
+            }});
+            let (text, missing) = with_own_plugins(&document.to_string(), &own).unwrap();
+            let value: Value = serde_json::from_str(&text).unwrap();
+            (value["chain"]["effects"].clone(), missing)
+        };
+        // One the user has is used from where it is here, with its settings.
+        let elsewhere = r"\\server\share\Mine.vst3";
+        let (effects, missing) = import(json!({
+            "path": elsewhere, "classId": class.to_lowercase(), "name": "Mine", "state": "AB+/",
+        }));
+        assert_eq!(effects[1]["plugin"]["path"], r"C:\VST3\Mine.vst3");
+        assert_eq!(effects[1]["plugin"]["state"], "AB+/");
+        assert!(missing.is_empty());
+        // The very same file stays.
+        let (effects, _) = import(json!({ "path": r"d:\vst3\mine.VST3", "classId": class }));
+        assert_eq!(effects[1]["plugin"]["path"], r"D:\VST3\Mine.vst3");
+        // Any other file is left out, even one with the path of a plugin here.
+        for path in [elsewhere, r"C:\VST3\Mine.vst3", r"C:\Downloads\a.png"] {
+            let (effects, missing) = import(json!({
+                "path": path, "classId": "F".repeat(32), "name": "Theirs",
+            }));
+            assert_eq!(effects.as_array().unwrap().len(), 1);
+            assert_eq!(missing, ["Theirs"]);
+        }
+        let (effects, missing) = import(json!({ "path": elsewhere }));
+        assert_eq!(effects.as_array().unwrap().len(), 1);
+        assert_eq!(missing, ["a plugin"]);
+        assert!(with_own_plugins(r#"{"name":"x","chain":{}}"#, &own).is_none());
     }
 
     #[test]

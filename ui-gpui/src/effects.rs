@@ -1,23 +1,21 @@
 //! An effect chain and the editor of its selected effect: the Mic page, and
 //! what the Headphones page and the mixer's channels show for theirs.
 
-use gpui::{AnyElement, Context, Div, MouseButton, div, prelude::*};
+use gpui::{AnyElement, Context, MouseButton, div, prelude::*};
 
 use crate::app::{ChainTarget, EditTarget, YapApp};
-use crate::chain_types::{EffectConfig, EffectKind};
-use crate::controls::render_reduction;
+use crate::chain_types::{EffectConfig, EffectKind, Note, ReverbStyle, SaturationStyle};
 use crate::eq_canvas::format_freq;
-use crate::eq_editor::SLOPES;
 use crate::icons::icon;
 use crate::menu::{Action, BUILT_INS, MenuKind};
-use crate::presets::{STYLES, apply_style, auto_makeup, style_of};
+use crate::presets::{DELAYS, delay_style};
 use crate::scale::px;
 use crate::theme::Palette;
 use crate::ui::{button, card, icon_button, text, title};
-use crate::values::{Param, ValueId, effect_spec};
+use crate::values::{Param, effect_spec};
 
 /// The noise suppression modes: name and what each costs.
-const NOISE_MODES: [(&str, &str); 3] = [
+pub const NOISE_MODES: [(&str, &str); 3] = [
     ("No delay", "Adds no delay."),
     (
         "More removal",
@@ -27,6 +25,33 @@ const NOISE_MODES: [(&str, &str); 3] = [
         "High quality",
         "Best with noise under your voice. More CPU, about 55 ms later.",
     ),
+];
+
+pub const REVERBS: [(ReverbStyle, &str, &str); 3] = [
+    (ReverbStyle::Plate, "Plate", "Dense and bright right away."),
+    (ReverbStyle::Hall, "Hall", "Large, and slow to build."),
+    (ReverbStyle::Room, "Room", "Small and close."),
+];
+
+pub const SATURATIONS: [(SaturationStyle, &str, &str); 4] = [
+    (SaturationStyle::Tube, "Tube", "Warm and full."),
+    (SaturationStyle::Console, "Console", "Subtle glue."),
+    (SaturationStyle::Tape, "Tape", "Soft highs, thick mids."),
+    (
+        SaturationStyle::Exciter,
+        "Air",
+        "Adds sparkle to the highs and leaves the rest alone.",
+    ),
+];
+
+pub const NOTES: [(Note, &str); 7] = [
+    (Note::Free, "Free"),
+    (Note::Half, "1/2"),
+    (Note::Quarter, "1/4"),
+    (Note::DottedEighth, "1/8."),
+    (Note::Eighth, "1/8"),
+    (Note::EighthTriplet, "1/8T"),
+    (Note::Sixteenth, "1/16"),
 ];
 
 pub fn effect_name(effect: &EffectConfig) -> String {
@@ -50,7 +75,7 @@ pub fn effect_icon(effect: &EffectConfig) -> &'static str {
         .map_or("icons/plugin.svg", |b| b.3)
 }
 
-fn noise_mode(effect: &EffectConfig) -> usize {
+pub fn noise_mode(effect: &EffectConfig) -> usize {
     if effect.high_quality {
         2
     } else {
@@ -77,51 +102,41 @@ pub fn effect_summary(effect: &EffectConfig) -> String {
             12.0 => "An octave up".into(),
             steps => effect_spec(effect.kind, Param::Semitones).format(steps),
         },
+        EffectKind::Reverb => {
+            let reverb = effect.reverb.unwrap_or_default();
+            let style = REVERBS.iter().find(|r| r.0 == reverb.style);
+            format!("{}, {:.1} s", style.map_or("", |r| r.1), reverb.decay_s)
+        }
+        EffectKind::Delay => {
+            let delay = effect.delay.unwrap_or_default();
+            let name = DELAYS[delay_style(&delay)];
+            match NOTES.iter().find(|(note, _)| *note == delay.note) {
+                Some((note, length)) if *note != Note::Free => {
+                    format!("{name}, {length} at {:.0}", delay.bpm)
+                }
+                _ => format!("{name}, {:.0} ms", delay.time_ms),
+            }
+        }
+        EffectKind::Doubler => {
+            let doubler = effect.doubler.unwrap_or_default();
+            format!("{:.0} cents, {:.0} ms", doubler.cents, doubler.spacing_ms)
+        }
+        EffectKind::Saturation => {
+            let saturation = effect.saturation.unwrap_or_default();
+            let style = SATURATIONS.iter().find(|s| s.0 == saturation.style);
+            format!(
+                "{}, {:.0} dB",
+                style.map_or("", |s| s.1),
+                saturation.drive_db
+            )
+        }
         EffectKind::NoiseSuppression => NOISE_MODES[noise_mode(effect)].0.into(),
+        EffectKind::Tune => crate::tune_editor::summary(effect),
         EffectKind::Plugin => effect
             .plugin
             .as_ref()
             .map(|p| p.vendor.clone())
             .unwrap_or_default(),
-    }
-}
-
-type Named = &'static [(Param, &'static str)];
-
-/// The controls of a built-in effect: the ones that matter most first and large.
-fn controls(kind: EffectKind) -> (Named, Named) {
-    match kind {
-        EffectKind::Gain => (&[(Param::Gain, "Gain")], &[]),
-        EffectKind::NoiseSuppression => (&[(Param::Range, "Maximum reduction")], &[]),
-        EffectKind::Pitch => (&[(Param::Semitones, "Pitch")], &[]),
-        EffectKind::HighPass => (
-            &[(Param::Frequency, "Cut below")],
-            &[(Param::Q, "Resonance")],
-        ),
-        EffectKind::Gate => (
-            &[(Param::Threshold, "Threshold")],
-            &[
-                (Param::Range, "Floor"),
-                (Param::Attack, "Attack"),
-                (Param::Hold, "Hold"),
-                (Param::Release, "Release"),
-            ],
-        ),
-        EffectKind::Compressor => (
-            &[(Param::Threshold, "Threshold"), (Param::Ratio, "Ratio")],
-            &[
-                (Param::Knee, "Knee"),
-                (Param::Attack, "Attack"),
-                (Param::Release, "Release"),
-                (Param::Gain, "Makeup"),
-                (Param::Mix, "Mix"),
-            ],
-        ),
-        EffectKind::Limiter => (
-            &[(Param::Gain, "Loudness"), (Param::Ceiling, "Ceiling")],
-            &[(Param::Release, "Release")],
-        ),
-        EffectKind::Equalizer | EffectKind::Plugin => (&[], &[]),
     }
 }
 
@@ -281,9 +296,8 @@ impl YapApp {
                 .render_eq(target, index, &effect, cx, p)
                 .into_any_element(),
             EffectKind::Plugin => self.render_plugin(&effect, cx, p).into_any_element(),
-            _ => self
-                .render_knobs(target, index, &effect, cx, p)
-                .into_any_element(),
+            EffectKind::Tune => self.render_tune(target, index, &effect, cx, p),
+            _ => self.render_screen(target, index, &effect, cx, p),
         };
         frame
             .p(px(if compact { 12.0 } else { 18.0 }))
@@ -301,188 +315,6 @@ impl YapApp {
                     .child(body),
             )
             .into_any_element()
-    }
-
-    /// An effect that is a handful of numbers: large knobs, centred, and the
-    /// finer ones in a row under them.
-    fn render_knobs(
-        &mut self,
-        target: &ChainTarget,
-        index: usize,
-        effect: &EffectConfig,
-        cx: &mut Context<Self>,
-        p: Palette,
-    ) -> impl IntoElement + use<> {
-        let (main, fine) = controls(effect.kind);
-        let compact = self.compact;
-        let size = match (main.len(), fine.is_empty(), compact) {
-            (1, true, false) => 260.0,
-            (1, _, false) => 220.0,
-            (_, _, false) => 184.0,
-            (1, _, true) => 200.0,
-            _ => 142.0,
-        };
-        let value = |param| ValueId::Effect(target.clone(), index, param);
-        let mut large = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_center()
-            .gap(px(if compact { 20.0 } else { 48.0 }));
-        for (param, label) in main {
-            large = large.child(self.knob(value(*param), label, size, p.accent, cx, p));
-        }
-        let mut small = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_center()
-            .gap(px(if compact { 10.0 } else { 26.0 }));
-        for (param, label) in fine {
-            small = small.child(self.knob(value(*param), label, 68.0, p.accent, cx, p));
-        }
-        let extra = match effect.kind {
-            EffectKind::HighPass => {
-                let slopes = SLOPES.map(|slope| format!("{slope:.0} dB"));
-                let active = SLOPES.iter().position(|slope| *slope == effect.slope_db);
-                let owner = target.clone();
-                Some(
-                    self.choices("slope", &slopes, active, cx, p, move |this, choice| {
-                        this.update_effect(&owner, index, |e| e.slope_db = SLOPES[choice]);
-                    }),
-                )
-            }
-            EffectKind::Pitch => {
-                const STEPS: [(&str, f32); 5] = [
-                    ("-2 oct", -24.0),
-                    ("-1 oct", -12.0),
-                    ("Normal", 0.0),
-                    ("+1 oct", 12.0),
-                    ("+2 oct", 24.0),
-                ];
-                let active = STEPS.iter().position(|(_, by)| *by == effect.semitones);
-                let owner = target.clone();
-                let row = self.choices(
-                    "octaves",
-                    &STEPS.map(|(name, _)| name),
-                    active,
-                    cx,
-                    p,
-                    move |this, choice| {
-                        this.update_effect(&owner, index, |e| e.semitones = STEPS[choice].1);
-                    },
-                );
-                Some(
-                    row.flex_col().items_center().gap_2().child(
-                        text(
-                            "Others hear you about 10 ms later while it is on.",
-                            12.5,
-                            p.text_secondary,
-                        )
-                        .text_center(),
-                    ),
-                )
-            }
-            EffectKind::Compressor => {
-                let owner = target.clone();
-                let styles = STYLES.map(|(name, _)| name);
-                let row = self.choices(
-                    "style",
-                    &styles,
-                    style_of(effect),
-                    cx,
-                    p,
-                    move |this, choice| {
-                        this.update_effect(&owner, index, |e| apply_style(e, choice));
-                    },
-                );
-                let owner = target.clone();
-                Some(
-                    row.gap_2()
-                        .items_center()
-                        .flex_wrap()
-                        .justify_center()
-                        .child(button("auto-makeup", p).child("Auto makeup").on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.update_effect(&owner, index, |e| {
-                                    e.gain_db = auto_makeup(e.threshold_db, e.ratio)
-                                });
-                                cx.notify();
-                            }),
-                        )),
-                )
-            }
-            EffectKind::NoiseSuppression => {
-                let mode = noise_mode(effect);
-                let owner = target.clone();
-                let modes = NOISE_MODES.map(|(name, _)| name);
-                let row = self.choices("noise", &modes, Some(mode), cx, p, move |this, choice| {
-                    this.update_effect(&owner, index, |e| {
-                        e.inline = choice == 1;
-                        e.high_quality = choice == 2;
-                    });
-                });
-                Some(
-                    row.flex_col().items_center().gap_2().child(
-                        text(NOISE_MODES[mode].1, 12.5, p.text_secondary)
-                            .max_w(px(420.0))
-                            .text_center(),
-                    ),
-                )
-            }
-            _ => None,
-        };
-        let reduces = matches!(
-            effect.kind,
-            EffectKind::Gate | EffectKind::Compressor | EffectKind::Limiter
-        ) && !matches!(target, ChainTarget::Channel(_));
-        div()
-            .id("effect-controls")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex_1()
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(if compact { 20.0 } else { 30.0 }))
-                    .py_3()
-                    .child(large)
-                    .when(!fine.is_empty(), |el| el.child(small))
-                    .children(extra),
-            )
-            .when(reduces, |el| {
-                el.child(self.render_reduction_meter(effect.kind, p))
-            })
-    }
-
-    fn render_reduction_meter(&self, kind: EffectKind, p: Palette) -> Div {
-        // A gate turns down much further than a compressor or limiter.
-        let full = if kind == EffectKind::Gate { 60.0 } else { 24.0 };
-        let shown = if self.reduction < 0.05 {
-            "0 dB".into()
-        } else {
-            format!("−{:.1} dB", self.reduction)
-        };
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_3()
-            .child(text("Turning down", 12.0, p.text_secondary))
-            .child(
-                div()
-                    .flex_1()
-                    .h(px(12.0))
-                    .child(render_reduction(self.reduction / full, p)),
-            )
-            .child(title(shown, 12.5, p).w(px(58.0)).text_right())
     }
 
     // ---- Plugins ----
@@ -578,5 +410,19 @@ impl YapApp {
                         )))
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_effect_says_what_it_is_set_to() {
+        for (kind, name, ..) in BUILT_INS {
+            let effect = crate::presets::new_effect(kind);
+            assert_eq!(effect_name(&effect), name);
+            assert!(!effect_summary(&effect).is_empty(), "{name}");
+        }
     }
 }

@@ -7,7 +7,7 @@ use std::time::Instant;
 use gpui::{AnyElement, Context, Div, FontWeight, Hsla, MouseButton, Window, div, img, prelude::*};
 use serde_json::json;
 
-use crate::app::YapApp;
+use crate::app::{MainTab, YapApp};
 use crate::controls::render_studio_meter;
 use crate::icons::icon;
 use crate::ipc::{LevelReading, SoundCheck};
@@ -17,17 +17,24 @@ use crate::scale::{dp, px};
 use crate::theme::Palette;
 use crate::ui::{accent_button, button, icon_button, id, quiet, text, title};
 
-const TITLES: [&str; 5] = [
+const TITLES: [&str; 6] = [
     "Welcome to yap",
     "Your microphone",
+    "What will you use yap for?",
     "Your sound",
     "Be heard in other apps",
     "All set",
 ];
 const LAST: usize = TITLES.len() - 1;
+const MICROPHONE: usize = 1;
+const SOUND: usize = 3;
+/// The step about the virtual cable.
+pub const APPS: usize = 4;
 /// The starters it offers; the rest are in the presets menu.
 const OFFERED: [usize; 4] = [1, 2, 4, 5];
 const CHECK_SECONDS: u32 = 10;
+/// The pages for streaming and recording.
+const STREAMING: [MainTab; 2] = [MainTab::Mixer, MainTab::Soundboard];
 
 pub struct Guide {
     pub step: usize,
@@ -284,7 +291,7 @@ impl YapApp {
         guide.forward = step >= guide.step;
         guide.step = step;
         guide.turned = Instant::now();
-        if step == 1 {
+        if step == MICROPHONE {
             self.test_microphone();
         }
     }
@@ -351,10 +358,11 @@ impl YapApp {
 
         let page = match step {
             0 => self.guide_welcome(p),
-            1 => self.guide_microphone(cx, p),
-            2 => self.guide_sound(cx, p),
-            3 => self.guide_apps(cx, p),
-            _ => self.guide_summary(cx, p),
+            MICROPHONE => self.guide_microphone(cx, p),
+            SOUND => self.guide_sound(cx, p),
+            APPS => self.guide_apps(cx, p),
+            LAST => self.guide_summary(cx, p),
+            _ => self.guide_uses(cx, p),
         };
         let mut dots = div().flex().items_center().gap(px(6.0));
         for dot in 0..=LAST {
@@ -576,6 +584,76 @@ impl YapApp {
             .into_any_element()
     }
 
+    /// What to show and what to hide. It starts from what is shown now, so
+    /// going on without touching anything changes nothing.
+    fn guide_uses(&mut self, cx: &mut Context<Self>, p: Palette) -> AnyElement {
+        let streams = STREAMING.into_iter().any(|tab| self.page_on(tab));
+        let sings = self.has_vocal_pack();
+        let mut cards = div().flex().flex_col().gap_2();
+        let uses = [
+            // yap is about the mic, so this one stays.
+            ("Talking", "Calls, games and meetings", true),
+            (
+                "Streaming and recording",
+                "Mixer, soundboard and app sound",
+                streams,
+            ),
+            ("Singing", "Tune, reverb, echoes and vocal chains", sings),
+        ];
+        for (index, (name, detail, on)) in uses.into_iter().enumerate() {
+            let card = div()
+                .id(id(format!("guide use {index}")))
+                .px_4()
+                .h(px(54.0))
+                .rounded(px(12.0))
+                .bg(if on { p.card_selected_bg } else { p.button_bg })
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(text(name, 13.5, p.text_primary).font_weight(FontWeight::SEMIBOLD))
+                        .child(text(detail, 11.5, p.text_secondary).truncate()),
+                )
+                .when(on, |el| {
+                    el.child(icon("icons/check.svg", px(16.0), p.accent))
+                });
+            cards = cards.child(if index == 0 {
+                card
+            } else {
+                card.when(!on, |el| el.hover(move |s| s.bg(p.button_hover_bg)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if index == 1 {
+                            for tab in STREAMING {
+                                this.turn_page_on(tab, !on);
+                            }
+                        } else {
+                            this.set_vocal_pack(!on);
+                        }
+                        cx.notify();
+                    }))
+            });
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(text(
+                "Pick any. yap shows the tools for it and hides the rest.",
+                13.0,
+                p.text_secondary,
+            ))
+            .child(cards)
+            .child(text(
+                "What you hide adds no delay. Change it any time in Settings, Appearance.",
+                12.5,
+                p.text_tertiary,
+            ))
+            .into_any_element()
+    }
+
     fn guide_sound(&mut self, cx: &mut Context<Self>, p: Palette) -> AnyElement {
         let chosen = self.guide.as_ref().and_then(|g| g.starter);
         let mut cards = div().flex().flex_col().gap_2();
@@ -710,9 +788,9 @@ impl YapApp {
             format!("Apps pick “{}”", c.recording_name)
         });
         let rows = [
-            (1, "Microphone", mic, heard),
-            (2, "Sound", sound, effects > 0),
-            (3, "Other apps", route, routed),
+            (MICROPHONE, "Microphone", mic, heard),
+            (SOUND, "Sound", sound, effects > 0),
+            (APPS, "Other apps", route, routed),
         ];
         let mut list = div().flex().flex_col().gap_2();
         for (step, name, detail, good) in rows {

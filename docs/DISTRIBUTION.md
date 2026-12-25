@@ -154,6 +154,10 @@ If `ISCC.exe` is somewhere else, pass `-IsccPath <path>`. Without Inno Setup,
   1.0.0-alpha.4, so alpha copies update to it. A return to `0.x` would strand
   every installed copy, because the updater only moves to a higher version.
 
+- **1.9.1** is the first stable release. Its version has no suffix and its GitHub release is not
+  marked as a pre-release, so both update channels offer it. Alphas after it need a higher
+  version, such as 1.10.0-a.
+
 ## Website and user guide
 
 The website selects the newest published GitHub release with an x64 installer,

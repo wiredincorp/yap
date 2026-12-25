@@ -145,6 +145,13 @@ impl Prefs {
         self.values.get(key).and_then(Value::as_str)
     }
 
+    pub fn flag(&self, key: &str, default: bool) -> bool {
+        self.values
+            .get(key)
+            .and_then(Value::as_bool)
+            .unwrap_or(default)
+    }
+
     pub fn number(&self, key: &str) -> Option<f64> {
         self.values.get(key).and_then(Value::as_f64)
     }
@@ -307,9 +314,30 @@ impl Soundboard {
         }
     }
 
-    /// Deletes a file of a sound. Only those inside the folder are ours.
+    /// Another sound from the same track, trimmed as this one is now. It
+    /// shares the track's file, so the whole track stays on disk once and
+    /// either sound can be trimmed again, or cut differently later.
+    pub fn duplicate(&mut self, id: &str) -> Option<SoundClip> {
+        let index = self.clips.iter().position(|clip| clip.id == id)?;
+        if self.clips.len() >= MAX_SOUNDS {
+            return None;
+        }
+        let mut clip = self.clips[index].clone();
+        clip.id = new_id();
+        clip.name = another_name(&clip.name, &self.clips);
+        self.clips.insert(index + 1, clip.clone());
+        self.save();
+        Some(clip)
+    }
+
+    /// Deletes a file of a sound once no sound uses it: sounds cut from one
+    /// track share its file. Only those inside the folder are ours.
     pub fn discard(&self, file: &str) {
-        if Path::new(file).file_name().is_some_and(|name| name == file) {
+        let used = self
+            .clips
+            .iter()
+            .any(|clip| clip.file == file || clip.image.as_deref() == Some(file));
+        if !used && Path::new(file).file_name().is_some_and(|name| name == file) {
             let _ = fs::remove_file(self.folder.join(file));
         }
     }
@@ -327,6 +355,18 @@ impl Soundboard {
         });
         self.save();
     }
+}
+
+/// `name` with the first free number after it: "Horn", "Horn 2", "Horn 3".
+fn another_name(name: &str, clips: &[SoundClip]) -> String {
+    let base = name
+        .rsplit_once(' ')
+        .and_then(|(stem, last)| last.parse::<u32>().ok().map(|_| stem))
+        .unwrap_or(name);
+    (2..)
+        .map(|number| format!("{base} {number}"))
+        .find(|name| clips.iter().all(|clip| clip.name != *name))
+        .unwrap_or_else(|| format!("{base} 2"))
 }
 
 /// A sound's name from its file name.
@@ -787,6 +827,42 @@ mod tests {
             "air horn loud"
         );
         assert_eq!(name_for(Path::new("--.wav")), "Sound");
+    }
+
+    #[test]
+    fn another_sound_shares_the_track_and_its_file_outlives_one_of_them() {
+        let folder = std::env::temp_dir().join(format!("yap-gpui-{}", new_id()));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("track.wav"), b"not read here").unwrap();
+        let clip = |id: &str, name: &str| SoundClip {
+            id: id.into(),
+            name: name.into(),
+            file: "track.wav".into(),
+            duration_ms: 60_000.0,
+            start_ms: 1_000.0,
+            end_ms: Some(2_000.0),
+            volume: 1.0,
+            image: None,
+            color: None,
+        };
+        let mut board = Soundboard {
+            folder: folder.clone(),
+            clips: vec![clip("a", "Song"), clip("b", "Song 2")],
+            volume: 1.0,
+            pictures: RefCell::default(),
+        };
+        // The whole track, the same trim, a name of its own.
+        let made = board.duplicate("a").unwrap();
+        assert_eq!(made.name, "Song 3");
+        assert_eq!(made.file, "track.wav");
+        assert_eq!((made.start_ms, made.end_ms), (1_000.0, Some(2_000.0)));
+        // Deleting sounds cut from it keeps the track until the last goes.
+        board.remove("a");
+        board.remove(&made.id);
+        assert!(folder.join("track.wav").is_file());
+        board.remove("b");
+        assert!(!folder.join("track.wav").exists());
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

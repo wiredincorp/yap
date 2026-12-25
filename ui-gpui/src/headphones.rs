@@ -340,7 +340,7 @@ impl YapApp {
                 !is(&settings.source_device_id, &r.carrier)
                     || !is(&settings.output_device_id, &r.headphones)
             });
-        let windows = self.default_device("render").map(&label);
+        let windows = self.default_device("render").map(label);
         let bypassed = settings.enabled
             && state.status == "running"
             && !self

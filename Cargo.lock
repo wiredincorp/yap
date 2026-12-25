@@ -2843,7 +2843,7 @@ dependencies = [
 
 [[package]]
 name = "micchain-core"
-version = "1.8.6-a"
+version = "1.9.1"
 dependencies = [
  "deep-filter-rt",
  "ndarray",
@@ -2854,11 +2854,12 @@ dependencies = [
  "windows 0.62.2",
  "windows-core 0.62.2",
  "yap-eq-design",
+ "yap-tune",
 ]
 
 [[package]]
 name = "micchain-engine"
-version = "1.8.6-a"
+version = "1.9.1"
 dependencies = [
  "cc",
  "micchain-core",
@@ -6379,14 +6380,14 @@ checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
 
 [[package]]
 name = "yap-eq-design"
-version = "1.8.6-a"
+version = "1.9.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "yap-gpui"
-version = "1.8.6-a"
+version = "1.9.1"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -6403,8 +6404,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "yap-tune"
+version = "1.9.1"
+
+[[package]]
 name = "yap-vst3-crash-fixture"
-version = "1.8.6-a"
+version = "1.9.1"
 dependencies = [
  "vst3",
  "windows 0.62.2",

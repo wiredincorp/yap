@@ -428,6 +428,9 @@ pub fn check_chain(chain: &ChainConfig, kind: Kind) -> Result<(), String> {
                         .to_owned(),
                 );
             }
+            EffectKind::Tune if kind != Kind::Input => {
+                return Err("Tune can only be used on a microphone or the second input".to_owned());
+            }
             _ => {}
         }
     }

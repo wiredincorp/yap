@@ -107,10 +107,11 @@ fn section(name: &'static str, p: Palette) -> Div {
 /// A setting: its name and what it does on the left, its control on the right.
 fn row(
     name: impl Into<SharedString>,
-    detail: &'static str,
+    detail: impl Into<SharedString>,
     control: impl IntoElement,
     p: Palette,
 ) -> Div {
+    let detail = detail.into();
     div()
         .min_h(px(48.0))
         .py_1()
@@ -258,6 +259,14 @@ impl YapApp {
                 p.text_secondary,
             ))
             .child(self.render_page_switches(cx, p));
+        let vocal = self.has_vocal_pack();
+        let vocal = self.switch("vocal", vocal, cx, p, Self::set_vocal_pack);
+        let features = section("Features", p).child(row(
+            "Vocal effects",
+            "Tune, reverb, delay, doubler, saturation and the vocal chains. Hidden, the ones you already use keep working.",
+            vocal,
+            p,
+        ));
         let window = section("Window", p)
             // The title bar and backdrop belong to Windows; tell it once chosen.
             .on_mouse_up(
@@ -299,6 +308,7 @@ impl YapApp {
             .flex_col()
             .gap_3()
             .child(pages)
+            .child(features)
             .child(look)
             .child(window)
             .into_any_element()
@@ -357,6 +367,23 @@ impl YapApp {
                 this.configure(json!({ "monitorTap": TAPS[choice].1 }));
             },
         );
+        // Only an interface with a driver of its own can do this.
+        let capture = self.audio.streams.as_ref().map(|s| s.capture.clone());
+        let capture = capture.unwrap_or_default();
+        let direct = (settings.monitor_direct || capture.asio_driver.is_some()).then(|| {
+            let on = settings.monitor_direct;
+            let switch = self.switch("monitor-direct", on, cx, p, |this, on| {
+                this.play_monitor_directly(on);
+            });
+            let words = match (&capture.direct_refused, on) {
+                (Some(reason), true) => {
+                    format!("Windows plays it for now: {reason}.")
+                }
+                _ => "Skips Windows, for the lowest delay. Effects on what you hear don't apply to your voice."
+                    .to_owned(),
+            };
+            row("Straight through your interface", words, switch, p)
+        });
         let custom = settings.engine_preset == "custom";
         let preset = self.choices(
             "engine",
@@ -510,6 +537,7 @@ impl YapApp {
                     taps,
                     p,
                 ))
+                .children(direct)
                 .child(row(
                     "Warn about echo",
                     "When people in a call can hear themselves or your PC. Turning it on brings back warnings you said never to.",
@@ -517,6 +545,14 @@ impl YapApp {
                     p,
                 )),
         )
+        .child(section("Soundboard", p).child(row(
+            "Keep the full track",
+            "Sounds trimmed from a download keep the whole track, so they can be trimmed again and cut into more sounds. Off keeps only the part that plays, with the scissors in the trim editor.",
+            self.switch("keep-track-setting", self.keep_full_track(), cx, p, |this, on| {
+                this.set_keep_full_track(on);
+            }),
+            p,
+        )))
         .child(engine)
         .into_any_element()
     }

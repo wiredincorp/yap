@@ -363,7 +363,7 @@ impl YapApp {
         self.say(format!("yap now plays into {}.", cable.name));
         // Which microphone to choose is on this page.
         if self.guide.is_none() {
-            self.open_guide(3);
+            self.open_guide(crate::guide::APPS);
         }
     }
 

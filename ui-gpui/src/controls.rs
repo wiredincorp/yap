@@ -1,5 +1,5 @@
 //! Custom GPU-drawn audio studio controls:
-//! - Rotary dial knobs with swept arc gauges and indicator needles
+//! - Flat knobs in a ring of dots
 //! - Bold, readable 3-zone studio footer meters with scale ticks & peak-hold
 //! - Thick vertical mixer fader/meter lanes with machined caps & live inner meter bars
 
@@ -10,109 +10,6 @@ use gpui::{
 
 use crate::scale::{dp, px};
 use crate::theme::{Palette, ThemeMode};
-
-/// Draws a 270-degree GPU rotary knob (from 135° to 405°), lit between `from`
-/// (where it does nothing) and its value.
-pub fn render_rotary_knob(
-    norm: f32,
-    from: f32,
-    accent: Hsla,
-    palette: Palette,
-) -> impl IntoElement {
-    let norm = norm.clamp(0.0, 1.0);
-    canvas(
-        |bounds, _, _| bounds,
-        move |bounds, _, window: &mut Window, _| {
-            let w = dp(bounds.size.width);
-            let h = dp(bounds.size.height);
-            let diameter = w.min(h);
-            if diameter < 12.0 {
-                return;
-            }
-            let cx = dp(bounds.origin.x) + w * 0.5;
-            let cy = dp(bounds.origin.y) + h * 0.5;
-            let arc_r = diameter * 0.44;
-            // A large knob shows its value in the middle, so its needle is
-            // only a mark at the edge.
-            let large = diameter >= 130.0;
-            let body_r = diameter * if large { 0.355 } else { 0.31 };
-
-            let start_deg = 135.0f32;
-            let sweep_deg = 270.0f32;
-
-            let track_color = palette.rail;
-            // Strokes grow with the knob, so a large one does not look thin.
-            let stroke = px((diameter * 0.055).max(3.2));
-            paint_arc(
-                window,
-                cx,
-                cy,
-                arc_r,
-                start_deg,
-                start_deg + sweep_deg,
-                stroke,
-                track_color,
-            );
-
-            let val_deg = start_deg + sweep_deg * norm;
-            if from > 0.0 {
-                let mid_deg = start_deg + sweep_deg * from;
-                let (a0, a1) = if val_deg >= mid_deg {
-                    (mid_deg, val_deg)
-                } else {
-                    (val_deg, mid_deg)
-                };
-                if (a1 - a0).abs() > 1.0 {
-                    paint_arc(window, cx, cy, arc_r, a0, a1, stroke, accent);
-                }
-            } else if norm > 0.005 {
-                paint_arc(window, cx, cy, arc_r, start_deg, val_deg, stroke, accent);
-            }
-
-            let dial_bg = palette.dial;
-            let light = palette.mode == ThemeMode::Light;
-            let dial_rim = palette
-                .text_primary
-                .opacity(if light { 0.09 } else { 0.04 });
-            let rim_r = px(body_r + 1.2);
-            window.paint_quad(
-                fill(
-                    Bounds::new(
-                        point(px(cx) - rim_r, px(cy) - rim_r),
-                        size(rim_r * 2.0, rim_r * 2.0),
-                    ),
-                    dial_rim,
-                )
-                .corner_radii(rim_r),
-            );
-            let br = px(body_r);
-            window.paint_quad(
-                fill(
-                    Bounds::new(point(px(cx) - br, px(cy) - br), size(br * 2.0, br * 2.0)),
-                    dial_bg,
-                )
-                .corner_radii(br),
-            );
-
-            let rad = val_deg.to_radians();
-            let inner = body_r * if large { 0.80 } else { 0.25 };
-            let outer = body_r * if large { 0.94 } else { 0.84 };
-            let mut needle = round_stroke(px(if large { 4.5 } else { 2.4 }));
-            needle.move_to(point(
-                px(cx + rad.cos() * inner),
-                px(cy + rad.sin() * inner),
-            ));
-            needle.line_to(point(
-                px(cx + rad.cos() * outer),
-                px(cy + rad.sin() * outer),
-            ));
-            if let Ok(path) = needle.build() {
-                window.paint_path(path, accent);
-            }
-        },
-    )
-    .size_full()
-}
 
 /// Draws a flat knob: a disk with a line, in a ring of dots that are lit
 /// between `from` and its value.
@@ -534,30 +431,6 @@ pub fn render_slider(norm: f32, from: f32, color: Hsla, palette: Palette) -> imp
             bar(start.min(thumb), start.max(thumb), 6.0, color);
             bar(thumb - 8.0, thumb + 8.0, 16.0, color);
             bar(thumb - 3.0, thumb + 3.0, 6.0, palette.on_accent);
-        },
-    )
-    .size_full()
-}
-
-/// A bar that grows from the right: how much an effect turns the sound down.
-pub fn render_reduction(amount: f32, palette: Palette) -> impl IntoElement {
-    let amount = amount.clamp(0.0, 1.0);
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window: &mut Window, _| {
-            let radius = bounds.size.height * 0.5;
-            window.paint_quad(fill(bounds, palette.rail).corner_radii(radius));
-            if amount > 0.004 {
-                let width = bounds.size.width * amount;
-                let origin = point(bounds.origin.x + bounds.size.width - width, bounds.origin.y);
-                window.paint_quad(
-                    fill(
-                        Bounds::new(origin, size(width, bounds.size.height)),
-                        palette.amber,
-                    )
-                    .corner_radii(radius.min(width * 0.5)),
-                );
-            }
         },
     )
     .size_full()

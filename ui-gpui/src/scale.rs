@@ -41,6 +41,11 @@ pub fn pick(roomy: f32, compact: f32) -> f32 {
     if dense() { compact } else { roomy }
 }
 
+/// How tall the title bar is.
+pub fn title_height() -> f32 {
+    pick(50.0, 42.0)
+}
+
 /// Sets this frame's lists as chosen, for a window of this size.
 pub fn set_density(choice: Option<&str>, width: f32, height: f32) {
     DENSE.store(wants_dense(choice, width, height), Ordering::Relaxed);
