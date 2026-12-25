@@ -14,6 +14,8 @@
   runs without a plugin you don't have, says which, and uses it again once a scan finds it.
 - **VB-CABLE's setup is guarded.** yap checks every file of it and keeps them locked until you
   close the setup, so no other program can swap one before it runs as administrator.
+- **Settings lines up in a small window.** The page's name now stands right beside Back, in the
+  same place as on every other page.
 
 ## 1.9.1
 

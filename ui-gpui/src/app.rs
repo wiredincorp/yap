@@ -2036,8 +2036,11 @@ impl YapApp {
         };
         let update = self.render_update_button(cx, p);
         let updating = update.is_some();
-        // Settings has a tab more.
-        let tabs_fit = width >= if self.settings_open { 830.0 } else { 730.0 };
+        let TitleStart {
+            tabs_fit,
+            inset,
+            logo,
+        } = TitleStart::new(width, self.settings_open, updating);
         let left = div()
             .relative()
             .occlude()
@@ -2045,15 +2048,11 @@ impl YapApp {
             .flex_none()
             .items_center()
             .gap_1()
-            .pl(px(if tabs_fit || self.settings_open {
-                8.0
-            } else {
-                13.0
-            }))
+            .pl(px(inset))
             .when(self.settings_open, |el| {
                 el.child(
                     quiet("back", p)
-                        .w(px(34.0))
+                        .w(px(BACK_WIDTH))
                         .child(icon("icons/back.svg", px(15.0), p.text_primary))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.close_settings();
@@ -2062,50 +2061,52 @@ impl YapApp {
                 )
             })
             .children(update)
-            .child(
-                quiet("logo", p)
-                    // The page's name stands right beside it where there are no tabs.
-                    .px(px(if tabs_fit { 8.0 } else { 3.0 }))
-                    .gap_2()
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            // The menu opens where the pointer is.
-                            let at = Bounds::new(event.position, size(px(0.0), px(0.0)));
-                            this.anchors.borrow_mut().insert("logo-menu".into(), at);
-                            this.menu = None;
-                            this.open_menu(MenuKind::Logo, "logo-menu", window);
+            .when(logo, |el| {
+                el.child(
+                    quiet("logo", p)
+                        // The page's name stands right beside it where there are no tabs.
+                        .px(px(if tabs_fit { 8.0 } else { LOGO_PAD }))
+                        .gap_2()
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                // The menu opens where the pointer is.
+                                let at = Bounds::new(event.position, size(px(0.0), px(0.0)));
+                                this.anchors.borrow_mut().insert("logo-menu".into(), at);
+                                this.menu = None;
+                                this.open_menu(MenuKind::Logo, "logo-menu", window);
+                                cx.notify();
+                            }),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.settings_open {
+                                this.close_settings();
+                            } else {
+                                this.show_settings(this.settings_tab);
+                            }
                             cx.notify();
+                        }))
+                        .when(!updating, |el| {
+                            el.child(
+                                div()
+                                    .size(px(LOGO_SIZE))
+                                    .rounded(px(6.0))
+                                    .bg(tile)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon("icons/yap-mark.svg", px(20.0), ink)),
+                            )
+                        })
+                        // With the logo giving its place to an update, the name is the way to Settings.
+                        .when(tabs_fit || updating, |el| {
+                            el.child(
+                                text("yap", 16.5, p.text_primary).font_weight(FontWeight::SEMIBOLD),
+                            )
                         }),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.settings_open {
-                            this.close_settings();
-                        } else {
-                            this.show_settings(this.settings_tab);
-                        }
-                        cx.notify();
-                    }))
-                    .when(!updating && !(self.settings_open && width < 460.0), |el| {
-                        el.child(
-                            div()
-                                .size(px(22.0))
-                                .rounded(px(6.0))
-                                .bg(tile)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon("icons/yap-mark.svg", px(20.0), ink)),
-                        )
-                    })
-                    // With the logo giving its place to an update, the name is the way to Settings.
-                    .when(tabs_fit || updating, |el| {
-                        el.child(
-                            text("yap", 16.5, p.text_primary).font_weight(FontWeight::SEMIBOLD),
-                        )
-                    }),
-            );
+                )
+            });
         let settings_open = self.settings_open;
         let tools = div()
             .relative()
@@ -2480,6 +2481,41 @@ fn draw_when_due(app: WeakEntity<YapApp>, window: &Window) {
     });
 }
 
+/// The logo in the title bar, and the room at either side of it without tabs.
+const LOGO_SIZE: f32 = 22.0;
+const LOGO_PAD: f32 = 3.0;
+/// How wide Settings' Back button is, all of which can be clicked.
+const BACK_WIDTH: f32 = 34.0;
+
+/// How the title bar starts. Without tabs, Settings has its Back button in the
+/// logo's place, so the page's name stands where it does on every other page.
+#[derive(Debug, PartialEq)]
+struct TitleStart {
+    tabs_fit: bool,
+    /// The room before the first button.
+    inset: f32,
+    /// Whether the logo shows, or the name in its place during an update.
+    logo: bool,
+}
+
+impl TitleStart {
+    fn new(width: f32, settings: bool, updating: bool) -> Self {
+        // Settings has a tab more.
+        let tabs_fit = width >= if settings { 830.0 } else { 730.0 };
+        const NARROW: f32 = 13.0;
+        Self {
+            tabs_fit,
+            inset: match (tabs_fit, settings) {
+                (true, _) => 8.0,
+                (false, false) => NARROW,
+                // Back is wider than the logo: both end at the same place.
+                (false, true) => NARROW + LOGO_SIZE + 2.0 * LOGO_PAD - BACK_WIDTH,
+            },
+            logo: tabs_fit || !settings || updating,
+        }
+    }
+}
+
 impl Render for YapApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.step();
@@ -2686,5 +2722,44 @@ impl Render for Ghost {
                     text(self.0.clone(), 12.5, p.text_primary).font_weight(FontWeight::SEMIBOLD),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where the buttons before the page's name end, without an update.
+    fn end(width: f32, settings: bool) -> f32 {
+        let start = TitleStart::new(width, settings, false);
+        assert_eq!(start.logo, !settings, "one of the two at {width}");
+        let first = if settings {
+            BACK_WIDTH
+        } else {
+            LOGO_SIZE + 2.0 * LOGO_PAD
+        };
+        start.inset + first
+    }
+
+    #[test]
+    fn a_page_name_stands_in_one_place_in_settings_and_out() {
+        // The narrowest window, both sides of 460, and the last without tabs.
+        for width in [330.0, 420.0, 459.0, 460.0, 600.0, 729.0] {
+            assert_eq!(end(width, true), end(width, false), "at {width}");
+        }
+        // Settings loses its tabs sooner, and starts the same until then.
+        assert_eq!(end(829.0, true), end(729.0, false));
+        assert!(TitleStart::new(420.0, true, false).inset >= 0.0);
+    }
+
+    #[test]
+    fn wide_windows_and_updates_keep_the_logo() {
+        for (width, settings) in [(730.0, false), (830.0, true), (1240.0, true)] {
+            let start = TitleStart::new(width, settings, false);
+            assert!(start.tabs_fit && start.logo, "at {width}");
+            assert_eq!(start.inset, 8.0);
+        }
+        // During an update, the name yap is there in Settings too.
+        assert!(TitleStart::new(420.0, true, true).logo);
     }
 }
