@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Tune my voice: mockups</title>
+<style>
+:root{--w:#181b1e;--card:#25272b;--sel:#37393d;--btn:#313338;--well:#1c1e21;--rail:#46484c;--t:#f4f6f8;--s:#b4bcc7;--f:#8c95a1;--a:#b2ff1a;--on:#0c1400;--mon:#5ce1ff;--amber:#ffb52e}
+*{box-sizing:border-box}
+.shot{margin:0 0 28px}.shot>p{margin:0 0 8px;font:14px/1.45 var(--font-sans,"Segoe UI",sans-serif)}.shot>p b{font-weight:600}
+.app{background:var(--w);color:var(--t);border-radius:10px;overflow:hidden;font:12px/1.35 "Segoe UI",sans-serif}
+.top{display:flex;align-items:center;height:44px;padding:0 14px;gap:4px}.logo{background:var(--a);color:var(--on);font-weight:800;width:20px;height:20px;border-radius:5px;display:grid;place-items:center;margin-right:7px}
+.top b{font-size:14px;margin-right:auto}.tab{padding:7px 13px;border-radius:7px;color:var(--s)}.tab.on{background:var(--a);color:var(--on);font-weight:600}.top i{margin-left:auto;width:52px}
+.main{display:grid;grid-template-columns:206px minmax(0,1fr);gap:10px;padding:0 10px 10px}
+.side>div,.side>button{width:100%}.pick{display:flex;gap:6px}.pick span{flex:1;background:var(--card);border-radius:7px;padding:8px 10px}.pick span+span{flex:none}
+.links{display:flex;justify-content:space-between;padding:11px 6px 7px}.lime{color:var(--a);font-weight:600}
+.tune{display:flex;align-items:center;gap:9px;padding:9px 10px;border-radius:9px;color:var(--t);border:0;background:none;font:inherit;text-align:left}
+.tune.on{background:var(--sel)}.tune small,.fx small{display:block;color:var(--s);font-size:11px}.tune svg{flex:none}
+.fx{display:flex;align-items:center;padding:7px 10px}.fx div{flex:1}.fx.dim{opacity:.55}
+.sw{width:28px;height:16px;border-radius:9px;background:var(--a);position:relative;flex:none}.sw:after{content:"";position:absolute;right:2px;top:2px;width:12px;height:12px;border-radius:50%;background:var(--on)}.sw.off{background:var(--rail)}.sw.off:after{right:auto;left:2px;background:var(--s)}
+.panel{background:var(--card);border-radius:12px;padding:16px;min-width:0}.panel h2{font-size:16px;margin:0 0 3px}.sub{color:var(--s);margin:0 0 14px}
+.label{color:var(--s);margin:14px 0 6px}.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.b{background:var(--btn);border-radius:7px;padding:8px 12px;color:var(--t);border:0;font:inherit;white-space:nowrap}.b.p{background:var(--a);color:var(--on);font-weight:600}.b.on{outline:2px solid var(--a);outline-offset:-2px}
+.seg{display:inline-flex;background:var(--well);border-radius:8px;padding:3px}.seg span{padding:6px 13px;border-radius:6px;color:var(--s)}.seg .on{background:var(--a);color:var(--on);font-weight:600}
+.well{background:var(--well);border-radius:9px;padding:12px}.wave{display:block;width:100%;height:58px}
+.facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:12px}.facts span{color:var(--s);display:block}.facts b{font-size:14px;font-weight:600}
+.what{list-style:none;margin:0;padding:0}.what li{display:grid;grid-template-columns:104px 1fr;padding:5px 0;gap:8px}.what li span{color:var(--s)}
+.foot{display:flex;gap:6px;align-items:center;margin-top:16px}.foot em{margin-left:auto;font-style:normal;color:var(--f)}
+.line{display:flex;align-items:center;gap:10px;padding:9px 0}.line div{flex:1;min-width:0}.line small{display:block;color:var(--s)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--a);display:inline-block;margin-right:7px}
+code{font:11px/1.5 Consolas,monospace;color:var(--s);display:block;overflow-wrap:anywhere}
+@media(max-width:560px){.main{grid-template-columns:1fr}.side{display:none}.tab:not(.on){display:none}.facts{grid-template-columns:1fr 1fr}}
+</style>
+<body>
+<template id="side"><div class="side"><div class="pick"><span>My voice</span><span>Save</span></div><div class="links"><span class="lime">+ Add effect</span><span style="color:var(--s)">Bypass</span></div>
+<div class="tune on"><svg width="20" height="20" viewBox="0 0 20 20" stroke="#b2ff1a" stroke-width="2" stroke-linecap="round"><path d="M3 8v4M7 5v10M11 7v6M15 3v14"/></svg><div>Tune my voice<small>SUB</small></div></div>
+<div class="fx dim"><div>High-pass<small>Below 85 Hz</small></div><span class="sw"></span></div><div class="fx dim"><div>Parametric EQ<small>5 bands</small></div><span class="sw"></span></div><div class="fx dim"><div>Compressor<small>3.0:1 from -22 dB</small></div><span class="sw"></span></div><div class="fx dim"><div>Limiter<small>Ceiling -1.0 dB</small></div><span class="sw"></span></div></div></template>
+<template id="top"><div class="top"><span class="logo">y</span><b>yap</b><span class="tab TM">Mic</span><span class="tab">Headphones</span><span class="tab">Mixer</span><span class="tab">Soundboard</span><i></i></div></template>
+
+<section class="shot"><p><b>1. A sample and a goal.</b> It opens in the effect editor's place, from the effect list. Nothing records until Record is pressed.</p>
+<div class="app" data-sub="Pick a sample"><main class="main"><div class="panel"><h2>Tune my voice</h2><p class="sub">Talk or sing for about 12 seconds, the way you usually do.</p>
+<div class="well"><div class="row"><button class="b p">Record 12 seconds</button><button class="b">Choose a file</button><span style="color:var(--f)">or drop one here</span></div></div>
+<div class="label">It should sound</div><div class="row"><button class="b on">Clear</button><button class="b">Warm and close</button><button class="b">Soft and intimate</button><button class="b">Polished rap</button><button class="b">Open singing</button></div>
+<div class="label">How much</div><div class="seg"><span>Subtle</span><span class="on">Balanced</span><span>Bold</span></div>
+<div class="foot"><button class="b" style="opacity:.45">Show me</button><em>Stays on this PC. Deleted when you close this.</em></div></div></main></div></section>
+
+<section class="shot"><p><b>2. Compare, then decide.</b> Both play equally loud, from the same sample, on your headphones or speakers only. What others hear stays as it was until Apply.</p>
+<div class="app" data-sub="Ready to compare"><main class="main"><div class="panel"><h2>Polished rap</h2><p class="sub">Your microphone still sounds as before.</p>
+<div class="well"><svg class="wave" id="wave" preserveAspectRatio="none" viewBox="0 0 480 58"></svg><div class="row" style="margin-top:10px"><button class="b p">Play</button><div class="seg"><span>Now</span><span class="on">Tuned</span></div><span style="flex:1"></span><div class="seg"><span>Subtle</span><span class="on">Balanced</span><span>Bold</span></div></div></div>
+<div class="facts" id="facts"></div>
+<div class="label">What it does</div><ul class="what" id="what"></ul>
+<div class="foot"><button class="b p">Apply</button><button class="b">Save as preset</button><button class="b">Back</button><em>Every setting</em></div></div></main></div></section>
+
+<section class="shot"><p><b>3. Applied.</b> One press takes it back. The chain from before is also kept as a preset.</p>
+<div class="app" data-sub="Applied"><main class="main"><div class="panel"><div class="row"><div style="flex:1"><h2>Polished rap is on</h2><p class="sub" style="margin:0">Your chain from before is saved as "Before tuning".</p></div><button class="b p">Undo</button><button class="b">Save as preset</button></div></div></main></div></section>
+
+<section class="shot"><p><b>4. When it can't.</b> It says why and offers what works. A missing plugin never blocks it: yap's own effects are always there.</p>
+<div class="app" data-sub="Too quiet"><main class="main"><div class="panel"><h2>That was mostly silence</h2><p class="sub">The loudest part was -58 dB. Check that the right microphone is chosen and not muted.</p><div class="row"><button class="b p">Record again</button><button class="b">Microphone settings</button></div></div></main></div></section>
+
+<section class="shot"><p><b>5. Settings &gt; Agents, for those who want one.</b> Off at first and never mentioned elsewhere.</p>
+<div class="app nomic"><main class="main" style="grid-template-columns:1fr;padding-top:0"><div class="panel"><div class="row"><div style="flex:1"><h2>Agents</h2><p class="sub" style="margin:0">Lets an AI program on this PC see yap and suggest changes.</p></div><span class="sw"></span></div>
+<div class="line" style="margin-top:8px"><div><span class="dot"></span>claude-code<small>Last asked for the chain a minute ago</small></div><button class="b">Test</button><button class="b">Pause all</button></div>
+<div class="label">Connect a program</div><div class="row" style="margin-bottom:8px"><div class="seg"><span class="on">Claude Code</span><span>Claude</span><span>Codex</span><span>Cursor</span><span>VS Code</span></div></div>
+<div class="well"><code>claude mcp add --scope user yap -- "%LOCALAPPDATA%\Programs\yap\yap-mcp.exe"</code><div class="row" style="margin-top:10px"><button class="b p">Copy</button><span style="color:var(--f)">Run it in a terminal. yap changes no other program's settings.</span></div></div>
+<div class="label">What they may do</div>
+<div class="line"><div>Look and measure<small>Chain, plugins, recordings you gave</small></div><div class="seg" style="flex:none"><span>Off</span><span>Ask</span><span class="on">Allow</span></div></div>
+<div class="line"><div>Change effects, presets and levels<small>Can be undone</small></div><div class="seg" style="flex:none"><span>Off</span><span class="on">Ask</span><span>Allow</span></div></div>
+<div class="line"><div>Unmute, share apps, change devices, delete<small>Always asks</small></div><div class="seg" style="flex:none"><span class="on">Off</span><span>Ask</span></div></div>
+<div class="foot"><button class="b">What agents did</button></div></div></main></div></section>
+<script>
+const facts=/*FACTS*/[["Loudness", "−25.9", "−18.0 LUFS"], ["Loud to quiet words", "16.0", "11.0 dB"], ["Added delay", "0", "0 ms"]]/*END*/;
+const what=/*WHAT*/[["High-pass", "takes out rumble below your voice"], ["EQ", "less boxiness, more air"], ["Compressor", "evens out loud and quiet words"], ["Saturation", "makes it denser"], ["De-esser", "softens S sounds while they happen"], ["Reverb", "a little space"], ["Limiter", "keeps peaks in check"]]/*END*/;
+document.querySelectorAll('.app').forEach(a=>{const t=document.getElementById('top').innerHTML.replace('TM',a.classList.contains('nomic')?'':'on');a.insertAdjacentHTML('afterbegin',t);if(!a.classList.contains('nomic'))a.querySelector('.main').insertAdjacentHTML('afterbegin',document.getElementById('side').innerHTML.replace('SUB',a.dataset.sub))});
+document.querySelectorAll('.app[data-sub="Applied"] .side').forEach(n=>{n.querySelectorAll('.fx').forEach(f=>f.remove());n.insertAdjacentHTML('beforeend',what.map(w=>`<div class="fx dim"><div>${w[0]}</div><span class="sw"></span></div>`).join(''))});
+document.getElementById('facts').innerHTML=facts.map(f=>`<div><span>${f[0]}</span><b>${f[1]===f[2].split(' ')[0]?f[2]:f[1]+' → '+f[2]}</b></div>`).join('');
+document.getElementById('what').innerHTML=what.map(w=>`<li><b style="font-weight:600">${w[0]}</b><span>${w[1]}</span></li>`).join('');
+let w='';for(let i=0;i<120;i++){const e=Math.abs(Math.sin(i*.19)*Math.sin(i*.047+.4))*24+Math.abs(Math.sin(i*2.7))*3+1;w+=`<rect x="${i*4}" y="${29-e}" width="2.4" height="${2*e}" rx="1" fill="${i<46?'#b2ff1a':'#66734a'}"/>`}
+document.getElementById('wave').innerHTML=w;
+</script></body></html>

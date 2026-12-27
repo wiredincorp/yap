@@ -1813,6 +1813,98 @@ async fn sound_check_needs_running_audio() {
     server.stop().await;
 }
 
+/// "Tune my voice" without a microphone: recording is refused, a file the
+/// user chose gets a suggestion, no reply holds sound, and nothing is left once it is forgotten.
+#[tokio::test]
+async fn a_voice_is_tuned_from_a_file_without_opening_a_device() {
+    let server = RunningServer::start(false);
+    let mut client = Client::connect(&server.pipe_name).await;
+    let refused = client
+        .request(json!({ "id": 1, "method": "voice.record" }))
+        .await;
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("start audio"),
+        "{refused}"
+    );
+    let goal = json!({ "goal": "warmVoice", "strength": "subtle" });
+    let early = client
+        .request(json!({ "id": 2, "method": "voice.suggest", "params": goal }))
+        .await;
+    assert_eq!(early["error"]["code"], "invalid_params", "{early}");
+    let odd = client
+        .request(json!({ "id": 3, "method": "voice.suggest", "params": { "goal": "loud" } }))
+        .await;
+    assert_eq!(odd["error"]["code"], "invalid_params", "{odd}");
+
+    let file = std::env::temp_dir().join(format!("yap-voice-{}.wav", std::process::id()));
+    let voice = yap_voice::synth::voice(48_000, 5.0, &Default::default());
+    std::fs::write(&file, yap_voice::render::wav(&voice)).unwrap();
+    let opened = client
+        .request(json!({ "id": 4, "method": "voice.open", "params": { "path": file } }))
+        .await;
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(opened["result"]["phase"], "ready", "{opened}");
+
+    let started = client
+        .request(json!({ "id": 5, "method": "voice.suggest", "params": goal }))
+        .await;
+    assert_eq!(started["result"]["phase"], "working", "{started}");
+    let mut state = Value::Null;
+    for _ in 0..600 {
+        state = client
+            .request(json!({ "id": 6, "method": "voice.state" }))
+            .await["result"]
+            .take();
+        if state["phase"] != "working" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(state["phase"], "tuned", "{state}");
+    assert_eq!(state["report"]["goal"], "warmVoice");
+    assert!(state.to_string().len() < 40_000, "numbers only");
+
+    let silent = client
+        .request(json!({ "id": 7, "method": "voice.play", "params": { "tuned": true } }))
+        .await;
+    assert_eq!(silent["error"]["code"], "invalid_params", "{silent}");
+    let gone = client
+        .request(json!({ "id": 8, "method": "voice.forget" }))
+        .await;
+    assert_eq!(gone["result"]["phase"], "empty", "{gone}");
+    assert_eq!(gone["result"]["report"], Value::Null);
+    server.stop().await;
+}
+
+/// The same work in the process the engine starts for it, which ends when
+/// nobody wants the result any more.
+#[test]
+fn the_voice_worker_answers_and_can_be_stopped() {
+    use micchain_engine::voice_work::{Job, run};
+    use std::sync::atomic::AtomicBool;
+    let engine = std::path::Path::new(env!("CARGO_BIN_EXE_yap-engine"));
+    let job = |seconds| Job {
+        rate: 48_000,
+        goal: yap_voice::advise::Goal::ClearSpeech,
+        strength: yap_voice::advise::Strength::Balanced,
+        chain: Default::default(),
+        mono: yap_voice::synth::voice(48_000, seconds, &Default::default()).mono(),
+    };
+    let done = run(engine, &job(4.0), &AtomicBool::new(false))
+        .ok()
+        .unwrap();
+    assert_eq!(done.before.len(), 48_000 * 4 * 2);
+    assert_eq!(done.after.len(), done.before.len());
+    assert!(done.report["chain"]["effects"].is_array());
+
+    let start = std::time::Instant::now();
+    assert!(run(engine, &job(20.0), &AtomicBool::new(true)).is_err());
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+}
+
 /// "Talk for 5 seconds": refused while audio is stopped, then listens for
 /// five seconds and reports a finished reading. Muted, and never through
 /// ASIO, so a live interface is left alone.

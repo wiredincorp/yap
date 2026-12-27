@@ -21,6 +21,7 @@ pub mod settings;
 pub mod soak;
 pub mod sounds;
 pub mod tray;
+pub mod voice_work;
 
 pub mod meters;
 pub mod presets;

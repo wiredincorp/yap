@@ -1058,6 +1058,11 @@ impl Passthrough {
         self.analyzer.update()
     }
 
+    /// Works out those spectra, and keeps a dry sample when asked.
+    pub fn analyzer(&mut self) -> &mut Analyzer {
+        &mut self.analyzer
+    }
+
     /// Listens to the recording side of the cable this path plays into, as
     /// Discord or OBS would, for `duration` from now (a further call extends
     /// it), and says whether yap's sound arrives there. Needs sound: while

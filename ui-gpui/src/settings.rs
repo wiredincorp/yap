@@ -18,7 +18,7 @@ use crate::store::scan_plugins;
 use crate::theme::{BackdropKind, Palette, TINTS};
 use crate::themes::OWN;
 use crate::ui::{accent_button, button, card, quiet, source_link, text, title};
-use crate::update::{Note, RELEASES, Stage, VERSION, whats_new};
+use crate::update::{Note, RELEASES, SHOWN_VERSION, Stage, VERSION, whats_new};
 use crate::values::ValueId;
 
 pub const CHANGELOG: &str = include_str!("../../CHANGELOG.md");
@@ -265,6 +265,12 @@ impl YapApp {
             "Vocal effects",
             "Tune, reverb, delay, doubler, saturation and the vocal chains. Hidden, the ones you already use keep working.",
             vocal,
+            p,
+        ))
+        .child(row(
+            "Use yap in another app",
+            "Let Claude, ChatGPT or another AI app you use help with your sound (MCP).",
+            self.agent_button(cx, p),
             p,
         ));
         let window = section("Window", p)
@@ -739,8 +745,8 @@ impl YapApp {
         // Two versions only matter when they differ.
         let version = match engine {
             Some(engine) if engine != VERSION => format!("Version {VERSION} · engine {engine}"),
-            Some(_) => format!("Version {VERSION}"),
-            None => format!("Version {VERSION} · engine not running"),
+            Some(_) => format!("Version {SHOWN_VERSION}"),
+            None => format!("Version {SHOWN_VERSION} · engine not running"),
         };
         let link = |key: &'static str, glyph: &'static str, label: &'static str| {
             quiet(key, p)

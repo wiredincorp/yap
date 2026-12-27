@@ -29,7 +29,7 @@ pub fn data_folder() -> PathBuf {
 }
 
 /// Writes through a temporary file, so a crash never leaves half a file.
-fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
@@ -596,6 +596,9 @@ pub struct PluginEntry {
     pub vendor: String,
     #[serde(default)]
     pub sub_categories: String,
+    /// Empty in lists from before yap kept it.
+    #[serde(default)]
+    pub version: String,
 }
 
 /// One scanned file (plugin-scan-cache.json).
@@ -801,6 +804,7 @@ fn effects_in(bundle: &str, report: &Value) -> Vec<PluginEntry> {
                     vendor
                 },
                 sub_categories: text(class, "subCategories"),
+                version: text(class, "version"),
             }
         })
         .filter(|entry| {
@@ -862,6 +866,8 @@ mod tests {
         assert!(folder.join("track.wav").is_file());
         board.remove("b");
         assert!(!folder.join("track.wav").exists());
+        // The list of sounds is written on a thread of its own.
+        flush();
         fs::remove_dir_all(folder).unwrap();
     }
 

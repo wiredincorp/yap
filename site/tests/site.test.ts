@@ -69,6 +69,18 @@ describe('release fallback and selection', () => {
     });
   });
 
+  test('pickRelease shows the version in the release title', () => {
+    const url = `${GITHUB_URL}/releases/download/v1.10.0/yap-setup-1.10.0-x64-unsigned.exe`;
+    const release = {
+      draft: false,
+      tag_name: 'v1.10.0',
+      assets: [{ name: 'yap-setup-1.10.0-x64-unsigned.exe', browser_download_url: url }],
+    };
+    expect(pickRelease([{ ...release, name: 'yap 1.10a' }])).toEqual({ version: '1.10a', url });
+    expect(pickRelease([{ ...release, name: null }])).toEqual({ version: '1.10.0', url });
+    expect(stageOf('1.10a')).toBeUndefined();
+  });
+
   test('stageOf maps alpha/beta tags and omits stable releases', () => {
     expect(stageOf('1.5.0-a')).toBe('alpha');
     expect(stageOf('1.0.0-alpha.4')).toBe('alpha');

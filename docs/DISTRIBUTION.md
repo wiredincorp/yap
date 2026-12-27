@@ -50,7 +50,7 @@ before.
 ./installer/build-installer.ps1 -StageOnly   # stage dist\stage only; no Inno Setup needed
 ```
 
-The script copies `yap.exe` and `yap-engine.exe` from `target\release` into
+The script copies `yap.exe`, `yap-engine.exe` and `yap-mcp.exe` from `target\release` into
 `dist\stage`, then calls `ISCC.exe` and writes
 `dist\yap-setup-<version>-x64-unsigned.exe`. The version comes from `Cargo.toml`
 and may carry a pre-release suffix (`1.6.0-a`). Windows file versions are numeric
@@ -63,6 +63,9 @@ What the installer does:
   It needs no admin rights or UAC prompt and writes uninstall data to HKCU.
 - Adds a Start menu shortcut, an optional desktop shortcut, an uninstaller and
   the license texts and third-party notices.
+- Offers `yap-mcp.exe`, which lets AI apps work with yap ([MCP.md](MCP.md)). It is
+  unticked at first. Silent updates keep the choice, and unticking it in a later
+  setup removes the file.
 - Closes a running app/engine through Restart Manager before replacing files.
 - Removes the files of the WinUI app when it updates 1.5.0-a or earlier. They are
   listed by name in [`winui-files.iss`](../installer/winui-files.iss), so nothing
@@ -152,6 +155,9 @@ If `ISCC.exe` is somewhere else, pass `-IsccPath <path>`. Without Inno Setup,
 - **1.9.1** is the first stable release. Its version has no suffix and its GitHub release is not
   marked as a pre-release, so both update channels offer it. Alphas after it need a higher
   version, such as 1.10.0-a.
+- **1.10.0** is shown as **1.10a**: in yap, the changelog, the installer and the release's title. It
+  is a stable release, so the tag, the file name and Cargo keep 1.10.0; the updater would take a
+  suffix for a pre-release. `SHOWN_VERSION` in `ui-gpui/src/update.rs` holds the shown name.
 
 ## Website and user guide
 

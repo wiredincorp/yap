@@ -1,12 +1,23 @@
 # Changelog
 
-## Unreleased
+## 1.10a
 
+- **Tune my voice.** On the Mic page, record 12 seconds or choose a file and say how it should sound.
+  yap measures it on your PC and suggests effects. Switch between **Now** and **Tuned** while it
+  plays, then apply it or leave it. Your effects from before are saved as a preset, and one press
+  brings them back. The recording is deleted when you close the page.
+- **Use yap in Claude Code, Codex, Cursor and other AI apps on your PC.** They can look at your
+  setup, suggest effects and change them when you say yes. Tick **Let AI apps help with your
+  sound** in setup, then connect one under **Settings › Appearance › Use yap in another app**. It
+  is off unless you choose it. Claude, ChatGPT and Muse on the web also need a public address that
+  you run yourself. That part is new and has not been tried with real accounts yet.
 - **Old presets are safe too.** yap now checks a preset's plugins each time you pick it, in the app
   or from the tray, so a preset you imported before 1.9.1 can't run someone else's file either. It
   runs without a plugin you don't have, says which, and uses it again once a scan finds it.
 - **VB-CABLE's setup is guarded.** yap checks every file of it and keeps them locked until you
   close the setup, so no other program can swap one before it runs as administrator.
+- **Settings lines up in a small window.** The page's name now stands right beside Back, in the
+  same place as on every other page.
 
 ## 1.9.1
 

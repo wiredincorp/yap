@@ -14,6 +14,7 @@ const CACHE_MS = 10 * 60 * 1000;
 
 type GitHubRelease = {
   draft: boolean;
+  name?: string | null;
   tag_name: string;
   assets: { name: string; browser_download_url: string }[];
 };
@@ -38,7 +39,9 @@ export function pickRelease(releases: GitHubRelease[]): Release | undefined {
     for (const asset of release.assets) {
       const match = INSTALLER.exec(asset.name);
       if (match && asset.browser_download_url.startsWith(`${GITHUB_URL}/releases/download/`)) {
-        return { version: match[1], url: asset.browser_download_url };
+        // Titled "yap 1.10a" for 1.10.0; the file name keeps the full number.
+        const version = /^yap (\S+)$/.exec(release.name ?? '')?.[1] ?? match[1];
+        return { version, url: asset.browser_download_url };
       }
     }
   }

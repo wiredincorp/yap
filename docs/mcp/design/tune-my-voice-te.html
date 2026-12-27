@@ -1,0 +1,53 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Tune my voice, centred</title><style>
+*{box-sizing:border-box;margin:0}
+body{font-family:"Segoe UI Variable Text","Segoe UI",var(--font-sans),sans-serif;font-size:13px}
+.cap{color:var(--muted-foreground);font-size:12px;margin:18px 0 8px}.cap:first-child{margin-top:0}
+.pg{--l:#3a3b3f;--d:#8d9096;--a:#b2ff1a;background:#28292c;color:#f3f4f5;border-radius:12px;padding:26px 16px 28px;position:relative}
+.x{position:absolute;right:16px;top:12px;color:var(--d);font-size:16px}
+.u{width:100%;max-width:560px;margin:0 auto}
+.top{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:10px}
+.top b{font-size:15px;font-weight:600}.s{color:var(--d);font-size:11px}
+.scr{padding:8px 0 14px;border-bottom:1px solid var(--l)}
+.w{display:flex;align-items:center;gap:2px;height:84px}.w i{flex:1;background:#5a5d63;border-radius:1px}.w i.p{background:var(--a)}
+.nums{display:grid;grid-template-columns:repeat(3,1fr);margin-top:14px}
+.nums>div+div{border-left:1px solid var(--l);padding-left:14px}
+.n{font-size:27px;font-weight:300;letter-spacing:-.8px;line-height:1.15;font-variant-numeric:tabular-nums}.n small{font-size:11px;letter-spacing:0;color:var(--d);margin-left:3px}
+.row{display:grid;gap:6px;margin-top:6px}
+.k{border-radius:6px;cursor:default;min-height:54px;padding:8px 10px;display:flex;flex-direction:column;justify-content:space-between;font-weight:500}
+.k svg{width:22px;height:22px;fill:none;stroke:#c9ccd1;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.k:hover{background:#323337}.k.on{background:#44464b;color:#fff}.k.on svg{stroke:var(--a)}.k.go{background:var(--a);color:#14160f}
+.k.c{align-items:center;justify-content:center}
+.k.e svg{stroke:var(--a)}
+.lab{color:var(--d);font-size:11px;margin:14px 0 0;padding-top:12px;border-top:1px solid var(--l)}
+.why{text-align:center;color:#c9ccd1;margin:12px 0 18px}
+.rec{width:12px;height:12px;border-radius:50%;background:#ff6a3d}
+</style></head><body>
+<div class="cap">Compare</div>
+<div class="pg"><div class="x">×</div><div class="u">
+<div class="top"><b>Clear</b><span class="s">Only you hear this. Your mic is unchanged.</span></div>
+<div class="scr"><div class="w" id="w1"></div><div class="nums">
+<div><div class="s">Loudness</div><div class="n">−18.0<small>LUFS</small></div><div class="s">was −34.7</div></div>
+<div><div class="s">Loud to quiet words</div><div class="n">7.7<small>dB</small></div><div class="s">was 3.8</div></div>
+<div><div class="s">Added delay</div><div class="n">0.0<small>ms</small></div></div></div></div>
+<div class="row" style="grid-template-columns:1fr 1fr 1fr">
+<div class="k c"><svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg></div><div class="k c">Now</div><div class="k c on">Tuned</div></div>
+<div class="lab">How much</div><div class="row" style="grid-template-columns:1fr 1fr 1fr"><div class="k c" style="min-height:36px">Subtle</div><div class="k c on" style="min-height:36px">Balanced</div><div class="k c" style="min-height:36px">Bold</div></div>
+<div class="lab">What it does</div><div class="row" id="fx" style="grid-template-columns:repeat(5,1fr)"></div>
+<div class="why">High-pass: cuts rumble below the voice, whose lowest notes are near 110 Hz.</div>
+<div class="row" style="grid-template-columns:1fr 1fr 1fr"><div class="k c">Start over</div><div class="k c">Send to my AI app</div><div class="k c go">Apply</div></div></div></div>
+<div class="cap">Start</div>
+<div class="pg"><div class="x">×</div><div class="u">
+<div class="top"><b>Tune my voice</b><span class="s">Stays on this PC. Deleted when you close this.</span></div>
+<div class="scr"><div class="w" id="w2"></div><div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:14px"><div class="n">0.0<small>of 12 seconds</small></div><span class="s">Talk or sing the way you usually do.</span></div></div>
+<div class="row" style="grid-template-columns:1fr 1fr"><div class="k c" style="flex-direction:row;gap:10px"><span class="rec"></span>Record</div><div class="k c">Choose a file</div></div>
+<div class="lab">It should sound</div><div class="row" id="g" style="grid-template-columns:repeat(5,1fr)"></div>
+<div class="lab">How much</div><div class="row" style="grid-template-columns:1fr 1fr 1fr"><div class="k c" style="min-height:36px">Subtle</div><div class="k c on" style="min-height:36px">Balanced</div><div class="k c" style="min-height:36px">Bold</div></div>
+<div class="row" style="margin-top:16px"><div class="k c go" style="opacity:.45">Show me</div></div></div></div>
+<script>
+const k=(c,n,d)=>`<div class="k ${c}" style="min-height:74px"><svg viewBox="0 0 24 24"><path d="${d}"/></svg><span style="font-size:12px">${n}</span></div>`;
+fx.innerHTML=[['High-pass','M3 19c4 0 5-12 9-12h9'],['Noise','M4 9v6M8 5v14M12 9v6M16 11v2M20 11.5v1'],['EQ','M3 14c4 0 4-8 8-8s4 11 7 11 2-4 3-4'],['Compressor','M4 12h16M12 3v5M9.500 6l2.500 2.500L14.500 6M12 21v-5M9.500 18l2.500-2.500 2.500 2.500'],['Limiter','M4 5h16M4 19c4 0 4-10 8-10s4 10 8 10']].map((e,i)=>k(i?'e':'e on',...e)).join('');
+
+g.innerHTML=[['Clear','M12 3v18M3 12h18M6 6l12 12M18 6L6 18'],['Warm and close','M12 4a8 8 0 100 16 8 8 0 000-16M12 9a3 3 0 100 6 3 3 0 000-6'],['Soft and intimate','M3 12c3-5 6-5 9 0s6 5 9 0'],['Polished rap','M4 20V10h4v10M10 20V4h4v16M16 20v-8h4v8'],['Open singing','M4 12L20 4v16z']].map((e,i)=>k(i?'':'on',...e)).join('');
+w1.innerHTML=Array.from({length:96},(_,i)=>{const b=i%16,h=b<10?25+65*Math.sin((b+1)/11*3.14)*(.7+.3*Math.sin(i)):4;return`<i class="${i<38?'p':''}" style="height:${h}%"></i>`}).join('');
+w2.innerHTML='<i style="height:3%"></i>'.repeat(96);
+</script></body></html>

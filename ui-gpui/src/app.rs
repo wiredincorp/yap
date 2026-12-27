@@ -17,9 +17,12 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
+use crate::agent_page::AgentPage;
 use crate::cable_install::{CableStatus, Installer};
 use crate::cables::{self, Cable};
 use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, EqBand, EqShape};
+use crate::community::{Community, Field, Trial};
+use crate::community_api::Backend;
 use crate::controls::{Meter, SLIDER_INSET, peak_to_meter};
 use crate::delay_card::Delay;
 use crate::eq_editor::{EqDrag, EqView};
@@ -55,6 +58,8 @@ use crate::tune_editor::TuneView;
 use crate::ui::{Tip, quiet, text};
 use crate::update::{RELEASES, Stage, Updater};
 use crate::values::{QUICK_EQ, ValueId};
+use crate::voice_page::VoicePage;
+use crate::window_pipe;
 
 actions!(
     yap_gpui,
@@ -74,9 +79,12 @@ pub enum MainTab {
     Headphones,
     Mixer,
     Soundboard,
+    /// Presets from other people. It has a tab only while it is on screen.
+    Community,
 }
 
 impl MainTab {
+    /// The pages that always have a tab, unless they are turned off.
     pub const ALL: [Self; 4] = [Self::Mic, Self::Headphones, Self::Mixer, Self::Soundboard];
 
     pub fn label(self) -> &'static str {
@@ -85,6 +93,7 @@ impl MainTab {
             Self::Headphones => "Headphones",
             Self::Mixer => "Mixer",
             Self::Soundboard => "Soundboard",
+            Self::Community => "Community",
         }
     }
 
@@ -94,6 +103,7 @@ impl MainTab {
             Self::Headphones => "icons/headphones.svg",
             Self::Mixer => "icons/sliders.svg",
             Self::Soundboard => "icons/grid.svg",
+            Self::Community => "icons/store.svg",
         }
     }
 }
@@ -196,6 +206,8 @@ pub enum EditTarget {
     /// A link to get a sound from, and where in it to start.
     LinkAddress,
     LinkStart,
+    /// Something on the community page.
+    Community(Field),
 }
 
 /// Text being typed in the window.
@@ -216,6 +228,8 @@ const EDIT_SETTLE: Duration = Duration::from_millis(600);
 
 pub struct YapApp {
     pub focus: FocusHandle,
+    /// What other programs of the user ask of this window.
+    pub requests: Option<std::sync::mpsc::Receiver<window_pipe::Request>>,
     pub engine: EngineClient,
     pub engine_info: Option<EngineInfo>,
     pub link: String,
@@ -260,6 +274,13 @@ pub struct YapApp {
     pub theme_editor: Option<ThemeEditor>,
     pub theme_store: Option<ThemeStore>,
     pub link_page: Option<LinkPage>,
+    pub agent_page: Option<AgentPage>,
+    pub voice_page: Option<VoicePage>,
+    /// Where community presets are from. There are none without it.
+    pub community_from: Option<Backend>,
+    pub community: Option<Box<Community>>,
+    /// Effects from someone else that are being tried.
+    pub trial: Option<Trial>,
     /// The theme deleted last, for as long as its message shows.
     pub deleted_theme: Option<Theme>,
     /// The editor changed a theme, which is not saved yet.
@@ -287,7 +308,7 @@ pub struct YapApp {
     pub rows: HashMap<ChainTarget, Rows>,
     /// The effect removed last, for as long as its message shows.
     pub undo: Option<(ChainTarget, usize, EffectConfig)>,
-    editor_at: Instant,
+    pub editor_at: Instant,
     editor_dir: f32,
     pub selected_band: usize,
     pub eq: EqView,
@@ -394,6 +415,8 @@ pub struct Launch {
     pub guide: Option<usize>,
     /// An update to show for a screenshot.
     pub update: Option<(crate::update::Version, Option<f32>)>,
+    /// Where community presets are from, if there are any.
+    pub community: Option<Backend>,
 }
 
 fn quick_eq_band(index: usize) -> EqBand {
@@ -480,6 +503,7 @@ impl YapApp {
             updater,
             updating: false,
             focus,
+            requests: window_pipe::serve(format!("{}-window", launch.pipe)).ok(),
             engine: EngineClient::start(launch.pipe, launch.engine, launch.ephemeral),
             engine_info: None,
             link: "Starting the engine…".into(),
@@ -513,6 +537,11 @@ impl YapApp {
             theme_editor: None,
             theme_store: None,
             link_page: None,
+            agent_page: None,
+            voice_page: None,
+            community_from: launch.community,
+            community: None,
+            trial: None,
             deleted_theme: None,
             save_theme: false,
             retheme: false,
@@ -680,8 +709,17 @@ impl YapApp {
     }
 
     pub fn show_tab(&mut self, tab: MainTab) {
+        if tab == MainTab::Community {
+            if self.community_from.is_none() {
+                return;
+            }
+            self.enter_community();
+        }
         if self.tab != tab || self.settings_open {
             self.turn_page(self.settings_open || tab as usize > self.tab as usize);
+        }
+        if tab != MainTab::Mic {
+            self.close_voice();
         }
         self.detail_open = false;
         self.mixer_fx = None;
@@ -721,7 +759,17 @@ impl YapApp {
     }
 
     pub fn go_back(&mut self) {
-        if self.detail_open
+        if self.voice_page.is_some()
+            && self.tab == MainTab::Mic
+            && !self.settings_open
+            && !(self.compact && !self.detail_open)
+        {
+            self.close_voice();
+            if self.compact {
+                self.turn_page(false);
+                self.detail_open = false;
+            }
+        } else if self.detail_open
             && (self.compact || self.tab == MainTab::Headphones)
             && !self.settings_open
         {
@@ -730,6 +778,8 @@ impl YapApp {
         } else if self.mixer_fx.is_some() {
             self.turn_page(false);
             self.mixer_fx = None;
+        } else if self.community_shown() {
+            self.community_back();
         } else {
             self.close_settings();
         }
@@ -765,6 +815,9 @@ impl YapApp {
         }
         if self.menu.is_none() && self.link_page.is_some() {
             return self.close_link_page();
+        }
+        if self.menu.is_none() && self.agent_page.take().is_some() {
+            return;
         }
         if self
             .edit
@@ -849,6 +902,9 @@ impl YapApp {
 
     pub fn select(&mut self, target: &ChainTarget, index: usize) {
         let before = self.selected.get(target).copied().unwrap_or(0);
+        if *target == ChainTarget::Mic {
+            self.close_voice();
+        }
         self.editor_at = Instant::now();
         self.editor_dir =
             (index as f32 - before as f32).signum() * f32::from(u8::from(index != before));
@@ -950,6 +1006,13 @@ impl YapApp {
         }
     }
 
+    /// Sends what is changed without waiting for the next round, so that what
+    /// is asked next finds it.
+    pub fn flush_now(&mut self) {
+        self.last_flush -= Duration::from_secs(1);
+        self.flush();
+    }
+
     fn flush(&mut self) {
         if self.last_flush.elapsed() < Duration::from_millis(30) {
             return;
@@ -969,6 +1032,16 @@ impl YapApp {
             self.engine.send_fire_and_forget(method, params);
             self.last_flush = Instant::now();
             self.resync = true;
+        }
+    }
+
+    /// Takes the state the engine answers when other effects were loaded.
+    pub fn take_loaded(&mut self, value: Value) {
+        if let Ok(state) = serde_json::from_value(value) {
+            self.last_edit -= EDIT_SETTLE;
+            self.take_state(state);
+            self.plugin_host.forget();
+            self.select(&ChainTarget::Mic, 0);
         }
     }
 
@@ -1008,6 +1081,7 @@ impl YapApp {
                         | "eq"
                         | "tune"
                         | "delay"
+                        | "voice.state"
                 ) {
                     self.say(error);
                 }
@@ -1087,6 +1161,7 @@ impl YapApp {
                     self.sound_check = check;
                 }
             }
+            "voice" | "voice.state" => self.take_voice(value),
             "levelCheck" => {
                 if let Ok(reading) = serde_json::from_value(value) {
                     self.level_check = reading;
@@ -1191,6 +1266,7 @@ impl YapApp {
                 changed = true;
             }
         }
+        changed |= self.answer_requests(cx);
         changed |= self.updater.poll();
         changed |= self.poll_cables();
         if self
@@ -1218,6 +1294,7 @@ impl YapApp {
             }
         }
         changed |= self.poll_store(cx);
+        changed |= self.poll_community(cx);
         self.follow_popup(cx);
         self.meters = self.engine.read_meters();
         // The frames follow each other by themselves once they began.
@@ -1332,6 +1409,7 @@ impl YapApp {
         }
         self.ask_about_eq();
         self.ask_about_tune();
+        self.ask_about_voice();
         // While nothing runs they only tell which apps are heard.
         let every = if self.meters.running { 40 } else { 250 };
         if mixer && due(&mut self.asked_levels, every) {
@@ -1600,6 +1678,7 @@ impl YapApp {
                     page.from = name;
                 }
             }
+            EditTarget::Community(field) => self.community_typed(field, &edit.text),
             _ if name.is_empty() => {}
             EditTarget::PresetName => self.save_preset(&name, cx),
             EditTarget::PresetRename(from) => self.rename_preset(&from, &name, cx),
@@ -1679,6 +1758,10 @@ impl YapApp {
             }
             return;
         }
+        let modifiers = event.keystroke.modifiers;
+        if self.on_community_key(key, modifiers.shift, modifiers.control, window, cx) {
+            return;
+        }
         if let Some(edit) = &mut self.edit {
             if key == "enter" {
                 let link = matches!(edit.target, EditTarget::LinkAddress | EditTarget::LinkStart);
@@ -1698,6 +1781,10 @@ impl YapApp {
                         if let Some(page) = &mut self.link_page {
                             page.typed(edit.text.trim());
                         }
+                    }
+                    EditTarget::Community(field) => {
+                        let typed = edit.text.clone();
+                        self.community_typed(field, &typed);
                     }
                     _ => {}
                 }
@@ -1840,8 +1927,10 @@ impl YapApp {
 
     fn sync_plugin(&mut self, window: &Window) {
         let effect = self.mic_chain.effects.get(self.selected(&ChainTarget::Mic));
-        let on_page =
-            !self.settings_open && self.tab == MainTab::Mic && (!self.compact || self.detail_open);
+        let on_page = !self.settings_open
+            && self.tab == MainTab::Mic
+            && self.voice_page.is_none()
+            && (!self.compact || self.detail_open);
         let id = effect
             .filter(|e| on_page && e.kind == EffectKind::Plugin)
             .and_then(|e| e.plugin.as_ref())
@@ -1857,6 +1946,7 @@ impl YapApp {
             || self.guide.is_some()
             || self.theme_store.is_some()
             || self.link_page.is_some()
+            || self.agent_page.is_some()
             || self.theme_editor.is_some()
             || self
                 .menu
@@ -2003,8 +2093,20 @@ impl YapApp {
         };
         let update = self.render_update_button(cx, p);
         let updating = update.is_some();
-        // Settings has a tab more.
-        let tabs_fit = width >= if self.settings_open { 830.0 } else { 730.0 };
+        // Settings has a tab more, and so has the page of community presets.
+        let back = self.settings_open || self.tab == MainTab::Community;
+        let room = if self.settings_open {
+            SETTINGS_ROOM
+        } else if back {
+            350.0 + 100.0 * self.pages().len() as f32
+        } else {
+            TABS_ROOM
+        };
+        let TitleStart {
+            tabs_fit,
+            inset,
+            logo,
+        } = TitleStart::new(width, room, back, updating);
         let left = div()
             .relative()
             .occlude()
@@ -2012,67 +2114,71 @@ impl YapApp {
             .flex_none()
             .items_center()
             .gap_1()
-            .pl(px(if tabs_fit || self.settings_open {
-                8.0
-            } else {
-                13.0
-            }))
-            .when(self.settings_open, |el| {
+            .pl(px(inset))
+            .when(back, |el| {
                 el.child(
                     quiet("back", p)
-                        .w(px(34.0))
+                        .relative()
+                        .w(px(BACK_WIDTH))
                         .child(icon("icons/back.svg", px(15.0), p.text_primary))
+                        .children(self.community_leave_mark(p))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.close_settings();
+                            if this.settings_open {
+                                this.close_settings();
+                            } else {
+                                this.go_back();
+                            }
                             cx.notify();
                         })),
                 )
             })
             .children(update)
-            .child(
-                quiet("logo", p)
-                    // The page's name stands right beside it where there are no tabs.
-                    .px(px(if tabs_fit { 8.0 } else { 3.0 }))
-                    .gap_2()
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            // The menu opens where the pointer is.
-                            let at = Bounds::new(event.position, size(px(0.0), px(0.0)));
-                            this.anchors.borrow_mut().insert("logo-menu".into(), at);
-                            this.menu = None;
-                            this.open_menu(MenuKind::Logo, "logo-menu", window);
+            .when(logo, |el| {
+                el.child(
+                    quiet("logo", p)
+                        // The page's name stands right beside it where there are no tabs.
+                        .px(px(if tabs_fit { 8.0 } else { LOGO_PAD }))
+                        .gap_2()
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                // The menu opens where the pointer is.
+                                let at = Bounds::new(event.position, size(px(0.0), px(0.0)));
+                                this.anchors.borrow_mut().insert("logo-menu".into(), at);
+                                this.menu = None;
+                                this.open_menu(MenuKind::Logo, "logo-menu", window);
+                                cx.notify();
+                            }),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.settings_open {
+                                this.close_settings();
+                            } else {
+                                this.show_settings(this.settings_tab);
+                            }
                             cx.notify();
+                        }))
+                        .when(!updating, |el| {
+                            el.child(
+                                div()
+                                    .size(px(LOGO_SIZE))
+                                    .rounded(px(6.0))
+                                    .bg(tile)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon("icons/yap-mark.svg", px(20.0), ink)),
+                            )
+                        })
+                        // With the logo giving its place to an update, the name is the way to Settings.
+                        .when(tabs_fit || updating, |el| {
+                            el.child(
+                                text("yap", 16.5, p.text_primary).font_weight(FontWeight::SEMIBOLD),
+                            )
                         }),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.settings_open {
-                            this.close_settings();
-                        } else {
-                            this.show_settings(this.settings_tab);
-                        }
-                        cx.notify();
-                    }))
-                    .when(!updating && !(self.settings_open && width < 460.0), |el| {
-                        el.child(
-                            div()
-                                .size(px(22.0))
-                                .rounded(px(6.0))
-                                .bg(tile)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon("icons/yap-mark.svg", px(20.0), ink)),
-                        )
-                    })
-                    // With the logo giving its place to an update, the name is the way to Settings.
-                    .when(tabs_fit || updating, |el| {
-                        el.child(
-                            text("yap", 16.5, p.text_primary).font_weight(FontWeight::SEMIBOLD),
-                        )
-                    }),
-            );
+                )
+            });
         let settings_open = self.settings_open;
         let tools = div()
             .relative()
@@ -2447,6 +2553,45 @@ fn draw_when_due(app: WeakEntity<YapApp>, window: &Window) {
     });
 }
 
+/// The logo in the title bar, and the room at either side of it without tabs.
+const LOGO_SIZE: f32 = 22.0;
+const LOGO_PAD: f32 = 3.0;
+/// How wide Settings' Back button is, all of which can be clicked.
+const BACK_WIDTH: f32 = 34.0;
+
+/// The width all tabs need, and those of Settings.
+const TABS_ROOM: f32 = 730.0;
+const SETTINGS_ROOM: f32 = 830.0;
+
+/// How the title bar starts. Without tabs, a page to leave has its Back button in the
+/// logo's place, so the page's name stands where it does on every other page.
+#[derive(Debug, PartialEq)]
+struct TitleStart {
+    tabs_fit: bool,
+    /// The room before the first button.
+    inset: f32,
+    /// Whether the logo shows, or the name in its place during an update.
+    logo: bool,
+}
+
+impl TitleStart {
+    /// `room` is the width the tabs need, `back` whether there is a Back button.
+    fn new(width: f32, room: f32, back: bool, updating: bool) -> Self {
+        let tabs_fit = width >= room;
+        const NARROW: f32 = 13.0;
+        Self {
+            tabs_fit,
+            inset: match (tabs_fit, back) {
+                (true, _) => 8.0,
+                (false, false) => NARROW,
+                // Back is wider than the logo: both end at the same place.
+                (false, true) => NARROW + LOGO_SIZE + 2.0 * LOGO_PAD - BACK_WIDTH,
+            },
+            logo: tabs_fit || !back || updating,
+        }
+    }
+}
+
 impl Render for YapApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.step();
@@ -2478,6 +2623,7 @@ impl Render for YapApp {
                 MainTab::Headphones => self.render_headphones(cx, p).into_any_element(),
                 MainTab::Mixer => self.render_mixer(cx, p).into_any_element(),
                 MainTab::Soundboard => self.render_soundboard(cx, p).into_any_element(),
+                MainTab::Community => self.render_community(cx, p),
             }
         };
         let title_bar = self.render_title_bar(window, cx, p);
@@ -2490,6 +2636,8 @@ impl Render for YapApp {
         let theme_editor = self.render_theme_editor(cx, p);
         let theme_store = self.render_theme_store(window, cx, p);
         let link_page = self.render_link_page(window, cx, p);
+        let agent_page = self.render_agent_page(window, cx, p);
+        let trial = self.render_trial(cx, p);
         let delay_card = self.render_delay_card(window, p);
         let menu = self.render_menu(window, cx, p);
         let search = self.render_search(window, cx, p);
@@ -2617,11 +2765,13 @@ impl Render for YapApp {
                         .children(toast),
                 )
                 .children(banner)
+                .children(trial)
                 .child(footer)
                 .children(delay_card)
                 .children(guide)
                 .children(theme_store)
                 .children(link_page)
+                .children(agent_page)
                 .children(menu)
                 .children(search);
         if self.animating {
@@ -2651,5 +2801,49 @@ impl Render for Ghost {
                     text(self.0.clone(), 12.5, p.text_primary).font_weight(FontWeight::SEMIBOLD),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start(width: f32, settings: bool, updating: bool) -> TitleStart {
+        let room = if settings { SETTINGS_ROOM } else { TABS_ROOM };
+        TitleStart::new(width, room, settings, updating)
+    }
+
+    /// Where the buttons before the page's name end, without an update.
+    fn end(width: f32, settings: bool) -> f32 {
+        let start = start(width, settings, false);
+        assert_eq!(start.logo, !settings, "one of the two at {width}");
+        let first = if settings {
+            BACK_WIDTH
+        } else {
+            LOGO_SIZE + 2.0 * LOGO_PAD
+        };
+        start.inset + first
+    }
+
+    #[test]
+    fn a_page_name_stands_in_one_place_in_settings_and_out() {
+        // The narrowest window, both sides of 460, and the last without tabs.
+        for width in [330.0, 420.0, 459.0, 460.0, 600.0, 729.0] {
+            assert_eq!(end(width, true), end(width, false), "at {width}");
+        }
+        // Settings loses its tabs sooner, and starts the same until then.
+        assert_eq!(end(829.0, true), end(729.0, false));
+        assert!(start(420.0, true, false).inset >= 0.0);
+    }
+
+    #[test]
+    fn wide_windows_and_updates_keep_the_logo() {
+        for (width, settings) in [(730.0, false), (830.0, true), (1240.0, true)] {
+            let start = start(width, settings, false);
+            assert!(start.tabs_fit && start.logo, "at {width}");
+            assert_eq!(start.inset, 8.0);
+        }
+        // During an update, the name yap is there in Settings too.
+        assert!(start(420.0, true, true).logo);
     }
 }

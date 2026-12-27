@@ -5,13 +5,14 @@ use gpui::{AnyElement, Context, MouseButton, div, prelude::*};
 
 use crate::app::{ChainTarget, EditTarget, YapApp};
 use crate::chain_types::{EffectConfig, EffectKind, Note, ReverbStyle, SaturationStyle};
+use crate::community::CommunityAction;
 use crate::eq_canvas::format_freq;
 use crate::icons::icon;
 use crate::menu::{Action, BUILT_INS, MenuKind};
 use crate::presets::{DELAYS, delay_style};
 use crate::scale::px;
 use crate::theme::Palette;
-use crate::ui::{button, card, icon_button, text, title};
+use crate::ui::{Tip, button, card, icon_button, text, title};
 use crate::values::{Param, effect_spec};
 
 /// The noise suppression modes: name and what each costs.
@@ -212,6 +213,22 @@ impl YapApp {
                 )
                 .flex_1(),
             )
+            .when(self.community_from.is_some(), |el| {
+                let open = Action::Community(CommunityAction::Open);
+                el.child(
+                    button("community-open", p)
+                        .w(px(34.0))
+                        .px_0()
+                        .child(icon("icons/store.svg", px(15.0), p.text_primary))
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| Tip("Presets from other people".into(), p))
+                                .into()
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run(open.clone(), window, cx);
+                        })),
+                )
+            })
             .child(button("save-preset", p).child("Save").on_click(cx.listener(
                 |this, _, window, cx| {
                     this.run(Action::NamePreset, window, cx);
@@ -226,6 +243,11 @@ impl YapApp {
         cx: &mut Context<Self>,
         p: Palette,
     ) -> AnyElement {
+        if *target == ChainTarget::Mic
+            && let Some(page) = self.render_voice_page(cx, p)
+        {
+            return page;
+        }
         let index = self.selected(target);
         let frame = card(p).flex_1().min_w_0().h_full().flex().flex_col();
         let Some(effect) = self.chain(target).effects.get(index).cloned() else {

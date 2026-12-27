@@ -66,3 +66,15 @@ Assert ([bool]$engine) 'its audio engine runs'
 $second = Start-Process "$folder\yap.exe" -PassThru
 Assert ($second.WaitForExit(10000)) 'a second start closes itself'
 Assert (-not $app.HasExited) 'the first yap stays open'
+
+# The part for AI apps is only there when chosen, and an update keeps the choice.
+$mcp = "$folder\yap-mcp.exe"
+Install $Installer '/MERGETASKS=mcp'
+Assert (Test-Path $mcp) 'yap-mcp is installed when chosen'
+$help = & $mcp help
+Assert ($LASTEXITCODE -eq 0 -and "$help" -like '*yap-mcp setup*') 'yap-mcp starts'
+Install $Installer
+Assert (Test-Path $mcp) 'an update keeps yap-mcp'
+Install $Installer '/MERGETASKS=!mcp'
+Assert (-not (Test-Path $mcp)) 'yap-mcp goes when it is unticked'
+Assert (Test-Path "$folder\yap.exe") 'yap stays'

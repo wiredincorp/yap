@@ -23,7 +23,7 @@ impl MainTab {
     /// What it is for, and what happens to it when it is off.
     pub fn purpose(self) -> &'static str {
         match self {
-            Self::Mic => "",
+            Self::Mic | Self::Community => "",
             Self::Headphones => "EQ and effects on what you hear. Off turns the effects off too.",
             Self::Mixer => {
                 "Levels for apps and other sounds. Off keeps the levels as you set them."
@@ -56,7 +56,10 @@ impl YapApp {
     /// something may have led there, such as a new sound.
     pub fn pages(&self) -> Vec<MainTab> {
         let shown = |tab: &MainTab| self.page_on(*tab) || self.tab == *tab;
-        MainTab::ALL.into_iter().filter(shown).collect()
+        // The last one has a tab only while it is on screen.
+        let community = (self.tab == MainTab::Community).then_some(MainTab::Community);
+        let pages = MainTab::ALL.into_iter().filter(shown);
+        pages.chain(community).collect()
     }
 
     pub fn turn_page_on(&mut self, tab: MainTab, on: bool) {

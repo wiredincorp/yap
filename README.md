@@ -16,11 +16,20 @@ yap cleans up your mic before anyone hears it. Pick your mic, add effects or
 your own plugins, and Discord, OBS and your games hear the result. It is free,
 for Windows 11.
 
-**Version 1.9.1** · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
+**Version 1.10a** · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
 
 > [!NOTE]
-> 1.9.1 is yap's first **stable** release. Found a bug or have an idea?
+> Found a bug or have an idea?
 > [Tell us](https://github.com/wiredincorp/yap/issues).
+
+## New in 1.10
+
+- **Tune my voice.** Record 12 seconds and say how it should sound. yap measures it on your
+  PC, suggests effects and lets you compare before you apply them.
+- **Works with AI apps, if you want.** Claude Code, Codex, Cursor and other apps on your PC can
+  look at your setup and change it when you say yes. Off unless you tick it in setup:
+  [`docs/MCP.md`](docs/MCP.md).
+- **Safer presets.** Plugins in a preset are checked every time you pick it.
 
 ## New in 1.9.1
 
@@ -34,7 +43,6 @@ for Windows 11.
 - **Trim a sound again any time.** The soundboard can keep the full track.
 
 ## New in 1.9
-
 
 - **Apps are heard once.** yap knows where each app plays and leaves its own copy out
   there, so nothing doubles in your headphones or in your virtual mic.
@@ -159,10 +167,12 @@ The screenshots use sample data.
 
 ## Install
 
-1. Get `yap-setup-1.9.1-x64-unsigned.exe` from
+1. Get `yap-setup-1.10.0-x64-unsigned.exe` from
    [Releases](https://github.com/wiredincorp/yap/releases).
 2. Run it. It installs for your account only, with no admin prompt.
 3. Windows may ask you to confirm, because the installer is not code-signed yet.
+4. Tick **Let AI apps help with your sound** if you want Claude, ChatGPT or another AI app to look at
+   your setup and suggest effects. It asks before it changes anything. Leave it off if you don't use one.
 
 You need Windows 11 x64 and the
 [Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist).

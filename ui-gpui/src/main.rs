@@ -1,5 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent_page;
+/// The same words `yap-mcp setup` prints.
+#[path = "../../engine/mcp/src/setup.rs"]
+mod agent_setup;
 mod app;
 mod app_icons;
 mod autoeq;
@@ -7,6 +11,9 @@ mod backdrop;
 mod cable_install;
 mod cables;
 mod chain_types;
+mod community;
+mod community_api;
+mod community_page;
 mod controls;
 mod delay_card;
 mod effects;
@@ -36,6 +43,7 @@ mod plugin_host;
 mod plugins;
 mod preset_files;
 mod presets;
+mod requests;
 mod routing;
 mod rows;
 mod scale;
@@ -53,6 +61,8 @@ mod tune_editor;
 mod ui;
 mod update;
 mod values;
+mod voice_page;
+mod window_pipe;
 
 use gpui::{
     App, Bounds, KeyBinding, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
@@ -72,7 +82,7 @@ use crate::store::Prefs;
 use crate::theme::ThemeMode;
 
 /// What the command line asked for, and a window size for screenshots.
-fn parse_args() -> (Launch, Option<(f32, f32)>) {
+fn parse_args() -> (Launch, Option<(f32, f32)>, bool) {
     let mut launch = Launch {
         pipe: default_pipe_name(),
         engine: None,
@@ -83,8 +93,10 @@ fn parse_args() -> (Launch, Option<(f32, f32)>) {
         settings: None,
         guide: None,
         update: None,
+        community: community_api::Backend::built_in(),
     };
     let mut window = None;
+    let mut unseen = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -111,6 +123,20 @@ fn parse_args() -> (Launch, Option<(f32, f32)>) {
                 });
             }
             "--ephemeral" => launch.ephemeral = true,
+            // For tests of what other programs may ask of it.
+            "--unseen" => unseen = true,
+            // Made-up community presets, or a service to test with. Without
+            // either there are none, unless this copy was built with a service.
+            "--community-demo" => launch.community = Some(community_api::Backend::Demo),
+            "--community-api" => {
+                let address = args.next().unwrap_or_default();
+                match community_api::Address::parse(&address) {
+                    Some(address) => {
+                        launch.community = Some(community_api::Backend::Http(address));
+                    }
+                    None => eprintln!("--community-api takes https://… or http://127.0.0.1:port"),
+                }
+            }
             "--light" => launch.theme = Some(ThemeMode::Light),
             "--theme" => launch.theme_id = args.next(),
             "--dark" => launch.theme = Some(ThemeMode::Dark),
@@ -128,6 +154,8 @@ fn parse_args() -> (Launch, Option<(f32, f32)>) {
                     .find(|t| t.label().to_lowercase() == name)
                 {
                     launch.tab = tab;
+                } else if name == "community" {
+                    launch.tab = MainTab::Community;
                 }
                 launch.settings = SettingsTab::ALL
                     .into_iter()
@@ -137,11 +165,15 @@ fn parse_args() -> (Launch, Option<(f32, f32)>) {
             _ => {}
         }
     }
-    (launch, window)
+    // The page has nothing to show without a service.
+    if launch.tab == MainTab::Community && launch.community.is_none() {
+        launch.tab = MainTab::Mic;
+    }
+    (launch, window, unseen)
 }
 
 fn main() {
-    let (launch, window_size) = parse_args();
+    let (launch, window_size, unseen) = parse_args();
     if !instance::claim(&launch.pipe) {
         instance::show_other();
         return;
@@ -178,7 +210,8 @@ fn main() {
                         appears_transparent: true,
                         ..Default::default()
                     }),
-                    focus: true,
+                    focus: !unseen,
+                    show: !unseen,
                     ..Default::default()
                 },
                 move |window, cx| {
@@ -216,6 +249,8 @@ fn main() {
                 }
             })
             .detach();
-            cx.activate(true);
+            if !unseen {
+                cx.activate(true);
+            }
         });
 }

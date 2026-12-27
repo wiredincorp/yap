@@ -374,6 +374,8 @@ pub struct Bus {
     check_frames: AtomicU64,
     check_rate: AtomicU32,
     check_peak: AtomicU32,
+    /// Whether the second version of a take is heard.
+    check_second: AtomicBool,
 }
 
 /// An app's sound on its way in: the capture thread pushes interleaved stereo
@@ -529,6 +531,7 @@ impl Bus {
             check_frames: AtomicU64::new(0),
             check_rate: AtomicU32::new(0),
             check_peak: AtomicU32::new(0),
+            check_second: AtomicBool::new(false),
         }
     }
 
@@ -687,6 +690,28 @@ impl Bus {
         self.set_check(Phase::Recording);
         self.send(Command::CheckRecord(Box::new(take)))
             .inspect_err(|_| self.set_check(Phase::Stopped))
+    }
+
+    /// Hands over two versions of a sound, made at the running rate, to be
+    /// played as a recorded take is. It replaces any check under way.
+    pub fn offer_check(&self, rate: u32, first: Vec<f32>, second: Vec<f32>) -> Result<(), String> {
+        if self.rate() != Some(rate) {
+            return Err("audio was started again at another rate, so record again".into());
+        }
+        let take = Take::of(rate, first, second).ok_or("the two versions don't fit together")?;
+        self.check_position.store(0, Ordering::Relaxed);
+        self.check_frames
+            .store(take.frames() as u64, Ordering::Relaxed);
+        self.check_rate.store(rate, Ordering::Relaxed);
+        self.check_peak.store(0, Ordering::Relaxed);
+        self.set_check(Phase::Recorded);
+        self.send(Command::CheckRecord(Box::new(take)))
+            .inspect_err(|_| self.set_check(Phase::Stopped))
+    }
+
+    /// Lets the second version of a take be heard, or the first again.
+    pub fn compare_check(&self, second: bool) {
+        self.check_second.store(second, Ordering::Relaxed);
     }
 
     /// Plays the recorded take to the monitor. The audio thread ignores it
@@ -965,8 +990,12 @@ impl Player {
                         Self::retire(&mut self.retired, Retired::Take(old));
                     }
                     if take.rate() == self.rate {
+                        bus.set_check(if take.is_full() {
+                            Phase::Recorded
+                        } else {
+                            Phase::Recording
+                        });
                         self.check = Some(take);
-                        bus.set_check(Phase::Recording);
                     } else {
                         Self::retire(&mut self.retired, Retired::Take(take));
                         bus.set_check(Phase::Stopped);
@@ -1092,7 +1121,7 @@ impl Player {
         let Some(take) = &mut self.check else {
             return false;
         };
-        if !take.play(out) {
+        if !take.play(out, bus.check_second.load(Ordering::Relaxed)) {
             return false;
         }
         bus.check_position

@@ -1231,6 +1231,7 @@ mod tests {
             name: name.into(),
             vendor: vendor.into(),
             sub_categories: kinds.into(),
+            version: String::new(),
         }
     }
 

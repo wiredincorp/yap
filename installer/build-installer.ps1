@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     1. Unless -SkipBuild: runs ../build.ps1 -Configuration Release (engine + app + tests).
-    2. Copies yap.exe and yap-engine.exe to dist\stage.
+    2. Copies yap.exe, yap-engine.exe and yap-mcp.exe to dist\stage.
     3. Compiles installer\yap.iss with Inno Setup's ISCC.exe.
 
     The installer does not install the kernel driver, bundle a vendor cable or
@@ -54,6 +54,11 @@ if (-not $version) { throw 'No version in Cargo.toml.' }
 $numericVersion = ($version -split '[-+]')[0]
 if ($numericVersion -notmatch '^\d+(\.\d+){1,3}$') { throw "Version '$version' does not start with a numeric version." }
 
+# The name people see, from the newest heading in the changelog. Only file names
+# and the updater need the full number.
+$shownVersion = (Select-String -Path (Join-Path $repo 'CHANGELOG.md') -Pattern '^## (\S+)' | Select-Object -First 1).Matches.Groups[1].Value
+if (-not $shownVersion) { throw 'No version heading in CHANGELOG.md.' }
+
 if (-not $SkipBuild) {
     $buildArgs = @{ Configuration = 'Release' }
     if ($SkipTests) { $buildArgs.SkipTests = $true }
@@ -63,15 +68,15 @@ if (-not $SkipBuild) {
 Write-Host "`n== Installer: stage yap $version ==" -ForegroundColor Cyan
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null
-foreach ($name in 'yap.exe', 'yap-engine.exe') {
+foreach ($name in 'yap.exe', 'yap-engine.exe', 'yap-mcp.exe') {
     $built = Join-Path $repo "target\release\$name"
     if (-not (Test-Path $built)) { throw "$built not found. Run ./build.ps1 -Configuration Release first." }
-    # Both must come from this version's build.
+    # All must come from this version's build.
     $productVersion = (Get-Item $built).VersionInfo.ProductVersion
     if ($name -eq 'yap.exe' -and $productVersion -ne $version) { throw "$name is version '$productVersion', not $version. Rebuild it." }
     Copy-Item $built $stage
 }
-Write-Host "Staged yap.exe and yap-engine.exe into $stage"
+Write-Host "Staged yap.exe, yap-engine.exe and yap-mcp.exe into $stage"
 
 if ($StageOnly) { return }
 
@@ -88,7 +93,7 @@ or pass -IsccPath <path to ISCC.exe>. The staged files are in $stage.
 }
 
 Write-Host "`n== Installer: compile with $iscc ==" -ForegroundColor Cyan
-& $iscc /Q "/DAppVersion=$version" "/DAppNumericVersion=$numericVersion" "/DStageDir=$stage" "/DRepoRoot=$repo" "/DOutputDir=$dist" (Join-Path $PSScriptRoot 'yap.iss')
+& $iscc /Q "/DAppVersion=$version" "/DAppNumericVersion=$numericVersion" "/DAppShownVersion=$shownVersion" "/DStageDir=$stage" "/DRepoRoot=$repo" "/DOutputDir=$dist" (Join-Path $PSScriptRoot 'yap.iss')
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed (exit code $LASTEXITCODE)." }
 $setup = Join-Path $dist "yap-setup-$version-x64-unsigned.exe"
 Write-Host "`nBuilt $setup (unsigned)" -ForegroundColor Green

@@ -1,0 +1,7 @@
+/node_modules/
+/.wrangler/
+/.local/
+/.local-staging/
+/src/rules.wasm
+/.dev.vars*
+/src/env.d.ts

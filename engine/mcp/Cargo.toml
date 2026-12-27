@@ -1,0 +1,40 @@
+[package]
+name = "yap-mcp"
+description = "An optional local MCP server that lets an AI agent the user chose see and, with permission, change yap."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "yap-mcp"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["form", "http1", "json", "query", "tokio"] }
+base64 = "0.23.1"
+getrandom = "0.4.4"
+hmac = "0.13.0"
+http-body-util = "0.1.5"
+hyper = { version = "1.13", features = ["client", "http1"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
+micchain-core = { path = "../micchain-core", version = "1.10.0" }
+micchain-engine = { path = "../micchain-engine", version = "1.10.0" }
+native-tls = "0.2"
+rmcp = { version = "3.17.0", default-features = false, features = ["macros", "server", "transport-io", "transport-streamable-http-server"] }
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.3"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "io-std", "process", "sync", "macros", "time"] }
+tokio-native-tls = "0.3"
+url = "2.5.9"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Memory", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
+yap-voice = { path = "../voice", version = "1.10.0" }
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+rmcp = { version = "3.17.0", default-features = false, features = ["client", "server", "transport-child-process"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tempfile = "3.27.0"

@@ -16,6 +16,7 @@ use crate::app::{ChainTarget, EVERYTHING, Edit, EditTarget, MainTab, SettingsTab
 use crate::cable_install::{Offer, Purpose};
 use crate::cables;
 use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, PluginRef, Scale};
+use crate::community::CommunityAction;
 use crate::eq_editor::{EqEdit, EqSetting};
 use crate::footer::Module;
 use crate::hotkeys;
@@ -86,6 +87,11 @@ pub enum MenuKind {
     HotkeySound,
     /// A theme, and whether it is a light one.
     Theme(String, bool),
+    /// How community presets are ordered, and which there are.
+    CommunityView,
+    CommunityTag,
+    /// The effects to share.
+    CommunitySource,
 }
 
 /// The section of the cables other apps hear yap through.
@@ -151,6 +157,7 @@ pub enum Action {
     LoadStarter(usize),
     LoadVocalChain(usize),
     NamePreset,
+    TuneVoice,
     RenamePreset(String),
     DuplicatePreset(String),
     ImportPreset,
@@ -178,6 +185,7 @@ pub enum Action {
     Theme(String, bool, ThemeEdit),
     RestoreTheme,
     ThemeStore,
+    Community(CommunityAction),
     ImportTheme,
     EditTheme,
     ResumePlugins(Option<String>),
@@ -202,6 +210,7 @@ pub enum Action {
     ImportSounds,
     /// Gets a sound from a web page.
     SoundLink,
+    AgentSetup,
     SoundPicture(String),
     /// Takes the picture off a sound.
     PlainSound(String),
@@ -570,6 +579,7 @@ impl YapApp {
 
     /// Puts a chain that comes with yap on the mic, in place of what is there.
     fn load_mic_chain(&mut self, chain: ChainConfig) {
+        self.keep_trial();
         self.mic_chain = chain;
         self.preset = None;
         self.prefs.set("Preset", Value::Null);
@@ -698,6 +708,9 @@ impl YapApp {
                 let more = Action::Settings(SettingsTab::Appearance);
                 items.push(item("More", "What each page is for", more).icon("icons/settings.svg"));
                 items
+            }
+            MenuKind::CommunityView | MenuKind::CommunityTag | MenuKind::CommunitySource => {
+                self.community_items(&menu.kind)
             }
             MenuKind::BoardView => {
                 let shown = self.board_view();
@@ -982,7 +995,7 @@ impl YapApp {
                 items
             }
             MenuKind::Logo => {
-                const YAP: &str = concat!("yap ", env!("CARGO_PKG_VERSION"));
+                const YAP: &str = crate::update::SHOWN_NAME;
                 let update = match self.updater.stage() {
                     Stage::Ready(version, _) => item(
                         YAP,
@@ -1400,7 +1413,12 @@ impl YapApp {
                 .detail("Record ten seconds and hear them back")
                 .icon("icons/play.svg"),
             item("Do", "Check my mic level", Action::LevelCheck).icon("icons/gain.svg"),
+            item("Do", "Tune my voice", Action::TuneVoice)
+                .detail("Record a little and hear a suggestion")
+                .icon("icons/wave.svg"),
             item("Do", "Setup guide", Action::SetupGuide).icon("icons/sparkle.svg"),
+            item("Do", "Use yap in another app (MCP)", Action::AgentSetup)
+                .icon("icons/sparkle.svg"),
             item("Do", "Import a preset…", Action::ImportPreset).icon("icons/folder.svg"),
             item("Do", "Save preset as…", Action::NamePreset).icon("icons/star.svg"),
             item("Do", "Change the theme's colours", Action::EditTheme)
@@ -1410,6 +1428,10 @@ impl YapApp {
                 .icon("icons/appearance.svg"),
             item("Do", "Import a theme…", Action::ImportTheme).icon("icons/folder.svg"),
         ];
+        if self.community_from.is_some() {
+            let open = Action::Community(CommunityAction::Open);
+            items.push(item("Do", "Browse community presets", open).icon("icons/store.svg"));
+        }
         items.extend(
             self.pages()
                 .into_iter()
@@ -1684,6 +1706,7 @@ impl YapApp {
             Action::FixCable => self.fix_cable(),
             Action::StopCable => self.stop_cable(),
             Action::LoadPreset(name) => {
+                self.keep_trial();
                 self.engine
                     .request("preset.load", "presets.load", json!({ "name": name }));
                 self.prefs.set("Preset", json!(name));
@@ -1691,6 +1714,7 @@ impl YapApp {
             }
             Action::LoadStarter(index) => self.load_mic_chain(starter(index)),
             Action::LoadVocalChain(index) => self.load_mic_chain(vocal_chain(index)),
+            Action::TuneVoice => self.open_voice(),
             Action::NamePreset => {
                 self.show_tab(MainTab::Mic);
                 let name = self.preset.clone().unwrap_or_else(|| "My voice".into());
@@ -1829,17 +1853,10 @@ impl YapApp {
             }
             Action::EditSound(id) => self.edit_sound(&id, cx),
             Action::DuplicateSound(id) => self.duplicate_clip(&id, cx),
-            Action::DeleteSound(id) => {
-                self.engine
-                    .request("sounds", "sounds.stop", json!({ "id": id }));
-                self.board.remove(&id);
-                self.set_hotkey(&hotkeys::pad(&id), None);
-                if self.selected_clip.as_ref() == Some(&id) {
-                    self.selected_clip = None;
-                }
-            }
+            Action::DeleteSound(id) => self.delete_sound(&id),
             Action::ImportSounds => self.choose_sounds(cx),
             Action::SoundLink => self.open_link_page(window),
+            Action::AgentSetup => self.open_agent_page(window, cx),
             Action::SoundPicture(id) => self.choose_picture(id, cx),
             Action::PlainSound(id) => self.set_picture(&id, None),
             Action::PasteEq => self.paste_eq(cx),
@@ -1912,6 +1929,7 @@ impl YapApp {
             Action::Theme(theme, light, edit) => self.change_theme(&theme, light, edit, window, cx),
             Action::RestoreTheme => self.restore_theme(),
             Action::ThemeStore => self.open_theme_store(window),
+            Action::Community(action) => self.run_community(action, window, cx),
             Action::ImportTheme => self.choose_theme_files(cx),
             Action::EditTheme => {
                 let theme = self.theme();
