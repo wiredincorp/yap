@@ -19,6 +19,10 @@ pub const REPOSITORY: &str = "https://github.com/wiredincorp/yap";
 pub const ISSUES: &str = "https://github.com/wiredincorp/yap/issues";
 pub const RELEASES: &str = "https://github.com/wiredincorp/yap/releases";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// What people are shown. [`VERSION`] stays plain numbers, because the updater
+/// takes a suffix for a pre-release and would not offer it to everyone.
+pub const SHOWN_VERSION: &str = "1.10a";
+pub const SHOWN_NAME: &str = "yap 1.10a";
 const FEED: &str = "https://api.github.com/repos/wiredincorp/yap/releases?per_page=30";
 const DOWNLOADS: &str = "https://github.com/wiredincorp/yap/releases/download/";
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -520,7 +524,7 @@ pub fn whats_new(changelog: &str) -> (String, Vec<Note>) {
             return (version.trim().to_owned(), notes);
         }
     }
-    (VERSION.to_owned(), Vec::new())
+    (SHOWN_VERSION.to_owned(), Vec::new())
 }
 
 #[cfg(test)]
@@ -633,6 +637,14 @@ mod tests {
             ]
         );
         assert!(!whats_new(crate::settings::CHANGELOG).1.is_empty());
+    }
+
+    #[test]
+    fn the_shown_version_is_this_one() {
+        // Both change together, and the installer takes its name from the changelog.
+        assert_eq!((VERSION, SHOWN_VERSION), ("1.10.0", "1.10a"));
+        assert_eq!(SHOWN_NAME, format!("yap {SHOWN_VERSION}"));
+        assert_eq!(whats_new(crate::settings::CHANGELOG).0, SHOWN_VERSION);
     }
 
     #[test]

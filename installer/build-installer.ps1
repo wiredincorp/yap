@@ -54,6 +54,11 @@ if (-not $version) { throw 'No version in Cargo.toml.' }
 $numericVersion = ($version -split '[-+]')[0]
 if ($numericVersion -notmatch '^\d+(\.\d+){1,3}$') { throw "Version '$version' does not start with a numeric version." }
 
+# The name people see, from the newest heading in the changelog. Only file names
+# and the updater need the full number.
+$shownVersion = (Select-String -Path (Join-Path $repo 'CHANGELOG.md') -Pattern '^## (\S+)' | Select-Object -First 1).Matches.Groups[1].Value
+if (-not $shownVersion) { throw 'No version heading in CHANGELOG.md.' }
+
 if (-not $SkipBuild) {
     $buildArgs = @{ Configuration = 'Release' }
     if ($SkipTests) { $buildArgs.SkipTests = $true }
@@ -88,7 +93,7 @@ or pass -IsccPath <path to ISCC.exe>. The staged files are in $stage.
 }
 
 Write-Host "`n== Installer: compile with $iscc ==" -ForegroundColor Cyan
-& $iscc /Q "/DAppVersion=$version" "/DAppNumericVersion=$numericVersion" "/DStageDir=$stage" "/DRepoRoot=$repo" "/DOutputDir=$dist" (Join-Path $PSScriptRoot 'yap.iss')
+& $iscc /Q "/DAppVersion=$version" "/DAppNumericVersion=$numericVersion" "/DAppShownVersion=$shownVersion" "/DStageDir=$stage" "/DRepoRoot=$repo" "/DOutputDir=$dist" (Join-Path $PSScriptRoot 'yap.iss')
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed (exit code $LASTEXITCODE)." }
 $setup = Join-Path $dist "yap-setup-$version-x64-unsigned.exe"
 Write-Host "`nBuilt $setup (unsigned)" -ForegroundColor Green

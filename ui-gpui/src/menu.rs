@@ -995,7 +995,7 @@ impl YapApp {
                 items
             }
             MenuKind::Logo => {
-                const YAP: &str = concat!("yap ", env!("CARGO_PKG_VERSION"));
+                const YAP: &str = crate::update::SHOWN_NAME;
                 let update = match self.updater.stage() {
                     Stage::Ready(version, _) => item(
                         YAP,

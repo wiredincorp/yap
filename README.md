@@ -16,7 +16,7 @@ yap cleans up your mic before anyone hears it. Pick your mic, add effects or
 your own plugins, and Discord, OBS and your games hear the result. It is free,
 for Windows 11.
 
-**Version 1.10.0** · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
+**Version 1.10a** · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
 
 > [!NOTE]
 > Found a bug or have an idea?

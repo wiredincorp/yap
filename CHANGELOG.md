@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.10.0
+## 1.10a
 
 - **Tune my voice.** On the Mic page, record 12 seconds or choose a file and say how it should sound.
   yap measures it on your PC and suggests effects. Switch between **Now** and **Tuned** while it

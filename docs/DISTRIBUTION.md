@@ -155,6 +155,9 @@ If `ISCC.exe` is somewhere else, pass `-IsccPath <path>`. Without Inno Setup,
 - **1.9.1** is the first stable release. Its version has no suffix and its GitHub release is not
   marked as a pre-release, so both update channels offer it. Alphas after it need a higher
   version, such as 1.10.0-a.
+- **1.10.0** is shown as **1.10a**: in yap, the changelog, the installer and the release's title. It
+  is a stable release, so the tag, the file name and Cargo keep 1.10.0; the updater would take a
+  suffix for a pre-release. `SHOWN_VERSION` in `ui-gpui/src/update.rs` holds the shown name.
 
 ## Website and user guide
 

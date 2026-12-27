@@ -20,6 +20,9 @@
 #ifndef AppNumericVersion
   #define AppNumericVersion AppVersion
 #endif
+#ifndef AppShownVersion
+  #define AppShownVersion AppVersion
+#endif
 #ifndef StageDir
   #error StageDir is not defined. Run installer/build-installer.ps1.
 #endif
@@ -39,7 +42,7 @@
 AppId={{CB119DE7-2424-4FF2-9D82-FCA4DE34FADE}
 AppName={#AppName}
 AppVersion={#AppVersion}
-AppVerName={#AppName} {#AppVersion}
+AppVerName={#AppName} {#AppShownVersion}
 AppPublisher=wired-in
 AppPublisherURL=https://wiredin.dev
 VersionInfoVersion={#AppNumericVersion}
