@@ -17,6 +17,7 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
+use crate::agent_page::AgentPage;
 use crate::cable_install::{CableStatus, Installer};
 use crate::cables::{self, Cable};
 use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, EqBand, EqShape};
@@ -55,6 +56,8 @@ use crate::tune_editor::TuneView;
 use crate::ui::{Tip, quiet, text};
 use crate::update::{RELEASES, Stage, Updater};
 use crate::values::{QUICK_EQ, ValueId};
+use crate::voice_page::VoicePage;
+use crate::window_pipe;
 
 actions!(
     yap_gpui,
@@ -216,6 +219,8 @@ const EDIT_SETTLE: Duration = Duration::from_millis(600);
 
 pub struct YapApp {
     pub focus: FocusHandle,
+    /// What other programs of the user ask of this window.
+    pub requests: Option<std::sync::mpsc::Receiver<window_pipe::Request>>,
     pub engine: EngineClient,
     pub engine_info: Option<EngineInfo>,
     pub link: String,
@@ -260,6 +265,8 @@ pub struct YapApp {
     pub theme_editor: Option<ThemeEditor>,
     pub theme_store: Option<ThemeStore>,
     pub link_page: Option<LinkPage>,
+    pub agent_page: Option<AgentPage>,
+    pub voice_page: Option<VoicePage>,
     /// The theme deleted last, for as long as its message shows.
     pub deleted_theme: Option<Theme>,
     /// The editor changed a theme, which is not saved yet.
@@ -287,7 +294,7 @@ pub struct YapApp {
     pub rows: HashMap<ChainTarget, Rows>,
     /// The effect removed last, for as long as its message shows.
     pub undo: Option<(ChainTarget, usize, EffectConfig)>,
-    editor_at: Instant,
+    pub editor_at: Instant,
     editor_dir: f32,
     pub selected_band: usize,
     pub eq: EqView,
@@ -480,6 +487,7 @@ impl YapApp {
             updater,
             updating: false,
             focus,
+            requests: window_pipe::serve(format!("{}-window", launch.pipe)).ok(),
             engine: EngineClient::start(launch.pipe, launch.engine, launch.ephemeral),
             engine_info: None,
             link: "Starting the engine…".into(),
@@ -513,6 +521,8 @@ impl YapApp {
             theme_editor: None,
             theme_store: None,
             link_page: None,
+            agent_page: None,
+            voice_page: None,
             deleted_theme: None,
             save_theme: false,
             retheme: false,
@@ -683,6 +693,9 @@ impl YapApp {
         if self.tab != tab || self.settings_open {
             self.turn_page(self.settings_open || tab as usize > self.tab as usize);
         }
+        if tab != MainTab::Mic {
+            self.close_voice();
+        }
         self.detail_open = false;
         self.mixer_fx = None;
         self.tab = tab;
@@ -721,7 +734,14 @@ impl YapApp {
     }
 
     pub fn go_back(&mut self) {
-        if self.detail_open
+        if self.voice_page.is_some() && !self.settings_open && !(self.compact && !self.detail_open)
+        {
+            self.close_voice();
+            if self.compact {
+                self.turn_page(false);
+                self.detail_open = false;
+            }
+        } else if self.detail_open
             && (self.compact || self.tab == MainTab::Headphones)
             && !self.settings_open
         {
@@ -765,6 +785,9 @@ impl YapApp {
         }
         if self.menu.is_none() && self.link_page.is_some() {
             return self.close_link_page();
+        }
+        if self.menu.is_none() && self.agent_page.take().is_some() {
+            return;
         }
         if self
             .edit
@@ -849,6 +872,9 @@ impl YapApp {
 
     pub fn select(&mut self, target: &ChainTarget, index: usize) {
         let before = self.selected.get(target).copied().unwrap_or(0);
+        if *target == ChainTarget::Mic {
+            self.close_voice();
+        }
         self.editor_at = Instant::now();
         self.editor_dir =
             (index as f32 - before as f32).signum() * f32::from(u8::from(index != before));
@@ -1008,6 +1034,7 @@ impl YapApp {
                         | "eq"
                         | "tune"
                         | "delay"
+                        | "voice.state"
                 ) {
                     self.say(error);
                 }
@@ -1087,6 +1114,7 @@ impl YapApp {
                     self.sound_check = check;
                 }
             }
+            "voice" | "voice.state" => self.take_voice(value),
             "levelCheck" => {
                 if let Ok(reading) = serde_json::from_value(value) {
                     self.level_check = reading;
@@ -1191,6 +1219,7 @@ impl YapApp {
                 changed = true;
             }
         }
+        changed |= self.answer_requests(cx);
         changed |= self.updater.poll();
         changed |= self.poll_cables();
         if self
@@ -1332,6 +1361,7 @@ impl YapApp {
         }
         self.ask_about_eq();
         self.ask_about_tune();
+        self.ask_about_voice();
         // While nothing runs they only tell which apps are heard.
         let every = if self.meters.running { 40 } else { 250 };
         if mixer && due(&mut self.asked_levels, every) {
@@ -1840,8 +1870,10 @@ impl YapApp {
 
     fn sync_plugin(&mut self, window: &Window) {
         let effect = self.mic_chain.effects.get(self.selected(&ChainTarget::Mic));
-        let on_page =
-            !self.settings_open && self.tab == MainTab::Mic && (!self.compact || self.detail_open);
+        let on_page = !self.settings_open
+            && self.tab == MainTab::Mic
+            && self.voice_page.is_none()
+            && (!self.compact || self.detail_open);
         let id = effect
             .filter(|e| on_page && e.kind == EffectKind::Plugin)
             .and_then(|e| e.plugin.as_ref())
@@ -1857,6 +1889,7 @@ impl YapApp {
             || self.guide.is_some()
             || self.theme_store.is_some()
             || self.link_page.is_some()
+            || self.agent_page.is_some()
             || self.theme_editor.is_some()
             || self
                 .menu
@@ -2490,6 +2523,7 @@ impl Render for YapApp {
         let theme_editor = self.render_theme_editor(cx, p);
         let theme_store = self.render_theme_store(window, cx, p);
         let link_page = self.render_link_page(window, cx, p);
+        let agent_page = self.render_agent_page(window, cx, p);
         let delay_card = self.render_delay_card(window, p);
         let menu = self.render_menu(window, cx, p);
         let search = self.render_search(window, cx, p);
@@ -2622,6 +2656,7 @@ impl Render for YapApp {
                 .children(guide)
                 .children(theme_store)
                 .children(link_page)
+                .children(agent_page)
                 .children(menu)
                 .children(search);
         if self.animating {

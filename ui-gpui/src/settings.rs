@@ -266,6 +266,12 @@ impl YapApp {
             "Tune, reverb, delay, doubler, saturation and the vocal chains. Hidden, the ones you already use keep working.",
             vocal,
             p,
+        ))
+        .child(row(
+            "Use yap in another app",
+            "Let Claude, ChatGPT or another AI app you use help with your sound (MCP).",
+            self.agent_button(cx, p),
+            p,
         ));
         let window = section("Window", p)
             // The title bar and backdrop belong to Windows; tell it once chosen.

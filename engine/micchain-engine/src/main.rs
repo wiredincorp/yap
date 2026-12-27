@@ -81,6 +81,8 @@ enum Mode {
     ),
     Soak(SoakOptions),
     AppOutput(Vec<String>),
+    /// One suggestion for a recording, from standard input to output.
+    TuneVoice,
     Version,
     Help,
 }
@@ -104,6 +106,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
             "--exit-when-idle" => serve.exit_when_idle = true,
             "--ephemeral" => serve.ephemeral = true,
             "--list-devices" => list_devices = true,
+            "--tune-voice" => return Ok(Mode::TuneVoice),
             "--app-output" => return Ok(Mode::AppOutput(args.collect())),
             "--inspect-vst3" => {
                 return Ok(Mode::InspectPlugin(PathBuf::from(value("a VST3 path")?)));
@@ -280,6 +283,15 @@ fn main() -> ExitCode {
             }
         }
         Mode::AppOutput(args) => ExitCode::from(micchain_engine::app_output::run_child(&args)),
+        Mode::TuneVoice => {
+            match micchain_engine::voice_work::run_child(io::stdin().lock(), io::stdout().lock()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Mode::ListDevices => match list_devices() {
             Ok(json) => {
                 println!("{json}");

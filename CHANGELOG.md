@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Tune my voice.** On the Mic page, record 12 seconds or choose a file and say how it should sound.
+  yap measures it on your PC and suggests effects. Switch between **Now** and **Tuned** while it
+  plays, then apply it or leave it. Your effects from before are saved as a preset, and one press
+  brings them back. The recording is deleted when you close the page.
+- **Use yap in Claude, ChatGPT, Muse and other AI apps.** They can look at your setup, suggest effects and
+  change them when you say yes. Tick **Let AI apps help with your sound** in setup, then connect one
+  under **Settings › Appearance › Use yap in another app**. It is off unless you choose it.
 - **Old presets are safe too.** yap now checks a preset's plugins each time you pick it, in the app
   or from the tray, so a preset you imported before 1.9.1 can't run someone else's file either. It
   runs without a plugin you don't have, says which, and uses it again once a scan finds it.

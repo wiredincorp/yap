@@ -226,6 +226,11 @@ impl YapApp {
         cx: &mut Context<Self>,
         p: Palette,
     ) -> AnyElement {
+        if *target == ChainTarget::Mic
+            && let Some(page) = self.render_voice_page(cx, p)
+        {
+            return page;
+        }
         let index = self.selected(target);
         let frame = card(p).flex_1().min_w_0().h_full().flex().flex_col();
         let Some(effect) = self.chain(target).effects.get(index).cloned() else {

@@ -151,6 +151,7 @@ pub enum Action {
     LoadStarter(usize),
     LoadVocalChain(usize),
     NamePreset,
+    TuneVoice,
     RenamePreset(String),
     DuplicatePreset(String),
     ImportPreset,
@@ -202,6 +203,7 @@ pub enum Action {
     ImportSounds,
     /// Gets a sound from a web page.
     SoundLink,
+    AgentSetup,
     SoundPicture(String),
     /// Takes the picture off a sound.
     PlainSound(String),
@@ -1400,7 +1402,12 @@ impl YapApp {
                 .detail("Record ten seconds and hear them back")
                 .icon("icons/play.svg"),
             item("Do", "Check my mic level", Action::LevelCheck).icon("icons/gain.svg"),
+            item("Do", "Tune my voice", Action::TuneVoice)
+                .detail("Record a little and hear a suggestion")
+                .icon("icons/wave.svg"),
             item("Do", "Setup guide", Action::SetupGuide).icon("icons/sparkle.svg"),
+            item("Do", "Use yap in another app (MCP)", Action::AgentSetup)
+                .icon("icons/sparkle.svg"),
             item("Do", "Import a preset…", Action::ImportPreset).icon("icons/folder.svg"),
             item("Do", "Save preset as…", Action::NamePreset).icon("icons/star.svg"),
             item("Do", "Change the theme's colours", Action::EditTheme)
@@ -1691,6 +1698,7 @@ impl YapApp {
             }
             Action::LoadStarter(index) => self.load_mic_chain(starter(index)),
             Action::LoadVocalChain(index) => self.load_mic_chain(vocal_chain(index)),
+            Action::TuneVoice => self.open_voice(),
             Action::NamePreset => {
                 self.show_tab(MainTab::Mic);
                 let name = self.preset.clone().unwrap_or_else(|| "My voice".into());
@@ -1829,17 +1837,10 @@ impl YapApp {
             }
             Action::EditSound(id) => self.edit_sound(&id, cx),
             Action::DuplicateSound(id) => self.duplicate_clip(&id, cx),
-            Action::DeleteSound(id) => {
-                self.engine
-                    .request("sounds", "sounds.stop", json!({ "id": id }));
-                self.board.remove(&id);
-                self.set_hotkey(&hotkeys::pad(&id), None);
-                if self.selected_clip.as_ref() == Some(&id) {
-                    self.selected_clip = None;
-                }
-            }
+            Action::DeleteSound(id) => self.delete_sound(&id),
             Action::ImportSounds => self.choose_sounds(cx),
             Action::SoundLink => self.open_link_page(window),
+            Action::AgentSetup => self.open_agent_page(window, cx),
             Action::SoundPicture(id) => self.choose_picture(id, cx),
             Action::PlainSound(id) => self.set_picture(&id, None),
             Action::PasteEq => self.paste_eq(cx),

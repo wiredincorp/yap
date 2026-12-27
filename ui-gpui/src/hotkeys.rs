@@ -119,20 +119,58 @@ pub fn from_keystroke(stroke: &Keystroke) -> Result<Option<String>, &'static str
                 .collect()
         }
     };
-    let Some(code) = virtual_key(&name) else {
+    with_modifiers(&name, stroke.modifiers).map(Some)
+}
+
+fn with_modifiers(name: &str, held: Modifiers) -> Result<String, &'static str> {
+    let Some(code) = virtual_key(name) else {
         return Err("yap can't use that key. Try a letter, number or function key.");
     };
     if code == 0x7B {
         return Err("Windows keeps F12 for debuggers. Pick another key.");
     }
-    let held = &stroke.modifiers;
     let alone = (0x70..=0x87).contains(&code) || matches!(code, 0x13 | 0x91);
     if !(held.control || held.alt || held.platform || alone) {
         return Err("Add Ctrl, Alt or Win, or that key would stop typing in every app.");
     }
-    let mut parts = modifier_names(*held);
-    parts.push(&name);
-    Ok(Some(parts.join("+")))
+    let mut parts = modifier_names(held);
+    parts.push(name);
+    Ok(parts.join("+"))
+}
+
+/// A hotkey in words, such as "ctrl + alt + m", as yap writes it. The same
+/// keys are allowed as when they are pressed.
+pub fn from_text(text: &str) -> Result<String, &'static str> {
+    let mut held = Modifiers::default();
+    let mut parts: Vec<&str> = text.split('+').map(str::trim).collect();
+    let key = parts.pop().unwrap_or_default();
+    for part in parts {
+        let down = match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => &mut held.control,
+            "alt" => &mut held.alt,
+            "shift" => &mut held.shift,
+            "win" | "windows" => &mut held.platform,
+            _ => return Err("Write it like Ctrl+Alt+M."),
+        };
+        *down = true;
+    }
+    for (name, button) in [
+        ("Mouse 4", NavigationDirection::Back),
+        ("Mouse 5", NavigationDirection::Forward),
+    ] {
+        if key.eq_ignore_ascii_case(name)
+            && let Some(keys) = from_mouse(MouseButton::Navigate(button), held)
+        {
+            return Ok(keys);
+        }
+    }
+    // As a key press names it, so the same keys are the same text.
+    let name = match NAMED.iter().find(|(n, _)| n.eq_ignore_ascii_case(key)) {
+        Some((name, _)) => (*name).to_owned(),
+        None if key.to_ascii_lowercase().starts_with("num ") => format!("Num {}", &key[4..]),
+        None => key.to_ascii_uppercase(),
+    };
+    with_modifiers(&name, held)
 }
 
 /// The hotkey a mouse button means: only the two at the side can be one.
@@ -298,5 +336,30 @@ mod tests {
         assert_eq!(press("ctrl-alt-m"), Ok(Some("Ctrl+Alt+M".into())));
         assert_eq!(press("f9"), Ok(Some("F9".into())));
         assert!(press("m").is_err() && press("shift-m").is_err() && press("ctrl-f12").is_err());
+    }
+
+    #[test]
+    fn written_hotkeys_follow_the_same_rules() {
+        for (text, keys) in [
+            ("alt + ctrl+m", "Ctrl+Alt+M"),
+            ("f9", "F9"),
+            ("Win+num 3", "Win+Num 3"),
+            ("ctrl+page up", "Ctrl+Page Up"),
+            ("mouse 5", "Mouse 5"),
+        ] {
+            assert_eq!(from_text(text).as_deref(), Ok(keys));
+        }
+        for text in [
+            "m",
+            "Shift+M",
+            "Ctrl+F12",
+            "Ctrl+",
+            "Hyper+M",
+            "",
+            "Ctrl+num é",
+            "+",
+        ] {
+            assert!(from_text(text).is_err(), "{text}");
+        }
     }
 }

@@ -45,10 +45,12 @@ pub use gain_lock::GainLockState;
 use gain_lock::{EventEffect, GainLockKeeper, Plan};
 use quick::Quick;
 mod sound_check;
+mod voice;
 use headphones::HeadphonePath;
 pub use headphones::HeadphoneState;
 use micchain_core::gain_lock::LockEvent;
 pub use sound_check::SoundCheckState;
+pub use voice::{DEFAULT_SECONDS as VOICE_SECONDS, VoiceRequest, VoiceState};
 pub mod reconnect;
 use lifecycle::{
     DefaultEndpoints, Lifecycle, MainAction, MainStreams, MonitorAction, MonitorStream,
@@ -170,6 +172,13 @@ enum Command {
         SoundCheckRequest,
         oneshot::Sender<Result<SoundCheckState, String>>,
     ),
+    /// Record a voice, suggest effects for it, or compare both.
+    Voice(VoiceRequest, oneshot::Sender<Result<VoiceState, String>>),
+    /// The worker for a suggestion is done.
+    VoiceDone(
+        u64,
+        Box<Result<crate::voice_work::Worked, crate::voice_work::Problem>>,
+    ),
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -285,6 +294,12 @@ impl AudioHandle {
         request: SoundCheckRequest,
     ) -> Option<Result<SoundCheckState, String>> {
         self.ask(|reply| Command::SoundCheck(request, reply)).await
+    }
+
+    /// "Tune my voice": a short recording, a suggestion for it, and both to
+    /// compare on the monitor.
+    pub async fn voice(&self, request: VoiceRequest) -> Option<Result<VoiceState, String>> {
+        self.ask(|reply| Command::Voice(request, reply)).await
     }
 
     /// Opens the control panel of the ASIO driver the input uses, or tried.
@@ -434,6 +449,7 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
     // Read where the previous engine was before this one overwrites it.
     let (crash_site, last_crash) = CrashSite::open(folder.as_deref());
     let host = PluginHost::start_with(config.events.clone(), crash_site)?;
+    let voice = voice::Voice::new(config.plugin_probe.clone());
     let mut plugins = PluginManager::new(host.clone(), folder, config.plugin_probe);
     plugins.recover(last_crash, &settings.chain);
     let compat = plugins.compat();
@@ -475,6 +491,7 @@ pub fn spawn(config: AudioControllerConfig) -> std::io::Result<AudioHandle> {
         gain_lock: GainLockKeeper::new(gain_lock_events),
         gain_lock_publish_at: None,
         sound_check: sound_check::SoundCheck::default(),
+        voice,
         channels: config.channels,
         mix_outputs: mixes::MixOutputs::default(),
     };
@@ -551,6 +568,7 @@ struct Controller {
     /// When to tell clients about levels the gain lock put back.
     gain_lock_publish_at: Option<Instant>,
     sound_check: sound_check::SoundCheck,
+    voice: voice::Voice,
     /// The user's mixes, kept with the channels.
     channels: Arc<crate::channels::Channels>,
     /// Their outputs on the running path.
@@ -594,6 +612,7 @@ impl Controller {
             let retry_at = self.lifecycle.retry_at;
             let headphone_retry_at = self.headphones.retry_at;
             let gain_lock_publish_at = self.gain_lock_publish_at;
+            let forget_voice_at = self.voice.forget_at();
             tokio::select! {
                 command = inbox.recv() => match command {
                     Some(Command::SetChain(chain, reply)) => {
@@ -646,7 +665,16 @@ impl Controller {
                         let _ = reply.send(self.asio_panel());
                     }
                     Some(Command::SoundCheck(request, reply)) => {
+                        if matches!(request, SoundCheckRequest::Start(_)) {
+                            self.voice.playing = false;
+                        }
                         let _ = reply.send(self.sound_check_request(request).await);
+                    }
+                    Some(Command::Voice(request, reply)) => {
+                        let _ = reply.send(self.voice_request(request).await);
+                    }
+                    Some(Command::VoiceDone(id, result)) => {
+                        self.voice.finished(id, *result);
                     }
                     Some(Command::AsioPanelClosed) => {
                         let declined = self
@@ -723,6 +751,10 @@ impl Controller {
                     self.gain_lock_publish_at = None;
                     self.publish_state();
                 }
+                () = async { tokio::time::sleep_until(forget_voice_at.unwrap()).await }, if forget_voice_at.is_some() => {
+                    info!("tune my voice: left alone, so the recording is gone");
+                    self.forget_voice().await;
+                }
                 () = async { tokio::time::sleep_until(headphone_retry_at.unwrap()).await }, if headphone_retry_at.is_some() => {
                     let before = self.state();
                     self.reconcile_headphones().await;
@@ -768,6 +800,9 @@ impl Controller {
                 _ = analysis.tick(), if self.running.is_some() || self.headphones.is_running() => {
                     let frame = self.running.as_mut().map(|running| running.analyze());
                     self.analysis.publish(frame);
+                    if let Some(running) = &mut self.running {
+                        self.voice.step(running.analyzer(), Instant::now());
+                    }
                     let mixer = &mut self.mixer_analysis;
                     micchain_core::mix::Bus::get().spectrum(|frame| mixer.publish(frame));
                     self.headphones.publish_analysis();
@@ -1906,6 +1941,7 @@ impl Controller {
     async fn stop(&mut self) {
         self.level_check
             .abandon("Audio stopped before the check finished.");
+        self.voice.audio_stopped();
         self.sound_check.stopped();
         self.lifecycle.force_monitor(false);
         self.stop_monitor();

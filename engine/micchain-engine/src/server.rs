@@ -16,7 +16,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::NamedPipeServer;
 use tokio::sync::{Notify, broadcast, mpsc};
 
-use crate::audio::{self, AudioControllerConfig, AudioHandle, SoundCheckRequest};
+use crate::audio::{self, AudioControllerConfig, AudioHandle, SoundCheckRequest, VoiceRequest};
 use crate::hotkeys::{self, Hotkey, HotkeyEvent, Hotkeys};
 use crate::info;
 use crate::pipe::PipeSecurity;
@@ -590,6 +590,42 @@ where
     }
 }
 
+/// Reads a `voice.*` request, and the file behind `voice.open`.
+async fn voice_request(method: &str, params: &Value) -> Result<VoiceRequest, String> {
+    fn param<T: serde::de::DeserializeOwned>(params: &Value, name: &str) -> Result<T, String> {
+        serde_json::from_value(params.get(name).cloned().unwrap_or_default())
+            .map_err(|error| format!("\"{name}\": {error}"))
+    }
+    Ok(match method {
+        "voice.record" => {
+            let seconds: Option<f32> = param(params, "seconds")?;
+            let seconds = seconds.unwrap_or(audio::VOICE_SECONDS);
+            if !seconds.is_finite() || seconds <= 0.0 {
+                return Err("\"seconds\" must be a positive number".to_owned());
+            }
+            VoiceRequest::Record(seconds)
+        }
+        "voice.open" => {
+            let path: PathBuf = param(params, "path")?;
+            tokio::task::spawn_blocking(move || {
+                let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+                let (rate, stereo) = crate::sounds::read_wav(&bytes)?;
+                Ok::<_, String>(VoiceRequest::Open(yap_voice::Clip { rate, stereo }))
+            })
+            .await
+            .map_err(|error| error.to_string())??
+        }
+        "voice.suggest" => {
+            VoiceRequest::Suggest(param(params, "goal")?, param(params, "strength")?)
+        }
+        "voice.play" => VoiceRequest::Play(param(params, "tuned")?),
+        "voice.compare" => VoiceRequest::Compare(param(params, "tuned")?),
+        "voice.stop" => VoiceRequest::Stop,
+        "voice.forget" => VoiceRequest::Forget,
+        _ => VoiceRequest::State,
+    })
+}
+
 #[cfg(test)]
 #[tokio::test]
 async fn request_limit_counts_bytes_before_the_newline() {
@@ -650,7 +686,7 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol": PROTOCOL_VERSION,
                 "pid": std::process::id(),
-                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "presets.manage.v1", "presets.large.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "channels.listen.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "audio.monitorDirect.v1", "chain.noiseSuppression.inline.v1", "asio.buffer.v1", "mixes.v1", "mixes.user.v1", "apps.output.v1", "chain.noiseSuppression.highQuality.v1", "hotkeys.v1", "apps.channels.v1", "cables.v1", "routing.v1", "eq.scope.v1", "eq.placement.v1", "tune.v1"],
+                "capabilities": ["chain.v1", "meters.shared.v1", "presets.v1", "presets.manage.v1", "presets.large.v1", "monitor.v1", "plugins.factory.v1", "plugins.vst3.v1", "plugins.quarantine.v1", "audio.engine.v1", "plugins.compat.v1", "diagnostics.v1", "cable.check.v1", "level.check.v1", "asio.choice.v1", "analysis.v1", "soundboard.v1", "apps.audio.v1", "headphones.v1", "audio.inputChannels.v1", "chain.noiseSuppression.v1", "audio.gainLock.v1", "soundCheck.v1", "channels.v1", "channels.listen.v1", "audio.delay.v1", "chain.voiceGate.v1", "audio.monitorTap.v1", "audio.monitorDirect.v1", "chain.noiseSuppression.inline.v1", "asio.buffer.v1", "mixes.v1", "mixes.user.v1", "apps.output.v1", "chain.noiseSuppression.highQuality.v1", "hotkeys.v1", "apps.channels.v1", "cables.v1", "routing.v1", "eq.scope.v1", "eq.placement.v1", "tune.v1", "voice.tune.v1"],
             }),
         ),
         method::ENGINE_SHUTDOWN => {
@@ -793,6 +829,19 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
                 Some(Ok(state)) => Outgoing::result(id, json!(state)),
                 Some(Err(error)) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, error),
                 None => stopping(),
+            }
+        }
+        "voice.record" | "voice.open" | "voice.state" | "voice.suggest" | "voice.play"
+        | "voice.compare" | "voice.stop" | "voice.forget" => {
+            match voice_request(&request.method, &request.params).await {
+                Err(error) => Outgoing::error(Some(id), error_code::INVALID_PARAMS, error),
+                Ok(request) => match shared.audio.voice(request).await {
+                    Some(Ok(state)) => Outgoing::result(id, json!(state)),
+                    Some(Err(error)) => {
+                        Outgoing::error(Some(id), error_code::INVALID_PARAMS, error)
+                    }
+                    None => stopping(),
+                },
             }
         }
         "channels.list"

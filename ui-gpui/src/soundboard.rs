@@ -130,6 +130,16 @@ impl YapApp {
         }
     }
 
+    pub fn delete_sound(&mut self, clip: &str) {
+        self.engine
+            .request("sounds", "sounds.stop", json!({ "id": clip }));
+        self.board.remove(clip);
+        self.set_hotkey(&crate::hotkeys::pad(clip), None);
+        if self.selected_clip.as_deref() == Some(clip) {
+            self.selected_clip = None;
+        }
+    }
+
     /// What the engine needs to play a sound.
     pub fn sound_params(&self, clip: &SoundClip) -> Value {
         let mut params = json!({

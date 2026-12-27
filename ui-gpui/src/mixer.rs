@@ -221,13 +221,13 @@ pub enum Levels {
     Hidden,
 }
 
-const LAYOUTS: [(Option<bool>, &str); 3] = [
+pub const LAYOUTS: [(Option<bool>, &str); 3] = [
     (None, "Automatic"),
     (Some(false), "Strips"),
     (Some(true), "List"),
 ];
-const PLACES: [&str; 3] = ["Left", "Middle", "Right"];
-const LEVELS: [(Levels, &str); 3] = [
+pub const PLACES: [&str; 3] = ["Left", "Middle", "Right"];
+pub const LEVELS: [(Levels, &str); 3] = [
     (Levels::Right, "At the right"),
     (Levels::Left, "At the left"),
     (Levels::Hidden, "Hidden"),
@@ -253,6 +253,13 @@ impl YapApp {
         let saved = self.prefs.text("MixerLevels");
         let known = LEVELS.iter().find(|(_, name)| saved == Some(name));
         known.map_or(Levels::Right, |(levels, _)| *levels)
+    }
+
+    /// Its layout, size, place and where the levels are.
+    pub fn mixer_view(&self) -> (Option<bool>, StripSize, u8, Levels) {
+        let list = self.prefs.get("MixerList").and_then(|list| list.as_bool());
+        let (size, place) = (self.mixer_size(), self.mixer_place());
+        (list, size, place, self.mixer_levels())
     }
 
     pub fn set_mixer_view(&mut self, view: MixerView) {

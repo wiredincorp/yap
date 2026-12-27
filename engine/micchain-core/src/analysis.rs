@@ -71,7 +71,7 @@ pub struct AnalysisTap {
 }
 
 impl AnalysisTap {
-    pub(crate) fn input(&mut self, stereo: &[f32]) {
+    pub fn input(&mut self, stereo: &[f32]) {
         push(&mut self.input, stereo);
     }
 
@@ -167,8 +167,34 @@ fn tables() -> &'static StaticTables {
     })
 }
 
+/// The microphone as it enters the chain, mono, kept for a while by the
+/// control side. The audio thread copies it for the spectra anyway, so keeping
+/// it costs that thread nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrySample {
+    pub samples: Vec<f32>,
+    pub wanted: usize,
+    /// The loudest sample, linear.
+    pub peak: f32,
+}
+
+impl DrySample {
+    pub fn is_full(&self) -> bool {
+        self.samples.len() >= self.wanted
+    }
+
+    fn keep(&mut self, new: &[f32]) {
+        let room = self.wanted - self.samples.len();
+        let new = &new[..new.len().min(room)];
+        self.samples.extend_from_slice(new);
+        self.peak = new.iter().fold(self.peak, |peak, s| peak.max(s.abs()));
+    }
+}
+
 /// The control side's end: turns the rings into spectra on demand.
 pub struct Analyzer {
+    /// Kept from [`Analyzer::update`] to the next while it is wanted.
+    dry: Option<DrySample>,
     input: Channel,
     output: Channel,
     telemetry: Arc<Telemetry>,
@@ -210,6 +236,7 @@ pub fn analysis(sample_rate: u32) -> (AnalysisTap, Analyzer) {
         display: [FLOOR_DB; SPECTRUM_BINS],
     };
     let analyzer = Analyzer {
+        dry: None,
         input: channel(input_ring),
         output: channel(output_ring),
         telemetry: telemetry.clone(),
@@ -239,11 +266,37 @@ pub fn analysis(sample_rate: u32) -> (AnalysisTap, Analyzer) {
 }
 
 impl Analyzer {
+    /// Keeps the next `frames` of the microphone before its effects, in place
+    /// of what was kept. Sound that waits from before now is left out.
+    pub fn keep_dry(&mut self, frames: usize) {
+        read_channel(&mut self.input, None);
+        self.dry = Some(DrySample {
+            samples: Vec::with_capacity(frames),
+            wanted: frames,
+            peak: 0.0,
+        });
+    }
+
+    /// The rate of the chain it listens to.
+    pub fn rate(&self) -> u32 {
+        self.frame.sample_rate
+    }
+
+    /// What was kept so far.
+    pub fn dry(&self) -> Option<&DrySample> {
+        self.dry.as_ref()
+    }
+
+    /// Gives what was kept away, and keeps no more.
+    pub fn take_dry(&mut self) -> Option<DrySample> {
+        self.dry.take()
+    }
+
     /// Reads what arrived since the last call. Meant to be called at the
     /// display rate, around 30 times a second.
     pub fn update(&mut self) -> &AnalysisFrame {
-        let has_in = read_channel(&mut self.input);
-        let has_out = read_channel(&mut self.output);
+        let has_in = read_channel(&mut self.input, self.dry.as_mut());
+        let has_out = read_channel(&mut self.output, None);
 
         if has_in || has_out {
             // Pack both real signals into one complex FFT: z[n] = in[n] + i*out[n].
@@ -375,8 +428,9 @@ fn push_slice_circular(history: &mut [f32], write: &mut usize, mut src: &[f32]) 
     }
 }
 
-/// Moves new samples into the channel's history; false when none came.
-fn read_channel(channel: &mut Channel) -> bool {
+/// Moves new samples into the channel's history, and into `keep`; false when
+/// none came.
+fn read_channel(channel: &mut Channel, keep: Option<&mut DrySample>) -> bool {
     let available = channel.ring.slots();
     if available == 0 {
         return false;
@@ -385,6 +439,10 @@ fn read_channel(channel: &mut Channel) -> bool {
         return false;
     };
     let (first, second) = chunk.as_slices();
+    if let Some(keep) = keep {
+        keep.keep(first);
+        keep.keep(second);
+    }
     if !first.is_empty() {
         push_slice_circular(&mut channel.history, &mut channel.write, first);
     }
@@ -719,5 +777,30 @@ mod tests {
         );
         // Read once, the meters start again from nothing.
         assert_eq!(analyzer.update().stage_reduction_db[0], 0.0);
+    }
+
+    #[test]
+    fn a_dry_sample_is_the_sound_before_the_effects_and_no_longer_than_asked() {
+        let (mut tap, mut analyzer) = analysis(48_000);
+        tap.input(&[0.9; 2_000]);
+        analyzer.keep_dry(1_500);
+        for part in 0..4 {
+            let block: Vec<f32> = (0..500)
+                .flat_map(|n| [(part * 500 + n) as f32 / 4_000.0; 2])
+                .collect();
+            tap.input(&block);
+            tap.output(&[0.7; 1_000]);
+            analyzer.update();
+        }
+        let sample = analyzer.take_dry().unwrap();
+        assert!(sample.is_full());
+        assert_eq!(sample.samples.len(), 1_500);
+        assert_eq!(sample.samples[0], 0.0, "nothing from before");
+        assert_eq!(sample.samples[1_499], 1_499.0 / 4_000.0, "in order, no gap");
+        assert_eq!(sample.peak, 1_499.0 / 4_000.0);
+        assert!(analyzer.dry().is_none());
+        tap.input(&[0.5; 100]);
+        analyzer.update();
+        assert!(analyzer.dry().is_none(), "nothing is kept unasked");
     }
 }

@@ -50,7 +50,7 @@ before.
 ./installer/build-installer.ps1 -StageOnly   # stage dist\stage only; no Inno Setup needed
 ```
 
-The script copies `yap.exe` and `yap-engine.exe` from `target\release` into
+The script copies `yap.exe`, `yap-engine.exe` and `yap-mcp.exe` from `target\release` into
 `dist\stage`, then calls `ISCC.exe` and writes
 `dist\yap-setup-<version>-x64-unsigned.exe`. The version comes from `Cargo.toml`
 and may carry a pre-release suffix (`1.6.0-a`). Windows file versions are numeric
@@ -63,6 +63,9 @@ What the installer does:
   It needs no admin rights or UAC prompt and writes uninstall data to HKCU.
 - Adds a Start menu shortcut, an optional desktop shortcut, an uninstaller and
   the license texts and third-party notices.
+- Offers `yap-mcp.exe`, which lets AI apps work with yap ([MCP.md](MCP.md)). It is
+  unticked at first. Silent updates keep the choice, and unticking it in a later
+  setup removes the file.
 - Closes a running app/engine through Restart Manager before replacing files.
 - Removes the files of the WinUI app when it updates 1.5.0-a or earlier. They are
   listed by name in [`winui-files.iss`](../installer/winui-files.iss), so nothing

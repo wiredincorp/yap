@@ -23,7 +23,7 @@ fn with_name(document: &str, name: &str) -> Option<String> {
 }
 
 /// `name`, or "name 2" and so on when that is taken.
-fn free_name(name: &str, taken: &[String]) -> String {
+pub fn free_name(name: &str, taken: &[String]) -> String {
     let is_free = |name: &str| {
         !taken
             .iter()
@@ -76,13 +76,13 @@ impl YapApp {
         .detach();
     }
 
-    fn take_preset_names(&mut self, value: &Value) {
+    pub fn take_preset_names(&mut self, value: &Value) {
         if let Ok(names) = serde_json::from_value(value["names"].clone()) {
             self.presets = names;
         }
     }
 
-    fn use_preset_name(&mut self, name: Option<String>) {
+    pub fn use_preset_name(&mut self, name: Option<String>) {
         self.prefs.set("Preset", json!(name));
         self.preset = name;
     }

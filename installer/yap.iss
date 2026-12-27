@@ -4,7 +4,8 @@
 ; the defines below. See docs/DISTRIBUTION.md.
 ;
 ; Scope, on purpose:
-;   * Installs yap.exe and yap-engine.exe into %LOCALAPPDATA%\Programs\yap.
+;   * Installs yap.exe and yap-engine.exe into %LOCALAPPDATA%\Programs\yap, and
+;     yap-mcp.exe when the user ticks it.
 ;     No admin rights, no UAC prompt.
 ;   * Does NOT install the yap Virtual Mic kernel driver (driver/), does NOT
 ;     bundle or install a vendor virtual cable, and does NOT bundle the Visual C++
@@ -86,16 +87,22 @@ OutputBaseFilename=yap-setup-{#AppVersion}-x64-unsigned
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+; Setup remembers the choice, so a silent update keeps it.
+Name: "mcp"; Description: "Let AI apps help with your sound (optional)"; GroupDescription: "AI apps like Claude and ChatGPT can look at your yap setup, suggest effects and change them when you say yes. It does nothing until you connect an app in yap's Settings. You can add or remove it later by running setup again."; Flags: unchecked
+
 [Files]
 ; Staged by build-installer.ps1 from the Release cargo build.
 ; SIGNING PLACEHOLDER: add the "sign" flag to binaries once signing is decided.
-Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#StageDir}\*"; DestDir: "{app}"; Excludes: "\yap-mcp.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#StageDir}\yap-mcp.exe"; DestDir: "{app}"; Tasks: mcp; Flags: ignoreversion
 Source: "{#RepoRoot}\LICENSE-MIT"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#RepoRoot}\LICENSE-APACHE"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#RepoRoot}\THIRD-PARTY-NOTICES.md"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#RepoRoot}\LICENSES\*"; DestDir: "{app}\licenses\LICENSES"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [InstallDelete]
+; Unticked in a later setup.
+Type: files; Name: "{app}\yap-mcp.exe"; Tasks: not mcp
 ; Before 1.0 the executables were MicChain.exe and micchain-engine.exe. Remove
 ; them on upgrade so the old app cannot be started from the install folder.
 Type: files; Name: "{app}\MicChain.exe"

@@ -527,7 +527,8 @@ impl YapApp {
     ) -> impl IntoElement + use<> {
         let chain = self.chain(target).clone();
         let selected = self.selected(target);
-        let highlight = !self.compact;
+        let voice = *target == ChainTarget::Mic;
+        let highlight = !self.compact && !(voice && self.voice_page.is_some());
         let mut list = self.rows.remove(target).unwrap_or_default();
         let turning = match &self.drag {
             Some(Drag::Knob {
@@ -685,6 +686,7 @@ impl YapApp {
                         )
                     }),
             )
+            .when(voice, |el| el.child(self.render_voice_row(cx, p)))
             .child(
                 div().flex_1().min_h_0().relative().child(
                     div()

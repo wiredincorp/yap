@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["engine/eq-design", "engine/micchain-core", "engine/micchain-engine", "engine/tune", "engine/vst3-crash-fixture", "ui-gpui"]
+members = ["engine/eq-design", "engine/micchain-core", "engine/micchain-engine", "engine/mcp", "engine/tune", "engine/voice", "engine/vst3-crash-fixture", "ui-gpui"]
 
 [workspace.package]
 version = "1.9.1"
@@ -17,6 +17,10 @@ debug = 0
 
 # Its tests sing for minutes.
 [profile.dev.package.yap-tune]
+opt-level = 2
+
+# Its tests listen to minutes of sound.
+[profile.dev.package.yap-voice]
 opt-level = 2
 
 [profile.release]

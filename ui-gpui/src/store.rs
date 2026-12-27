@@ -29,7 +29,7 @@ pub fn data_folder() -> PathBuf {
 }
 
 /// Writes through a temporary file, so a crash never leaves half a file.
-fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }

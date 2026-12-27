@@ -44,6 +44,16 @@ const RESET: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16
 
 const SETTINGS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2 5H7.6M12 5H14M2 11H4M8.4 11H14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9.8" cy="5" r="2.1" fill="currentColor" fill-opacity="0.26" stroke="currentColor" stroke-width="1.4"/><circle cx="6.2" cy="11" r="2.1" fill="currentColor" fill-opacity="0.26" stroke="currentColor" stroke-width="1.4"/></svg>"##;
 
+const GOAL_CLEAR: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 2V14M2 8H14M3.8 3.8L12.2 12.2M12.2 3.8L3.8 12.2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+
+const GOAL_CLOSE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 2.5A5.5 5.5 0 1 0 8 13.5A5.500 5.500 0 1 0 8 2.5M8 6A2 2 0 1 0 8 10A2 2 0 1 0 8 6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+
+const GOAL_SOFT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M1.5 8C3.6 4 5.8 4 8 8C10.2 12 12.4 12 14.5 8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+
+const GOAL_DENSE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2.5 13.5V7H5.5V13.5M6.5 13.5V2.5H9.5V13.5M10.5 13.5V8.5H13.5V13.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+
+const GOAL_OPEN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2.5 8L13.5 2.5V13.5Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+
 const WAVE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M1.5 9.5C3.2 9.5 3.8 4.2 5.5 4.2C7.2 4.2 7.8 11.8 9.8 11.8C11.4 11.8 12.2 6.8 14.5 6.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#;
 
 const LIST_VIEW: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2.5 4.5H13.5M2.5 8H13.5M2.5 11.5H13.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>"#;
@@ -104,13 +114,28 @@ const I_PASTE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 
 impl AssetSource for YapAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        let bytes = match path {
+        let bytes: Option<&'static [u8]> = match path {
             "icons/yap-mark.svg" => Some(YAP_MARK),
+            "services/chatgpt.svg" => Some(include_bytes!("../../assets/services/chatgpt.svg")),
+            "services/claude.svg" => Some(include_bytes!("../../assets/services/claude.svg")),
+            "services/claude-code.svg" => {
+                Some(include_bytes!("../../assets/services/claude-code.svg"))
+            }
+            "services/codex.svg" => Some(include_bytes!("../../assets/services/codex.svg")),
+            "services/cursor.svg" => Some(include_bytes!("../../assets/services/cursor.svg")),
+            "services/muse.svg" => Some(include_bytes!("../../assets/services/muse.svg")),
+            "services/vscode.svg" => Some(include_bytes!("../../assets/services/vscode.svg")),
+            "services/mcp.svg" => Some(include_bytes!("../../assets/services/mcp.svg")),
             "icons/win-min.svg" => Some(WIN_MIN),
             "icons/win-max.svg" => Some(WIN_MAX),
             "icons/win-restore.svg" => Some(WIN_RESTORE),
             "icons/win-close.svg" => Some(WIN_CLOSE),
             "icons/search.svg" => Some(SEARCH),
+            "icons/goal-clear.svg" => Some(GOAL_CLEAR),
+            "icons/goal-close.svg" => Some(GOAL_CLOSE),
+            "icons/goal-soft.svg" => Some(GOAL_SOFT),
+            "icons/goal-dense.svg" => Some(GOAL_DENSE),
+            "icons/goal-open.svg" => Some(GOAL_OPEN),
             "icons/back.svg" => Some(BACK),
             "icons/plus.svg" => Some(PLUS),
             "icons/play.svg" => Some(PLAY),

@@ -7,6 +7,9 @@
 //! microphone into it, and later copies it out to the monitor in place of the
 //! live sound. When it is done with a take, the take goes back to the control
 //! side to be freed there.
+//!
+//! A take can also come with its sound already in it, in two versions
+//! ([`Take::of`]): playing goes from one to the other without losing its place.
 
 use crate::dsp::ENGINE_CHANNELS;
 
@@ -102,6 +105,10 @@ fn seconds(frames: u64, rate: u32) -> f64 {
 pub struct Take {
     rate: u32,
     samples: Box<[f32]>,
+    /// The second version, as long as the first, or empty.
+    other: Box<[f32]>,
+    /// How much of the second version is heard.
+    blend: f32,
     recorded: usize,
     played: usize,
     playing: bool,
@@ -126,11 +133,37 @@ impl Take {
         Self {
             rate,
             samples: samples.into_boxed_slice(),
+            other: Box::default(),
+            blend: 0.0,
             recorded: 0,
             played: 0,
             playing: false,
             peak: 0.0,
         }
+    }
+
+    /// A full take of two versions of the same interleaved stereo sound.
+    /// `None` when they differ in length or are longer than a check may be.
+    pub fn of(rate: u32, first: Vec<f32>, second: Vec<f32>) -> Option<Self> {
+        let frames = first.len() / ENGINE_CHANNELS;
+        let most = f64::from(rate) * f64::from(MAX_SECONDS) + 1.0;
+        if frames == 0
+            || first.len() != second.len()
+            || !first.len().is_multiple_of(ENGINE_CHANNELS)
+            || frames as f64 > most
+        {
+            return None;
+        }
+        Some(Self {
+            rate,
+            samples: first.into_boxed_slice(),
+            other: second.into_boxed_slice(),
+            blend: 0.0,
+            recorded: frames,
+            played: 0,
+            playing: false,
+            peak: 0.0,
+        })
     }
 
     pub fn rate(&self) -> u32 {
@@ -193,14 +226,20 @@ impl Take {
     }
 
     /// Fills the interleaved stereo `out` with the next part of the take, and
-    /// silence past its end. Returns false, leaving `out` alone, when the take
-    /// is not playing. Real-time safe.
-    pub fn play(&mut self, out: &mut [f32]) -> bool {
+    /// silence past its end; from its second version, if it has one, with
+    /// `second`. Returns false, leaving `out` alone, when the take is not
+    /// playing. Real-time safe.
+    pub fn play(&mut self, out: &mut [f32], second: bool) -> bool {
         if !self.playing {
             return false;
         }
         let frames = self.frames();
         let fade = ((self.rate * FADE_MS / 1000) as usize).max(1);
+        let target = f32::from(u8::from(second && !self.other.is_empty()));
+        let step = 1.0 / fade as f32;
+        if self.played == 0 {
+            self.blend = target;
+        }
         for frame in out.as_chunks_mut::<2>().0 {
             if self.played >= frames {
                 *frame = [0.0, 0.0];
@@ -209,8 +248,15 @@ impl Take {
             let left = frames - self.played;
             let envelope = (self.played.min(left - 1) as f32 / fade as f32).min(1.0);
             let at = self.played * ENGINE_CHANNELS;
-            frame[0] = self.samples[at] * envelope;
-            frame[1] = self.samples[at + 1] * envelope;
+            self.blend += (target - self.blend).clamp(-step, step);
+            for (side, slot) in frame.iter_mut().enumerate() {
+                let first = self.samples[at + side];
+                let sound = match self.other.get(at + side) {
+                    Some(other) => first + (other - first) * self.blend,
+                    None => first,
+                };
+                *slot = sound * envelope;
+            }
             self.played += 1;
         }
         true
@@ -261,7 +307,7 @@ mod tests {
         take.record(&[0.5; 200]);
         assert!(!take.start_playing(), "still recording");
         let mut out = [7.0f32; 8];
-        assert!(!take.play(&mut out));
+        assert!(!take.play(&mut out, false));
         assert_eq!(out, [7.0; 8], "untouched while not playing");
     }
 
@@ -273,18 +319,40 @@ mod tests {
         assert!(take.start_playing());
         assert!(!take.start_playing(), "already playing");
         let mut out = vec![1.0f32; 2 * 600];
-        assert!(take.play(&mut out));
+        assert!(take.play(&mut out, false));
         assert_eq!(out[0], 0.0, "fades in");
         assert!(out[2] > 0.0 && out[2] < 0.5);
         assert_eq!(out[2 * 100], 0.5);
         assert_eq!(take.played(), 600);
         assert!(!take.finished());
         let mut out = vec![1.0f32; 2 * 600];
-        assert!(take.play(&mut out));
+        assert!(take.play(&mut out, false));
         assert_eq!(out[2 * 300], 0.5);
         assert_eq!(out[2 * 399], 0.0, "fades out to the last frame");
         assert!(out[2 * 400..].iter().all(|&s| s == 0.0), "then silence");
         assert!(take.finished());
+    }
+
+    #[test]
+    fn two_versions_switch_in_place_without_a_jump() {
+        let rate = 1_000;
+        assert!(Take::of(rate, vec![0.1; 8], vec![0.1; 6]).is_none());
+        assert!(Take::of(rate, vec![], vec![]).is_none());
+        assert!(Take::of(rate, vec![0.0; 62_000 * 2], vec![0.0; 62_000 * 2]).is_none());
+        let mut take = Take::of(rate, vec![0.2; 2_000], vec![0.6; 2_000]).unwrap();
+        assert!(take.is_full(), "there is nothing to record");
+        assert!(take.start_playing());
+        let mut out = [0.0f32; 200];
+        assert!(take.play(&mut out, false));
+        assert_eq!(out[199], 0.2);
+        assert!(take.play(&mut out, true));
+        let largest = out
+            .windows(3)
+            .map(|w| (w[2] - w[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(largest < 0.09, "a jump of {largest}");
+        assert!((out[199] - 0.6).abs() < 1e-6);
+        assert_eq!(take.played(), 200, "it keeps its place");
     }
 
     #[test]

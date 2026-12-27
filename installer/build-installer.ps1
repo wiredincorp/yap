@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     1. Unless -SkipBuild: runs ../build.ps1 -Configuration Release (engine + app + tests).
-    2. Copies yap.exe and yap-engine.exe to dist\stage.
+    2. Copies yap.exe, yap-engine.exe and yap-mcp.exe to dist\stage.
     3. Compiles installer\yap.iss with Inno Setup's ISCC.exe.
 
     The installer does not install the kernel driver, bundle a vendor cable or
@@ -63,15 +63,15 @@ if (-not $SkipBuild) {
 Write-Host "`n== Installer: stage yap $version ==" -ForegroundColor Cyan
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null
-foreach ($name in 'yap.exe', 'yap-engine.exe') {
+foreach ($name in 'yap.exe', 'yap-engine.exe', 'yap-mcp.exe') {
     $built = Join-Path $repo "target\release\$name"
     if (-not (Test-Path $built)) { throw "$built not found. Run ./build.ps1 -Configuration Release first." }
-    # Both must come from this version's build.
+    # All must come from this version's build.
     $productVersion = (Get-Item $built).VersionInfo.ProductVersion
     if ($name -eq 'yap.exe' -and $productVersion -ne $version) { throw "$name is version '$productVersion', not $version. Rebuild it." }
     Copy-Item $built $stage
 }
-Write-Host "Staged yap.exe and yap-engine.exe into $stage"
+Write-Host "Staged yap.exe, yap-engine.exe and yap-mcp.exe into $stage"
 
 if ($StageOnly) { return }
 

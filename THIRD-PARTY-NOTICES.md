@@ -80,6 +80,24 @@ Regenerate the list with:
 cargo tree -p micchain-engine -e normal --target x86_64-pc-windows-msvc --prefix none --format "{p} | {l}"
 ```
 
+## Optional MCP server (`yap-mcp.exe`)
+
+Not part of a release yet. It links the engine's crates above and these:
+
+| Crate | License |
+|---|---|
+| [rmcp, rmcp-macros](https://github.com/modelcontextprotocol/rust-sdk) 3.17.0 (Model Context Protocol) | Apache-2.0 |
+| async-trait, atomic-waker, base64, bitflags, block-buffer, cmov, const-oid, crc32fast, crypto-common, ctutils, digest, displaydoc, equivalent, fdeflate, flate2, form_urlencoded, futures and its parts, hashbrown, hmac, http, httparse, httpdate, hybrid-array, ident_case, idna, idna_adapter, indexmap, mime, native-tls, percent-encoding, png, ref-cast, ref-cast-impl, serde_derive_internals, serde_path_to_error, serde_urlencoded, sha2, sse-stream, stable_deref_trait, thiserror, thiserror-impl, typenum, url, utf8_iter, utf_types, uuid | MIT OR Apache-2.0 |
+| axum, axum-core, darling, darling_core, darling_macro, http-body, http-body-util, hyper, hyper-util, schannel, schemars, schemars_derive, slab, strsim, synstructure, tokio-native-tls, tokio-stream, tokio-util, tower, tower-layer, tower-service, tracing, tracing-attributes, tracing-core, try-lock, want | MIT |
+| icu_collections, icu_locale_core, icu_normalizer, icu_normalizer_data, icu_properties, icu_properties_data, icu_provider, litemap, potential_utf, tinystr, writeable, yoke, yoke-derive, zerofrom, zerofrom-derive, zerotrie, zerovec, zerovec-derive | Unicode-3.0 |
+| sync_wrapper, unicode-general-category | Apache-2.0 |
+| matchit | MIT AND BSD-3-Clause |
+| ryu | Apache-2.0 OR BSL-1.0 |
+| unicode-normalization | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| jiff, jiff-core | Unlicense OR MIT |
+| miniz_oxide, tinyvec | MIT OR Zlib OR Apache-2.0 |
+| adler2 | 0BSD OR MIT OR Apache-2.0 |
+
 ## Windows app (`yap.exe`)
 
 The app is Rust, built with [GPUI](https://www.gpui.rs) (Zed Industries,
@@ -108,6 +126,13 @@ run `python tools/app-licenses.py`, which rewrites both.
 <!-- /app crates -->
 
 The WinUI app in `app/` is no longer built or shipped.
+
+## Service icons
+
+The icons in `assets/services` show which app a button is for. The drawings come
+from [LobeHub Icons](https://github.com/lobehub/lobe-icons) (MIT) and, for VS Code,
+[Simple Icons](https://github.com/simple-icons/simple-icons) 11 (CC0-1.0). The names
+and logos are trademarks of their owners, who have no part in yap.
 
 ## VST3 discovery and synthetic processing probe
 
