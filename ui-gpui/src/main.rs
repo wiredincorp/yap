@@ -165,6 +165,10 @@ fn parse_args() -> (Launch, Option<(f32, f32)>, bool) {
             _ => {}
         }
     }
+    // The page has nothing to show without a service.
+    if launch.tab == MainTab::Community && launch.community.is_none() {
+        launch.tab = MainTab::Mic;
+    }
     (launch, window, unseen)
 }
 
