@@ -1,0 +1,65 @@
+// The service behind yap's community presets: one Worker and one D1 database
+// of its own. docs/COMMUNITY-PRESETS.md says how to set it up.
+//
+// As it stands here nothing can be published by accident: there is no
+// database_id, and without WorkOS's client ID nobody can write.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "yap-community",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "build": { "command": "node dev/rules.mjs", "watch_dir": "../community/src" },
+  // Lists and presets anyone may see are answered from Cloudflare's cache for
+  // CACHE_SECONDS, without running the Worker or asking the database.
+  "cache": { "enabled": true },
+  "workers_dev": false,
+  "preview_urls": false,
+  // No bodies, addresses or tokens are logged; see src/index.ts.
+  "observability": { "enabled": true, "head_sampling_rate": 0.1, "logs": { "invocation_logs": false } },
+  "triggers": { "crons": ["17 3 * * *"] },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "yap-community", "database_id": "", "migrations_dir": "migrations" }
+  ],
+  // Per place of Cloudflare's, and roughly. What has to be exact is counted in D1.
+  "ratelimits": [
+    { "name": "GUESTS", "namespace_id": "7101", "simple": { "limit": 120, "period": 60 } },
+    { "name": "SIGN_INS", "namespace_id": "7102", "simple": { "limit": 30, "period": 60 } },
+    { "name": "WRITES", "namespace_id": "7103", "simple": { "limit": 60, "period": 60 } }
+  ],
+  "vars": {
+    "PLACE": "production",
+    // Turns off everything that writes, should costs or abuse run away.
+    "READ_ONLY": "",
+    "CACHE_SECONDS": "60",
+    "WORKOS_API": "https://api.workos.com",
+    "WORKOS_CLIENT_ID": "",
+    // An email address people can write to, about what was taken down or should be.
+    // Everyone sees it. Without it nobody can sign in.
+    "CONTACT": ""
+  },
+  // Secrets, set with "wrangler secret put": WORKOS_API_KEY and
+  // WORKOS_WEBHOOK_SECRET. Without either nobody can sign in.
+  "env": {
+    // Everything on this PC, with dev/workos.mjs in WorkOS's place. The
+    // Worker answers only to 127.0.0.1 with this.
+    "local": {
+      "name": "yap-community-local",
+      "d1_databases": [
+        { "binding": "DB", "database_name": "yap-community-local", "database_id": "local", "migrations_dir": "migrations" }
+      ],
+      "ratelimits": [
+        { "name": "GUESTS", "namespace_id": "7101", "simple": { "limit": 120, "period": 60 } },
+        { "name": "SIGN_INS", "namespace_id": "7102", "simple": { "limit": 30, "period": 60 } },
+        { "name": "WRITES", "namespace_id": "7103", "simple": { "limit": 60, "period": 60 } }
+      ],
+      "vars": {
+        "PLACE": "local",
+        "READ_ONLY": "",
+        "CACHE_SECONDS": "0",
+        "WORKOS_API": "http://127.0.0.1:8799",
+        "WORKOS_CLIENT_ID": "client_local",
+        "CONTACT": "help@example.com"
+      }
+    }
+  }
+}

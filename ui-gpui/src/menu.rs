@@ -16,6 +16,7 @@ use crate::app::{ChainTarget, EVERYTHING, Edit, EditTarget, MainTab, SettingsTab
 use crate::cable_install::{Offer, Purpose};
 use crate::cables;
 use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, PluginRef, Scale};
+use crate::community::CommunityAction;
 use crate::eq_editor::{EqEdit, EqSetting};
 use crate::footer::Module;
 use crate::hotkeys;
@@ -86,6 +87,11 @@ pub enum MenuKind {
     HotkeySound,
     /// A theme, and whether it is a light one.
     Theme(String, bool),
+    /// How community presets are ordered, and which there are.
+    CommunityView,
+    CommunityTag,
+    /// The effects to share.
+    CommunitySource,
 }
 
 /// The section of the cables other apps hear yap through.
@@ -179,6 +185,7 @@ pub enum Action {
     Theme(String, bool, ThemeEdit),
     RestoreTheme,
     ThemeStore,
+    Community(CommunityAction),
     ImportTheme,
     EditTheme,
     ResumePlugins(Option<String>),
@@ -572,6 +579,7 @@ impl YapApp {
 
     /// Puts a chain that comes with yap on the mic, in place of what is there.
     fn load_mic_chain(&mut self, chain: ChainConfig) {
+        self.keep_trial();
         self.mic_chain = chain;
         self.preset = None;
         self.prefs.set("Preset", Value::Null);
@@ -700,6 +708,9 @@ impl YapApp {
                 let more = Action::Settings(SettingsTab::Appearance);
                 items.push(item("More", "What each page is for", more).icon("icons/settings.svg"));
                 items
+            }
+            MenuKind::CommunityView | MenuKind::CommunityTag | MenuKind::CommunitySource => {
+                self.community_items(&menu.kind)
             }
             MenuKind::BoardView => {
                 let shown = self.board_view();
@@ -1417,6 +1428,10 @@ impl YapApp {
                 .icon("icons/appearance.svg"),
             item("Do", "Import a theme…", Action::ImportTheme).icon("icons/folder.svg"),
         ];
+        if self.community_from.is_some() {
+            let open = Action::Community(CommunityAction::Open);
+            items.push(item("Do", "Browse community presets", open).icon("icons/store.svg"));
+        }
         items.extend(
             self.pages()
                 .into_iter()
@@ -1691,6 +1706,7 @@ impl YapApp {
             Action::FixCable => self.fix_cable(),
             Action::StopCable => self.stop_cable(),
             Action::LoadPreset(name) => {
+                self.keep_trial();
                 self.engine
                     .request("preset.load", "presets.load", json!({ "name": name }));
                 self.prefs.set("Preset", json!(name));
@@ -1913,6 +1929,7 @@ impl YapApp {
             Action::Theme(theme, light, edit) => self.change_theme(&theme, light, edit, window, cx),
             Action::RestoreTheme => self.restore_theme(),
             Action::ThemeStore => self.open_theme_store(window),
+            Action::Community(action) => self.run_community(action, window, cx),
             Action::ImportTheme => self.choose_theme_files(cx),
             Action::EditTheme => {
                 let theme = self.theme();

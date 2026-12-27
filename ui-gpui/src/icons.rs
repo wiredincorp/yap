@@ -107,6 +107,7 @@ const I_TUNE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 
 const I_GEAR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="4.3" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><path d="M8 3.4V1.6M8 14.4V12.6M3.4 8H1.6M14.4 8H12.6M4.75 4.75L3.5 3.5M12.5 12.5L11.25 11.25M4.75 11.25L3.5 12.5M12.5 3.5L11.25 4.75" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>"##;
 const I_INFO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.1" fill="currentColor" fill-opacity="0.26" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.6V11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8" cy="5.1" r="1" fill="currentColor"/></svg>"##;
 const I_APPEARANCE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2A6 6 0 0 1 8 14Z" fill="currentColor"/></svg>"##;
+const I_STORE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 7.6V12.2A1.2 1.2 0 0 0 4.2 13.4H11.8A1.2 1.2 0 0 0 13 12.2V7.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.4 2.6H12.6L14.2 6A1.55 1.55 0 0 1 11.1 6.4A1.55 1.55 0 0 1 8 6.4A1.55 1.55 0 0 1 4.9 6.4A1.55 1.55 0 0 1 1.8 6Z" fill="currentColor" fill-opacity="0.26" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.6 13.2V10.4H9.4V13.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const I_UP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 13V3.4M4 7.2L8 3.2L12 7.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const I_DOWN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 3V12.6M4 8.8L8 12.8L12 8.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const I_COPY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M7 5.6H12A1.4 1.4 0 0 1 13.4 7V12A1.4 1.4 0 0 1 12 13.4H7A1.4 1.4 0 0 1 5.6 12V7A1.4 1.4 0 0 1 7 5.6Z" fill="currentColor" fill-opacity="0.26" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M10.4 2.6H4A1.4 1.4 0 0 0 2.6 4V10.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
@@ -199,6 +200,7 @@ impl AssetSource for YapAssets {
             "icons/gear.svg" => Some(I_GEAR),
             "icons/info.svg" => Some(I_INFO),
             "icons/appearance.svg" => Some(I_APPEARANCE),
+            "icons/store.svg" => Some(I_STORE),
             "icons/up.svg" => Some(I_UP),
             "icons/down.svg" => Some(I_DOWN),
             "icons/copy.svg" => Some(I_COPY),

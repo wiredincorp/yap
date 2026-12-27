@@ -3119,7 +3119,7 @@ dependencies = [
 
 [[package]]
 name = "micchain-core"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "deep-filter-rt",
  "ndarray",
@@ -3135,7 +3135,7 @@ dependencies = [
 
 [[package]]
 name = "micchain-engine"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "cc",
  "micchain-core",
@@ -3146,6 +3146,7 @@ dependencies = [
  "vst3",
  "windows 0.62.2",
  "windows-numerics 0.3.1",
+ "yap-community",
  "yap-voice",
 ]
 
@@ -7235,15 +7236,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
 
 [[package]]
+name = "yap-community"
+version = "1.10.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "yap-eq-design",
+]
+
+[[package]]
+name = "yap-community-wasm"
+version = "1.10.0"
+dependencies = [
+ "yap-community",
+]
+
+[[package]]
 name = "yap-eq-design"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "yap-gpui"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -7256,12 +7274,13 @@ dependencies = [
  "serde_json",
  "sha2",
  "windows 0.62.2",
+ "yap-community",
  "yap-eq-design",
 ]
 
 [[package]]
 name = "yap-mcp"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "axum",
  "base64",
@@ -7290,11 +7309,11 @@ dependencies = [
 
 [[package]]
 name = "yap-tune"
-version = "1.9.1"
+version = "1.10.0"
 
 [[package]]
 name = "yap-voice"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "micchain-core",
  "png",
@@ -7305,7 +7324,7 @@ dependencies = [
 
 [[package]]
 name = "yap-vst3-crash-fixture"
-version = "1.9.1"
+version = "1.10.0"
 dependencies = [
  "vst3",
  "windows 0.62.2",

@@ -19,8 +19,8 @@ hmac = "0.13.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.13", features = ["client", "http1"] }
 hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
-micchain-core = { path = "../micchain-core", version = "1.9.1" }
-micchain-engine = { path = "../micchain-engine", version = "1.9.1" }
+micchain-core = { path = "../micchain-core", version = "1.10.0" }
+micchain-engine = { path = "../micchain-engine", version = "1.10.0" }
 native-tls = "0.2"
 rmcp = { version = "3.17.0", default-features = false, features = ["macros", "server", "transport-io", "transport-streamable-http-server"] }
 schemars = "1.2.3"
@@ -31,7 +31,7 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "
 tokio-native-tls = "0.3"
 url = "2.5.9"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Memory", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
-yap-voice = { path = "../voice", version = "1.9.1" }
+yap-voice = { path = "../voice", version = "1.10.0" }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }

@@ -6,9 +6,9 @@ for that. **Nothing in it has been run yet.**
 
 ## First, before anything leaves the PC
 
-Bong says which of these is true. No step below is run on a guess.
+The owner says which of these is true. No step below is run on a guess.
 
-- [x] Which web apps: ChatGPT, Claude and Muse (Bong, 2026-12-26).
+- [x] Which web apps: ChatGPT, Claude and Muse (2026-12-26).
 - [ ] Which is first, or whether to begin with a program on this PC (Claude Code, Codex, Cursor…).
 - [ ] For a web app, which plan, and whether **that account** shows a way to
       add a custom MCP server. Look for it; don't rely on a list of plans.
@@ -44,7 +44,7 @@ Automated, no network, made-up voices. All must pass on the commit to be tried.
 
 No tunnel, no web account. Best first try, with Claude Code or Codex.
 
-1. Bong connects it with the text from **Use yap in another app**.
+1. The owner connects it with the text from **Use yap in another app**.
 2. In **Tune my voice**: choose a file or record, **Show me**, **Send to my AI app**.
 3. In the app, in his own words: "I sent you something from yap."
 4. **Pass:** it calls `get_status` or `list_jobs`, then `get_job` with that ID,
@@ -56,10 +56,10 @@ No tunnel, no web account. Best first try, with Claude Code or Codex.
 
 ## Stage 2: a web app that asks
 
-Needs Bong at the PC for the sign-in number, and his yes to run `serve` with
+Needs the owner at the PC for the sign-in number, and their yes to run `serve` with
 the version under test. The running `mcp.yap.rip` is an older one without this.
 
-1. Bong adds `https://mcp.yap.rip/mcp` in his account and picks the number.
+1. The owner adds `https://mcp.yap.rip/mcp` in their account and picks the number.
 2. As in stage 1, from step 2.
 3. **Pass:** all of stage 1, and
    - `history.jsonl` names the app for each change,
@@ -69,11 +69,11 @@ the version under test. The running `mcp.yap.rip` is an older one without this.
 
 ## Stage 3: a web app that is told
 
-Only if stage 2 passed, the account has events, and Bong says yes to
+Only if stage 2 passed, the account has events, and the owner says yes to
 `serve --events`.
 
 1. In the app, ask to be told when yap has an analysis. A window on the PC
-   shows where messages would go. Bong checks that it is the app's own address.
+   shows where messages would go. The owner checks that it is the app's own address.
 2. `yap-mcp send-analysis demo.wav polishedRap --to chatgpt`, with a made-up voice.
 3. **Pass:** the chat reacts by itself within a minute, exactly once.
 4. **Pass:** without `--to`, nothing arrives.

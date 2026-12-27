@@ -58,6 +58,20 @@ impl YapApp {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Value, &mut Context<Self>) + 'static,
     ) {
+        self.ask_engine_or(method, params, cx, |this, answer, cx| match answer {
+            Ok(value) => then(this, value, cx),
+            Err(error) => this.say(error),
+        });
+    }
+
+    /// Calls the engine and runs `then` with its answer or what went wrong.
+    pub fn ask_engine_or(
+        &self,
+        method: &str,
+        params: Value,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<Value, String>, &mut Context<Self>) + 'static,
+    ) {
         let answer = self.engine.call_async(method, params);
         let wait = cx
             .background_executor()
@@ -65,11 +79,8 @@ impl YapApp {
         cx.spawn(async move |this, cx| {
             let result = wait.await;
             let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(Ok(value)) => then(this, value, cx),
-                    Ok(Err(error)) => this.say(error),
-                    Err(_) => this.say("The engine did not answer."),
-                }
+                let silent = |_| Err("The engine did not answer.".into());
+                then(this, result.unwrap_or_else(silent), cx);
                 cx.notify();
             });
         })
@@ -189,6 +200,11 @@ impl YapApp {
         let mut taken = self.presets.clone();
         for path in paths {
             let document = std::fs::read_to_string(path).unwrap_or_default();
+            if self.community_from.is_some() && crate::community::is_package(&document) {
+                // From someone else: it is looked at first.
+                self.open_package(std::slice::from_ref(path));
+                continue;
+            }
             let Some(name) = name_in(&document).map(|name| free_name(name.trim(), &taken)) else {
                 self.say(format!("{} isn't a yap preset.", file_name(path)));
                 continue;

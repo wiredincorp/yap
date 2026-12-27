@@ -596,6 +596,9 @@ pub struct PluginEntry {
     pub vendor: String,
     #[serde(default)]
     pub sub_categories: String,
+    /// Empty in lists from before yap kept it.
+    #[serde(default)]
+    pub version: String,
 }
 
 /// One scanned file (plugin-scan-cache.json).
@@ -801,6 +804,7 @@ fn effects_in(bundle: &str, report: &Value) -> Vec<PluginEntry> {
                     vendor
                 },
                 sub_categories: text(class, "subCategories"),
+                version: text(class, "version"),
             }
         })
         .filter(|entry| {

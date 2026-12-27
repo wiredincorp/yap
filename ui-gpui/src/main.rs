@@ -11,6 +11,9 @@ mod backdrop;
 mod cable_install;
 mod cables;
 mod chain_types;
+mod community;
+mod community_api;
+mod community_page;
 mod controls;
 mod delay_card;
 mod effects;
@@ -90,6 +93,7 @@ fn parse_args() -> (Launch, Option<(f32, f32)>, bool) {
         settings: None,
         guide: None,
         update: None,
+        community: community_api::Backend::built_in(),
     };
     let mut window = None;
     let mut unseen = false;
@@ -121,6 +125,18 @@ fn parse_args() -> (Launch, Option<(f32, f32)>, bool) {
             "--ephemeral" => launch.ephemeral = true,
             // For tests of what other programs may ask of it.
             "--unseen" => unseen = true,
+            // Made-up community presets, or a service to test with. Without
+            // either there are none, unless this copy was built with a service.
+            "--community-demo" => launch.community = Some(community_api::Backend::Demo),
+            "--community-api" => {
+                let address = args.next().unwrap_or_default();
+                match community_api::Address::parse(&address) {
+                    Some(address) => {
+                        launch.community = Some(community_api::Backend::Http(address));
+                    }
+                    None => eprintln!("--community-api takes https://… or http://127.0.0.1:port"),
+                }
+            }
             "--light" => launch.theme = Some(ThemeMode::Light),
             "--theme" => launch.theme_id = args.next(),
             "--dark" => launch.theme = Some(ThemeMode::Dark),
@@ -138,6 +154,8 @@ fn parse_args() -> (Launch, Option<(f32, f32)>, bool) {
                     .find(|t| t.label().to_lowercase() == name)
                 {
                     launch.tab = tab;
+                } else if name == "community" {
+                    launch.tab = MainTab::Community;
                 }
                 launch.settings = SettingsTab::ALL
                     .into_iter()

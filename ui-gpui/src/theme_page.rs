@@ -67,7 +67,7 @@ impl ThemeStore {
     }
 }
 
-fn thousands(count: u64) -> String {
+pub fn thousands(count: u64) -> String {
     match count {
         0..1000 => count.to_string(),
         1000..1_000_000 => format!("{:.0}k", count as f64 / 1e3),

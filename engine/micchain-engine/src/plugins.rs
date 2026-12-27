@@ -17,6 +17,8 @@ pub struct ClassInfo {
     /// Empty when the factory does not report them.
     pub sub_categories: String,
     pub vendor: String,
+    /// As the plugin writes it, such as `1.6.9.0`.
+    pub version: String,
 }
 
 #[derive(Serialize)]
@@ -90,6 +92,7 @@ pub fn inspect(path: &Path) -> Result<Inspection, String> {
                     category: text(&extended.category),
                     sub_categories: text(&extended.subCategories),
                     vendor: text(&extended.vendor),
+                    version: text(&extended.version),
                 });
                 continue;
             }
@@ -101,6 +104,7 @@ pub fn inspect(path: &Path) -> Result<Inspection, String> {
                     category: text(&class.category),
                     sub_categories: String::new(),
                     vendor: String::new(),
+                    version: String::new(),
                 });
             }
         }
