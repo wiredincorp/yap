@@ -866,6 +866,8 @@ mod tests {
         assert!(folder.join("track.wav").is_file());
         board.remove("b");
         assert!(!folder.join("track.wav").exists());
+        // The list of sounds is written on a thread of its own.
+        flush();
         fs::remove_dir_all(folder).unwrap();
     }
 
