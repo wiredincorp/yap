@@ -17,12 +17,12 @@ function walkFiles(dir: string): string[] {
 }
 
 describe('release fallback and selection', () => {
-  test('fallback pins verified v1.9.1 release asset', () => {
-    expect(VERSION).toBe('1.9.1');
+  test('fallback pins verified v1.10.0 release asset', () => {
+    expect(VERSION).toBe('1.10a');
     expect(DOWNLOAD_URL).toBe(
-      `${GITHUB_URL}/releases/download/v1.9.1/yap-setup-1.9.1-x64-unsigned.exe`,
+      `${GITHUB_URL}/releases/download/v1.10.0/yap-setup-1.10.0-x64-unsigned.exe`,
     );
-    expect(SPECS.find(([k]) => k === 'Version')?.[1]).toBe('1.9.1');
+    expect(SPECS.find(([k]) => k === 'Version')?.[1]).toBe('1.10a');
   });
 
   test('pickRelease skips drafts, ignores foreign URLs, and selects newest installer', () => {

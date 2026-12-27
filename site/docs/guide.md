@@ -24,6 +24,7 @@ To hear how you sound to others, press `Ctrl+K` and choose **Sound check**. It r
 
 Press `Ctrl+1` for **Mic**. Open **Presets** and pick a starting point such as **Clean voice**, **Podcast** or **Game chat**.
 
+- **Let yap suggest them:** choose **Tune my voice**, record 12 seconds or choose a file, and say how you want to sound. Switch between **Now** and **Tuned**, then apply it. One press brings your old effects back.
 - **Add:** choose **Add effect** for a built-in effect or a VST2 or VST3 plugin.
 - **Reorder:** drag an effect up or down.
 - **Remove:** pull it sideways.
