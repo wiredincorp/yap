@@ -19,10 +19,19 @@ for Windows 11.
 **Version 1.10.0** · Windows 11 x64 · MIT OR Apache-2.0 · by [wired-in](https://wiredin.dev)
 
 > [!NOTE]
-> 1.10.0 is yap's first **stable** release. Found a bug or have an idea?
+> Found a bug or have an idea?
 > [Tell us](https://github.com/wiredincorp/yap/issues).
 
-## New in 1.10.0
+## New in 1.10
+
+- **Tune my voice.** Record 12 seconds and say how it should sound. yap measures it on your
+  PC, suggests effects and lets you compare before you apply them.
+- **Works with AI apps, if you want.** Claude Code, Codex, Cursor and other apps on your PC can
+  look at your setup and change it when you say yes. Off unless you tick it in setup:
+  [`docs/MCP.md`](docs/MCP.md).
+- **Safer presets.** Plugins in a preset are checked every time you pick it.
+
+## New in 1.9.1
 
 - **Tune.** Keeps your voice on the right notes, live, from natural to robot. Its code is
   open: [`engine/tune`](engine/tune).
@@ -34,7 +43,6 @@ for Windows 11.
 - **Trim a sound again any time.** The soundboard can keep the full track.
 
 ## New in 1.9
-
 
 - **Apps are heard once.** yap knows where each app plays and leaves its own copy out
   there, so nothing doubles in your headphones or in your virtual mic.
