@@ -2,15 +2,18 @@
 
 // Shown until GitHub says which release is newest (see release.ts), and whenever it can't.
 // It must name a published release, so its installer link works.
-export const VERSION = '1.9.1';
+export const VERSION = '1.10a';
+
+// The same release's full number, which its tag and installer carry.
+const NUMBER = '1.10.0';
 
 export const WIREDIN_URL = 'https://wiredin.dev';
 
 // Where people who aren't on Windows are sent, and where releases and issues live.
 export const GITHUB_URL = 'https://github.com/wiredincorp/yap';
 
-// The installer attached to the GitHub release tagged v<VERSION>.
-export const DOWNLOAD_URL = `${GITHUB_URL}/releases/download/v${VERSION}/yap-setup-${VERSION}-x64-unsigned.exe`;
+// The installer attached to the GitHub release tagged v<NUMBER>.
+export const DOWNLOAD_URL = `${GITHUB_URL}/releases/download/v${NUMBER}/yap-setup-${NUMBER}-x64-unsigned.exe`;
 
 export const ISSUES_URL = `${GITHUB_URL}/issues`;
 

@@ -3,9 +3,9 @@ import { m } from 'motion/react';
 const EASE = [0.16, 1, 0.3, 1] as const;
 
 const POINTS = [
-  { value: 'Tune', label: 'Right on the note', note: 'Live pitch correction, from natural to robot, and its code is open' },
-  { value: '6', label: 'Vocal chains', note: 'Made from the new reverb, delay, doubler and saturation' },
-  { value: '5 ms', label: 'To hear yourself', note: 'Through an EVO 8’s own ASIO driver, where Windows took 39' },
+  { value: '12 s', label: 'Of your voice', note: 'Record it or choose a file, and yap suggests the effects' },
+  { value: '5', label: 'Ways to sound', note: 'Clear, warm and close, soft and intimate, polished rap or open singing' },
+  { value: '0', label: 'Recordings sent', note: 'yap listens on your PC and deletes the recording when you close the page' },
 ];
 
 /** What the newest version changed: three facts and the rest, with the short film about the app. */
@@ -13,11 +13,11 @@ export function Release() {
   return (
     <section id="new" className="bg-paper px-5 py-24 md:px-10 md:py-40">
       <div className="mx-auto max-w-[1400px]">
-        <p className="label text-ink/60">02 · New in 1.9.1</p>
+        <p className="label text-ink/60">02 · New in 1.10a</p>
         <h2 className="display mt-5 text-[16vw] md:text-[7vw] lg:text-[6.5rem]">
-          Sing in
+          Tune
           <br />
-          <span className="text-ink/50">tune.</span>
+          <span className="text-ink/50">my voice.</span>
         </h2>
 
         <m.video
@@ -47,8 +47,8 @@ export function Release() {
         </dl>
 
         <p className="mt-10 max-w-2xl text-[17px] leading-snug text-ink/70 md:text-[20px]">
-          This is yap's first stable release. Every effect has a page of its own with a picture you drag, and a trimmed
-          sound can keep its full track. Themes come from{' '}
+          Hear yourself now and tuned, then keep it or go back. AI apps on your PC, such as Claude Code and Codex, can
+          help with your sound too, if you choose that in setup. Themes come from{' '}
           <a href="https://open-vsx.org" className="underline">
             Open VSX
           </a>
