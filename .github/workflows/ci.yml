@@ -15,23 +15,11 @@
 name: CI
 
 # A branch is built once, by its pull request; for one without, start this by
-# hand. The site and the docs are not part of the app (CHANGELOG.md is).
+# hand. The job `changes` leaves out what a change can't affect.
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'site/**'
-      - 'docs/**'
-      - README.md
-      - CONTRIBUTING.md
-      - AGENTS.md
   pull_request:
-    paths-ignore:
-      - 'site/**'
-      - 'docs/**'
-      - README.md
-      - CONTRIBUTING.md
-      - AGENTS.md
   workflow_dispatch:
 
 permissions:
@@ -49,8 +37,61 @@ env:
   INNO_SETUP_SHA256: 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0
 
 jobs:
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.files.outputs.app }}
+      site: ${{ steps.files.outputs.site }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 2
+
+      # Anything not named here builds the app: CHANGELOG.md is part of it, and
+      # a test reads docs/mcp. When the files can't be told, everything runs.
+      - id: files
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          app=true; site=true; files=
+          if [ "$EVENT" = pull_request ]; then
+            files=$(git diff --name-only HEAD^1 HEAD) || files=
+          elif [ "$EVENT" = push ] && git fetch --quiet --depth=1 origin "$BEFORE"; then
+            files=$(git diff --name-only "$BEFORE" HEAD) || files=
+          fi
+          if [ -n "$files" ]; then
+            echo "$files"
+            other=$(grep -vE '^(site/|docs/|(README|CONTRIBUTING|AGENTS)\.md$)' <<< "$files" || true)
+            [ -n "$other" ] || grep -q '^docs/mcp/' <<< "$files" || app=false
+            grep -qE '^(site/|\.github/workflows/)' <<< "$files" || site=false
+          fi
+          echo "app=$app" | tee -a "$GITHUB_OUTPUT"
+          echo "site=$site" | tee -a "$GITHUB_OUTPUT"
+
+  site:
+    name: Website
+    needs: changes
+    if: needs.changes.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - run: npm install --global bun@1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bun test
+
   checks:
     name: Format, lint, test and dependency policy
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -83,6 +124,8 @@ jobs:
 
   package:
     name: Build and package (Release)
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -90,6 +133,12 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      # An update only ever goes to a higher version.
+      - name: Compare the version with the published ones
+        run: ./installer/test-version.ps1
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Install Rust (stable, MSVC)
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -134,3 +183,30 @@ jobs:
           path: dist/yap-setup-*-x64-unsigned.exe
           if-no-files-found: error
           retention-days: 14
+
+  # The one check that main's rule asks for, by this name. It passes when every
+  # job above did, or was left out because nothing it covers changed.
+  result:
+    name: Build, test and package (Release)
+    needs: [changes, site, checks, package]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          APP: ${{ needs.changes.outputs.app }}
+          SITE: ${{ needs.changes.outputs.site }}
+          SITE_RESULT: ${{ needs.site.result }}
+          CHECKS_RESULT: ${{ needs.checks.result }}
+          PACKAGE_RESULT: ${{ needs.package.result }}
+        run: |
+          [ "$CHANGES" = success ] || { echo "What changed is not known: $CHANGES"; exit 1; }
+          held() { # name, whether it had to run, its result
+            local want=success; [ "$2" = false ] && want=skipped
+            echo "$1: $3"; [ "$3" = "$want" ] || { echo "$1 should be: $want"; exit 1; }
+          }
+          held Website "$SITE" "$SITE_RESULT"
+          held Checks "$APP" "$CHECKS_RESULT"
+          held Package "$APP" "$PACKAGE_RESULT"

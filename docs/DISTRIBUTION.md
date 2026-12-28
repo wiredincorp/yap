@@ -10,9 +10,13 @@ Signing, publisher identity, runtime redistribution and release terms are
 ## CI
 
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on
-`windows-latest` for every pull request, push to `main` and manual dispatch,
-unless only the site or the docs changed. A branch without a pull request is not
-built until you start the workflow for it. Two jobs run side by side.
+`windows-latest` for every pull request, push to `main` and manual dispatch. A
+branch without a pull request is not built until you start the workflow for it.
+Two jobs run side by side. Both are left out when only the site or the docs
+changed, and the website has a small job of its own.
+
+`main` requires one check, **Build, test and package (Release)**. It passes when
+every job did, or was rightly left out. Keep its name, or no pull request can merge.
 
 **Checks:** `./build.ps1 -Check -Deny`, the same script as a local build:
 `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` and `cargo deny
@@ -160,14 +164,18 @@ If `ISCC.exe` is somewhere else, pass `-IsccPath <path>`. Without Inno Setup,
 - **1.9.1** is the first stable release. Its version has no suffix and its GitHub release is not
   marked as a pre-release, so both update channels offer it. Alphas after it need a higher
   version, such as 1.10.0-a.
+- **A pre-release comes before its stable version, never behind it.** After 1.10.0 the next one is
+  1.11.0-a, not 1.10.0-a: updates only go up, so nobody would get it. CI refuses such a version
+  ([test-version.ps1](../installer/test-version.ps1)). Everyone behind a stable release gets it, on
+  either channel. A copy with a pre-release that is ahead waits for a stable version above it.
 - **1.10.0** is shown as **1.10a**: in yap, the changelog, the installer and the release's title. It
   is a stable release, so the tag, the file name and Cargo keep 1.10.0; the updater would take a
   suffix for a pre-release. `SHOWN_VERSION` in `ui-gpui/src/update.rs` holds the shown name.
 
 ## Website and user guide
 
-The website selects the newest published GitHub release with an x64 installer,
-including pre-releases. After publishing, confirm that the installer is attached
+The website offers the highest stable GitHub release with an x64 installer. It
+offers a pre-release only when there is no stable one. After publishing, confirm that the installer is attached
 and update `VERSION` in [content.ts](../site/src/lib/content.ts). This is the
 fallback while GitHub responds or if the release lookup fails.
 

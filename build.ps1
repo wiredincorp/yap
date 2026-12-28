@@ -60,9 +60,6 @@ function Invoke-Step([string]$Name, [scriptblock]$Step) {
     if ($LASTEXITCODE -ne 0) { throw "$Name failed (exit code $LASTEXITCODE)." }
 }
 
-# What each worktree compiles itself. Everything else is a dependency.
-$members = 'yap-eq-design', 'yap-tune', 'micchain-core', 'micchain-engine', 'yap-vst3-crash-fixture', 'yap-gpui'
-
 # Cargo tells our crates in two worktrees apart only by file times. In a shared
 # folder it can therefore call another worktree's code up to date and hand out
 # its yap.exe. So when the worktree changes, our crates are cleaned first; the
@@ -78,6 +75,9 @@ function Use-SharedBuild {
     if ($last -eq $repo) { return }
     # No stamp while cleaning: stopped halfway, the next build cleans again.
     Remove-Item $stamp -ErrorAction SilentlyContinue
+    # What each worktree compiles itself. Everything else is a dependency.
+    $members = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages.name
+    if (-not $members) { throw 'cargo did not list the packages of this worktree.' }
     $packages = $members | ForEach-Object { '-p'; $_ }
     foreach ($name in 'dev', 'release', 'release-test') {
         # An empty target folder keeps cargo off this worktree's finished yap.exe,
@@ -93,7 +93,7 @@ function Use-SharedBuild {
 # Cargo hard-links the built files, and Windows does not replace a file that
 # runs under any of its names. As copies, a running yap holds up only its own worktree.
 function Copy-BuiltFiles([string]$Folder) {
-    foreach ($name in 'yap.exe', 'yap-engine.exe', 'yap_crash_fixture.dll') {
+    foreach ($name in 'yap.exe', 'yap-engine.exe', 'yap-mcp.exe', 'yap_crash_fixture.dll') {
         $file = Join-Path $Folder $name
         if (-not (Test-Path $file)) { continue }
         Copy-Item $file "$file.new"

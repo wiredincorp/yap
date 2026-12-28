@@ -40,7 +40,7 @@ wildcards = "deny"
 # Who may use what: the app talks to the engine over the pipe and links none of
 # it, and the engine draws nothing with the app's toolkit.
 deny = [
-    { crate = "micchain-core", wrappers = ["micchain-engine"] },
+    { crate = "micchain-core", wrappers = ["micchain-engine", "yap-voice", "yap-mcp"] },
     { crate = "vst3", wrappers = ["micchain-engine", "yap-vst3-crash-fixture"] },
     { crate = "gpui", wrappers = ["yap-gpui", "gpui_platform", "gpui_platform_windows", "gpui_renderer_d3d11"] },
 ]
