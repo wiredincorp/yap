@@ -77,7 +77,7 @@ To verify the settings in the [dashboard](https://dashboard.workos.com), follow 
    browser. **Don't copy an API key.** On a PC none is needed.
 5. In the test window, choose **Ctrl+K → Browse community presets → Yours → Sign in**.
 
-On this Windows PC, local workerd lost HTTPS connections to WorkOS. For staging,
+On Windows, local workerd can lose its HTTPS connections to WorkOS. For staging,
 Wrangler sends discovery, public-key lookup and token exchange through Node's
 HTTPS client. Only the expected methods and exact WorkOS URLs are allowed.
 The Worker still checks the token. The production Worker does not use this adapter.

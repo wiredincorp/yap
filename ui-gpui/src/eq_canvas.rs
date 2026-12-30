@@ -375,7 +375,7 @@ pub fn render_eq_canvas(
             // A cut runs on below the range, and lines end just outside.
             window.with_content_mask(Some(ContentMask { bounds: graph }), |window| {
                 eq.paint_spectra(graph, palette, window);
-                eq.paint_grid(graph, &plot, palette, window);
+                eq.paint_ground(graph, &plot, palette, window);
                 eq.paint_curves(graph, &plot, palette, window);
             });
             eq.paint_bands(&plot, palette, window);
@@ -442,8 +442,9 @@ impl EqGraph {
         }
     }
 
-    /// Dots at round frequencies and levels, and a line at 0 dB.
-    fn paint_grid(&self, graph: Bounds<Pixels>, plot: &Plot, p: Palette, window: &mut Window) {
+    /// The line at 0 dB, and what the sound cannot carry. The scales at the
+    /// edges say the rest, so nothing else is behind the curves.
+    fn paint_ground(&self, graph: Bounds<Pixels>, plot: &Plot, p: Palette, window: &mut Window) {
         // What the sound cannot carry at its rate.
         let top = self.rate * 0.5;
         if top < MAX_FREQ {
@@ -456,20 +457,6 @@ impl EqGraph {
             size(graph.size.width, px(1.0)),
         );
         window.paint_quad(fill(zero, p.text_primary.opacity(0.28)));
-        let round = [10.0, 100.0, 1000.0, 10_000.0]
-            .into_iter()
-            .flat_map(|decade| (1..10).map(move |step| decade * f64::from(step)))
-            .filter(|hz| (MIN_FREQ..=MAX_FREQ).contains(hz));
-        for hz in round {
-            let labelled = GRID_HZ.iter().any(|(label, _)| *label == hz);
-            let x = plot.x(hz);
-            for step in (-6..=6).filter(|step| *step != 0) {
-                let y = plot.y(f64::from(self.range) * f64::from(step) / 6.0);
-                let strong = labelled && step % 2 == 0;
-                let ink = p.text_primary.opacity(if strong { 0.38 } else { 0.15 });
-                paint_dot(point(x, y), if strong { 1.0 } else { 0.75 }, ink, window);
-            }
-        }
     }
 
     fn moved(&self, index: usize) -> f32 {

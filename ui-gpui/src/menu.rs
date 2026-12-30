@@ -17,6 +17,7 @@ use crate::cable_install::{Offer, Purpose};
 use crate::cables;
 use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, PluginRef, Scale};
 use crate::community::CommunityAction;
+use crate::device_page::Part;
 use crate::eq_editor::{EqEdit, EqSetting};
 use crate::footer::Module;
 use crate::hotkeys;
@@ -26,6 +27,7 @@ use crate::ipc::AudioDeviceInfo;
 use crate::levels::LevelStyle;
 use crate::mixer::MixerView;
 use crate::mixes::MAX_MIXES;
+use crate::motion;
 use crate::plugins::{Field, Library, PluginGroup, View};
 use crate::presets::{STARTERS, VOCAL_CHAINS, new_effect, starter, vocal_chain};
 use crate::scale::{dp, pick, px, title_height};
@@ -55,7 +57,6 @@ pub enum MenuKind {
     TuneKey(ChainTarget, usize),
     MonitorDevice,
     HeadphoneSource,
-    HeadphoneOutput,
     /// What else the mixer can show: quiet apps, another input, a mix.
     MixerAdd,
     /// How the mixer is laid out.
@@ -218,6 +219,8 @@ pub enum Action {
     /// Whether keys are written as DJs do: 8A for A minor.
     Camelot(bool),
     SearchAutoEq,
+    /// The page with the microphone, the headphones and the virtual mic.
+    Devices,
     PasteEq,
     OpenEq,
     AdvancedEq,
@@ -804,23 +807,6 @@ impl YapApp {
                 ));
                 items
             }
-            MenuKind::HeadphoneOutput => {
-                let used = self.headphone_route().ok();
-                self.devices
-                    .iter()
-                    .filter(|d| d.flow == "render" && !cables::is_silent(d))
-                    .map(|d| {
-                        let (label, name) = cables::split_name(&d.name);
-                        item(
-                            "",
-                            label,
-                            Action::Headphones(json!({ "outputDeviceId": d.id })),
-                        )
-                        .detail(name)
-                        .checked(used.as_ref().is_some_and(|r| r.headphones.id == d.id))
-                    })
-                    .collect()
-            }
             MenuKind::SecondInput => {
                 let current = self.channel("input2").and_then(|c| c.device_id.clone());
                 self.devices
@@ -896,7 +882,11 @@ impl YapApp {
                             .checked(self.voice_page.is_some()),
                     );
                 }
-                items.extend(effect_choices(&self.library, &target, self.has_vocal_pack()));
+                items.extend(effect_choices(
+                    &self.library,
+                    &target,
+                    self.has_vocal_pack(),
+                ));
                 items
             }
             MenuKind::Effect(index) => self.effect_items(&target, *index),
@@ -1456,6 +1446,7 @@ impl YapApp {
             item("Do", "Search AutoEq headphones…", Action::SearchAutoEq)
                 .detail("Find and load a headphone EQ profile")
                 .icon("icons/headphones.svg"),
+            item("Do", "Choose microphone and headphones", Action::Devices).icon("icons/mic.svg"),
             item("Do", "Browse themes on Open VSX", Action::ThemeStore)
                 .icon("icons/appearance.svg"),
             item("Do", "Import a theme…", Action::ImportTheme).icon("icons/folder.svg"),
@@ -1686,7 +1677,9 @@ impl YapApp {
     pub fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let menu = self.menu.take();
         let anchor = menu.as_ref().map(|menu| menu.anchor.clone());
-        self.search = None;
+        if self.search.take().is_some() {
+            self.close_devices(true);
+        }
         let target = self.target();
         match action {
             Action::Configure(patch) => self.configure(patch),
@@ -1892,6 +1885,7 @@ impl YapApp {
             Action::SoundPicture(id) => self.choose_picture(id, cx),
             Action::PlainSound(id) => self.set_picture(&id, None),
             Action::SearchAutoEq => self.open_autoeq_picker(window, cx),
+            Action::Devices => self.open_devices(Part::Mic, window),
             Action::PasteEq => self.paste_eq(cx),
             Action::OpenEq => self.choose_eq(cx),
             Action::AdvancedEq => self.start_advanced_eq(),
@@ -2250,9 +2244,9 @@ impl YapApp {
         };
         // A small window has no room to look for an effect beside its chain.
         let full = searchable && self.compact;
-        let t = (menu.opened.elapsed().as_secs_f32() / 0.12).min(1.0);
+        let t = motion::progress(menu.opened, 0.12);
         self.animating |= t < 1.0;
-        let ease = 1.0 - (1.0 - t).powi(3);
+        let ease = motion::ease_out(t);
         let offset = (1.0 - ease) * 6.0;
         let y = if down {
             bottom + 4.0 - offset
@@ -2478,9 +2472,9 @@ impl YapApp {
         let viewport = window.viewport_size();
         let width = (dp(viewport.width) - 24.0).min(560.0);
         let height = (dp(viewport.height) - 90.0).min(460.0);
-        let t = (search.opened.elapsed().as_secs_f32() / 0.14).min(1.0);
+        let t = motion::progress(search.opened, 0.14);
         self.animating |= t < 1.0;
-        let ease = 1.0 - (1.0 - t).powi(3);
+        let ease = motion::ease_out(t);
         let mut list = div()
             .id("search-list")
             .size_full()

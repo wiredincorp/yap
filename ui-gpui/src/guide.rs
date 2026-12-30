@@ -12,6 +12,7 @@ use crate::controls::render_studio_meter;
 use crate::icons::icon;
 use crate::ipc::{LevelReading, SoundCheck};
 use crate::menu::{Action, MenuKind};
+use crate::motion;
 use crate::presets::STARTERS;
 use crate::scale::{dp, px};
 use crate::theme::Palette;
@@ -349,11 +350,10 @@ impl YapApp {
         let guide = self.guide.as_mut()?;
         guide.heard |= level > 0.35;
         let (step, forward) = (guide.step, guide.forward);
-        let opened = (guide.opened.elapsed().as_secs_f32() / 0.2).min(1.0);
-        let turned = (guide.turned.elapsed().as_secs_f32() / 0.2).min(1.0);
+        let opened = motion::progress(guide.opened, 0.2);
+        let turned = motion::progress(guide.turned, 0.2);
         self.animating |= opened < 1.0 || turned < 1.0;
-        let ease = |t: f32| 1.0 - (1.0 - t).powi(3);
-        let (shown, moved) = (ease(opened), ease(turned));
+        let (shown, moved) = (motion::ease_out(opened), motion::ease_out(turned));
         let slide = (1.0 - moved) * if forward { 16.0 } else { -16.0 };
 
         let page = match step {

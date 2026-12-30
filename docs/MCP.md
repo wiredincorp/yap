@@ -240,7 +240,7 @@ on disk, and is left until this was tried with ChatGPT. There is no replay.
 requests and menu actions, and whether an agent can do it. A test fails when
 yap gets something new that isn't in it, or it claims a tool there isn't.
 
-Of 52 capabilities: 36 have tools, 6 in part, 1 has none yet, 9 are left out on purpose.
+Of 53 capabilities: 36 have tools, 6 in part, 2 have none yet, 9 are left out on purpose.
 
 | Area | Has a tool | In part | Not yet | Left out on purpose |
 |---|---|---|---|---|
@@ -252,7 +252,7 @@ Of 52 capabilities: 36 have tools, 6 in part, 1 has none yet, 9 are left out on 
 | Devices | see devices and audio settings; choose microphone, output and monitor; start and stop the microphone path; gain, mute and monitoring; buffers, exclusive mode, delay presets and inputs; see virtual cables | ASIO driver |  | virtual cable |
 | Mixer | see channels and mixes; channel faders, mute and name; effects on a channel; groups and mixes; how the mixer looks |  |  | watch one channel's spectrum |
 | Apps | see apps, share them and set how loud yap takes them |  |  | where an app plays, and hiding apps |
-| Headphones | headphone effects and what plays through them |  |  |  |
+| Headphones | headphone effects and what plays through them |  | find a headphone preset in AutoEq's list |  |
 | Soundboard | stop all sounds; list pads, play one, volume | import, trim, rename, colour, picture, sort and delete pads |  | get a sound from a web page |
 | Hotkeys | set hotkeys |  |  |  |
 | App | pages, tabs and settings; themes |  |  | theme store, plugin and preset marketplace; updates, quitting, links, clipboard and files in Explorer |

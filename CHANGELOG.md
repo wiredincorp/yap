@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **Choose your devices on wheels.** Click your microphone or headphones at the bottom. The window
+  makes room for three wheels: your mic, your headphones and the virtual mic. Roll, flick or click
+  one, and yap switches once it rests.
+- **Set up your headphones there too.** Turn on effects for what you hear under the headphones. If
+  they need a virtual cable, yap gets it and turns the effects on when it is installed.
+- **Search AutoEq in yap.** On the Headphones page, **AutoEq › Search AutoEq** finds your headphones
+  among the profiles of [AutoEq](https://github.com/jaakkopasanen/AutoEq) and loads the one you pick.
+- **Turn off animations** under **Settings › Appearance**. Until you change it, yap does as Windows
+  does.
+- **A calmer EQ.** The dots behind the curves are gone, and the headphones' EQ has headphones as
+  its icon.
+- **One warning at a time.** A warning about your sound no longer shows in yap and in the corner of
+  the screen at once.
+- **The logo opens the page menu**, and **Tune my voice** moved into **Add effect**.
+
 ## 1.10a
 
 - **Tune my voice.** On the Mic page, record 12 seconds or choose a file and say how it should sound.

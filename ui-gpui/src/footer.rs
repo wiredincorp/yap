@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::app::{Drag, SettingsTab, YapApp};
 use crate::cables;
 use crate::controls::{Meter, render_studio_meter};
+use crate::device_page::Part;
 use crate::icons::icon;
 use crate::levels::{LevelStyle, Trace, render_classic, render_wave};
 use crate::menu::{Action, MenuKind};
@@ -868,7 +869,6 @@ impl YapApp {
             device
         };
         let (label, detail) = (label.to_owned(), detail.to_owned());
-        let open = self.menu.as_ref().is_some_and(|m| m.anchor == "phones");
         let named = wide >= 110.0;
         quiet("phones", p)
             .relative()
@@ -877,8 +877,6 @@ impl YapApp {
             .rounded(px(12.0))
             .gap_3()
             .when(named, |el| el.px_3())
-            .when(open, |el| el.bg(p.quiet_hover_bg))
-            .child(self.track("phones"))
             .child(icon("icons/headphones.svg", px(17.0), p.text_primary))
             .when(named, |el| {
                 el.child(
@@ -902,13 +900,8 @@ impl YapApp {
             .when(!named, |el| {
                 el.tooltip(move |_, cx| cx.new(|_| Tip("Your headphones".into(), p)).into())
             })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let kind = if effects {
-                    MenuKind::HeadphoneOutput
-                } else {
-                    MenuKind::MonitorDevice
-                };
-                this.open_menu(kind, "phones", window);
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_devices(Part::Headphones, window);
                 cx.notify();
             }))
     }
@@ -927,7 +920,6 @@ impl YapApp {
             Some(cable) => (cable.name.clone(), p.text_secondary),
             None => ("Choose a virtual mic".into(), p.amber),
         };
-        let open = self.menu.as_ref().is_some_and(|m| m.anchor == "input");
         div()
             .id(id("input"))
             .relative()
@@ -935,13 +927,11 @@ impl YapApp {
             .px_3()
             .rounded(px(12.0))
             // Part of the bar until it is touched.
-            .when(open, |el| el.bg(p.quiet_hover_bg))
             .hover(move |s| s.bg(p.quiet_hover_bg))
             .cursor_pointer()
             .flex()
             .items_center()
             .gap_3()
-            .child(self.track("input"))
             .child(icon("icons/mic.svg", px(17.0), p.text_primary))
             .child(
                 div()
@@ -969,7 +959,7 @@ impl YapApp {
             )
             .child(icon("icons/chevron-down.svg", px(12.0), p.text_secondary))
             .on_click(cx.listener(|this, _, window, cx| {
-                this.open_menu(MenuKind::Input, "input", window);
+                this.open_devices(Part::Mic, window);
                 cx.notify();
             }))
     }

@@ -18,6 +18,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::agent_page::AgentPage;
+use crate::autoeq;
 use crate::cable_install::{CableStatus, Installer};
 use crate::cables::{self, Cable};
 use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, EqBand, EqShape};
@@ -25,9 +26,11 @@ use crate::community::{Community, Field, Trial};
 use crate::community_api::Backend;
 use crate::controls::{Meter, SLIDER_INSET, peak_to_meter};
 use crate::delay_card::Delay;
+use crate::device_page::{DevicePage, WheelDrag};
 use crate::eq_editor::{EqDrag, EqView};
 use crate::footer::{FooterView, Module, ModuleDrag};
 use crate::guide::Guide;
+use crate::headphones::AutoEqPicker;
 use crate::hotkeys;
 use crate::icons::icon;
 use crate::ipc::{
@@ -35,13 +38,12 @@ use crate::ipc::{
     EngineClient, EngineEvent, EngineInfo, LevelReading, MeterSnapshot, SoundCheck, SoundPlaying,
     SoundboardState,
 };
-use crate::autoeq;
-use crate::headphones::AutoEqPicker;
 use crate::key_detector::KeyDetector;
 use crate::levels::{LevelStyle, Trace};
 use crate::link_page::LinkPage;
 use crate::menu::MenuKind;
 use crate::menu::{Action, Menu, Search};
+use crate::motion;
 use crate::new_input::NewInputs;
 use crate::plugin_host::PluginHost;
 use crate::plugins::Library;
@@ -186,6 +188,8 @@ pub enum Drag {
     Module(ModuleDrag),
     /// A field of the theme editor.
     Color(ColorPart),
+    /// One of the wheels with devices.
+    Wheel(WheelDrag),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -255,8 +259,8 @@ pub struct YapApp {
     pub tab: MainTab,
     pub settings_open: bool,
     pub settings_tab: SettingsTab,
-    page_at: Instant,
-    page_dir: f32,
+    pub page_at: Instant,
+    pub page_dir: f32,
     /// Values on their way to a target: pills, switches.
     glides: HashMap<String, f32>,
     pub dt: f32,
@@ -279,6 +283,8 @@ pub struct YapApp {
     pub theme_store: Option<ThemeStore>,
     pub autoeq_catalog: Option<Arc<Vec<autoeq::Entry>>>,
     pub autoeq_picker: Option<AutoEqPicker>,
+    /// The page the devices are chosen on, in place of all else.
+    pub device_page: Option<DevicePage>,
     pub link_page: Option<LinkPage>,
     pub agent_page: Option<AgentPage>,
     pub voice_page: Option<VoicePage>,
@@ -545,6 +551,7 @@ impl YapApp {
             theme_store: None,
             autoeq_catalog: None,
             autoeq_picker: None,
+            device_page: None,
             link_page: None,
             agent_page: None,
             voice_page: None,
@@ -673,6 +680,9 @@ impl YapApp {
     pub fn glide(&mut self, key: &str, target: f32) -> f32 {
         let step = 1.0 - (-self.dt / 0.050).exp();
         let value = self.glides.entry(key.to_owned()).or_insert(target);
+        if !motion::on() {
+            *value = target;
+        }
         *value += (target - *value) * step;
         if (target - *value).abs() < 0.003 {
             *value = target;
@@ -691,7 +701,7 @@ impl YapApp {
     /// How far the newly selected effect's editor has come in: its opacity
     /// and distance from its place.
     pub fn editor_turn(&mut self) -> (f32, f32) {
-        let t = (self.editor_at.elapsed().as_secs_f32() / 0.22).clamp(0.0, 1.0);
+        let t = motion::progress(self.editor_at, 0.22);
         self.animating |= t < 1.0;
         let ease = 1.0 - (1.0 - t).powi(4);
         (ease, (1.0 - ease) * 26.0 * self.editor_dir)
@@ -715,6 +725,7 @@ impl YapApp {
         self.menu = None;
         self.edit = None;
         self.capturing = None;
+        self.device_page = None;
     }
 
     pub fn show_tab(&mut self, tab: MainTab) {
@@ -724,6 +735,7 @@ impl YapApp {
             }
             self.enter_community();
         }
+        self.close_devices(true);
         if self.tab != tab || self.settings_open {
             self.turn_page(self.settings_open || tab as usize > self.tab as usize);
         }
@@ -738,6 +750,7 @@ impl YapApp {
     }
 
     pub fn show_settings(&mut self, tab: SettingsTab) {
+        self.close_devices(true);
         if self.settings_tab != tab {
             // Each page starts at its top.
             self.scrolls.remove("settings");
@@ -818,6 +831,9 @@ impl YapApp {
         if let Some(Drag::Module(drag)) = &mut self.drag {
             drag.cancelled = true;
             return;
+        }
+        if self.menu.is_none() && self.search.is_none() && self.device_page.is_some() {
+            return self.close_devices(false);
         }
         if self.menu.is_none() && self.theme_store.is_some() {
             return self.close_theme_store();
@@ -1612,6 +1628,7 @@ impl YapApp {
             Drag::Strip(drag) => drag.follow(position),
             Drag::Module(drag) => drag.follow(position),
             Drag::Color(part) => self.drag_color(*part, position),
+            Drag::Wheel(drag) => self.drag_wheel(drag, position),
         }
         self.drag = Some(drag);
     }
@@ -1650,6 +1667,7 @@ impl YapApp {
             Some(Drag::Row(drag)) => self.drop_row(drag),
             Some(Drag::Strip(drag)) => self.drop_strip(drag),
             Some(Drag::Module(drag)) => self.drop_module(&drag),
+            Some(Drag::Wheel(drag)) => self.drop_wheel(&drag),
             _ => {}
         }
     }
@@ -1827,6 +1845,10 @@ impl YapApp {
             self.on_menu_key(key, event, window, cx);
             return;
         }
+        if self.guide.is_none() && !modifiers.control && self.device_page.is_some() {
+            self.on_device_key(key);
+            return;
+        }
         if self.guide.is_some() {
             if key == "enter" {
                 self.guide_next();
@@ -1962,6 +1984,7 @@ impl YapApp {
         let on_page = !self.settings_open
             && self.tab == MainTab::Mic
             && self.voice_page.is_none()
+            && self.device_page.is_none()
             && (!self.compact || self.detail_open);
         let id = effect
             .filter(|e| on_page && e.kind == EffectKind::Plugin)
@@ -2126,8 +2149,9 @@ impl YapApp {
         };
         let update = self.render_update_button(cx, p);
         let updating = update.is_some();
-        let community = self.community_shown();
-        let back = self.settings_open || community;
+        let choosing = self.device_page.is_some();
+        let community = self.community_shown() && !choosing;
+        let back = self.settings_open || community || choosing;
         let room = if self.settings_open {
             SETTINGS_ROOM
         } else {
@@ -2164,7 +2188,9 @@ impl YapApp {
                         .child(icon("icons/back.svg", px(15.0), p.text_primary))
                         .children(self.community_leave_mark(p))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if this.settings_open {
+                            if this.device_page.is_some() {
+                                this.close_devices(true);
+                            } else if this.settings_open {
                                 this.close_settings();
                             } else {
                                 this.go_back();
@@ -2290,7 +2316,7 @@ impl YapApp {
         } else {
             "icons/win-max.svg"
         };
-        let tabs = (tabs_fit && !community).then(|| {
+        let tabs = (tabs_fit && !community && !choosing).then(|| {
             // In the middle of the window, or as near to it as the buttons at the right allow.
             let (all, buttons) = if settings_open {
                 (100.0 * SettingsTab::ALL.len() as f32, 184.0)
@@ -2306,7 +2332,7 @@ impl YapApp {
                 .items_center()
                 .child(self.render_tabs(cx, p))
         });
-        let menu = (!tabs_fit && !community).then(|| self.render_page_picker(cx, p));
+        let menu = (!tabs_fit && !community && !choosing).then(|| self.render_page_picker(cx, p));
         div()
             .h(px(title_height()))
             .flex_none()
@@ -2533,8 +2559,13 @@ impl YapApp {
     ) -> Option<impl IntoElement + use<>> {
         let (message, at) = self.toast.clone()?;
         let (age, left) = (at.elapsed().as_secs_f32(), 6.0 - at.elapsed().as_secs_f32());
-        self.animating |= age < 0.25 || left < 0.25;
-        let ease = 1.0 - (1.0 - (age.min(left) / 0.2).clamp(0.0, 1.0)).powi(3);
+        let moves = motion::on();
+        self.animating |= moves && (age < 0.25 || left < 0.25);
+        let ease = if moves {
+            motion::ease_out(age.min(left) / 0.2)
+        } else {
+            1.0
+        };
         let (label, action) = if self.undo.is_some() {
             ("Undo", Action::UndoRemove)
         } else if self.deleted_theme.is_some() {
@@ -2665,6 +2696,7 @@ impl Render for YapApp {
             self.apply_theme(window);
         }
         let p = self.palette();
+        motion::apply(self.prefs.get(motion::SETTING).and_then(Value::as_bool));
         crate::scale::apply(self.scale_choice(), window);
         let viewport = window.viewport_size();
         self.width = dp(viewport.width);
@@ -2673,14 +2705,16 @@ impl Render for YapApp {
         crate::scale::set_density(self.prefs.text("Lists"), self.width, dp(viewport.height));
         self.sync_plugin(window);
 
-        let t = (self.page_at.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0);
-        let ease = 1.0 - (1.0 - t).powi(3);
+        let t = motion::progress(self.page_at, 0.18);
+        let ease = motion::ease_out(t);
         let slide = (1.0 - ease) * 18.0 * self.page_dir;
         self.animating |= t < 1.0 || self.drag.is_some();
 
         // Page parts that are gone must not keep their place.
         self.anchors.borrow_mut().remove("plugin");
-        let body = if self.settings_open {
+        let body = if self.device_page.is_some() {
+            self.render_devices(cx, p)
+        } else if self.settings_open {
             self.render_settings(window, cx, p).into_any_element()
         } else {
             match self.tab {
@@ -2696,7 +2730,10 @@ impl Render for YapApp {
         let toast = self.render_toast(cx, p);
         let new_input = self.render_new_input(cx, p);
         let warning = self.render_warning(cx, p);
-        let footer = self.render_footer(cx, p, dp(viewport.width));
+        let footer = self
+            .device_page
+            .is_none()
+            .then(|| self.render_footer(cx, p, dp(viewport.width)));
         let guide = self.render_guide(window, cx, p);
         let theme_editor = self.render_theme_editor(cx, p);
         let theme_store = self.render_theme_store(window, cx, p);
@@ -2832,7 +2869,7 @@ impl Render for YapApp {
                 )
                 .children(banner)
                 .children(trial)
-                .child(footer)
+                .children(footer)
                 .children(delay_card)
                 .children(guide)
                 .children(theme_store)

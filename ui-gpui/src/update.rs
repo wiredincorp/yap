@@ -676,7 +676,11 @@ mod tests {
         // Both change together, and the installer takes its name from the changelog.
         assert_eq!((VERSION, SHOWN_VERSION), ("1.10.0", "1.10a"));
         assert_eq!(SHOWN_NAME, format!("yap {SHOWN_VERSION}"));
-        assert_eq!(whats_new(crate::settings::CHANGELOG).0, SHOWN_VERSION);
+        // What is written down for the next version stands above it.
+        let changelog = crate::settings::CHANGELOG.replace("\r\n", "\n");
+        let mut versions = changelog.lines().filter_map(|l| l.strip_prefix("## "));
+        let newest = versions.find(|version| *version != "Unreleased");
+        assert_eq!(newest, Some(SHOWN_VERSION));
     }
 
     #[test]

@@ -13,8 +13,7 @@ use crate::update::curl;
 pub const REPO: &str = "https://github.com/jaakkopasanen/AutoEq";
 const INDEX_URL: &str =
     "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/INDEX.md";
-const RAW_RESULTS: &str =
-    "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/";
+const RAW_RESULTS: &str = "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/";
 
 /// One headphone profile from AutoEq's index.
 #[derive(Debug, Clone, PartialEq)]
@@ -145,13 +144,7 @@ pub fn search<'a>(entries: &'a [Entry], query: &str, limit: usize) -> (Vec<&'a E
             .collect()
     };
     let total = matched.len();
-    if words.is_empty() {
-        matched.sort_by(|a, b| {
-            source_rank(&a.source)
-                .cmp(&source_rank(&b.source))
-                .then_with(|| a.name_lower.cmp(&b.name_lower))
-        });
-    } else {
+    if !words.is_empty() {
         let match_tier = |entry: &Entry| -> u8 {
             if entry.name_lower == trimmed {
                 0
@@ -180,7 +173,9 @@ pub fn fetch_index() -> Result<Vec<Entry>, String> {
     let bytes = curl(&["--max-time", "25", "--max-filesize", "4000000", INDEX_URL])
         .map_err(|_| "AutoEq can't be reached right now.".to_owned())?;
     let text = String::from_utf8_lossy(&bytes);
-    let entries = parse_index(&text);
+    let mut entries = parse_index(&text);
+    // The best known first, which is how all of them are shown.
+    entries.sort_by_cached_key(|entry| (source_rank(&entry.source), entry.name_lower.clone()));
     if entries.is_empty() {
         return Err("AutoEq's list looked empty. Try again later.".to_owned());
     }

@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    Context, ExternalPaths, FontWeight, MouseButton, PathPromptOptions, Window, div, prelude::*,
+    AnyElement, Context, Div, ExternalPaths, FontWeight, Hsla, MouseButton, PathPromptOptions,
+    Stateful, Window, div, prelude::*,
 };
 use serde_json::{Value, json};
 
@@ -14,6 +15,7 @@ use crate::autoeq;
 use crate::cable_install::{NOTICE, Offer, Progress, Purpose};
 use crate::cables::{self, Route};
 use crate::chain_types::{EffectConfig, EffectKind, EqBand, EqShape};
+use crate::device_page::Part;
 use crate::icons::icon;
 use crate::ipc::AudioDeviceInfo;
 use crate::menu::{Action, MenuKind};
@@ -52,6 +54,44 @@ impl AutoEqPicker {
         self.query = query.to_owned();
         self.selected = 0;
     }
+}
+
+/// How the headphone effects are doing.
+struct PathState {
+    status: String,
+    ink: Hsla,
+    fix: Option<PathFix>,
+    headphones: String,
+    /// The cable the sound takes, when there is a way through.
+    carrier: Option<String>,
+    works: bool,
+    needs_cable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathFix {
+    /// Devices that work together.
+    Route,
+    /// Windows plays somewhere else.
+    Windows,
+}
+
+impl PathFix {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Route => "Fix routing",
+            Self::Windows => "Route Windows audio here",
+        }
+    }
+}
+
+/// The way to a cable for the headphones.
+struct CableSetup {
+    button: AnyElement,
+    /// How getting it is going.
+    progress: Option<String>,
+    /// The one to get; none when there is one to turn on.
+    offer: Option<Offer>,
 }
 
 impl YapApp {
@@ -165,7 +205,9 @@ impl YapApp {
             picker.loading = true;
             picker.error = None;
         }
-        let work = cx.background_executor().spawn(async { autoeq::fetch_index() });
+        let work = cx
+            .background_executor()
+            .spawn(async { autoeq::fetch_index() });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -236,10 +278,7 @@ impl YapApp {
         picker.selected = if down {
             (picker.selected + 1) % found.len()
         } else {
-            picker
-                .selected
-                .checked_sub(1)
-                .unwrap_or(found.len() - 1)
+            picker.selected.checked_sub(1).unwrap_or(found.len() - 1)
         };
     }
 
@@ -311,13 +350,11 @@ impl YapApp {
 
         let mut list = div().flex().flex_col().gap(px(6.0));
         if loading {
-            list = list.child(
-                div()
-                    .p_6()
-                    .flex()
-                    .justify_center()
-                    .child(text("Loading AutoEq catalog…", 12.5, p.text_secondary)),
-            );
+            list = list.child(div().p_6().flex().justify_center().child(text(
+                "Loading AutoEq catalog…",
+                12.5,
+                p.text_secondary,
+            )));
         } else if let Some(problem) = error {
             list = list.child(
                 div()
@@ -327,21 +364,21 @@ impl YapApp {
                     .items_center()
                     .gap_3()
                     .child(text(problem, 12.5, p.text_secondary).text_center())
-                    .child(button("autoeq-retry", p).child("Try again").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.load_autoeq_catalog(cx);
-                            cx.notify();
-                        }),
-                    )),
+                    .child(
+                        button("autoeq-retry", p)
+                            .child("Try again")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.load_autoeq_catalog(cx);
+                                cx.notify();
+                            })),
+                    ),
             );
         } else if matches.is_empty() {
-            list = list.child(
-                div()
-                    .p_6()
-                    .flex()
-                    .justify_center()
-                    .child(text("No headphones matched.", 12.5, p.text_secondary)),
-            );
+            list = list.child(div().p_6().flex().justify_center().child(text(
+                "No headphones matched.",
+                12.5,
+                p.text_secondary,
+            )));
         } else {
             for (index, entry) in matches.iter().enumerate() {
                 let entry_owned = (*entry).clone();
@@ -398,16 +435,10 @@ impl YapApp {
                                         .items_center()
                                         .gap(px(6.0))
                                         .child(
-                                            title(entry.name.clone(), 13.0, p)
-                                                .min_w_0()
-                                                .truncate(),
+                                            title(entry.name.clone(), 13.0, p).min_w_0().truncate(),
                                         )
                                         .when(is_loaded, |el| {
-                                            el.child(icon(
-                                                "icons/check.svg",
-                                                px(13.0),
-                                                p.accent,
-                                            ))
+                                            el.child(icon("icons/check.svg", px(13.0), p.accent))
                                         }),
                                 )
                                 .child(
@@ -416,9 +447,7 @@ impl YapApp {
                                         .items_center()
                                         .gap_1()
                                         .child(
-                                            text(meta, 11.0, p.text_tertiary)
-                                                .min_w_0()
-                                                .truncate(),
+                                            text(meta, 11.0, p.text_tertiary).min_w_0().truncate(),
                                         )
                                         .child(
                                             quiet(id(format!("autoeq-src {index}")), p)
@@ -427,11 +456,7 @@ impl YapApp {
                                                 .flex_none()
                                                 .gap(px(4.0))
                                                 .child(text("Source", 11.0, p.accent))
-                                                .child(icon(
-                                                    "icons/popout.svg",
-                                                    px(10.0),
-                                                    p.accent,
-                                                ))
+                                                .child(icon("icons/popout.svg", px(10.0), p.accent))
                                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                     cx.stop_propagation();
                                                 })
@@ -446,20 +471,14 @@ impl YapApp {
                 );
             }
             if total > matches.len() {
-                list = list.child(
-                    div()
-                        .py_2()
-                        .flex()
-                        .justify_center()
-                        .child(text(
-                            format!(
-                                "Showing first {} of {total}. Keep typing to narrow down.",
-                                matches.len()
-                            ),
-                            11.5,
-                            p.text_tertiary,
-                        )),
-                );
+                list = list.child(div().py_2().flex().justify_center().child(text(
+                    format!(
+                        "Showing first {} of {total}. Keep typing to narrow down.",
+                        matches.len()
+                    ),
+                    11.5,
+                    p.text_tertiary,
+                )));
             }
         }
 
@@ -617,8 +636,10 @@ impl YapApp {
         let loaded = index
             .filter(|_| advanced)
             .and_then(|i| self.hp_chain.effects[i].label.clone());
-        let can_turn_on =
-            advanced && index.is_some() && !self.audio.settings.headphones.enabled && self.headphone_route().is_ok();
+        let can_turn_on = advanced
+            && index.is_some()
+            && !self.audio.settings.headphones.enabled
+            && self.headphone_route().is_ok();
         let import = self.picker("import-eq", MenuKind::ImportEq, None, "AutoEq", cx, p);
         let header =
             div()
@@ -778,7 +799,12 @@ impl YapApp {
         cables::headphone_route(
             &self.devices,
             settings.headphones.source_device_id.as_deref(),
-            settings.headphones.output_device_id.as_deref(),
+            // Until some are chosen, those the user hears themselves in.
+            settings
+                .headphones
+                .output_device_id
+                .as_deref()
+                .or(settings.monitor_device_id.as_deref()),
             settings.render_device_id.as_deref(),
         )
     }
@@ -849,10 +875,9 @@ impl YapApp {
         }
     }
 
-    /// On or off, and which headphones. How the sound gets there is worked
-    /// out, and only shown.
-    fn render_path(&mut self, cx: &mut Context<Self>, p: Palette) -> impl IntoElement + use<> {
-        let settings = self.audio.settings.headphones.clone();
+    /// How the headphone effects are doing, and what would put them right.
+    fn path_state(&self, p: Palette) -> PathState {
+        let settings = &self.audio.settings.headphones;
         let state = self.audio.headphones.clone().unwrap_or_default();
         let route = self.headphone_route();
         let label = |device: &AudioDeviceInfo| cables::split_name(&device.name).0.to_owned();
@@ -902,10 +927,7 @@ impl YapApp {
                 p.amber,
             ),
             Ok(_) if bypassed => (
-                format!(
-                    "Windows plays to {} instead",
-                    windows.unwrap_or_default()
-                ),
+                format!("Windows plays to {} instead", windows.unwrap_or_default()),
                 p.amber,
             ),
             Ok(_) => ("Effects on for everything you hear".into(), p.accent),
@@ -913,104 +935,222 @@ impl YapApp {
         let fix = if route.is_err() {
             None
         } else if astray {
-            Some("Fix routing")
+            Some(PathFix::Route)
         } else if bypassed && state.error.is_none() {
-            Some("Route Windows audio here")
+            Some(PathFix::Windows)
         } else {
             None
         };
         let (headphones, carrier) = match &route {
-            Ok(route) => (label(&route.headphones), Some(carrier_label(&route.carrier))),
+            Ok(route) => (
+                label(&route.headphones),
+                Some(carrier_label(&route.carrier)),
+            ),
             Err(_) => (
                 self.device_name("render", settings.output_device_id.as_deref()),
                 None,
             ),
         };
-        let needs_cable = route.is_err()
-            && self
-                .devices
-                .iter()
-                .any(|d| d.flow == "render" && !cables::is_silent(d));
-        let disabled_cable = needs_cable
-            .then(|| self.disabled_headphone_cable())
-            .flatten();
-        let next_offer = if needs_cable && disabled_cable.is_none() {
-            let offers = self.cable_offers();
-            Some(offers.first().copied().unwrap_or(Offer::VbCableMore))
-        } else {
-            None
+        PathState {
+            status,
+            ink,
+            fix,
+            headphones,
+            carrier,
+            works: route.is_ok(),
+            needs_cable: route.is_err()
+                && self
+                    .devices
+                    .iter()
+                    .any(|d| d.flow == "render" && !cables::is_silent(d)),
+        }
+    }
+
+    fn fix_path(&mut self, fix: PathFix) {
+        if fix == PathFix::Route {
+            return self.use_headphone_route();
+        }
+        // Windows is asked again even if it was before.
+        let headphones = &mut self.audio.settings.headphones;
+        let was_on = std::mem::replace(&mut headphones.route_windows_output, true);
+        for on in [false, true].into_iter().skip(usize::from(!was_on)) {
+            self.engine
+                .send_fire_and_forget("headphones.configure", json!({ "routeWindowsOutput": on }));
+        }
+    }
+
+    fn render_path_fix(
+        &self,
+        fix: PathFix,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> impl IntoElement + use<> {
+        accent_button("hp-fix", p)
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(fix.label())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.fix_path(fix);
+                cx.notify();
+            }))
+    }
+
+    /// Gets the headphones the cable they need, and what there is to know
+    /// about that one.
+    fn render_cable_setup(&self, cx: &mut Context<Self>, p: Palette) -> CableSetup {
+        if let Some((name, playback_id)) = self.disabled_headphone_cable() {
+            let button = accent_button("hp-enable-cable", p)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!("Enable {name}"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.engine.request(
+                        "cable.prepared",
+                        "cables.prepare",
+                        json!({ "playbackId": playback_id }),
+                    );
+                    this.say(format!("Enabling {name}…"));
+                    cx.notify();
+                }));
+            return CableSetup {
+                button: button.into_any_element(),
+                progress: None,
+                offer: None,
+            };
+        }
+        let offer = self.cable_offers().first().copied();
+        let offer = offer.unwrap_or(Offer::VbCableMore);
+        let progress = self.cable_installer.progress();
+        let ours = offer == Offer::VbCable;
+        let busy = ours && matches!(progress, Progress::Downloading | Progress::Installing);
+        let label = match (offer, progress) {
+            (Offer::VbCable, Progress::Downloading) => "Downloading VB-CABLE…",
+            (Offer::VbCable, Progress::Installing) => "Finish VB-CABLE setup…",
+            (Offer::VbCable, Progress::Installed) => "Open VB-CABLE setup again",
+            (Offer::VbCable, _) => "Install VB-CABLE (free)",
+            (Offer::VirtualAudioCable, _) => "Get Virtual Audio Cable Lite (free)",
+            (Offer::VbCableMore, _) => "Get VB-CABLE A+B",
         };
-        let mic_uses_cable = self.cable_in_use().is_some();
-        let is_open = |anchor: &str| self.menu.as_ref().is_some_and(|m| m.anchor == anchor);
-        let (open, source_open) = (is_open("hp-output"), is_open("hp-source"));
-        let switch = route.is_ok().then(|| {
-            self.switch("headphones", settings.enabled, cx, p, |this, on| {
-                if on {
-                    this.use_headphone_route();
+        let told = ours && !matches!(progress, Progress::Idle);
+        let button = accent_button("hp-install-cable", p)
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(busy, |el| el.opacity(0.75))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.get_cable(offer, Purpose::Headphones, cx);
+                this.say(if ours {
+                    "Opening VB-CABLE setup. Once installed, yap turns headphone effects on automatically."
                 } else {
-                    this.stop_headphone_effects();
-                }
-            })
-        });
-        let setup_card = needs_cable.then(|| {
+                    "Once the virtual cable is installed, yap picks it up automatically."
+                });
+                cx.notify();
+            }));
+        CableSetup {
+            button: button.into_any_element(),
+            progress: told.then(|| self.offer_detail(offer)),
+            offer: Some(offer),
+        }
+    }
+
+    /// What goes through the effects, and the cable it takes.
+    fn path_scope(&self) -> &'static str {
+        let headphones = &self.audio.settings.headphones;
+        let untouched = !headphones.enabled && headphones.source_device_id.is_none();
+        if headphones.route_windows_output || untouched {
+            "All Windows audio"
+        } else {
+            "Selected apps only"
+        }
+    }
+
+    fn render_path_switch(&mut self, cx: &mut Context<Self>, p: Palette) -> Stateful<Div> {
+        let on = self.audio.settings.headphones.enabled;
+        self.switch("headphones", on, cx, p, |this, on| {
+            if on {
+                this.use_headphone_route();
+            } else {
+                this.stop_headphone_effects();
+            }
+        })
+    }
+
+    /// The headphone effects under the headphones on the page for devices:
+    /// how they are doing, and all it takes to set them up.
+    pub fn render_headphone_setup(&mut self, cx: &mut Context<Self>, p: Palette) -> Div {
+        let state = self.path_state(p);
+        let foot = div().flex().flex_col().items_center().gap_2();
+        let says = |line: String, ink| {
+            text(line, 11.5, ink)
+                .max_w(px(230.0))
+                .text_center()
+                .line_height(px(15.0))
+        };
+        if state.needs_cable {
+            let setup = self.render_cable_setup(cx, p);
+            let why = setup.progress.unwrap_or_else(|| {
+                "Effects on what you hear need a virtual cable of their own.".into()
+            });
+            return foot
+                .child(says(why, p.text_secondary))
+                .child(setup.button)
+                .when(setup.offer == Some(Offer::VbCable), |el| {
+                    el.child(source_link(
+                        "By VB-Audio",
+                        "https://vb-audio.com/Cable/".into(),
+                        p,
+                    ))
+                });
+        }
+        if !state.works {
+            return foot.child(says(state.status, state.ink));
+        }
+        let switch = self.render_path_switch(cx, p);
+        foot.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(text("Effects on what you hear", 12.5, p.text_primary))
+                .child(switch),
+        )
+        .child(match state.fix {
+            Some(fix) => div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .child(says(state.status, state.ink))
+                .child(self.render_path_fix(fix, cx, p)),
+            None => div().child(
+                quiet("device-source", p)
+                    .relative()
+                    .h(px(26.0))
+                    .px_2()
+                    .gap(px(5.0))
+                    .child(self.track("device-source"))
+                    .child(text(self.path_scope(), 11.5, p.text_secondary))
+                    .child(icon("icons/chevron-down.svg", px(9.0), p.text_tertiary))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_menu(MenuKind::HeadphoneSource, "device-source", window);
+                        cx.notify();
+                    })),
+            ),
+        })
+    }
+
+    /// On or off, and which headphones. How the sound gets there is worked
+    /// out, and only shown.
+    fn render_path(&mut self, cx: &mut Context<Self>, p: Palette) -> impl IntoElement + use<> {
+        let state = self.path_state(p);
+        let enabled = self.audio.settings.headphones.enabled;
+        let mic_uses_cable = self.cable_in_use().is_some();
+        let source_open = self.menu.as_ref().is_some_and(|m| m.anchor == "hp-source");
+        let switch = state.works.then(|| self.render_path_switch(cx, p));
+        let setup_card = state.needs_cable.then(|| {
             let why = if mic_uses_cable {
                 "Your mic already uses one virtual cable. Headphone effects need a separate cable so Windows can pass sound through yap first."
             } else {
                 "Headphone effects need one free virtual cable so Windows can pass sound through yap before your headphones."
             };
-            let action = if let Some((cable_name, playback_id)) = disabled_cable.clone() {
-                accent_button("hp-enable-cable", p)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Enable {cable_name}"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.engine.request(
-                            "cable.prepared",
-                            "cables.prepare",
-                            json!({ "playbackId": playback_id }),
-                        );
-                        this.say(format!("Enabling {cable_name}…"));
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            } else if let Some(offer) = next_offer {
-                let busy = offer == Offer::VbCable
-                    && matches!(
-                        self.cable_installer.progress(),
-                        Progress::Downloading | Progress::Installing
-                    );
-                let cta = match (offer, self.cable_installer.progress()) {
-                    (Offer::VbCable, Progress::Downloading) => "Downloading VB-CABLE…".to_owned(),
-                    (Offer::VbCable, Progress::Installing) => "Finish VB-CABLE setup…".to_owned(),
-                    (Offer::VbCable, Progress::Installed) => "Open VB-CABLE setup again".to_owned(),
-                    (Offer::VbCable, _) => "Install VB-CABLE (free)".to_owned(),
-                    (Offer::VirtualAudioCable, _) => "Get Virtual Audio Cable Lite (free)".to_owned(),
-                    (Offer::VbCableMore, _) => "Get VB-CABLE A+B".to_owned(),
-                };
-                accent_button("hp-install-cable", p)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(busy, |el| el.opacity(0.75))
-                    .child(cta)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.get_cable(offer, Purpose::Headphones, cx);
-                        if offer == Offer::VbCable {
-                            this.say(
-                                "Opening VB-CABLE setup. Once installed, yap turns headphone effects on automatically.",
-                            );
-                        } else {
-                            this.say("Once the virtual cable is installed, yap picks it up automatically.");
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            } else {
-                div().into_any_element()
-            };
-            let progress_note = next_offer.and_then(|offer| {
-                let detail = self.offer_detail(offer);
-                (offer == Offer::VbCable
-                    && !matches!(self.cable_installer.progress(), Progress::Idle))
-                .then_some(detail)
-            });
+            let setup = self.render_cable_setup(cx, p);
             div()
                 .p_3()
                 .rounded(px(12.0))
@@ -1020,9 +1160,9 @@ impl YapApp {
                 .gap_2()
                 .child(title("1-step headphone setup", 12.5, p))
                 .child(text(why, 11.5, p.text_secondary))
-                .child(action)
-                .children(progress_note.map(|note| text(note, 11.5, p.accent)))
-                .when(next_offer == Some(Offer::VbCable), |el| {
+                .child(setup.button)
+                .children(setup.progress.map(|note| text(note, 11.5, p.accent)))
+                .when(setup.offer == Some(Offer::VbCable), |el| {
                     el.child(text(NOTICE, 10.5, p.text_tertiary))
                 })
         });
@@ -1050,16 +1190,10 @@ impl YapApp {
                             .rounded(px(12.0))
                             .px_2()
                             .gap_3()
-                            .when(open, |el| el.bg(p.quiet_hover_bg))
-                            .child(self.track("hp-output"))
                             .child(icon(
                                 "icons/headphones.svg",
                                 px(17.0),
-                                if settings.enabled {
-                                    p.accent
-                                } else {
-                                    p.text_secondary
-                                },
+                                if enabled { p.accent } else { p.text_secondary },
                             ))
                             .child(
                                 div()
@@ -1071,7 +1205,9 @@ impl YapApp {
                                             .items_center()
                                             .gap(px(6.0))
                                             .child(
-                                                title(headphones, 13.5, p).min_w_0().truncate(),
+                                                title(state.headphones, 13.5, p)
+                                                    .min_w_0()
+                                                    .truncate(),
                                             )
                                             .child(icon(
                                                 "icons/chevron-down.svg",
@@ -1079,41 +1215,17 @@ impl YapApp {
                                                 p.text_tertiary,
                                             )),
                                     )
-                                    .child(text(status, 11.5, ink)),
+                                    .child(text(state.status, 11.5, state.ink)),
                             )
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_menu(MenuKind::HeadphoneOutput, "hp-output", window);
+                                this.open_devices(Part::Headphones, window);
                                 cx.notify();
                             })),
                     )
                     .children(switch),
             )
             .children(setup_card)
-            .children(fix.map(|label| {
-                accent_button("hp-fix", p)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if astray {
-                            this.use_headphone_route();
-                        } else {
-                            // Re-trigger Windows default switch even if already enabled.
-                            let was_on = this.audio.settings.headphones.route_windows_output;
-                            this.audio.settings.headphones.route_windows_output = true;
-                            if was_on {
-                                this.engine.send_fire_and_forget(
-                                    "headphones.configure",
-                                    json!({ "routeWindowsOutput": false }),
-                                );
-                            }
-                            this.engine.send_fire_and_forget(
-                                "headphones.configure",
-                                json!({ "routeWindowsOutput": true }),
-                            );
-                        }
-                        cx.notify();
-                    }))
-            }))
+            .children(state.fix.map(|fix| self.render_path_fix(fix, cx, p)))
             .child(
                 div()
                     .pl_2()
@@ -1124,14 +1236,8 @@ impl YapApp {
                     .child(self.slider(ValueId::HeadphoneGain, cx, p).flex_1())
                     .child(self.value_chip(&ValueId::HeadphoneGain, 12.0, cx, p)),
             )
-            .children(carrier.map(|name| {
-                let all_audio = settings.route_windows_output
-                    || (!settings.enabled && settings.source_device_id.is_none());
-                let scope = if all_audio {
-                    "All Windows audio"
-                } else {
-                    "Selected apps only"
-                };
+            .children(state.carrier.map(|name| {
+                let scope = self.path_scope();
                 quiet("hp-source", p)
                     .relative()
                     .h(px(30.0))
