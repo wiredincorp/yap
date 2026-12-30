@@ -111,8 +111,9 @@ changelog.
 ![The Headphones tab with a seven-band equalizer](assets/screenshots/yap-headphones.png)
 
 - Tune everything you hear: music, games, calls and your own voice.
-- Use five simple sliders, the full equalizer, or an
-  [AutoEq](https://github.com/jaakkopasanen/AutoEq) tuning made for your headphones.
+- Use five simple sliders, the full equalizer, or a preset for your headphones: search more
+  than 6,000 models from [AutoEq](https://github.com/jaakkopasanen/AutoEq) in the app, and
+  scroll to switch between yours.
 - Needs a spare virtual cable. yap picks the route and says when something is off.
 
 ### Mixer

@@ -89,9 +89,11 @@ Every app has its own strip. Once you share it, it also has its own mute and eff
 
 ![Headphones beside the five sliders of Quick.](/guide/headphones.svg)
 
-Press `Ctrl+2` and turn on **Headphone effects** to tune everything you hear. This needs a second virtual cable, one your mic doesn't use. yap picks the route and shows a button if something needs fixing.
+Press `Ctrl+2` and click the curve beside your headphones at the bottom to tune everything you hear. This needs a second virtual cable, one your mic doesn't use. yap picks the route and says at the bottom if something needs fixing. Your headphones and their volume are there too, and clicking your headphones opens the device wheels.
 
-**Quick** gives you five sliders. **Advanced** opens the full EQ. **AutoEq** loads a tuning made for your headphones from text or a file.
+**Quick** gives you five sliders. **Advanced** opens the full EQ.
+
+To correct your headphones, open the dropdown at the top right and type what they are called. The presets come from [AutoEq](https://github.com/jaakkopasanen/AutoEq); you can also paste one or choose a file. The ones you used stay in the dropdown. Scroll over it to switch between them.
 
 ## Hotkeys
 

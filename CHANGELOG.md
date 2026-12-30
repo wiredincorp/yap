@@ -7,14 +7,20 @@
   one, and yap switches once it rests.
 - **Set up your headphones there too.** Turn on effects for what you hear under the headphones. If
   they need a virtual cable, yap gets it and turns the effects on when it is installed.
-- **Search AutoEq in yap.** On the Headphones page, **AutoEq › Search AutoEq** finds your headphones
-  among the profiles of [AutoEq](https://github.com/jaakkopasanen/AutoEq) and loads the one you pick.
+- **Presets for your headphones, right in yap.** On the Headphones page, open the dropdown and type
+  what your headphones are called. yap gets the preset from
+  [AutoEq](https://github.com/jaakkopasanen/AutoEq), which has more than 6,000 models, and applies
+  it. Your presets stay in the dropdown: scroll over it to switch between them without opening it.
+- **The footer follows the page.** On the Headphones page, your headphones and their volume take
+  the place of the microphone and its levels, so the page itself is all EQ and effects.
+- **Quieter buttons.** Mute, Hear yourself and the headphone effects switch in the footer are now
+  icons that change colour.
 - **Turn off animations** under **Settings › Appearance**. Until you change it, yap does as Windows
   does.
 - **A calmer EQ.** The dots behind the curves are gone, and the headphones' EQ has headphones as
   its icon.
-- **One warning at a time.** A warning about your sound no longer shows in yap and in the corner of
-  the screen at once.
+- **Echo warnings show once.** Warnings about your sound now appear only in the popup at the corner
+  of the screen, never in yap at the same time.
 - **The logo opens the page menu**, and **Tune my voice** moved into **Add effect**.
 
 ## 1.10a

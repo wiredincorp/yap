@@ -7,9 +7,9 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, FontWeight, IntoElement, Render, Stateful, Task,
-    WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, div, point, prelude::*, size,
+    App, Bounds, Context, Div, FontWeight, IntoElement, Render, Stateful, Task, WeakEntity, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
+    prelude::*, size,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -408,8 +408,10 @@ pub struct Warnings {
     later: HashSet<String>,
     /// When each was last fixed.
     fixed: HashMap<String, Instant>,
-    /// The one in the popup, for when another window covers yap's.
+    /// The popup it shows in. Warnings show nowhere else, so none shows twice.
     popup: Option<Popup>,
+    /// yap's window closes, and the popup with it.
+    closed: bool,
 }
 
 enum Popup {
@@ -550,10 +552,10 @@ impl YapApp {
         self.warnings.update(found, now);
     }
 
-    /// Opens the popup when there is a warning that yap's own window can't
-    /// show because another one is in front, and closes it when it can.
+    /// Opens the popup when there is a warning, and closes it when it is
+    /// answered or things came right.
     pub fn follow_popup(&mut self, cx: &mut Context<Self>) {
-        let issue = self.current_warning().filter(|_| !self.window_active);
+        let issue = self.current_warning().filter(|_| !self.warnings.closed);
         let says = issue.map(|issue| issue.title + &issue.detail);
         match (&mut self.warnings.popup, says) {
             (None, Some(says)) => {
@@ -561,7 +563,7 @@ impl YapApp {
                 cx.spawn(async move |app, cx| {
                     let popup = cx.update(|cx| open_popup(app.clone(), cx)).await;
                     let _ = app.update(cx, |app, cx| {
-                        let still_needed = !app.window_active && app.current_warning().is_some();
+                        let still_needed = !app.warnings.closed && app.current_warning().is_some();
                         match (popup, still_needed) {
                             (Some(popup), true) => {
                                 app.warnings.popup = Some(Popup::Open(popup, says));
@@ -600,7 +602,7 @@ impl YapApp {
     }
 
     pub fn close_popup(&mut self, cx: &mut Context<Self>) {
-        self.window_active = true;
+        self.warnings.closed = true;
         self.follow_popup(cx);
     }
 
@@ -661,31 +663,6 @@ impl YapApp {
             return None;
         }
         self.warnings.current(Instant::now())
-    }
-
-    pub fn is_warning(&self) -> bool {
-        self.window_active && self.warnings.popup.is_none() && self.current_warning().is_some()
-    }
-
-    pub fn render_warning(&self, cx: &mut Context<Self>, p: Palette) -> Option<AnyElement> {
-        // Show only one warning surface at a time: in-window when focused,
-        // corner popup when another window is in front.
-        if !self.window_active || self.warnings.popup.is_some() {
-            return None;
-        }
-        let issue = self.current_warning().filter(|_| self.menu.is_none())?;
-        Some(
-            self.warning_card(issue, cx, p)
-                .absolute()
-                .left_3()
-                .bottom(px(12.0))
-                .w(px(300.0))
-                .rounded(px(12.0))
-                .bg(p.dialog_bg)
-                .shadow_lg()
-                .occlude()
-                .into_any_element(),
-        )
     }
 
     fn warning_card(&self, issue: Issue, cx: &mut Context<Self>, p: Palette) -> Stateful<Div> {

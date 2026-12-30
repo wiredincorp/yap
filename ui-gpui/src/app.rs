@@ -18,7 +18,6 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::agent_page::AgentPage;
-use crate::autoeq;
 use crate::cable_install::{CableStatus, Installer};
 use crate::cables::{self, Cable};
 use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, EqBand, EqShape};
@@ -30,7 +29,6 @@ use crate::device_page::{DevicePage, WheelDrag};
 use crate::eq_editor::{EqDrag, EqView};
 use crate::footer::{FooterView, Module, ModuleDrag};
 use crate::guide::Guide;
-use crate::headphones::AutoEqPicker;
 use crate::hotkeys;
 use crate::icons::icon;
 use crate::ipc::{
@@ -59,6 +57,7 @@ use crate::theme_editor::{ColorPart, ThemeEditor};
 use crate::theme_page::ThemeStore;
 use crate::themes::{OWN, Theme, Themes};
 use crate::tune_editor::TuneView;
+use crate::tunings::Tunings;
 use crate::ui::{Tip, quiet, text};
 use crate::update::{RELEASES, Stage, Updater};
 use crate::values::{QUICK_EQ, ValueId};
@@ -209,8 +208,6 @@ pub enum EditTarget {
     ThemeColor,
     /// What to look for on Open VSX.
     StoreSearch,
-    /// What to look for in AutoEq's headphone catalog.
-    AutoEqSearch,
     /// A link to get a sound from, and where in it to start.
     LinkAddress,
     LinkStart,
@@ -281,8 +278,6 @@ pub struct YapApp {
     pub themes: Themes,
     pub theme_editor: Option<ThemeEditor>,
     pub theme_store: Option<ThemeStore>,
-    pub autoeq_catalog: Option<Arc<Vec<autoeq::Entry>>>,
-    pub autoeq_picker: Option<AutoEqPicker>,
     /// The page the devices are chosen on, in place of all else.
     pub device_page: Option<DevicePage>,
     pub link_page: Option<LinkPage>,
@@ -325,6 +320,8 @@ pub struct YapApp {
     pub selected_band: usize,
     pub eq: EqView,
     pub tune: TuneView,
+    /// Presets for headphones.
+    pub tunings: Tunings,
     pub compact: bool,
     /// In the compact layout, the editor is open over its list.
     pub detail_open: bool,
@@ -389,7 +386,6 @@ pub struct YapApp {
     pub delay_card_open: bool,
     pub delay: Option<Delay>,
     asked_delay: Instant,
-    pub window_active: bool,
 
     /// Changes waiting to be sent: method, what they change, parameters.
     queued: Vec<(&'static str, String, Value)>,
@@ -471,11 +467,9 @@ impl YapApp {
         };
         let subscriptions = vec![
             cx.observe_window_activation(window, |this, window, cx| {
-                this.window_active = window.is_window_active();
-                if this.window_active {
+                if window.is_window_active() {
                     PluginHost::allow_foreground(this.engine_info.as_ref().map(|i| i.pid));
                 }
-                this.follow_popup(cx);
                 cx.notify();
             }),
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -509,6 +503,7 @@ impl YapApp {
         if let Some((version, progress)) = launch.update {
             updater.pretend(version, progress);
         }
+        let tunings = Tunings::load(&prefs);
         let mut app = Self {
             scrolls: HashMap::new(),
             width: 0.0,
@@ -549,8 +544,6 @@ impl YapApp {
             themes,
             theme_editor: None,
             theme_store: None,
-            autoeq_catalog: None,
-            autoeq_picker: None,
             device_page: None,
             link_page: None,
             agent_page: None,
@@ -575,6 +568,7 @@ impl YapApp {
             selected_band: 0,
             eq: EqView::default(),
             tune: TuneView::default(),
+            tunings,
             compact: false,
             detail_open: false,
             mixer_fx: None,
@@ -619,7 +613,6 @@ impl YapApp {
             delay_card_open: false,
             delay: None,
             asked_delay: long_ago,
-            window_active: window.is_window_active(),
             app_icons: HashMap::new(),
             listening: None,
             key_detector: KeyDetector::default(),
@@ -837,9 +830,6 @@ impl YapApp {
         }
         if self.menu.is_none() && self.theme_store.is_some() {
             return self.close_theme_store();
-        }
-        if self.menu.is_none() && self.autoeq_picker.is_some() {
-            return self.close_autoeq_picker();
         }
         if self.menu.is_none() && self.link_page.is_some() {
             return self.close_link_page();
@@ -1323,6 +1313,7 @@ impl YapApp {
         }
         changed |= self.poll_store(cx);
         changed |= self.poll_community(cx);
+        changed |= self.poll_tunings(cx);
         self.follow_popup(cx);
         self.meters = self.engine.read_meters();
         // The frames follow each other by themselves once they began.
@@ -1698,11 +1689,6 @@ impl YapApp {
                     store.typed(&name);
                 }
             }
-            EditTarget::AutoEqSearch => {
-                if let Some(picker) = &mut self.autoeq_picker {
-                    picker.typed(&name);
-                }
-            }
             EditTarget::LinkAddress => {
                 if let Some(page) = &mut self.link_page {
                     page.typed(&name);
@@ -1798,16 +1784,6 @@ impl YapApp {
             return;
         }
         if let Some(edit) = &mut self.edit {
-            if edit.target == EditTarget::AutoEqSearch {
-                if matches!(key, "up" | "down") {
-                    self.autoeq_step(key == "down");
-                    return;
-                }
-                if key == "enter" {
-                    self.autoeq_pick_selected(cx);
-                    return;
-                }
-            }
             if key == "enter" {
                 let link = matches!(edit.target, EditTarget::LinkAddress | EditTarget::LinkStart);
                 self.finish_edit(cx);
@@ -1820,11 +1796,6 @@ impl YapApp {
                     EditTarget::StoreSearch => {
                         if let Some(store) = &mut self.theme_store {
                             store.typed(edit.text.trim());
-                        }
-                    }
-                    EditTarget::AutoEqSearch => {
-                        if let Some(picker) = &mut self.autoeq_picker {
-                            picker.typed(edit.text.trim());
                         }
                     }
                     EditTarget::LinkAddress => {
@@ -1997,10 +1968,9 @@ impl YapApp {
         let slot = self.anchors.borrow().get("plugin").copied();
         // The editor is a window over ours: it must make way for anything on top of it.
         let covered = self.search.is_some()
-            || self.compact && (self.new_inputs.is_asking() || self.is_warning())
+            || self.compact && self.new_inputs.is_asking()
             || self.guide.is_some()
             || self.theme_store.is_some()
-            || self.autoeq_picker.is_some()
             || self.link_page.is_some()
             || self.agent_page.is_some()
             || self.theme_editor.is_some()
@@ -2729,7 +2699,6 @@ impl Render for YapApp {
         let banner = self.render_banner(cx, p);
         let toast = self.render_toast(cx, p);
         let new_input = self.render_new_input(cx, p);
-        let warning = self.render_warning(cx, p);
         let footer = self
             .device_page
             .is_none()
@@ -2737,7 +2706,6 @@ impl Render for YapApp {
         let guide = self.render_guide(window, cx, p);
         let theme_editor = self.render_theme_editor(cx, p);
         let theme_store = self.render_theme_store(window, cx, p);
-        let autoeq_picker = self.render_autoeq_picker(window, cx, p);
         let link_page = self.render_link_page(window, cx, p);
         let agent_page = self.render_agent_page(window, cx, p);
         let trial = self.render_trial(cx, p);
@@ -2863,7 +2831,6 @@ impl Render for YapApp {
                                 .child(body),
                         )
                         .children(new_input)
-                        .children(warning)
                         .children(theme_editor)
                         .children(toast),
                 )
@@ -2873,7 +2840,6 @@ impl Render for YapApp {
                 .children(delay_card)
                 .children(guide)
                 .children(theme_store)
-                .children(autoeq_picker)
                 .children(link_page)
                 .children(agent_page)
                 .children(menu)

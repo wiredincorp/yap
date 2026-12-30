@@ -3,7 +3,8 @@
 //! sound is, and what is used most: mute, listening to yourself, and audio on
 //! or off. Each stands at the left, in the middle or at the right, and is
 //! dragged to wherever it should be; the others make room. A right-click picks
-//! which ones there are and how the levels look.
+//! which ones there are and how the levels look. On the Headphones page, the
+//! headphones stand in the microphone's place and their volume in the levels'.
 
 use std::collections::HashMap;
 
@@ -13,7 +14,7 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
-use crate::app::{Drag, SettingsTab, YapApp};
+use crate::app::{Drag, MainTab, SettingsTab, YapApp};
 use crate::cables;
 use crate::controls::{Meter, render_studio_meter};
 use crate::device_page::Part;
@@ -22,8 +23,9 @@ use crate::levels::{LevelStyle, Trace, render_classic, render_wave};
 use crate::menu::{Action, MenuKind};
 use crate::rows::Spring;
 use crate::scale::{dp, pick, px};
+use crate::scenes::blend;
 use crate::theme::Palette;
-use crate::ui::{Tip, hover_button, id, quiet, text};
+use crate::ui::{Tip, id, quiet, text};
 
 const LAYOUT: &str = "FooterLayout";
 /// What 1.8.0 kept: one row without places.
@@ -285,6 +287,8 @@ pub struct FooterView {
     width: f32,
     /// How far the held one is lifted.
     lift: Spring,
+    /// How far it has turned to the headphones: 0 the mic, 1 the headphones.
+    turn: Spring,
 }
 
 fn level_text(db: Option<f32>, running: bool) -> String {
@@ -357,12 +361,23 @@ impl YapApp {
         self.prefs.set(LEVELS, json!(style.label()));
     }
 
+    /// Whether the bar is about the headphones: while their page shows.
+    fn footer_has_phones(&self) -> bool {
+        self.tab == MainTab::Headphones && !self.settings_open
+    }
+
     /// The modules in the bar itself. A narrow window has the levels, and the
     /// delay beside them, on a line of their own.
     fn row_zones(&self) -> (Zones, Vec<Module>) {
-        let mut zones = self.shown_zones();
+        let phones = self.footer_has_phones();
+        let mut zones = self.all_zones().map(|mut zone| {
+            // These two hold what the Headphones page needs.
+            let needed = |m: &Module| phones && matches!(m, Module::Mic | Module::Levels);
+            zone.retain(|module| needed(module) || self.module_shown(*module));
+            zone
+        });
         let mut above = Vec::new();
-        if self.width < TIGHT {
+        if phones || self.width < TIGHT {
             for zone in &mut zones {
                 zone.retain(|module| *module != Module::Headphones);
             }
@@ -433,6 +448,8 @@ impl YapApp {
         // Everything glides to its place, but follows a resized window at once.
         let jump = (self.footer.width - width).abs() > 0.5;
         self.footer.width = width;
+        let turned = f32::from(u8::from(self.footer_has_phones()));
+        self.animating |= self.footer.turn.advance(turned, 20.0, self.dt);
         let lifted = if held.is_some() { 1.0 } else { 0.0 };
         self.animating |= self.footer.lift.advance(lifted, 26.0, self.dt);
         let shown: Vec<Module> = places.iter().map(|(module, ..)| *module).collect();
@@ -557,17 +574,67 @@ impl YapApp {
         p: Palette,
     ) -> AnyElement {
         match module {
-            Module::Mic => self.render_microphone(cx, p).w_full().into_any_element(),
+            Module::Mic => self.render_turning(module, pick(48.0, 40.0), cx, p),
             Module::Headphones => self
                 .render_headphones_picker(wide, cx, p)
                 .into_any_element(),
             Module::Key => self.render_footer_key(wide, cx, p).into_any_element(),
-            Module::Levels => self.render_levels(p),
+            Module::Levels => {
+                // On a line of its own it is only as high as it has to be.
+                let resting = match self.level_style() {
+                    LevelStyle::Bars => 13.0,
+                    _ => 20.0,
+                };
+                let high = if self.compact {
+                    resting + (28.0 - resting) * self.footer.turn.at.clamp(0.0, 1.0)
+                } else {
+                    pick(48.0, 40.0)
+                };
+                self.render_turning(module, high, cx, p)
+            }
             Module::Delay => self.render_delay(cx, p).into_any_element(),
             Module::Mute => self.render_mute(cx, p).into_any_element(),
             Module::Listen => self.render_listen(cx, p).into_any_element(),
             Module::Power => self.render_power(wide, cx, p).into_any_element(),
         }
+    }
+
+    /// What a module shows for the mic, and for the headphones on their page.
+    /// One rolls out at the top as the other comes in from below.
+    fn render_turning(
+        &mut self,
+        module: Module,
+        high: f32,
+        cx: &mut Context<Self>,
+        p: Palette,
+    ) -> AnyElement {
+        let turn = self.footer.turn.at.clamp(0.0, 1.0);
+        let mut stack = div().relative().w_full().h(px(high)).overflow_hidden();
+        for (phones, away) in [(false, -turn), (true, 1.0 - turn)] {
+            let shown = 1.0 - away.abs();
+            if shown < 0.01 {
+                continue;
+            }
+            let element = match (module, phones) {
+                (Module::Levels, false) => self.render_levels(p),
+                (Module::Levels, true) => self.render_footer_volume(cx, p).into_any_element(),
+                (_, false) => self.render_microphone(cx, p).w_full().into_any_element(),
+                (_, true) => self.render_footer_phones(cx, p).into_any_element(),
+            };
+            stack = stack.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(away * high * 0.7))
+                    .w_full()
+                    .h(px(high))
+                    .flex()
+                    .items_center()
+                    .opacity(shown)
+                    .child(element),
+            );
+        }
+        stack.into_any_element()
     }
 
     /// How far behind the sound is that other apps get.
@@ -757,20 +824,21 @@ impl YapApp {
             }))
     }
 
-    fn render_toggle(
+    /// A switch that is only its icon, which takes on `lit` while it is on.
+    pub fn render_toggle(
+        &mut self,
         key: &'static str,
         glyph: &'static str,
-        on: Option<(Hsla, Hsla)>,
+        on: bool,
+        lit: Hsla,
         p: Palette,
     ) -> gpui::Stateful<gpui::Div> {
-        let (fill, ink) = on.unwrap_or((gpui::transparent_black(), p.text_primary));
-        let hover = on.map_or(p.quiet_hover_bg, |_| fill.opacity(0.85));
-        hover_button(key, hover)
+        let share = self.glide(key, f32::from(u8::from(on)));
+        quiet(key, p)
             .size(px(pick(44.0, 38.0)))
             .flex_none()
             .rounded(px(12.0))
-            .bg(fill)
-            .child(icon(glyph, px(18.0), ink))
+            .child(icon(glyph, px(18.0), blend(p.text_primary, lit, share)))
     }
 
     fn render_mute(&mut self, cx: &mut Context<Self>, p: Palette) -> gpui::Stateful<gpui::Div> {
@@ -780,23 +848,20 @@ impl YapApp {
         } else {
             "icons/mic.svg"
         };
-        Self::render_toggle("mute", glyph, muted.then_some((p.warm, p.on_warm)), p).on_click(
-            cx.listener(|this, _, _, cx| {
+        self.render_toggle("mute", glyph, muted, p.warm, p)
+            .on_click(cx.listener(|this, _, _, cx| {
                 this.set_muted(!this.audio.settings.muted);
                 cx.notify();
-            }),
-        )
+            }))
     }
 
     fn render_listen(&mut self, cx: &mut Context<Self>, p: Palette) -> gpui::Stateful<gpui::Div> {
         let on = self.audio.settings.monitor_enabled;
-        let lit = on.then_some((p.monitor, p.on_accent));
-        Self::render_toggle("listen", "icons/headphones.svg", lit, p).on_click(cx.listener(
-            |this, _, _, cx| {
+        self.render_toggle("listen", "icons/headphones.svg", on, p.monitor, p)
+            .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_monitor();
                 cx.notify();
-            },
-        ))
+            }))
     }
 
     fn render_power(
