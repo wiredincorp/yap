@@ -1,69 +1,39 @@
 //! The Headphones page: effects on what the computer plays, a quick EQ and
-//! the key of the music.
+//! presets for thousands of headphone models from AutoEq.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, Div, ExternalPaths, FontWeight, Hsla, MouseButton, PathPromptOptions,
-    Stateful, Window, div, prelude::*,
+    AnyElement, Context, Div, ExternalPaths, FontWeight, Hsla, PathPromptOptions, Stateful, div,
+    prelude::*,
 };
 use serde_json::{Value, json};
 
-use crate::app::{ChainTarget, Edit, EditTarget, MainTab, YapApp};
+use crate::app::{ChainTarget, YapApp};
 use crate::autoeq;
-use crate::cable_install::{NOTICE, Offer, Progress, Purpose};
+use crate::cable_install::{Offer, Progress, Purpose};
 use crate::cables::{self, Route};
 use crate::chain_types::{EffectConfig, EffectKind, EqBand, EqShape};
 use crate::device_page::Part;
 use crate::icons::icon;
 use crate::ipc::AudioDeviceInfo;
 use crate::menu::{Action, MenuKind};
-use crate::scale::{dp, px};
-use crate::theme::{Palette, take_keyboard};
-use crate::ui::{accent_button, button, card, icon_button, id, quiet, source_link, text, title};
+use crate::scale::{pick, px};
+use crate::theme::Palette;
+use crate::tunings::TuningAction;
+use crate::ui::{Tip, accent_button, button, card, id, quiet, source_link, text};
 use crate::values::{QUICK_EQ, ValueId};
 
 /// Larger than any setup: a file above this is something else.
 const MAX_SETUP_BYTES: u64 = 256 * 1024;
-/// How many AutoEq search matches to draw at once.
-const MAX_SHOWN: usize = 60;
-
-/// The dialog for searching AutoEq headphone profiles directly in yap.
-pub struct AutoEqPicker {
-    pub query: String,
-    pub selected: usize,
-    loading: bool,
-    error: Option<String>,
-    /// The profile path currently being downloaded.
-    busy: Option<String>,
-}
-
-impl AutoEqPicker {
-    fn new(loading: bool) -> Self {
-        Self {
-            query: String::new(),
-            selected: 0,
-            loading,
-            error: None,
-            busy: None,
-        }
-    }
-
-    pub fn typed(&mut self, query: &str) {
-        self.query = query.to_owned();
-        self.selected = 0;
-    }
-}
 
 /// How the headphone effects are doing.
 struct PathState {
     status: String,
     ink: Hsla,
+    wrong: bool,
     fix: Option<PathFix>,
     headphones: String,
-    /// The cable the sound takes, when there is a way through.
-    carrier: Option<String>,
     works: bool,
     needs_cable: bool,
 }
@@ -83,6 +53,13 @@ impl PathFix {
             Self::Windows => "Route Windows audio here",
         }
     }
+}
+
+#[derive(Clone)]
+enum FooterFix {
+    EnableCable(String, String),
+    GetCable,
+    Path(PathFix),
 }
 
 /// The way to a cable for the headphones.
@@ -140,449 +117,7 @@ impl YapApp {
             Err(problem) => return self.say(problem),
         };
         let skipped = profile.skipped;
-        let effect = autoeq::effect(profile, name);
-        let name = effect.label.clone().unwrap_or_default();
-        let target = ChainTarget::Headphones;
-        let before = self.hp_chain.effects.iter().position(|e| e.label.is_some());
-        match before {
-            Some(index) => {
-                self.update_effect(&target, index, |old| *old = effect);
-                self.select(&target, index);
-            }
-            None if self.hp_chain.effects.len() >= 16 => {
-                return self.say("A chain can have up to 16 effects.");
-            }
-            None => self.insert_effect(&target, 0, effect),
-        }
-        self.prefs.set("HeadphoneEq", json!("Advanced"));
-        self.say(if skipped > 0 {
-            format!("Loaded {name}, without {skipped} filters yap cannot use")
-        } else if self.audio.settings.headphones.enabled {
-            format!("Loaded {name}")
-        } else {
-            format!("Loaded {name}. Turn on headphone effects to hear it")
-        });
-    }
-
-    pub fn open_autoeq_picker(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.settings_open || self.tab != MainTab::Headphones {
-            self.show_tab(MainTab::Headphones);
-        }
-        take_keyboard(window);
-        let need_load = self.autoeq_catalog.is_none();
-        self.autoeq_picker = Some(AutoEqPicker::new(need_load));
-        self.focus_autoeq_search();
-        if need_load {
-            self.load_autoeq_catalog(cx);
-        }
-    }
-
-    pub fn focus_autoeq_search(&mut self) {
-        let query = self
-            .autoeq_picker
-            .as_ref()
-            .map(|picker| picker.query.clone());
-        self.edit = query.map(|text| Edit {
-            target: EditTarget::AutoEqSearch,
-            text,
-            selected: false,
-        });
-    }
-
-    pub fn close_autoeq_picker(&mut self) {
-        self.autoeq_picker = None;
-        if self
-            .edit
-            .as_ref()
-            .is_some_and(|edit| edit.target == EditTarget::AutoEqSearch)
-        {
-            self.edit = None;
-        }
-    }
-
-    fn load_autoeq_catalog(&mut self, cx: &mut Context<Self>) {
-        if let Some(picker) = &mut self.autoeq_picker {
-            picker.loading = true;
-            picker.error = None;
-        }
-        let work = cx
-            .background_executor()
-            .spawn(async { autoeq::fetch_index() });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(entries) => {
-                        this.autoeq_catalog = Some(Arc::new(entries));
-                        if let Some(picker) = &mut this.autoeq_picker {
-                            picker.loading = false;
-                            picker.error = None;
-                            picker.selected = 0;
-                        }
-                    }
-                    Err(problem) => {
-                        if let Some(picker) = &mut this.autoeq_picker {
-                            picker.loading = false;
-                            picker.error = Some(problem);
-                        }
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn pick_autoeq_entry(&mut self, entry: autoeq::Entry, cx: &mut Context<Self>) {
-        if let Some(picker) = &mut self.autoeq_picker {
-            if picker.busy.is_some() {
-                return;
-            }
-            picker.busy = Some(entry.path.clone());
-        }
-        let name = entry.name.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { autoeq::fetch_profile(&entry) });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(picker) = &mut this.autoeq_picker {
-                    picker.busy = None;
-                }
-                match result {
-                    Ok(text) => {
-                        this.import_eq(&text, Some(name));
-                        this.close_autoeq_picker();
-                    }
-                    Err(problem) => this.say(problem),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub fn autoeq_step(&mut self, down: bool) {
-        let Some(catalog) = self.autoeq_catalog.as_ref() else {
-            return;
-        };
-        let Some(picker) = &mut self.autoeq_picker else {
-            return;
-        };
-        let (found, _) = autoeq::search(catalog, &picker.query, MAX_SHOWN);
-        if found.is_empty() {
-            picker.selected = 0;
-            return;
-        }
-        picker.selected = if down {
-            (picker.selected + 1) % found.len()
-        } else {
-            picker.selected.checked_sub(1).unwrap_or(found.len() - 1)
-        };
-    }
-
-    pub fn autoeq_pick_selected(&mut self, cx: &mut Context<Self>) {
-        let picked = self
-            .autoeq_catalog
-            .as_ref()
-            .zip(self.autoeq_picker.as_ref())
-            .and_then(|(catalog, picker)| {
-                let (found, _) = autoeq::search(catalog, &picker.query, MAX_SHOWN);
-                found
-                    .get(picker.selected)
-                    .or_else(|| found.first())
-                    .map(|entry| (*entry).clone())
-            });
-        if let Some(entry) = picked {
-            self.pick_autoeq_entry(entry, cx);
-        }
-    }
-
-    pub fn render_autoeq_picker(
-        &mut self,
-        window: &Window,
-        cx: &mut Context<Self>,
-        p: Palette,
-    ) -> Option<impl IntoElement + use<>> {
-        let picker = self.autoeq_picker.as_ref()?;
-        let viewport = window.viewport_size();
-        let width = (dp(viewport.width) - 32.0).min(620.0);
-        let height = (dp(viewport.height) - 80.0).min(580.0);
-        let query = picker.query.clone();
-        let selected = picker.selected;
-        let loading = picker.loading;
-        let error = picker.error.clone();
-        let busy = picker.busy.clone();
-        let loaded_name = self
-            .advanced_eq_index()
-            .and_then(|i| self.hp_chain.effects.get(i))
-            .and_then(|e| e.label.clone());
-
-        let line = match self.typing(&EditTarget::AutoEqSearch) {
-            Some((typed, sel)) if !typed.is_empty() => Self::typed_line((typed, sel), 13.0, p),
-            Some(_) | None if !query.is_empty() => text(query.clone(), 13.0, p.text_primary),
-            _ => text(
-                "Search headphones (e.g. HD 650, AirPods Pro, DT 770)",
-                13.0,
-                p.text_tertiary,
-            ),
-        };
-
-        let catalog = self.autoeq_catalog.clone();
-        let (matches, total) = match &catalog {
-            Some(entries) => autoeq::search(entries, &query, MAX_SHOWN),
-            None => (Vec::new(), 0),
-        };
-        let status = if loading {
-            "Loading…".to_owned()
-        } else if catalog.is_some() {
-            if query.trim().is_empty() {
-                format!("{total} profiles")
-            } else if total == 1 {
-                "1 match".to_owned()
-            } else {
-                format!("{total} matches")
-            }
-        } else {
-            String::new()
-        };
-
-        let mut list = div().flex().flex_col().gap(px(6.0));
-        if loading {
-            list = list.child(div().p_6().flex().justify_center().child(text(
-                "Loading AutoEq catalog…",
-                12.5,
-                p.text_secondary,
-            )));
-        } else if let Some(problem) = error {
-            list = list.child(
-                div()
-                    .p_6()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_3()
-                    .child(text(problem, 12.5, p.text_secondary).text_center())
-                    .child(
-                        button("autoeq-retry", p)
-                            .child("Try again")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.load_autoeq_catalog(cx);
-                                cx.notify();
-                            })),
-                    ),
-            );
-        } else if matches.is_empty() {
-            list = list.child(div().p_6().flex().justify_center().child(text(
-                "No headphones matched.",
-                12.5,
-                p.text_secondary,
-            )));
-        } else {
-            for (index, entry) in matches.iter().enumerate() {
-                let entry_owned = (*entry).clone();
-                let page_url = entry.page_url();
-                let working = busy.as_deref() == Some(entry.path.as_str());
-                let is_loaded = loaded_name.as_deref() == Some(entry.name.as_str());
-                let is_selected = index == selected;
-                let meta = if entry.form.is_empty() {
-                    entry.source.clone()
-                } else {
-                    format!("{} · {}", entry.source, entry.form)
-                };
-                let pick = entry_owned.clone();
-                let pick_btn = entry_owned.clone();
-                let action = if working {
-                    quiet(id(format!("autoeq-use {}", entry.path)), p)
-                        .px_3()
-                        .child(text("Loading…", 12.5, p.text_secondary))
-                } else {
-                    button(id(format!("autoeq-use {}", entry.path)), p)
-                        .child(if is_loaded { "Reload" } else { "Use" })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pick_autoeq_entry(pick_btn.clone(), cx);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }))
-                };
-                list = list.child(
-                    div()
-                        .id(id(format!("autoeq-row {index}")))
-                        .p_3()
-                        .rounded(px(11.0))
-                        .bg(if is_selected {
-                            p.card_selected_bg
-                        } else {
-                            p.button_bg
-                        })
-                        .hover(move |s| s.bg(p.button_hover_bg))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pick_autoeq_entry(pick.clone(), cx);
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .child(
-                                            title(entry.name.clone(), 13.0, p).min_w_0().truncate(),
-                                        )
-                                        .when(is_loaded, |el| {
-                                            el.child(icon("icons/check.svg", px(13.0), p.accent))
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(
-                                            text(meta, 11.0, p.text_tertiary).min_w_0().truncate(),
-                                        )
-                                        .child(
-                                            quiet(id(format!("autoeq-src {index}")), p)
-                                                .h(px(20.0))
-                                                .px(px(5.0))
-                                                .flex_none()
-                                                .gap(px(4.0))
-                                                .child(text("Source", 11.0, p.accent))
-                                                .child(icon("icons/popout.svg", px(10.0), p.accent))
-                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                    cx.stop_propagation();
-                                                })
-                                                .on_click(cx.listener(move |_, _, _, cx| {
-                                                    cx.open_url(&page_url);
-                                                    cx.stop_propagation();
-                                                })),
-                                        ),
-                                ),
-                        )
-                        .child(action),
-                );
-            }
-            if total > matches.len() {
-                list = list.child(div().py_2().flex().justify_center().child(text(
-                    format!(
-                        "Showing first {} of {total}. Keep typing to narrow down.",
-                        matches.len()
-                    ),
-                    11.5,
-                    p.text_tertiary,
-                )));
-            }
-        }
-
-        Some(
-            div()
-                .id("autoeq-behind")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .bg(p.scrim_bg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.close_autoeq_picker();
-                        cx.stop_propagation();
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    div()
-                        .w(px(width))
-                        .h(px(height))
-                        .p_4()
-                        .rounded(px(16.0))
-                        .bg(p.dialog_bg)
-                        .shadow_xl()
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_wrap()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(title("AutoEq", 15.0, p))
-                                                .child(source_link(
-                                                    "AutoEq on GitHub",
-                                                    autoeq::REPO.into(),
-                                                    p,
-                                                )),
-                                        )
-                                        .child(text(
-                                            "Search headphone EQ profiles directly in yap. Pick one to load it.",
-                                            11.5,
-                                            p.text_secondary,
-                                        )),
-                                )
-                                .child(
-                                    icon_button(
-                                        "close-autoeq",
-                                        "icons/close.svg",
-                                        p.text_secondary,
-                                        p,
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.close_autoeq_picker();
-                                        cx.notify();
-                                    })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("autoeq-search")
-                                .h(px(38.0))
-                                .flex_none()
-                                .px_3()
-                                .rounded(px(10.0))
-                                .bg(p.button_bg)
-                                .cursor_text()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(icon("icons/search.svg", px(14.0), p.text_secondary))
-                                .child(line.flex_1().min_w_0().truncate())
-                                .when(!status.is_empty(), |el| {
-                                    el.child(text(status, 11.5, p.text_tertiary).flex_none())
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.focus_autoeq_search();
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            self.scrolling("autoeq-list", |el| el.child(list))
-                                .flex_1()
-                                .min_h_0(),
-                        ),
-                ),
-        )
+        self.take_tuning(autoeq::effect(profile, name), skipped);
     }
 
     /// A flat EQ to shape by hand.
@@ -633,14 +168,7 @@ impl YapApp {
                     .set("HeadphoneEq", json!(["Quick", "Advanced"][choice]));
             },
         );
-        let loaded = index
-            .filter(|_| advanced)
-            .and_then(|i| self.hp_chain.effects[i].label.clone());
-        let can_turn_on = advanced
-            && index.is_some()
-            && !self.audio.settings.headphones.enabled
-            && self.headphone_route().is_ok();
-        let import = self.picker("import-eq", MenuKind::ImportEq, None, "AutoEq", cx, p);
+        let preset = self.render_tuning_picker(cx, p);
         let header =
             div()
                 .flex_none()
@@ -649,12 +177,7 @@ impl YapApp {
                 .items_center()
                 .gap_3()
                 .child(views)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(title(loaded.unwrap_or_default(), 14.0, p).truncate()),
-                )
+                .child(div().flex_1())
                 .when(!advanced, |el| {
                     el.child(button("flat", p).child("Flat").on_click(cx.listener(
                         |this, _, _, cx| {
@@ -667,24 +190,26 @@ impl YapApp {
                         },
                     )))
                 })
-                .when(can_turn_on, |el| {
-                    el.child(
-                        accent_button("hp-eq-enable", p)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Turn on")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.use_headphone_route();
-                                cx.notify();
-                            })),
-                    )
-                })
-                .child(import);
+                .child(preset);
         let frame = card(p).p_4().flex().flex_col().gap_3().child(header);
         if !advanced {
             return frame.child(self.render_quick_eq(cx, p));
         }
         match index.and_then(|index| Some((index, self.hp_chain.effects.get(index)?.clone()))) {
-            Some((index, effect)) => frame.child(self.render_eq(&ChainTarget::Headphones, index, &effect, cx, p)),
+            Some((index, effect)) => {
+                // An EQ that is off shows what it would do.
+                let lit = self.glide("hp-eq lit", if effect.enabled { 1.0 } else { 0.4 });
+                let eq = self.render_eq(&ChainTarget::Headphones, index, &effect, cx, p);
+                frame.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .opacity(lit)
+                        .child(eq),
+                )
+            }
             None => frame.child(
                 div()
                     .flex_1()
@@ -694,8 +219,19 @@ impl YapApp {
                     .justify_center()
                     .gap_3()
                     .child(icon("icons/eq.svg", px(28.0), p.text_tertiary))
-                    .child(text("Correct your headphones with an AutoEq setup, or shape every band yourself.", 13.5, p.text_secondary).text_center())
-                    .child(source_link("AutoEq on GitHub", "https://github.com/jaakkopasanen/AutoEq".into(), p))
+                    .child(
+                        text(
+                            "Choose your headphones above to correct them, or shape every band yourself.",
+                            13.5,
+                            p.text_secondary,
+                        )
+                        .text_center(),
+                    )
+                    .child(source_link(
+                        "AutoEq on GitHub",
+                        "https://github.com/jaakkopasanen/AutoEq".into(),
+                        p,
+                    ))
                     .child(
                         div()
                             .flex()
@@ -704,11 +240,11 @@ impl YapApp {
                             .justify_center()
                             .gap_2()
                             .child(
-                                accent_button("search-autoeq", p)
+                                accent_button("choose-headphones", p)
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Search AutoEq")
+                                    .child("Choose your headphones")
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.run(Action::SearchAutoEq, window, cx)
+                                        this.run(Action::Tuning(TuningAction::Open), window, cx)
                                     })),
                             )
                             .child(button("start-eq", p).child("Start with a flat EQ").on_click(
@@ -747,14 +283,13 @@ impl YapApp {
                     .into_any_element();
             }
             let advanced = self.prefs.text("HeadphoneEq") == Some("Advanced");
-            let path = self.render_path(cx, p);
             let eq = self
                 .render_eq_card(cx, p)
                 .h(px(if advanced { 680.0 } else { 300.0 }))
                 .flex_none();
             let effects = self.render_effect_list(&target, cx, p);
             let area = self.scrolling("headphones", |el| {
-                el.flex().flex_col().gap_3().child(path).child(eq).child(
+                el.flex().flex_col().gap_3().child(eq).child(
                     div()
                         .h(px(280.0))
                         .flex_none()
@@ -772,7 +307,6 @@ impl YapApp {
             .flex()
             .flex_col()
             .gap_3()
-            .child(self.render_path(cx, p))
             .child(self.render_effect_list(&target, cx, p));
         let main = if detail {
             self.render_editor(&target, cx, p)
@@ -906,7 +440,7 @@ impl YapApp {
             && !self
                 .default_device("render")
                 .is_some_and(|d| is(&settings.source_device_id, d));
-        let (status, ink) = match &route {
+        let (status, ink, wrong) = match &route {
             Err(problem) => (
                 (*problem).to_owned(),
                 if settings.enabled {
@@ -914,55 +448,57 @@ impl YapApp {
                 } else {
                     p.text_secondary
                 },
+                true,
             ),
-            Ok(_) if !settings.enabled => ("Ready · Off".into(), p.text_secondary),
+            Ok(_) if !settings.enabled => ("Effects off".into(), p.text_secondary, false),
             Ok(_) if astray => (
                 "Effects on, but the sound has no way through yet".into(),
                 p.amber,
+                true,
             ),
-            Ok(_) if state.error.is_some() => (state.error.clone().unwrap_or_default(), p.amber),
-            Ok(_) if state.status != "running" => ("Starting…".into(), p.text_secondary),
+            Ok(_) if state.error.is_some() => {
+                (state.error.clone().unwrap_or_default(), p.amber, true)
+            }
+            Ok(_) if state.status != "running" => ("Starting…".into(), p.text_secondary, false),
             Ok(route) if bypassed && !settings.route_windows_output => (
-                format!("Only apps sent to {}", carrier_label(&route.carrier)),
-                p.amber,
+                format!(
+                    "Effects on for apps sent to {}",
+                    carrier_label(&route.carrier)
+                ),
+                p.accent,
+                false,
             ),
             Ok(_) if bypassed => (
-                format!("Windows plays to {} instead", windows.unwrap_or_default()),
+                format!(
+                    "Effects on, but Windows plays to {}",
+                    windows.unwrap_or_default()
+                ),
                 p.amber,
+                true,
             ),
-            Ok(_) => ("Effects on for everything you hear".into(), p.accent),
+            Ok(_) => ("Effects on for everything you hear".into(), p.accent, false),
         };
         let fix = if route.is_err() {
             None
         } else if astray {
             Some(PathFix::Route)
-        } else if bypassed && state.error.is_none() {
+        } else if bypassed && settings.route_windows_output && state.error.is_none() {
             Some(PathFix::Windows)
         } else {
             None
         };
-        let (headphones, carrier) = match &route {
-            Ok(route) => (
-                label(&route.headphones),
-                Some(carrier_label(&route.carrier)),
-            ),
-            Err(_) => (
-                self.device_name("render", settings.output_device_id.as_deref()),
-                None,
-            ),
+        let headphones = match &route {
+            Ok(route) => label(&route.headphones),
+            Err(_) => "Headphone effects".into(),
         };
         PathState {
             status,
             ink,
+            wrong,
             fix,
             headphones,
-            carrier,
             works: route.is_ok(),
-            needs_cable: route.is_err()
-                && self
-                    .devices
-                    .iter()
-                    .any(|d| d.flow == "render" && !cables::is_silent(d)),
+            needs_cable: matches!(route, Err(cables::NO_CARRIER)),
         }
     }
 
@@ -992,6 +528,35 @@ impl YapApp {
                 this.fix_path(fix);
                 cx.notify();
             }))
+    }
+
+    fn start_cable_offer(&mut self, cx: &mut Context<Self>) {
+        let offer = self
+            .cable_offers()
+            .first()
+            .copied()
+            .unwrap_or(Offer::VbCableMore);
+        self.get_cable(offer, Purpose::Headphones, cx);
+        self.say(if offer == Offer::VbCable {
+            "Opening VB-CABLE setup. Once installed, yap turns headphone effects on automatically."
+        } else {
+            "Once the virtual cable is installed, yap picks it up automatically."
+        });
+    }
+
+    fn apply_footer_fix(&mut self, fix: FooterFix, cx: &mut Context<Self>) {
+        match fix {
+            FooterFix::EnableCable(name, playback_id) => {
+                self.engine.request(
+                    "cable.prepared",
+                    "cables.prepare",
+                    json!({ "playbackId": playback_id }),
+                );
+                self.say(format!("Enabling {name}…"));
+            }
+            FooterFix::GetCable => self.start_cable_offer(cx),
+            FooterFix::Path(fix) => self.fix_path(fix),
+        }
     }
 
     /// Gets the headphones the cable they need, and what there is to know
@@ -1136,136 +701,111 @@ impl YapApp {
         })
     }
 
-    /// On or off, and which headphones. How the sound gets there is worked
-    /// out, and only shown.
-    fn render_path(&mut self, cx: &mut Context<Self>, p: Palette) -> impl IntoElement + use<> {
+    /// In the microphone's place in the footer: the effects on or off, and
+    /// which headphones. How the sound gets there is worked out, and only
+    /// said when something is wrong.
+    pub fn render_footer_phones(&mut self, cx: &mut Context<Self>, p: Palette) -> gpui::Div {
+        let on = self.audio.settings.headphones.enabled;
         let state = self.path_state(p);
-        let enabled = self.audio.settings.headphones.enabled;
-        let mic_uses_cable = self.cable_in_use().is_some();
-        let source_open = self.menu.as_ref().is_some_and(|m| m.anchor == "hp-source");
-        let switch = state.works.then(|| self.render_path_switch(cx, p));
-        let setup_card = state.needs_cable.then(|| {
-            let why = if mic_uses_cable {
-                "Your mic already uses one virtual cable. Headphone effects need a separate cable so Windows can pass sound through yap first."
-            } else {
-                "Headphone effects need one free virtual cable so Windows can pass sound through yap before your headphones."
-            };
-            let setup = self.render_cable_setup(cx, p);
-            div()
-                .p_3()
+        let fix = if state.needs_cable {
+            Some(match self.disabled_headphone_cable() {
+                Some((name, id)) => (format!("Enable {name}"), FooterFix::EnableCable(name, id)),
+                None => ("Get a virtual cable".into(), FooterFix::GetCable),
+            })
+        } else {
+            state
+                .fix
+                .map(|fix| (fix.label().to_owned(), FooterFix::Path(fix)))
+        };
+        let tip = if on {
+            "Turn the effects off"
+        } else {
+            "Turn the effects on"
+        };
+        let toggle = self
+            .render_toggle("hp-effects", "icons/eq.svg", on, p.accent, p)
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.into(), p)).into())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if on {
+                    this.stop_headphone_effects();
+                } else {
+                    this.use_headphone_route();
+                }
+                cx.notify();
+            }));
+        let line = |says: String, ink| {
+            text(says, 11.5, ink)
+                .line_height(px(15.0))
+                .min_w_0()
+                .truncate()
+        };
+        let second = match fix {
+            Some((label, fix)) => div()
+                .id("hp-fix")
+                .min_w_0()
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.8))
+                .child(line(label, p.accent).font_weight(FontWeight::SEMIBOLD))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.apply_footer_fix(fix.clone(), cx);
+                    cx.notify();
+                }))
+                .into_any_element(),
+            None => {
+                let ink = if state.wrong {
+                    p.amber
+                } else {
+                    p.text_secondary
+                };
+                line(state.status.clone(), ink).into_any_element()
+            }
+        };
+        let says = state.status;
+        div().w_full().flex().items_center().child(toggle).child(
+            quiet("hp-output", p)
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h(px(pick(48.0, 40.0)))
                 .rounded(px(12.0))
-                .bg(p.track_bg)
-                .flex()
-                .flex_col()
+                .px_2()
                 .gap_2()
-                .child(title("1-step headphone setup", 12.5, p))
-                .child(text(why, 11.5, p.text_secondary))
-                .child(setup.button)
-                .children(setup.progress.map(|note| text(note, 11.5, p.accent)))
-                .when(setup.offer == Some(Offer::VbCable), |el| {
-                    el.child(text(NOTICE, 10.5, p.text_tertiary))
-                })
-        });
-        // It stands on the page itself. What can be picked shows so under the
-        // pointer.
-        div()
-            .flex_none()
-            .pb_2()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        quiet("hp-output", p)
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h(px(48.0))
-                            .h_auto()
-                            .py_1()
-                            .rounded(px(12.0))
-                            .px_2()
-                            .gap_3()
-                            .child(icon(
-                                "icons/headphones.svg",
-                                px(17.0),
-                                if enabled { p.accent } else { p.text_secondary },
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .child(
-                                                title(state.headphones, 13.5, p)
-                                                    .min_w_0()
-                                                    .truncate(),
-                                            )
-                                            .child(icon(
-                                                "icons/chevron-down.svg",
-                                                px(11.0),
-                                                p.text_tertiary,
-                                            )),
-                                    )
-                                    .child(text(state.status, 11.5, state.ink)),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_devices(Part::Headphones, window);
-                                cx.notify();
-                            })),
-                    )
-                    .children(switch),
-            )
-            .children(setup_card)
-            .children(state.fix.map(|fix| self.render_path_fix(fix, cx, p)))
-            .child(
-                div()
-                    .pl_2()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(icon("icons/speaker.svg", px(15.0), p.text_tertiary))
-                    .child(self.slider(ValueId::HeadphoneGain, cx, p).flex_1())
-                    .child(self.value_chip(&ValueId::HeadphoneGain, 12.0, cx, p)),
-            )
-            .children(state.carrier.map(|name| {
-                let scope = self.path_scope();
-                quiet("hp-source", p)
-                    .relative()
-                    .h(px(30.0))
-                    .px_2()
-                    .justify_between()
-                    .gap_2()
-                    .when(source_open, |el| el.bg(p.quiet_hover_bg))
-                    .child(self.track("hp-source"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(icon("icons/cable.svg", px(13.0), p.text_tertiary).flex_none())
-                            .child(
-                                text(format!("{scope} · {name}"), 11.5, p.text_secondary)
-                                    .min_w_0()
-                                    .truncate(),
-                            ),
-                    )
-                    .child(icon("icons/chevron-down.svg", px(10.0), p.text_tertiary).flex_none())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_menu(MenuKind::HeadphoneSource, "hp-source", window);
-                        cx.notify();
-                    }))
-            }))
+                .child(self.track("hp-output"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            text(state.headphones, 13.0, p.text_primary)
+                                .line_height(px(17.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate(),
+                        )
+                        .child(second),
+                )
+                .child(icon("icons/chevron-down.svg", px(12.0), p.text_secondary))
+                .tooltip(move |_, cx| cx.new(|_| Tip(says.clone().into(), p)).into())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_devices(Part::Headphones, window);
+                    cx.notify();
+                })),
+        )
+    }
+
+    /// In the levels' place in the footer: how loud the headphones are.
+    pub fn render_footer_volume(&mut self, cx: &mut Context<Self>, p: Palette) -> gpui::Div {
+        div().w_full().flex().justify_center().child(
+            div()
+                .w_full()
+                .max_w(px(320.0))
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(icon("icons/speaker.svg", px(15.0), p.text_secondary))
+                .child(self.slider(ValueId::HeadphoneGain, cx, p).flex_1())
+                .child(self.value_chip(&ValueId::HeadphoneGain, 12.0, cx, p)),
+        )
     }
 
     fn render_quick_eq(&mut self, cx: &mut Context<Self>, p: Palette) -> gpui::Div {

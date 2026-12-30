@@ -35,6 +35,7 @@ use crate::store::{PAD_COLORS, PluginEntry, new_id};
 use crate::theme::{Palette, take_keyboard};
 use crate::theme_page::ThemeEdit;
 use crate::themes::OWN;
+use crate::tunings::TuningAction;
 use crate::ui::{Tip, id, quiet, text};
 use crate::update::{ISSUES, REPOSITORY, Stage};
 
@@ -93,6 +94,17 @@ pub enum MenuKind {
     CommunityTag,
     /// The effects to share.
     CommunitySource,
+}
+
+impl MenuKind {
+    /// What its line for typing says, for those that are searched.
+    fn search_hint(&self) -> Option<&'static str> {
+        match self {
+            Self::AddEffect => Some("Search effects and plugins"),
+            Self::ImportEq => Some("Search headphones"),
+            _ => None,
+        }
+    }
 }
 
 /// The section of the cables other apps hear yap through.
@@ -218,7 +230,8 @@ pub enum Action {
     KeySource(String),
     /// Whether keys are written as DJs do: 8A for A minor.
     Camelot(bool),
-    SearchAutoEq,
+    /// A preset for headphones.
+    Tuning(TuningAction),
     /// The page with the microphone, the headphones and the virtual mic.
     Devices,
     PasteEq,
@@ -890,31 +903,8 @@ impl YapApp {
                 items
             }
             MenuKind::Effect(index) => self.effect_items(&target, *index),
-            MenuKind::ImportEq => vec![
-                item("", "Search AutoEq…", Action::SearchAutoEq)
-                    .detail("Find your headphones directly in yap")
-                    .icon("icons/search.svg"),
-                item("", "Paste", Action::PasteEq)
-                    .detail("The copied text of a setup")
-                    .icon("icons/paste.svg"),
-                item("", "Choose a file", Action::OpenEq)
-                    .detail("Or drop it on this page")
-                    .icon("icons/folder.svg"),
-                item(
-                    "",
-                    "Open autoeq.app",
-                    Action::OpenUrl("https://www.autoeq.app/"),
-                )
-                .detail("For EqualizerAPO, then paste")
-                .icon("icons/popout.svg"),
-                item(
-                    "",
-                    "AutoEq on GitHub",
-                    Action::OpenUrl("https://github.com/jaakkopasanen/AutoEq"),
-                )
-                .detail("Who measures and makes them")
-                .icon("icons/link.svg"),
-            ],
+            // It searches by itself, for names are written in many ways.
+            MenuKind::ImportEq => return self.tuning_items(&menu.query),
             MenuKind::KeySource => {
                 let current = self.key_source();
                 let mut sources = vec![("mic".to_owned(), "Mic".to_owned(), "icons/mic.svg")];
@@ -1443,9 +1433,13 @@ impl YapApp {
             item("Do", "Change the theme's colours", Action::EditTheme)
                 .icon("icons/appearance.svg"),
             item("Do", "Get a sound from a link", Action::SoundLink).icon("icons/link.svg"),
-            item("Do", "Search AutoEq headphones…", Action::SearchAutoEq)
-                .detail("Find and load a headphone EQ profile")
-                .icon("icons/headphones.svg"),
+            item(
+                "Do",
+                "Search AutoEq headphones…",
+                Action::Tuning(TuningAction::Open),
+            )
+            .detail("Find and load a headphone EQ profile")
+            .icon("icons/headphones.svg"),
             item("Do", "Choose microphone and headphones", Action::Devices).icon("icons/mic.svg"),
             item("Do", "Browse themes on Open VSX", Action::ThemeStore)
                 .icon("icons/appearance.svg"),
@@ -1637,7 +1631,7 @@ impl YapApp {
                     }
                 }
                 _ => {
-                    if menu.kind == MenuKind::AddEffect
+                    if menu.kind.search_hint().is_some()
                         && Self::type_filter(&mut menu.query, event, cx)
                     {
                         menu.index = None;
@@ -1884,7 +1878,12 @@ impl YapApp {
             Action::AgentSetup => self.open_agent_page(window, cx),
             Action::SoundPicture(id) => self.choose_picture(id, cx),
             Action::PlainSound(id) => self.set_picture(&id, None),
-            Action::SearchAutoEq => self.open_autoeq_picker(window, cx),
+            Action::Tuning(action) => {
+                if matches!(action, TuningAction::Retry) {
+                    self.menu = menu;
+                }
+                self.run_tuning(action, window, cx);
+            }
             Action::Devices => self.open_devices(Part::Mic, window),
             Action::PasteEq => self.paste_eq(cx),
             Action::OpenEq => self.choose_eq(cx),
@@ -2189,6 +2188,11 @@ impl YapApp {
         let menu = self.menu.take()?;
         let items = self.menu_items(&menu);
         let anchor = self.anchors.borrow().get(&menu.anchor).copied();
+        if anchor.is_none() && menu.opened.elapsed() < std::time::Duration::from_millis(120) {
+            self.menu = Some(menu);
+            self.animating = true;
+            return None;
+        }
         let (Some(button), viewport) = (anchor, window.viewport_size()) else {
             return None;
         };
@@ -2203,7 +2207,8 @@ impl YapApp {
             (names.len(), named)
         };
         let folds = items.iter().any(|item| item.heading.is_some());
-        let searchable = menu.kind == MenuKind::AddEffect;
+        let hint = menu.kind.search_hint();
+        let searchable = hint.is_some();
         let filter = if searchable { row_height() + 2.0 } else { 0.0 };
         let wanted = 2.0 * PADDING
             + filter
@@ -2379,14 +2384,7 @@ impl YapApp {
                                 .absolute()
                                 .inset_0(),
                         )
-                        .when(searchable, |el| {
-                            el.child(self.render_filter(
-                                &query,
-                                "Search effects and plugins",
-                                cx,
-                                p,
-                            ))
-                        })
+                        .children(hint.map(|hint| self.render_filter(&query, hint, cx, p)))
                         .child(div().relative().flex_1().min_h_0().child(list)),
                 ),
         )

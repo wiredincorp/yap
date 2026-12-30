@@ -71,6 +71,9 @@ pub struct Route {
     pub headphones: AudioDeviceInfo,
 }
 
+/// Why there is no route: every cable there is carries the microphone.
+pub const NO_CARRIER: &str = "Needs a virtual cable that your mic doesn’t use";
+
 /// Works the route out from what was chosen before, as far as that can work.
 /// `microphone`: the output other apps hear as the user's voice, which music
 /// must stay out of.
@@ -98,7 +101,7 @@ pub fn headphone_route(
         .find(|d| same(d, carrier))
         .or_else(|| outputs().find(|d| is_cable_endpoint(d)))
         .or_else(|| outputs().find(|d| is_silent(d)))
-        .ok_or("Needs a virtual cable that your mic doesn’t use")?;
+        .ok_or(NO_CARRIER)?;
     Ok(Route {
         carrier: carrier.clone(),
         headphones: headphones.clone(),

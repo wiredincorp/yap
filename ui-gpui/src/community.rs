@@ -1489,7 +1489,6 @@ impl YapApp {
             || self.search.is_some()
             || self.guide.is_some()
             || self.theme_store.is_some()
-            || self.autoeq_picker.is_some()
             || self.device_page.is_some()
             || self.theme_editor.is_some()
             || self.link_page.is_some();
