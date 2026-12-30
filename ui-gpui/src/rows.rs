@@ -13,7 +13,7 @@ use gpui::{
 };
 
 use crate::app::{ChainTarget, Drag, YapApp};
-use crate::chain_types::EffectConfig;
+use crate::chain_types::{EffectConfig, EffectKind};
 use crate::controls::render_mix_ring;
 use crate::effects::{effect_icon, effect_name, effect_summary};
 use crate::icons::icon;
@@ -40,6 +40,15 @@ fn row_height() -> f32 {
     pick(54.0, 36.0)
 }
 
+/// An effect's icon in the list of `target`. The EQ of the headphones is what
+/// fits the sound to them, so it shows them.
+fn row_glyph(target: &ChainTarget, effect: &EffectConfig) -> &'static str {
+    match (target, effect.kind) {
+        (ChainTarget::Headphones, EffectKind::Equalizer) => "icons/headphones.svg",
+        _ => effect_icon(effect),
+    }
+}
+
 fn pitch() -> f32 {
     pick(57.0, 38.0)
 }
@@ -59,6 +68,10 @@ impl Spring {
     /// Moves on by `dt` seconds; returns whether it still moves. `pace` is how
     /// quick it is: it gets most of the way in 3 / `pace` seconds.
     pub fn advance(&mut self, target: f32, pace: f32, dt: f32) -> bool {
+        if !crate::motion::on() {
+            *self = Self::new(target);
+            return false;
+        }
         let gap = self.at - target;
         let pull = (self.speed + pace * gap) * dt;
         let decay = (-pace * dt).exp();
@@ -582,7 +595,12 @@ impl YapApp {
                 .child(
                     Self::row_frame(&leaving.row, p)
                         .opacity(fade)
-                        .child(Self::row_icon(&leaving.effect, &leaving.row, true, p))
+                        .child(Self::row_icon(
+                            row_glyph(target, &leaving.effect),
+                            &leaving.row,
+                            true,
+                            p,
+                        ))
                         .child(Self::row_text(
                             effect_name(&leaving.effect),
                             effect_summary(&leaving.effect),
@@ -686,7 +704,6 @@ impl YapApp {
                         )
                     }),
             )
-            .when(voice, |el| el.child(self.render_voice_row(cx, p)))
             .child(
                 div().flex_1().min_h_0().relative().child(
                     div()
@@ -747,7 +764,7 @@ impl YapApp {
             .when(row.lift.at > 0.3, |el| el.shadow_lg())
     }
 
-    fn row_icon(effect: &EffectConfig, row: &Row, on: bool, p: Palette) -> gpui::Div {
+    fn row_icon(glyph: &'static str, row: &Row, on: bool, p: Palette) -> gpui::Div {
         let ink = if on { p.accent } else { p.text_tertiary };
         let ring = row.ring.at.clamp(0.0, 1.0);
         div()
@@ -769,7 +786,7 @@ impl YapApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon(effect_icon(effect), px(pick(18.0, 14.0)), ink)),
+                    .child(icon(glyph, px(pick(18.0, 14.0)), ink)),
             )
     }
 
@@ -920,7 +937,7 @@ impl YapApp {
                 }
             }))
             .child(
-                Self::row_icon(effect, row, on, p)
+                Self::row_icon(row_glyph(target, effect), row, on, p)
                     .id(id(format!("amount {index}")))
                     .cursor_ns_resize()
                     .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {

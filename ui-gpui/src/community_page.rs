@@ -28,6 +28,7 @@ use crate::effects::{effect_icon, effect_name, effect_summary};
 use crate::eq_canvas::{draw_line, fill_shape};
 use crate::icons::icon;
 use crate::menu::{BUILT_INS, MenuKind};
+use crate::motion::{self, ease_out};
 use crate::scale::{dense, px};
 use crate::theme::Palette;
 use crate::theme_page::thousands;
@@ -48,10 +49,6 @@ const FLAT: f32 = 0.3;
 
 /// Who runs the sign-in, and what they do with an email.
 const SIGN_IN_BY: &str = "https://workos.com/legal/privacy";
-
-fn ease_out(t: f32) -> f32 {
-    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
-}
 
 /// One of the theme's colors for a name, always the same one.
 fn color_of(name: &str, p: Palette) -> Hsla {
@@ -925,7 +922,11 @@ impl YapApp {
                 .child(text(thousands(preset.adds), 11.0, p.text_tertiary))
         });
         // The first ones of a list come in one after the other.
-        let age = hub.arrived.elapsed().as_secs_f32() - index.min(12) as f32 * 0.012;
+        let age = if motion::on() {
+            hub.arrived.elapsed().as_secs_f32() - index.min(12) as f32 * 0.012
+        } else {
+            1.0
+        };
         self.animating |= age < 0.18;
         let content = if listed {
             let right = div()
@@ -1109,7 +1110,7 @@ impl YapApp {
         let preset = open.card.clone();
         let own = !open.from_file && hub.handle.as_ref() == Some(&preset.creator);
         let low = self.height < 460.0;
-        let ease = ease_out(open.at.elapsed().as_secs_f32() / 0.18);
+        let ease = ease_out(motion::progress(open.at, 0.18));
         let (from_file, problem) = (open.from_file, open.problem.clone());
         let effects = Self::opened_effects(open);
 

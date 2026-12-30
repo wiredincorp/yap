@@ -1,8 +1,8 @@
 # Community presets
 
 Sharing mic presets with other people: a page in yap, and the service behind it, a
-Cloudflare Worker with a D1 database of its own. **Nothing is online.** The service
-has only run on a PC, and a yap built as usual has no community page, icon or menu
+Cloudflare Worker with a D1 database of its own. **The marketplace is local.**
+WorkOS staging handles test sign-ins. A yap built as usual has no community page, icon or menu
 entry. It gets them only when it is built with the address of a service (see
 [Going online](#going-online)).
 
@@ -16,17 +16,19 @@ pwsh bench/community-demo.ps1 -Staging  # the same, signing in at WorkOS for rea
 ```
 
 The script gives yap its own settings, presets and engine, with audio off, so an
-installed yap can stay open and is not touched. `-Fresh` starts over, `-Light` and
+installed yap can stay open and is not touched. If nothing is built, it uses the installed
+yap's program, from 1.10a on, in the same way. `-Fresh` starts over, `-Light` and
 `-Size 400x790` show it light and narrow.
 
 `-Local` needs Node 24 or newer, and once `npm ci` in `community-api` and
 `rustup target add wasm32-unknown-unknown`. It opens the service in a window of its own,
 with a test sign-in where any name will do; Ctrl+C there stops it. Service and sign-in
-listen on 127.0.0.1 only. `-Staging` works once yap has a client ID at WorkOS, see
+listen on 127.0.0.1 only. `-Staging` uses the saved WorkOS staging client ID. See
 [Setting up staging](WORKOS-AUTHKIT.md#setting-up-staging). yap says **Demo** or **Local test** on the page, so neither
 passes for the real thing.
 
-The shop icon right of the preset picker on the Mic page opens it, and so does Ctrl+K.
+Use the shop icon to the right of the preset picker on the Mic page, or press
+Ctrl+K and choose **Browse community presets**.
 
 ## Parts
 
@@ -285,7 +287,7 @@ days on the free plan and 30 on the paid one.
 
 - Whatever only shows at Cloudflare: CPU time, the cache, the limits per minute,
   WorkOS's messages. All of it has only run in Wrangler on a PC.
-- Signing in at WorkOS itself: until staging is set up it has only met a stand-in.
+- Verify email codes, passkeys, session recovery and sign-out in WorkOS staging.
 - A page for moderators in the app. Until then there is a
   [tool](COMMUNITY-MODERATION.md#the-tool).
 - Rules and a privacy text. Somebody who knows the law has to read them, and yap has to

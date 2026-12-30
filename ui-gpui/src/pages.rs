@@ -52,14 +52,11 @@ impl YapApp {
         is_on(self.prefs.get(OFF), tab)
     }
 
-    /// The pages to show, in order. The one on screen is always among them:
-    /// something may have led there, such as a new sound.
+    /// The pages to show as tabs, in order. The one on screen is always among
+    /// them: something may have led there, such as a new sound.
     pub fn pages(&self) -> Vec<MainTab> {
         let shown = |tab: &MainTab| self.page_on(*tab) || self.tab == *tab;
-        // The last one has a tab only while it is on screen.
-        let community = (self.tab == MainTab::Community).then_some(MainTab::Community);
-        let pages = MainTab::ALL.into_iter().filter(shown);
-        pages.chain(community).collect()
+        MainTab::ALL.into_iter().filter(shown).collect()
     }
 
     pub fn turn_page_on(&mut self, tab: MainTab, on: bool) {

@@ -13,6 +13,7 @@ use crate::icons::icon;
 use crate::ipc::engine_path;
 use crate::levels::LevelStyle;
 use crate::menu::MenuKind;
+use crate::motion;
 use crate::scale::{DENSITIES, SCALES, px};
 use crate::store::scan_plugins;
 use crate::theme::{BackdropKind, Palette, TINTS};
@@ -273,6 +274,10 @@ impl YapApp {
             self.agent_button(cx, p),
             p,
         ));
+        let moves = motion::on();
+        let moves = self.switch("animations", moves, cx, p, |this, on| {
+            this.prefs.set(motion::SETTING, json!(on));
+        });
         let window = section("Window", p)
             // The title bar and backdrop belong to Windows; tell it once chosen.
             .on_mouse_up(
@@ -300,6 +305,12 @@ impl YapApp {
                 "Background",
                 "Acrylic blurs what is behind yap. Mica takes on your wallpaper.",
                 backgrounds,
+                p,
+            ))
+            .child(row(
+                "Animations",
+                "Pages, lists and wheels move into place. Follows Windows until you change it.",
+                moves,
                 p,
             ))
             .child(row(

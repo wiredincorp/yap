@@ -17,6 +17,7 @@ use crate::cable_install::{Offer, Purpose};
 use crate::cables;
 use crate::chain_types::{ChainConfig, EffectConfig, EffectKind, PluginRef, Scale};
 use crate::community::CommunityAction;
+use crate::device_page::Part;
 use crate::eq_editor::{EqEdit, EqSetting};
 use crate::footer::Module;
 use crate::hotkeys;
@@ -26,6 +27,7 @@ use crate::ipc::AudioDeviceInfo;
 use crate::levels::LevelStyle;
 use crate::mixer::MixerView;
 use crate::mixes::MAX_MIXES;
+use crate::motion;
 use crate::plugins::{Field, Library, PluginGroup, View};
 use crate::presets::{STARTERS, VOCAL_CHAINS, new_effect, starter, vocal_chain};
 use crate::scale::{dp, pick, px, title_height};
@@ -55,7 +57,6 @@ pub enum MenuKind {
     TuneKey(ChainTarget, usize),
     MonitorDevice,
     HeadphoneSource,
-    HeadphoneOutput,
     /// What else the mixer can show: quiet apps, another input, a mix.
     MixerAdd,
     /// How the mixer is laid out.
@@ -217,6 +218,9 @@ pub enum Action {
     KeySource(String),
     /// Whether keys are written as DJs do: 8A for A minor.
     Camelot(bool),
+    SearchAutoEq,
+    /// The page with the microphone, the headphones and the virtual mic.
+    Devices,
     PasteEq,
     OpenEq,
     AdvancedEq,
@@ -381,12 +385,16 @@ fn effect_choices(library: &Library, target: &ChainTarget, vocal: bool) -> Vec<I
     items
 }
 
-/// Puts a heading above each category, and leaves out the rows of the `closed`
-/// ones.
+/// Puts a heading above each named category, and leaves out the rows of the
+/// `closed` ones. Unsectioned items stay un-folded where they are.
 fn fold(items: Vec<Item>, closed: &[&str]) -> Vec<Item> {
     let mut folded: Vec<Item> = Vec::new();
     for group in split_sections(items) {
         let section = group[0].section;
+        if section.is_empty() {
+            folded.extend(group);
+            continue;
+        }
         let open = !closed.contains(&section);
         let mut heading = item(section, section, Action::Fold(section));
         heading.heading = Some(open);
@@ -682,13 +690,16 @@ impl YapApp {
         let target = self.target();
         let mut items = match &menu.kind {
             MenuKind::Pages => {
-                let mut items: Vec<Item> = self
-                    .pages()
-                    .iter()
+                let mut pages = self.pages();
+                if self.community_from.is_some() {
+                    pages.push(MainTab::Community);
+                }
+                let mut items: Vec<Item> = pages
+                    .into_iter()
                     .map(|tab| {
-                        item("Pages", tab.label(), Action::Tab(*tab))
+                        item("Pages", tab.label(), Action::Tab(tab))
                             .icon(tab.icon())
-                            .checked(!self.settings_open && self.tab == *tab)
+                            .checked(!self.settings_open && self.tab == tab)
                     })
                     .collect();
                 items.extend(SettingsTab::ALL.iter().map(|tab| {
@@ -796,23 +807,6 @@ impl YapApp {
                 ));
                 items
             }
-            MenuKind::HeadphoneOutput => {
-                let used = self.headphone_route().ok();
-                self.devices
-                    .iter()
-                    .filter(|d| d.flow == "render" && !cables::is_silent(d))
-                    .map(|d| {
-                        let (label, name) = cables::split_name(&d.name);
-                        item(
-                            "",
-                            label,
-                            Action::Headphones(json!({ "outputDeviceId": d.id })),
-                        )
-                        .detail(name)
-                        .checked(used.as_ref().is_some_and(|r| r.headphones.id == d.id))
-                    })
-                    .collect()
-            }
             MenuKind::SecondInput => {
                 let current = self.channel("input2").and_then(|c| c.device_id.clone());
                 self.devices
@@ -878,9 +872,28 @@ impl YapApp {
                 }
                 items
             }
-            MenuKind::AddEffect => effect_choices(&self.library, &target, self.has_vocal_pack()),
+            MenuKind::AddEffect => {
+                let mut items = Vec::new();
+                if target == ChainTarget::Mic {
+                    items.push(
+                        item("", "Tune my voice", Action::TuneVoice)
+                            .detail("Record a little and hear a suggestion")
+                            .icon("icons/wave.svg")
+                            .checked(self.voice_page.is_some()),
+                    );
+                }
+                items.extend(effect_choices(
+                    &self.library,
+                    &target,
+                    self.has_vocal_pack(),
+                ));
+                items
+            }
             MenuKind::Effect(index) => self.effect_items(&target, *index),
             MenuKind::ImportEq => vec![
+                item("", "Search AutoEq…", Action::SearchAutoEq)
+                    .detail("Find your headphones directly in yap")
+                    .icon("icons/search.svg"),
                 item("", "Paste", Action::PasteEq)
                     .detail("The copied text of a setup")
                     .icon("icons/paste.svg"),
@@ -1227,11 +1240,17 @@ impl YapApp {
                     &format!("{} {} {also}", item.title, item.detail),
                 )
             });
-        } else if menu.kind == MenuKind::AddEffect
-            && items.iter().any(|item| item.section != items[0].section)
-        {
-            // Searching looks into the closed ones too.
-            items = fold(items, &self.closed_categories());
+        } else if menu.kind == MenuKind::AddEffect {
+            let mut categories = items
+                .iter()
+                .map(|item| item.section)
+                .filter(|section| !section.is_empty());
+            if let Some(first) = categories.next()
+                && categories.any(|section| section != first)
+            {
+                // Searching looks into the closed ones too.
+                items = fold(items, &self.closed_categories());
+            }
         }
         items
     }
@@ -1424,6 +1443,10 @@ impl YapApp {
             item("Do", "Change the theme's colours", Action::EditTheme)
                 .icon("icons/appearance.svg"),
             item("Do", "Get a sound from a link", Action::SoundLink).icon("icons/link.svg"),
+            item("Do", "Search AutoEq headphones…", Action::SearchAutoEq)
+                .detail("Find and load a headphone EQ profile")
+                .icon("icons/headphones.svg"),
+            item("Do", "Choose microphone and headphones", Action::Devices).icon("icons/mic.svg"),
             item("Do", "Browse themes on Open VSX", Action::ThemeStore)
                 .icon("icons/appearance.svg"),
             item("Do", "Import a theme…", Action::ImportTheme).icon("icons/folder.svg"),
@@ -1654,7 +1677,9 @@ impl YapApp {
     pub fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let menu = self.menu.take();
         let anchor = menu.as_ref().map(|menu| menu.anchor.clone());
-        self.search = None;
+        if self.search.take().is_some() {
+            self.close_devices(true);
+        }
         let target = self.target();
         match action {
             Action::Configure(patch) => self.configure(patch),
@@ -1859,6 +1884,8 @@ impl YapApp {
             Action::AgentSetup => self.open_agent_page(window, cx),
             Action::SoundPicture(id) => self.choose_picture(id, cx),
             Action::PlainSound(id) => self.set_picture(&id, None),
+            Action::SearchAutoEq => self.open_autoeq_picker(window, cx),
+            Action::Devices => self.open_devices(Part::Mic, window),
             Action::PasteEq => self.paste_eq(cx),
             Action::OpenEq => self.choose_eq(cx),
             Action::AdvancedEq => self.start_advanced_eq(),
@@ -2169,10 +2196,11 @@ impl YapApp {
         let (left, top) = (dp(button.left()), dp(button.top()));
         let (right, bottom) = (dp(button.right()), dp(button.bottom()));
 
-        let sections = {
+        let (sections, named_sections) = {
             let mut names: Vec<&str> = items.iter().map(|i| i.section).collect();
             names.dedup();
-            names.len()
+            let named = names.iter().filter(|name| !name.is_empty()).count();
+            (names.len(), named)
         };
         let folds = items.iter().any(|item| item.heading.is_some());
         let searchable = menu.kind == MenuKind::AddEffect;
@@ -2194,7 +2222,7 @@ impl YapApp {
                 (if folds {
                     0.0
                 } else {
-                    sections as f32 * SECTION
+                    named_sections as f32 * SECTION
                 }) + (sections - 1) as f32 * DIVIDER
             } else {
                 0.0
@@ -2216,9 +2244,9 @@ impl YapApp {
         };
         // A small window has no room to look for an effect beside its chain.
         let full = searchable && self.compact;
-        let t = (menu.opened.elapsed().as_secs_f32() / 0.12).min(1.0);
+        let t = motion::progress(menu.opened, 0.12);
         self.animating |= t < 1.0;
-        let ease = 1.0 - (1.0 - t).powi(3);
+        let ease = motion::ease_out(t);
         let offset = (1.0 - ease) * 6.0;
         let y = if down {
             bottom + 4.0 - offset
@@ -2261,7 +2289,7 @@ impl YapApp {
                                 .child(line),
                         )
                     })
-                    .when(header && !folds, |el| {
+                    .when(header && !folds && !item.section.is_empty(), |el| {
                         let plus = more_cables && item.section == VIRTUAL_MIC;
                         el.child(
                             text(item.section, 11.0, p.text_tertiary)
@@ -2444,9 +2472,9 @@ impl YapApp {
         let viewport = window.viewport_size();
         let width = (dp(viewport.width) - 24.0).min(560.0);
         let height = (dp(viewport.height) - 90.0).min(460.0);
-        let t = (search.opened.elapsed().as_secs_f32() / 0.14).min(1.0);
+        let t = motion::progress(search.opened, 0.14);
         self.animating |= t < 1.0;
-        let ease = 1.0 - (1.0 - t).powi(3);
+        let ease = motion::ease_out(t);
         let mut list = div()
             .id("search-list")
             .size_full()
@@ -2608,6 +2636,15 @@ mod tests {
         assert_eq!(closed[1].title, "Vocal effects");
         assert_eq!(closed[1].heading, Some(true));
         assert_eq!(closed.len(), 2 + vocal);
+
+        // An unsectioned top action like "Tune my voice" stays pinned and un-folded.
+        let mut with_voice = vec![item("", "Tune my voice", Action::TuneVoice)];
+        with_voice.extend(all());
+        let folded = fold(with_voice, &["Built in"]);
+        assert_eq!(folded[0].title, "Tune my voice");
+        assert_eq!(folded[0].heading, None);
+        assert_eq!(folded[1].title, "Built in");
+        assert_eq!(folded[1].heading, Some(false));
     }
 
     #[test]

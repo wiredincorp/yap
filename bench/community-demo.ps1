@@ -11,7 +11,21 @@ $root = Split-Path $PSScriptRoot
 $app = Join-Path $root "target\debug\yap.exe"
 $engine = Join-Path $root "target\debug\yap-engine.exe"
 if (-not (Test-Path $app) -or -not (Test-Path $engine)) {
-    throw "Build it first: cargo build --workspace"
+    # The installed one will do: from 1.10.0 on it has the page, without a service.
+    $installed = Join-Path $env:LOCALAPPDATA "Programs\yap"
+    $installedApp = Join-Path $installed "yap.exe"
+    $installedEngine = Join-Path $installed "yap-engine.exe"
+    if (-not (Test-Path $app)) { $app = $installedApp }
+    if (-not (Test-Path $engine)) { $engine = $installedEngine }
+    $version = if ((Test-Path $app) -and (Test-Path $engine)) { "$(& $engine --version)" -replace "^\S+ (\d+\.\d+\.\d+).*", '$1' }
+    if (-not ($version -as [version]) -or [version]$version -lt [version]"1.10.0") {
+        throw "Build it first (cargo build --workspace), or install yap 1.10a"
+    }
+    if ($app -eq $installedApp) {
+        Write-Host "Nothing is built here, so this uses the installed yap $version, with settings of its own."
+    } else {
+        Write-Host "Using this branch's yap.exe with the installed yap-engine $version."
+    }
 }
 
 $from = @("--community-demo")

@@ -54,9 +54,9 @@ if (-not $version) { throw 'No version in Cargo.toml.' }
 $numericVersion = ($version -split '[-+]')[0]
 if ($numericVersion -notmatch '^\d+(\.\d+){1,3}$') { throw "Version '$version' does not start with a numeric version." }
 
-# The name people see, from the newest heading in the changelog. Only file names
+# The name people see, from the newest version in the changelog. Only file names
 # and the updater need the full number.
-$shownVersion = (Select-String -Path (Join-Path $repo 'CHANGELOG.md') -Pattern '^## (\S+)' | Select-Object -First 1).Matches.Groups[1].Value
+$shownVersion = (Select-String -Path (Join-Path $repo 'CHANGELOG.md') -Pattern '^## (\d\S*)' | Select-Object -First 1).Matches.Groups[1].Value
 if (-not $shownVersion) { throw 'No version heading in CHANGELOG.md.' }
 
 if (-not $SkipBuild) {
