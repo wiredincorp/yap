@@ -5,10 +5,11 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { startProvider } from "./workos.mjs";
+import { serveStaging } from "./staging-worker.mjs";
 import { databaseFile, here, migrate, serve } from "./wrangler.mjs";
 
 const { values } = parseArgs({
@@ -24,7 +25,7 @@ const { values } = parseArgs({
 const staging = JSON.parse(readFileSync(join(here, "dev", "staging.json"), "utf8"));
 if (values.staging && !staging.client) throw new Error("dev/staging.json has no client ID yet: see docs/WORKOS-AUTHKIT.md");
 // Real people's IDs and made-up ones stay apart.
-const folder = values.staging ? `${values.folder}-staging` : values.folder;
+const folder = resolve(values.staging ? `${values.folder}-staging` : values.folder);
 if (values.fresh) rmSync(folder, { recursive: true, force: true });
 console.log("Setting up the database …");
 migrate(folder);
@@ -38,11 +39,13 @@ if (!values.empty && !database.prepare("SELECT 1 FROM presets LIMIT 1").get()) {
 }
 database.close();
 const provider = values.staging ? undefined : await startProvider();
-const vars = provider ? { WORKOS_API: provider.url } : { WORKOS_API: "https://api.workos.com", WORKOS_CLIENT_ID: staging.client };
-const worker = await serve({ port: Number(values.port), folder, vars });
+const port = Number(values.port);
+const worker = provider
+  ? await serve({ port, folder, vars: { WORKOS_API: provider.url } })
+  : await serveStaging({ port, folder, client: staging.client });
 console.log(`Ready at ${worker.url}, signing in ${provider ? "as anyone" : "at WorkOS"}. Ctrl+C stops it.`);
-const stop = () => {
-  worker.stop();
+const stop = async () => {
+  await worker.stop();
   provider?.close();
   process.exit(0);
 };

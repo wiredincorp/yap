@@ -68,3 +68,18 @@ test("as it is in the repository it can't be published or signed in to", () => {
   assert.equal(config.workers_dev, false);
   assert(!/sk_(test|live)_|WORKOS_(API_KEY|WEBHOOK_SECRET)"/.test(text));
 });
+
+test("online nobody signs in until everything is set up", async () => {
+  const all = { PLACE: "production", WORKOS_CLIENT_ID: "client_x", WORKOS_API_KEY: "key", WORKOS_WEBHOOK_SECRET: "secret", CONTACT: "help@example.com" };
+  const signIn = async (vars) => {
+    const online = await stage({ vars });
+    try {
+      return (await online.ask("GET /v1/health")).body.signIn;
+    } finally {
+      online.close();
+    }
+  };
+  const without = (name) => signIn({ ...all, [name]: "" });
+  assert.equal(await signIn(all), true);
+  for (const name of ["CONTACT", "WORKOS_API_KEY", "WORKOS_WEBHOOK_SECRET"]) assert.equal(await without(name), false, name);
+});

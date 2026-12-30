@@ -4,10 +4,10 @@ yap uses [WorkOS AuthKit](https://workos.com/docs/authkit) for
 [community presets](COMMUNITY-PRESETS.md). This is how yap uses it, how to
 set it up, and what WorkOS's own pages say about it.
 
-**Where it stands:** the app and the Worker are written for it and tested against a
-stand-in for WorkOS on a PC (`community-api/dev/workos.mjs`). Nobody has signed in at
-WorkOS itself yet: yap has no project there. `community-api/dev/staging.json` is where
-its client ID goes.
+**Staging is configured.** The local Worker reached the yap AuthKit sign-in page
+with PKCE. A simulated refusal returned to the app callback without a code.
+The automated sign-in tests use `community-api/dev/workos.mjs`. Test email codes,
+passkeys and sign-out separately in the desktop app.
 
 ## How it works
 
@@ -55,12 +55,14 @@ messages signed the way WorkOS signs them.
 
 ## Setting up staging
 
-Free, without billing information, and apart from every other app: a project has its own
-users, keys and settings. **Don't touch the projects that are there.** Needs somebody who
-is signed in at the [dashboard](https://dashboard.workos.com).
+Use `node community-api/dev/staging.mjs` to recheck the saved public client ID and
+callback. Then run `pwsh bench/community-demo.ps1 -Staging`. The service and database
+run locally. WorkOS handles sign-in online.
 
-1. In the project picker, make a new project **yap**, from scratch, with **production
-   off**. Don't transfer an environment: that can't be undone.
+To verify the settings in the [dashboard](https://dashboard.workos.com), follow these steps.
+
+1. Select the existing **yap** project and its **Staging** environment. Leave
+   Production and the other projects alone.
 2. In yap's staging environment, open the one application under *Applications*, and its
    *Redirects* tab:
    - Redirect URI `http://127.0.0.1:8798/v1/auth/callback`
@@ -68,10 +70,17 @@ is signed in at the [dashboard](https://dashboard.workos.com).
 3. Under *Authentication*, turn on **Passkey** and **Magic Auth**, and turn off
    **Password**. Magic Auth, a code by email, is the way back in for somebody who loses
    their passkey. Google and the like are optional. Leave SSO and MFA alone.
-4. Copy that application's client ID (`client_…`) into
-   `community-api/dev/staging.json`. It isn't secret: every sign-in shows it in the
+4. If the client changes, copy that application's client ID (`client_…`) and run
+   `node community-api/dev/staging.mjs client_…`. It asks WorkOS whether it knows the
+   client and the redirect address, says what is missing, and only then keeps the ID in
+   `community-api/dev/staging.json`. The ID isn't secret: every sign-in shows it in the
    browser. **Don't copy an API key.** On a PC none is needed.
-5. `pwsh bench/community-demo.ps1 -Staging`, then Yours, "Sign in".
+5. In the test window, choose **Ctrl+K → Browse community presets → Yours → Sign in**.
+
+On this Windows PC, local workerd lost HTTPS connections to WorkOS. For staging,
+Wrangler sends discovery, public-key lookup and token exchange through Node's
+HTTPS client. Only the expected methods and exact WorkOS URLs are allowed.
+The Worker still checks the token. The production Worker does not use this adapter.
 
 What to look at then: a passkey made and used, an email code (`[STAGING]` is in the
 subject), Cancel, "Sign out" and signing in as somebody else, the same person getting the
@@ -79,6 +88,11 @@ same name. Without an API key, "Delete account" doesn't delete the test user at 
 do that in the dashboard.
 
 Staging is not for real users under WorkOS's terms.
+
+WorkOS has no way to make the project without somebody signed in: its CLI and its
+[MCP server](https://workos.com/docs/mcp.md) both act as a dashboard account. The CLI can
+also make an "unclaimed" environment without an account. yap doesn't use that: tying it to
+an account later can't be undone.
 
 ## Before the public
 
