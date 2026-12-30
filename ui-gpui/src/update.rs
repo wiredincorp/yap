@@ -592,6 +592,38 @@ mod tests {
     }
 
     #[test]
+    fn a_pre_release_behind_the_stable_one_is_left_for_it() {
+        // Published last, but older: nobody is taken back to it.
+        let mut feed = json!([
+            release("v1.10.0-a", true),
+            release("v1.9.2-a", true),
+            release("v1.10.0", false),
+            release("v1.9.0-a", true)
+        ]);
+        let offered = |feed: &Value, current: &str, pre_releases: bool| {
+            pick(feed, &version(current), pre_releases).map(|found| found.version.to_string())
+        };
+        for behind in ["1.6.0-a", "1.9.0-a", "1.9.1", "1.9.2-a", "1.10.0-a"] {
+            for pre_releases in [true, false] {
+                assert_eq!(
+                    offered(&feed, behind, pre_releases).as_deref(),
+                    Some("1.10.0"),
+                    "{behind}"
+                );
+            }
+        }
+        for pre_releases in [true, false] {
+            assert_eq!(offered(&feed, "1.10.0", pre_releases), None);
+        }
+        // One that is ahead goes only to those who want them.
+        feed.as_array_mut()
+            .unwrap()
+            .push(release("v1.11.0-a", true));
+        assert_eq!(offered(&feed, "1.10.0", true).as_deref(), Some("1.11.0-a"));
+        assert_eq!(offered(&feed, "1.10.0", false), None);
+    }
+
+    #[test]
     fn refuses_what_it_cannot_check() {
         let current = version("1.0.0");
         for (key, value) in [

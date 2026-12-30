@@ -81,6 +81,28 @@ describe('release fallback and selection', () => {
     expect(stageOf('1.10a')).toBeUndefined();
   });
 
+  test('pickRelease offers the highest finished release, whatever came out last', () => {
+    const release = (version: string, prerelease: boolean) => ({
+      draft: false,
+      prerelease,
+      tag_name: `v${version}`,
+      assets: [
+        {
+          name: `yap-setup-${version}-x64-unsigned.exe`,
+          browser_download_url: `${GITHUB_URL}/releases/download/v${version}/yap-setup-${version}-x64-unsigned.exe`,
+        },
+      ],
+    });
+    const older = [release('1.9.1', false), release('1.10.0', false), release('1.9.2', false)];
+    expect(pickRelease([release('1.11.0-a', true), release('1.9.5-a', true), ...older])?.version).toBe('1.10.0');
+    // Marked wrong on GitHub, its number still says what it is.
+    expect(pickRelease([release('1.11.0-a', false), ...older])?.version).toBe('1.10.0');
+    // Nothing finished yet: the highest there is.
+    expect(pickRelease([release('1.0.0-alpha.2', true), release('1.0.0-alpha.10', true)])?.version).toBe(
+      '1.0.0-alpha.10',
+    );
+  });
+
   test('stageOf maps alpha/beta tags and omits stable releases', () => {
     expect(stageOf('1.5.0-a')).toBe('alpha');
     expect(stageOf('1.0.0-alpha.4')).toBe('alpha');

@@ -14,6 +14,7 @@ const CACHE_MS = 10 * 60 * 1000;
 
 type GitHubRelease = {
   draft: boolean;
+  prerelease?: boolean;
   name?: string | null;
   tag_name: string;
   assets: { name: string; browser_download_url: string }[];
@@ -32,9 +33,33 @@ function set(next: Release) {
   listeners.forEach((l) => l());
 }
 
-/** The newest published release, pre-releases included, that has a Windows installer attached. */
+/** Whether version `a` is higher than `b`, as yap's own updater orders them. */
+export function isHigher(a: string, b: string): boolean {
+  const parts = (version: string) => {
+    const [core, ...pre] = version.replace(/^v/, '').split('-');
+    return { core: core.split('.').map(Number), pre: pre.join('-') };
+  };
+  const [x, y] = [parts(a), parts(b)];
+  for (let i = 0; i < 3; i++) {
+    if (x.core[i] !== y.core[i]) return x.core[i] > y.core[i];
+  }
+  // A release outranks its pre-releases.
+  if (!x.pre || !y.pre) return !x.pre && !!y.pre;
+  return x.pre.localeCompare(y.pre, 'en', { numeric: true }) > 0;
+}
+
+/**
+ * The highest finished release that has a Windows installer attached. A pre-release is offered
+ * only when there is no other: whoever wants those turns them on in yap.
+ */
 export function pickRelease(releases: GitHubRelease[]): Release | undefined {
-  for (const release of releases) {
+  const isPre = (release: GitHubRelease) => !!release.prerelease || release.tag_name.includes('-');
+  const inOrder = [...releases].sort((a, b) => {
+    if (isPre(a) !== isPre(b)) return isPre(a) ? 1 : -1;
+    if (isHigher(a.tag_name, b.tag_name)) return -1;
+    return isHigher(b.tag_name, a.tag_name) ? 1 : 0;
+  });
+  for (const release of inOrder) {
     if (release.draft) continue;
     for (const asset of release.assets) {
       const match = INSTALLER.exec(asset.name);
