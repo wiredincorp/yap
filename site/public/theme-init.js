@@ -9,7 +9,7 @@
   } else {
     root.dataset.theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   }
-  if (root.dataset.theme === 'dark') {
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', '#0a0a0a');
-  }
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute('content', root.dataset.theme === 'dark' ? '#0a0a0a' : '#f7f7f2');
 })();

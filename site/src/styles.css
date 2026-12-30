@@ -105,6 +105,10 @@
     scroll-margin-top: max(5rem, calc(env(safe-area-inset-top) + 4rem));
   }
 
+  .docs-content h3 {
+    @apply mt-8 text-[19px] font-bold tracking-[-0.02em] md:text-[22px];
+  }
+
   .docs-content :is(p, ol, ul) {
     @apply mt-4;
   }
@@ -123,6 +127,11 @@
 
   .docs-content a {
     @apply font-medium underline decoration-ink/40 underline-offset-4 hover:decoration-ink;
+  }
+
+  /* Every picture in public/guide is 680 by 260, so the text does not jump when one loads. */
+  .docs-content img {
+    @apply aspect-[680/260] w-full rounded-2xl;
   }
 
   .docs-content code {

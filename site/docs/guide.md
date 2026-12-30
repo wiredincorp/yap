@@ -10,6 +10,8 @@ yap looks for updates by itself. When one is ready, a blue button takes the plac
 
 ## Set up your mic
 
+![Your mic goes into yap, and yap sends it through the virtual mic to Discord and OBS.](/guide/setup.svg)
+
 The first time you open yap, a short guide walks you through these steps. Open it again from **Settings › About**.
 
 1. Click the mic button at the bottom left. Pick your microphone. When you plug in a new one later, yap asks whether to switch to it.
@@ -35,6 +37,8 @@ Press `Ctrl+1` for **Mic**. Open **Presets** and pick a starting point such as *
 
 ### The EQ
 
+![Drag a dot to change a band, double-click to add one, and scroll over a dot for its width.](/guide/eq.svg)
+
 The gray area is the sound before the EQ and the green line is the sound after it. Its levels are on the right, the curve's are on the left.
 
 - **Add a band:** double-click, or drag the curve or a peak of the spectrum.
@@ -58,11 +62,15 @@ To sort your plugins, open **Settings › Plugins**. Star your favorites, and sw
 
 ## Soundboard
 
+![A soundboard with colored pads. Applause is playing.](/guide/soundboard.svg)
+
 Press `Ctrl+4` and choose **Add sounds**. You can also drop in audio files, or a video to take the sound from it. Click a sound to play it and **Stop all** to silence everything.
 
 Use the **…** on a sound to trim it, set its volume, or give it a color or picture. Drag sounds to reorder them. Right-click a sound and choose **Set a hotkey** to play it from any app. Choose **Small**, **Medium**, **Large** or **List** at the top right.
 
 ## App audio
+
+![Mic, music and game, each with one slider for others and one for you.](/guide/mixer.svg)
 
 1. Start the music or game you want to share and press `Ctrl+3` for **Mixer**. Apps that play sound show up by themselves, at zero, so nobody else hears them yet.
 2. Raise the **Others** slider for what your call or stream hears, or choose **Share**. **You** is for your own headphones. Leave your call app at zero, or people will hear themselves.
@@ -79,11 +87,15 @@ Every app has its own strip. Once you share it, it also has its own mute and eff
 
 ## Headphones
 
+![Headphones beside the five sliders of Quick.](/guide/headphones.svg)
+
 Press `Ctrl+2` and turn on **Headphone effects** to tune everything you hear. This needs a second virtual cable, one your mic doesn't use. yap picks the route and shows a button if something needs fixing.
 
 **Quick** gives you five sliders. **Advanced** opens the full EQ. **AutoEq** loads a tuning made for your headphones from text or a file.
 
 ## Hotkeys
+
+![A key mutes the mic, and a side mouse button plays a sound.](/guide/hotkeys.svg)
 
 Set these in **Settings › Hotkeys**. Choose **Add**, then press the keys or a side mouse button. They work from any app, also while the yap window is closed.
 
