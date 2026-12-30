@@ -1,0 +1,67 @@
+<!doctype html>
+<!-- The images shown when a link to yap is shared, one per #name. ./render.sh turns them into PNGs. -->
+<meta charset=utf-8><style>
+@font-face{font-family:Arc;src:url(node_modules/@fontsource-variable/archivo/files/archivo-latin-standard-normal.woff2);font-weight:100 900;font-stretch:62% 125%}
+@font-face{font-family:Int;src:url(node_modules/@fontsource-variable/inter/files/inter-latin-opsz-normal.woff2);font-weight:100 900}
+*{box-sizing:border-box;margin:0}body{width:1200px;height:630px;overflow:hidden}
+.c{display:none;position:relative;width:1200px;height:630px;overflow:hidden;font-family:Int;color:#0a0a0a;letter-spacing:-.025em}
+.c>*{position:absolute}.c svg{display:block}
+#poster{background:#a6ff00}
+#soundboard{background:#191c1f}
+#soundboard .g{inset:-26px;display:grid;grid-template-columns:270px 1fr 1fr 270px;grid-template-rows:repeat(5,1fr);gap:12px}
+#soundboard .p{border-radius:20px;padding:20px 24px;color:#fff;font-weight:650;font-size:30px;position:relative;overflow:hidden;letter-spacing:-.025em}
+#soundboard .hero{grid-column:2/4;grid-row:2/5;background:#a6ff00;color:#0a0a0a;border-radius:28px;padding:0}
+#faders{background:#f7f7f2}
+#noise{background:#0a0a0a;color:#f7f7f2;font-family:Arc;font-stretch:62%;font-weight:800;text-transform:uppercase;letter-spacing:-.015em}
+#halftone{background:#f7f7f2}
+#eq{background:#f7f7f2}
+</style>
+<svg width=0 height=0 style="position:absolute"><symbol id=y viewBox="105 77 111 133"><path d="M128 79C139.6 79 149 88.4 149 100V122C149 135 157 143 171 143H172V100C172 88.4 181.4 79 193 79C204.6 79 214 88.4 214 100V138C214 153 210 164 200 176L180 199C172.4 207.8 159.1 208.7 150.3 201.1C141.5 193.5 140.6 180.2 148.2 171.4L156 162.5C125 158 107 143 107 119V100C107 88.4 116.4 79 128 79Z"/></symbol></svg>
+
+<div class=c id=poster>
+ <svg style="left:560px;top:-70px" width=690 height=827><use href=#y /></svg>
+ <div style="left:56px;top:40px;font-size:62px;line-height:1.02;font-weight:700;letter-spacing:-.042em">Sound better<br>than your mic.</div>
+ <div style="left:56px;bottom:50px;font-size:34px;line-height:1.2;font-weight:600">yap, the free mic app</div>
+</div>
+
+<div class=c id=soundboard><div class=g></div></div>
+
+<div class=c id=faders>
+ <div style="left:56px;top:46px;font-size:80px;line-height:.98;font-weight:700;letter-spacing:-.045em">How to mix in<br>your music.</div>
+ <div style="left:56px;bottom:48px;display:flex;gap:20px;align-items:center;font-size:34px;line-height:1.15;font-weight:600"><svg width=72 height=72><rect width=72 height=72 rx=18 fill=#a6ff00 /><use href=#y x=20 y=17 width=32 height=38 /></svg><span>yap guide</span></div>
+ <svg style="left:720px;top:0" width=480 height=630 id=fad></svg>
+</div>
+
+<div class=c id=noise><div id=lines style="left:50px;top:22px;width:1100px"></div>
+ <div style="right:52px;top:44px;text-align:right;font-family:Int;font-stretch:100%;text-transform:none;font-size:34px;line-height:1.2;font-weight:600;letter-spacing:-.025em">yap cleans up your mic.<br><span style="color:#96968f">Free</span></div>
+</div>
+
+<div class=c id=halftone><canvas width=1200 height=630></canvas>
+ <div style="left:48px;bottom:44px;font-size:196px;line-height:1;font-weight:700;letter-spacing:-.06em">yap<br>guide</div>
+ <div style="left:56px;top:48px;font-size:38px;line-height:1.15;font-weight:650">Set up your mic for<br>Discord and OBS.</div>
+</div>
+
+<div class=c id=eq><svg id=curve width=1200 height=630></svg>
+ <div style="left:56px;top:44px;font-size:80px;line-height:.98;font-weight:700;letter-spacing:-.045em">How to use the EQ.</div>
+ <div style="right:56px;top:46px;display:flex;gap:18px;align-items:center;font-size:34px;font-weight:600"><svg width=72 height=72><rect width=72 height=72 rx=18 fill=#a6ff00 /><use href=#y x=20 y=17 width=32 height=38 /></svg><span>yap guide</span></div>
+</div>
+<script>
+const $=q=>document.querySelector(q),n=location.hash||'#poster';$(n).style.display='block';
+// soundboard
+const P=[['Crickets','#24643a'],['Intro','#5d3f94'],['Coin','#73560f'],['Whoosh','#156267'],['Air horn','#923345'],['','H'],['Level up','#24643a'],['Rain','#156267'],['Pop','#8a335f'],['Applause','#87421e',.38],['Sad trombone','#284e94'],['Doorbell','#284e94'],['Rimshot','#87421e'],['Magic','#5d3f94'],['Outro','#8a335f']];
+$('#soundboard .g').innerHTML=P.map(([t,c,k],i)=>c=='H'?`<div class="p hero"><svg style="position:absolute;left:38px;top:40px" width=120 height=144><use href=#y /></svg><div style="position:absolute;left:184px;top:14px;font-size:176px;line-height:1;font-weight:700;letter-spacing:-.065em">yap</div><div style="position:absolute;left:38px;bottom:34px;font-size:39px;line-height:1.14;font-weight:650;letter-spacing:-.04em">Soundboard, mixer and<br>mic effects. Free.</div></div>`:`<div class=p style="background:${c};display:flex;align-items:center">${k?`<i style="position:absolute;inset:0;width:${k*100}%;background:#ffffff38"></i>`:''}<span style="position:relative;padding-left:${[0,4,7,9,11].includes(i)?22:0}px">${t}</span></div>`).join('');
+// faders
+const F=(x,col,y,l,s)=>`<rect x=${x} y=-40 width=112 height=530 rx=56 fill=#0a0a0a /><rect x=${x+18} y=${y} width=76 height=${472-y} rx=38 fill=${col} /><rect x=${x-24} y=${y-38} width=160 height=76 rx=20 fill=#fff stroke=#0a0a0a stroke-width=7 /><rect x=${x+2} y=${y-6} width=108 height=12 rx=6 fill=#0a0a0a /><text x=${x+56} y=562 text-anchor=middle font-size=40 font-weight=700>${l}</text><text x=${x+56} y=600 text-anchor=middle font-size=27 font-weight=550>${s}</text>`;
+$('#fad').innerHTML=F(60,'#a6ff00',110,'Others','your call')+F(280,'#5ce1ff',362,'You','your headphones');
+// noise
+$('#lines').innerHTML=['Fan','Hum','Rumble'].map(t=>`<div style="font-size:138px;line-height:.87"><span style="position:relative;color:#5c5c57">${t}<i style="position:absolute;left:-8px;right:-8px;top:46%;height:12px;background:#f7f7f2"></i></span></div>`).join('')+`<div style="font-size:262px;line-height:.98;color:#a6ff00;margin-top:-2px;margin-left:-6px;white-space:nowrap">Your voice</div>`;
+// halftone
+{const cv=$('#halftone canvas'),x=cv.getContext('2d'),d=(b)=>{const o=new OffscreenCanvas(1200,630),c=o.getContext('2d');c.filter=`blur(${b}px)`;c.translate(640,40);c.scale(4.15,4.15);c.translate(-105,-77);c.fill(new Path2D(document.querySelector('#y path').getAttribute('d')));return c.getImageData(0,0,1200,630).data},A=d(9),B=d(70),s=16;for(const layer of [0,1])
+for(let i=-60;i<130;i++)for(let j=-60;j<130;j++){const a=Math.PI/4,px=600+(i-35)*s*Math.cos(a)-(j-35)*s*Math.sin(a),py=315+(i-35)*s*Math.sin(a)+(j-35)*s*Math.cos(a);if(px<-20||py<-20||px>1220||py>650)continue;const k=(Math.min(629,Math.max(0,py|0))*1200+Math.min(1199,Math.max(0,px|0)))*4+3,v=A[k]/255,w=B[k]/255;
+if(!layer&&w>.05){x.fillStyle='#a6ff00';x.beginPath();x.arc(px,py,Math.min(9.5,w*15),0,7);x.fill()}
+if(layer&&v>.06){x.fillStyle='#0a0a0a';x.beginPath();x.arc(px,py,Math.sqrt(v)*(7.9+1.9*Math.sin(px/90+py/70)),0,7);x.fill()}}}
+// eq
+{const pts=[[-40,330],[170,336,'#ff6b6b',''],[420,486,'#ffa53d','Drag to change'],[640,350,'#ffd43b',''],[800,404,'#fff','Double-click to add'],[1040,262,'#4dabf7','Scroll for width',150],[1240,236]];
+let d=`M${pts[0][0]} ${pts[0][1]}`;for(let i=1;i<pts.length;i++){const a=pts[i-1],b=pts[i],m=(a[0]+b[0])/2;d+=`C${m} ${a[1]} ${m} ${b[1]} ${b[0]} ${b[1]}`}
+$('#curve').innerHTML=`<path d="${d}V640H-40Z" fill=#a6ff00 /><path d="${d}" fill=none stroke=#0a0a0a stroke-width=13 />`+pts.filter(p=>p[2]).map(p=>`<circle cx=${p[0]} cy=${p[1]} r=29 fill=${p[2]} stroke=#0a0a0a stroke-width=9 /><text x=${p[0]} y=${p[1]+(p[4]||80)} text-anchor=middle font-size=32 font-weight=700>${p[3]}</text>`).join('')+'<g fill=none stroke=#0a0a0a stroke-width=9 stroke-linecap=round stroke-linejoin=round><path d="M786 404h28M800 390v28"/><path d="M420 436v-52m-18 18 18-18 18 18"/></g>'}
+</script>

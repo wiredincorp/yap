@@ -151,6 +151,7 @@ describe('docs, theme, and visual constraints', () => {
     const themeTs = readFileSync(join(SITE_DIR, 'src/lib/theme.ts'), 'utf8');
     expect(initJs).toContain('yap-theme');
     expect(initJs).toContain('#0a0a0a');
+    expect(initJs).toContain('#f7f7f2');
     expect(themeTs).toContain("KEY = 'yap-theme'");
     expect(themeTs).toContain("dark: '#0a0a0a'");
   });
@@ -170,6 +171,9 @@ describe('docs, theme, and visual constraints', () => {
     expect(docsHtml).toContain('id="soundboard"');
     expect(docsHtml).toContain('id="app-audio"');
     expect(docsHtml).toContain('href="#install-and-update"');
+    const pictures = [...docsHtml.matchAll(/<img src="([^"]+)" alt="[^"]+"/g)].map((m) => m[1]);
+    expect(pictures.length).toBeGreaterThan(0);
+    for (const picture of pictures) expect(existsSync(join(SITE_DIR, 'dist', picture))).toBe(true);
   });
 
   test('both pages name one address, which the sitemap lists', () => {
@@ -183,6 +187,17 @@ describe('docs, theme, and visual constraints', () => {
       const description = html.match(/<meta name="description" content="([^"]+)"/)?.[1] ?? '';
       expect(description.length).toBeGreaterThan(70);
       expect(description.length).toBeLessThan(161);
+
+      // Discord reads this for the color of its embed.
+      expect(html).toContain('<meta name="theme-color" content="#A6FF00" />');
+
+      // The share image exists at the size the page names, and shared links do not tie yap to one system.
+      const image = html.match(/<meta property="og:image" content="https:\/\/www\.yap\.rip\/([^"]+)"/)?.[1] ?? '';
+      const png = readFileSync(join(SITE_DIR, 'dist', image));
+      expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1200, 630]);
+      expect(html).toContain('<meta property="og:image:width" content="1200" />');
+      expect(html).toContain('<meta property="og:image:height" content="630" />');
+      expect(html.match(/<meta property="og:[^>]+>/g)?.join('\n')).not.toContain('Windows');
     }
     const data = readFileSync(join(SITE_DIR, 'dist/index.html'), 'utf8').match(/ld\+json">([\s\S]+?)<\/script>/)?.[1];
     expect(JSON.parse(data ?? '').name).toBe('yap');
