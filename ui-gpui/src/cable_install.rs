@@ -390,7 +390,25 @@ impl YapApp {
             json!({ "playbackId": cable.playback_id, "keepDefaults": wanted.defaults }),
         );
         if wanted.headphones {
-            self.say(format!("{} is ready for headphone effects.", cable.name));
+            self.audio.settings.headphones.source_device_id = Some(cable.playback_id.clone());
+            self.audio.settings.headphones.route_windows_output = true;
+            if let Ok(route) = self.headphone_route() {
+                self.audio.settings.headphones.enabled = true;
+                self.audio.settings.headphones.output_device_id = Some(route.headphones.id.clone());
+                self.engine.send_fire_and_forget(
+                    "headphones.configure",
+                    json!({
+                        "enabled": true,
+                        "sourceDeviceId": cable.playback_id,
+                        "outputDeviceId": route.headphones.id,
+                        "routeWindowsOutput": true,
+                    }),
+                );
+                let (name, _) = cables::split_name(&route.headphones.name);
+                self.say(format!("Headphone effects are on for {name}."));
+            } else {
+                self.say(format!("{} is ready for headphone effects.", cable.name));
+            }
             return;
         }
         self.route_to_cable(&cable.playback_id);

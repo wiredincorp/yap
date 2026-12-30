@@ -35,6 +35,8 @@ use crate::ipc::{
     EngineClient, EngineEvent, EngineInfo, LevelReading, MeterSnapshot, SoundCheck, SoundPlaying,
     SoundboardState,
 };
+use crate::autoeq;
+use crate::headphones::AutoEqPicker;
 use crate::key_detector::KeyDetector;
 use crate::levels::{LevelStyle, Trace};
 use crate::link_page::LinkPage;
@@ -79,7 +81,7 @@ pub enum MainTab {
     Headphones,
     Mixer,
     Soundboard,
-    /// Presets from other people. It has a tab only while it is on screen.
+    /// Presets from other people. Shown in the title logo and the page menu.
     Community,
 }
 
@@ -203,6 +205,8 @@ pub enum EditTarget {
     ThemeColor,
     /// What to look for on Open VSX.
     StoreSearch,
+    /// What to look for in AutoEq's headphone catalog.
+    AutoEqSearch,
     /// A link to get a sound from, and where in it to start.
     LinkAddress,
     LinkStart,
@@ -273,6 +277,8 @@ pub struct YapApp {
     pub themes: Themes,
     pub theme_editor: Option<ThemeEditor>,
     pub theme_store: Option<ThemeStore>,
+    pub autoeq_catalog: Option<Arc<Vec<autoeq::Entry>>>,
+    pub autoeq_picker: Option<AutoEqPicker>,
     pub link_page: Option<LinkPage>,
     pub agent_page: Option<AgentPage>,
     pub voice_page: Option<VoicePage>,
@@ -463,6 +469,7 @@ impl YapApp {
                 if this.window_active {
                     PluginHost::allow_foreground(this.engine_info.as_ref().map(|i| i.pid));
                 }
+                this.follow_popup(cx);
                 cx.notify();
             }),
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -536,6 +543,8 @@ impl YapApp {
             themes,
             theme_editor: None,
             theme_store: None,
+            autoeq_catalog: None,
+            autoeq_picker: None,
             link_page: None,
             agent_page: None,
             voice_page: None,
@@ -812,6 +821,9 @@ impl YapApp {
         }
         if self.menu.is_none() && self.theme_store.is_some() {
             return self.close_theme_store();
+        }
+        if self.menu.is_none() && self.autoeq_picker.is_some() {
+            return self.close_autoeq_picker();
         }
         if self.menu.is_none() && self.link_page.is_some() {
             return self.close_link_page();
@@ -1668,6 +1680,11 @@ impl YapApp {
                     store.typed(&name);
                 }
             }
+            EditTarget::AutoEqSearch => {
+                if let Some(picker) = &mut self.autoeq_picker {
+                    picker.typed(&name);
+                }
+            }
             EditTarget::LinkAddress => {
                 if let Some(page) = &mut self.link_page {
                     page.typed(&name);
@@ -1763,6 +1780,16 @@ impl YapApp {
             return;
         }
         if let Some(edit) = &mut self.edit {
+            if edit.target == EditTarget::AutoEqSearch {
+                if matches!(key, "up" | "down") {
+                    self.autoeq_step(key == "down");
+                    return;
+                }
+                if key == "enter" {
+                    self.autoeq_pick_selected(cx);
+                    return;
+                }
+            }
             if key == "enter" {
                 let link = matches!(edit.target, EditTarget::LinkAddress | EditTarget::LinkStart);
                 self.finish_edit(cx);
@@ -1775,6 +1802,11 @@ impl YapApp {
                     EditTarget::StoreSearch => {
                         if let Some(store) = &mut self.theme_store {
                             store.typed(edit.text.trim());
+                        }
+                    }
+                    EditTarget::AutoEqSearch => {
+                        if let Some(picker) = &mut self.autoeq_picker {
+                            picker.typed(edit.text.trim());
                         }
                     }
                     EditTarget::LinkAddress => {
@@ -1945,6 +1977,7 @@ impl YapApp {
             || self.compact && (self.new_inputs.is_asking() || self.is_warning())
             || self.guide.is_some()
             || self.theme_store.is_some()
+            || self.autoeq_picker.is_some()
             || self.link_page.is_some()
             || self.agent_page.is_some()
             || self.theme_editor.is_some()
@@ -2093,12 +2126,10 @@ impl YapApp {
         };
         let update = self.render_update_button(cx, p);
         let updating = update.is_some();
-        // Settings has a tab more, and so has the page of community presets.
-        let back = self.settings_open || self.tab == MainTab::Community;
+        let community = self.community_shown();
+        let back = self.settings_open || community;
         let room = if self.settings_open {
             SETTINGS_ROOM
-        } else if back {
-            350.0 + 100.0 * self.pages().len() as f32
         } else {
             TABS_ROOM
         };
@@ -2107,11 +2138,20 @@ impl YapApp {
             inset,
             logo,
         } = TitleStart::new(width, room, back, updating);
+        let show_logo = logo || community;
+        let show_brand = tabs_fit || updating || community;
+        let logo_open = self.menu.as_ref().is_some_and(|m| m.anchor == "logo");
         let left = div()
             .relative()
             .occlude()
             .flex()
-            .flex_none()
+            .map(|el| {
+                if community {
+                    el.min_w_0().flex_shrink(1.0)
+                } else {
+                    el.flex_none()
+                }
+            })
             .items_center()
             .gap_1()
             .pl(px(inset))
@@ -2120,6 +2160,7 @@ impl YapApp {
                     quiet("back", p)
                         .relative()
                         .w(px(BACK_WIDTH))
+                        .flex_none()
                         .child(icon("icons/back.svg", px(15.0), p.text_primary))
                         .children(self.community_leave_mark(p))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -2133,12 +2174,22 @@ impl YapApp {
                 )
             })
             .children(update)
-            .when(logo, |el| {
+            .when(show_logo, |el| {
                 el.child(
                     quiet("logo", p)
+                        .relative()
+                        .min_w_0()
                         // The page's name stands right beside it where there are no tabs.
-                        .px(px(if tabs_fit { 8.0 } else { LOGO_PAD }))
+                        .px(px(if tabs_fit {
+                            8.0
+                        } else if community {
+                            6.0
+                        } else {
+                            LOGO_PAD
+                        }))
                         .gap_2()
+                        .when(logo_open, |el| el.bg(p.quiet_hover_bg))
+                        .child(self.track("logo"))
                         .on_mouse_down(
                             MouseButton::Right,
                             cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -2151,18 +2202,15 @@ impl YapApp {
                                 cx.notify();
                             }),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.settings_open {
-                                this.close_settings();
-                            } else {
-                                this.show_settings(this.settings_tab);
-                            }
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_menu(MenuKind::Pages, "logo", window);
                             cx.notify();
                         }))
                         .when(!updating, |el| {
                             el.child(
                                 div()
                                     .size(px(LOGO_SIZE))
+                                    .flex_none()
                                     .rounded(px(6.0))
                                     .bg(tile)
                                     .flex()
@@ -2171,10 +2219,27 @@ impl YapApp {
                                     .child(icon("icons/yap-mark.svg", px(20.0), ink)),
                             )
                         })
-                        // With the logo giving its place to an update, the name is the way to Settings.
-                        .when(tabs_fit || updating, |el| {
+                        // With the logo giving its place to an update, the name stays clickable.
+                        .when(show_brand, |el| {
                             el.child(
-                                text("yap", 16.5, p.text_primary).font_weight(FontWeight::SEMIBOLD),
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .child(
+                                        text("yap", 16.5, p.text_primary)
+                                            .flex_none()
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .when(community, |el| {
+                                        el.child(
+                                            text("community", 16.5, p.accent)
+                                                .min_w_0()
+                                                .truncate()
+                                                .font_weight(FontWeight::SEMIBOLD),
+                                        )
+                                    }),
                             )
                         }),
                 )
@@ -2225,7 +2290,7 @@ impl YapApp {
         } else {
             "icons/win-max.svg"
         };
-        let tabs = tabs_fit.then(|| {
+        let tabs = (tabs_fit && !community).then(|| {
             // In the middle of the window, or as near to it as the buttons at the right allow.
             let (all, buttons) = if settings_open {
                 (100.0 * SettingsTab::ALL.len() as f32, 184.0)
@@ -2241,7 +2306,7 @@ impl YapApp {
                 .items_center()
                 .child(self.render_tabs(cx, p))
         });
-        let menu = (!tabs_fit).then(|| self.render_page_picker(cx, p));
+        let menu = (!tabs_fit && !community).then(|| self.render_page_picker(cx, p));
         div()
             .h(px(title_height()))
             .flex_none()
@@ -2635,6 +2700,7 @@ impl Render for YapApp {
         let guide = self.render_guide(window, cx, p);
         let theme_editor = self.render_theme_editor(cx, p);
         let theme_store = self.render_theme_store(window, cx, p);
+        let autoeq_picker = self.render_autoeq_picker(window, cx, p);
         let link_page = self.render_link_page(window, cx, p);
         let agent_page = self.render_agent_page(window, cx, p);
         let trial = self.render_trial(cx, p);
@@ -2770,6 +2836,7 @@ impl Render for YapApp {
                 .children(delay_card)
                 .children(guide)
                 .children(theme_store)
+                .children(autoeq_picker)
                 .children(link_page)
                 .children(agent_page)
                 .children(menu)

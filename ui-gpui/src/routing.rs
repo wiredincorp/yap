@@ -560,8 +560,23 @@ impl YapApp {
                 self.warnings.popup = Some(Popup::Opening);
                 cx.spawn(async move |app, cx| {
                     let popup = cx.update(|cx| open_popup(app.clone(), cx)).await;
-                    let _ = app.update(cx, |app, _| {
-                        app.warnings.popup = popup.map(|popup| Popup::Open(popup, says));
+                    let _ = app.update(cx, |app, cx| {
+                        let still_needed = !app.window_active && app.current_warning().is_some();
+                        match (popup, still_needed) {
+                            (Some(popup), true) => {
+                                app.warnings.popup = Some(Popup::Open(popup, says));
+                            }
+                            (Some(popup), false) => {
+                                app.warnings.popup = None;
+                                cx.defer(move |cx| {
+                                    let _ = popup.update(cx, |_, window, _| window.remove_window());
+                                });
+                            }
+                            (None, _) => {
+                                app.warnings.popup = None;
+                            }
+                        }
+                        cx.notify();
                     });
                 })
                 .detach();
@@ -649,10 +664,15 @@ impl YapApp {
     }
 
     pub fn is_warning(&self) -> bool {
-        self.current_warning().is_some()
+        self.window_active && self.warnings.popup.is_none() && self.current_warning().is_some()
     }
 
     pub fn render_warning(&self, cx: &mut Context<Self>, p: Palette) -> Option<AnyElement> {
+        // Show only one warning surface at a time: in-window when focused,
+        // corner popup when another window is in front.
+        if !self.window_active || self.warnings.popup.is_some() {
+            return None;
+        }
         let issue = self.current_warning().filter(|_| self.menu.is_none())?;
         Some(
             self.warning_card(issue, cx, p)
@@ -704,6 +724,7 @@ impl YapApp {
                             .child(label)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.fix_routing(&fix);
+                                this.follow_popup(cx);
                                 cx.notify();
                             }))
                     }))
@@ -712,6 +733,7 @@ impl YapApp {
                             .child(if label.is_some() { "Not now" } else { "OK" })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.warnings.later.insert(later.clone());
+                                this.follow_popup(cx);
                                 cx.notify();
                             })),
                     )
@@ -725,6 +747,7 @@ impl YapApp {
                                     ignored.push(never.clone());
                                     this.prefs.set(IGNORED, json!(ignored));
                                     this.warnings.later.insert(never.clone());
+                                    this.follow_popup(cx);
                                     cx.notify();
                                 })),
                         )

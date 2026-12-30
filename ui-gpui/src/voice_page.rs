@@ -615,24 +615,6 @@ impl YapApp {
 
     // ---- Drawing ----
 
-    /// The page's row over the effect list.
-    pub fn render_voice_row(&self, cx: &mut Context<Self>, p: Palette) -> impl IntoElement + use<> {
-        let open = self.voice_page.is_some() && !self.compact;
-        quiet("tune-my-voice", p)
-            .flex_none()
-            .h(px(38.0))
-            .px_2()
-            .justify_start()
-            .gap_2()
-            .when(open, |el| el.bg(p.card_selected_bg))
-            .child(icon("icons/wave.svg", px(15.0), p.accent))
-            .child(text("Tune my voice", 13.0, p.text_primary).font_weight(FontWeight::MEDIUM))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open_voice();
-                cx.notify();
-            }))
-    }
-
     pub fn render_voice_page(&mut self, cx: &mut Context<Self>, p: Palette) -> Option<AnyElement> {
         let page = self.voice_page.as_ref()?;
         let state = &page.state;
