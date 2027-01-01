@@ -14,5 +14,10 @@
   "devDependencies": {
     "typescript": "^7.1.2",
     "wrangler": "^4.151.2"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "8.23.4"
+    }
   }
 }
