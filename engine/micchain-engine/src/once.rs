@@ -14,6 +14,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use micchain_core::devices::{AudioDevice, DataFlow};
+use micchain_core::goxlr;
 use serde::Serialize;
 
 use crate::audio::AudioState;
@@ -99,9 +101,27 @@ pub fn heard(state: &AudioState, default: Option<&str>) -> Heard {
     Heard { you, others }
 }
 
+/// Adds what is heard where `you` hears: the channels of a GoXLR all come out
+/// of its headphones.
+fn with_shared_headphones(mut you: Vec<String>, devices: &[AudioDevice]) -> Vec<String> {
+    let outputs = || devices.iter().filter(|d| d.flow == DataFlow::Render);
+    let heard: Vec<&AudioDevice> = outputs().filter(|d| among(&you, &d.id)).collect();
+    let beside = outputs()
+        .filter(|d| !among(&you, &d.id))
+        .filter(|d| {
+            heard
+                .iter()
+                .any(|h| goxlr::same_headphones(&h.name, &d.name))
+        })
+        .map(|d| d.id.clone())
+        .collect::<Vec<_>>();
+    you.extend(beside);
+    you
+}
+
 /// Looks where the shared apps play and holds back what would be heard twice.
 /// Blocks on Windows for a few milliseconds.
-pub fn look(channels: &Channels, apps: &AppAudio, state: &AudioState) {
+pub fn look(channels: &Channels, apps: &AppAudio, state: &AudioState, devices: &[AudioDevice]) {
     let default = micchain_core::windows_output::render_defaults()
         .ok()
         .and_then(|defaults| defaults.everything);
@@ -109,7 +129,11 @@ pub fn look(channels: &Channels, apps: &AppAudio, state: &AudioState) {
     let found = apps
         .places(default)
         .inspect_err(|error| crate::warn!("where apps play: {error}"));
-    channels.set_places(found.ok().map(|places| (places, heard(state, default))));
+    channels.set_places(found.ok().map(|places| {
+        let mut heard = heard(state, default);
+        heard.you = with_shared_headphones(heard.you, devices);
+        (places, heard)
+    }));
 }
 
 /// Where an app plays, or will. One that is silent now is expected where it
@@ -275,6 +299,38 @@ mod tests {
         let settings = levels(&[("music", 1.0, 1.0)]);
         let music = [place("music", &[SPEAKERS], &[])];
         assert!(decide(&music, &heard(), &settings).is_empty());
+    }
+
+    #[test]
+    fn an_app_on_another_goxlr_channel_is_not_repeated() {
+        let device = |id: &str, name: &str| AudioDevice {
+            id: id.into(),
+            name: name.into(),
+            flow: DataFlow::Render,
+            is_default: false,
+            is_default_communications: false,
+            mix_format: None,
+            shared_period: None,
+        };
+        let devices = [
+            device("{system}", "System (TC-HELICON GoXLR)"),
+            device("{music}", "Music (TC-HELICON GoXLR)"),
+            device(SPEAKERS, "Speakers (Realtek(R) Audio)"),
+        ];
+        let settings = levels(&[("music", 1.0, 1.0)]);
+        let held = |you: &str, plays: &str| {
+            let heard = Heard {
+                you: with_shared_headphones(vec![you.into()], &devices),
+                others: vec![CABLE.into()],
+            };
+            decide(&[place("music", &[plays], &[])], &heard, &settings)
+        };
+        assert_eq!(
+            held("{System}", "{music}")["music"].monitor,
+            Some(Reason::Direct)
+        );
+        assert!(held("{system}", SPEAKERS).is_empty());
+        assert!(held(SPEAKERS, "{music}").is_empty());
     }
 
     #[test]

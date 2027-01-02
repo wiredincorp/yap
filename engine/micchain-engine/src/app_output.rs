@@ -6,7 +6,8 @@
 //! output**, a device nobody listens to (a spare virtual cable, an unused
 //! output), while its capture runs. Its sound then reaches the user only
 //! through its channel. When the capture stops for any reason (the route is
-//! turned off, audio stops, the engine exits) the app is put back on the
+//! turned off, audio stops, the engine exits) the app is put back where the
+//! user had it: on the output chosen for it in Windows, or else on the
 //! Windows default.
 //!
 //! Windows has no documented API for an app's output (see
@@ -23,7 +24,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-pub use micchain_core::app_output::AppOutputError;
+pub use micchain_core::app_output::{AppOutputError, Changed};
 use serde::{Deserialize, Serialize};
 
 /// The child's exit code when Windows doesn't offer the interface.
@@ -43,8 +44,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Changes an app's output. The engine's is [`ChildMover`]; tests use fakes.
 pub trait Mover: Send + Sync {
     /// Sends the app that owns `pids` to `device` (`None`: the Windows
-    /// default), trying the processes in order. Returns the one that worked.
-    fn move_app(&self, pids: &[u32], device: Option<&str>) -> Result<u32, AppOutputError>;
+    /// default), trying the processes in order.
+    fn move_app(&self, pids: &[u32], device: Option<&str>) -> Result<Changed, AppOutputError>;
 }
 
 /// Runs each change in `yap-engine --app-output`.
@@ -53,7 +54,7 @@ pub struct ChildMover {
 }
 
 impl Mover for ChildMover {
-    fn move_app(&self, pids: &[u32], device: Option<&str>) -> Result<u32, AppOutputError> {
+    fn move_app(&self, pids: &[u32], device: Option<&str>) -> Result<Changed, AppOutputError> {
         let mut command = Command::new(&self.engine);
         command
             .arg("--app-output")
@@ -97,7 +98,7 @@ impl Mover for ChildMover {
 
 /// What a child's exit means. Anything but the known codes, such as a crash
 /// inside a changed interface, counts as Windows no longer offering it.
-fn child_result(code: Option<i32>, stdout: &str, stderr: &str) -> Result<u32, AppOutputError> {
+fn child_result(code: Option<i32>, stdout: &str, stderr: &str) -> Result<Changed, AppOutputError> {
     let message = |fallback: &str| {
         if stderr.is_empty() {
             fallback.to_owned()
@@ -106,9 +107,16 @@ fn child_result(code: Option<i32>, stdout: &str, stderr: &str) -> Result<u32, Ap
         }
     };
     match code {
-        Some(0) => stdout
-            .parse()
-            .map_err(|_| AppOutputError::Failed("the output change gave no answer".to_owned())),
+        Some(0) => {
+            let mut lines = stdout.lines().map(str::trim);
+            let pid = lines.next().and_then(|pid| pid.parse().ok());
+            let before = lines.next().filter(|id| !id.is_empty());
+            pid.map(|pid| Changed {
+                pid,
+                before: before.map(str::to_owned),
+            })
+            .ok_or_else(|| AppOutputError::Failed("the output change gave no answer".to_owned()))
+        }
         Some(1) => Err(AppOutputError::Failed(message(
             "Windows refused the change",
         ))),
@@ -127,7 +135,8 @@ fn child_result(code: Option<i32>, stdout: &str, stderr: &str) -> Result<u32, Ap
 }
 
 /// The child side of [`ChildMover`]: `--app-output <DEVICE|default> <PID>...`.
-/// Prints the process that worked and returns the exit code.
+/// Prints the process that worked, and under it the output the app was set to
+/// before if it had one. Returns the exit code.
 pub fn run_child(args: &[String]) -> u8 {
     let Some((device, pids)) = args.split_first() else {
         eprintln!("--app-output needs a device and process IDs");
@@ -143,8 +152,11 @@ pub fn run_child(args: &[String]) -> u8 {
     };
     let device = (device != "default").then_some(device.as_str());
     match micchain_core::app_output::set_app_output(&pids, device) {
-        Ok(pid) => {
-            println!("{pid}");
+        Ok(changed) => {
+            println!("{}", changed.pid);
+            if let Some(before) = changed.before {
+                println!("{before}");
+            }
             0
         }
         Err(AppOutputError::Unavailable(message)) => {
@@ -167,6 +179,11 @@ pub struct MovedApp {
     /// Where it went; empty when a change failed part way, so where it
     /// plays is unknown and it is put back (or moved again) to be sure.
     pub device_id: String,
+    /// The output the user had chosen for the app in Windows, such as the
+    /// Music channel of a GoXLR: it goes back there. `None`: to the Windows
+    /// default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
 }
 
 impl MovedApp {
@@ -502,14 +519,19 @@ impl AppOutput {
             })
         };
         for action in actions {
-            let (exe, device) = match &action {
+            let (exe, moving) = match &action {
                 Action::Move { exe, device } => (exe, Some(device.as_str())),
                 Action::Restore { exe } => (exe, None),
             };
             let Some(app) = apps.iter().find(|a| &a.exe == exe) else {
                 continue;
             };
-            if let Some(device) = device {
+            let record = {
+                let state = lock(&self.state);
+                let mut moved = state.settings.moved.iter();
+                moved.find(|m| &m.exe == exe).cloned()
+            };
+            let result = if let Some(device) = moving {
                 // Saved first: if the engine dies mid-change, the next start
                 // still knows to put the app back.
                 let mut state = lock(&self.state);
@@ -517,19 +539,34 @@ impl AppOutput {
                 state.settings.moved.push(MovedApp {
                     exe: exe.clone(),
                     device_id: device.to_owned(),
+                    before: record.as_ref().and_then(|m| m.before.clone()),
                 });
                 let settings = state.settings.clone();
                 drop(state);
                 self.save(&settings);
-            }
-            let result = mover.move_app(&app.pids, device);
+                mover.move_app(&app.pids, Some(device))
+            } else {
+                let before = record.as_ref().and_then(|m| m.before.as_deref());
+                match mover.move_app(&app.pids, before) {
+                    // Windows may refuse a device that is gone.
+                    Err(AppOutputError::Failed(_)) if before.is_some() => {
+                        mover.move_app(&app.pids, None)
+                    }
+                    result => result,
+                }
+            };
             let mut state = lock(&self.state);
             match result {
-                Ok(_) => {
+                Ok(changed) => {
                     state.errors.remove(exe);
                     state.retry.remove(exe);
-                    if device.is_none() {
+                    if moving.is_none() {
                         state.settings.moved.retain(|m| &m.exe != exe);
+                    } else if record.is_none()
+                        // Once moved, what it is set to is yap's doing.
+                        && let Some(moved) = state.settings.moved.iter_mut().find(|m| &m.exe == exe)
+                    {
+                        moved.before = changed.before.filter(|id| Some(id.as_str()) != moving);
                     }
                 }
                 Err(error) => {
@@ -541,7 +578,7 @@ impl AppOutput {
                     state
                         .retry
                         .insert(exe.clone(), Instant::now() + RETRY_AFTER);
-                    if device.is_some() {
+                    if moving.is_some() {
                         if error == AppOutputError::NoSession {
                             // Windows refused every process before changing anything.
                             state.settings.moved.retain(|m| &m.exe != exe);
@@ -565,7 +602,7 @@ impl AppOutput {
         }
     }
 
-    /// Puts every moved app that runs back on the Windows default, and stops
+    /// Puts every moved app that runs back where it was, and stops
     /// moving apps: the engine is exiting.
     pub fn restore_all(&self, apps: &[AppView]) {
         {
@@ -594,14 +631,19 @@ mod tests {
     struct FakeMover {
         calls: Mutex<Vec<(Vec<u32>, Option<String>)>>,
         answer: Mutex<Option<AppOutputError>>,
+        /// What the app was set to.
+        before: Mutex<Option<String>>,
     }
 
     impl Mover for Arc<FakeMover> {
-        fn move_app(&self, pids: &[u32], device: Option<&str>) -> Result<u32, AppOutputError> {
+        fn move_app(&self, pids: &[u32], device: Option<&str>) -> Result<Changed, AppOutputError> {
             lock(&self.calls).push((pids.to_vec(), device.map(str::to_owned)));
             match lock(&self.answer).clone() {
                 Some(error) => Err(error),
-                None => Ok(pids[0]),
+                None => Ok(Changed {
+                    pid: pids[0],
+                    before: lock(&self.before).clone(),
+                }),
             }
         }
     }
@@ -705,6 +747,51 @@ mod tests {
         output.sync(&[app("spotify.exe", false, &[20])]);
         assert_eq!(calls(&fake), vec![(vec![20], None)]);
         assert!(output.state().moved.is_empty());
+    }
+
+    #[test]
+    fn an_app_goes_back_to_the_output_the_user_chose_for_it() {
+        let (output, fake) = output(None);
+        on(&output);
+        // On the Music channel of a GoXLR, say.
+        *lock(&fake.before) = Some("music".into());
+        output.sync(&[app("spotify.exe", true, &[10])]);
+        // Another quiet output: where yap had put it is not the user's choice.
+        *lock(&fake.before) = Some("quiet".into());
+        let mut other = context();
+        other.outputs.push(("spare".into(), "Line 2".into()));
+        output.set_context(other);
+        output
+            .configure(OutputPatch {
+                device_id: Some("spare".into()),
+                ..OutputPatch::default()
+            })
+            .unwrap();
+        output.sync(&[app("spotify.exe", true, &[10])]);
+        calls(&fake);
+        output.sync(&[app("spotify.exe", false, &[10])]);
+        assert_eq!(calls(&fake), vec![(vec![10], Some("music".into()))]);
+        assert!(output.state().moved.is_empty());
+    }
+
+    #[test]
+    fn an_app_whose_old_output_is_gone_goes_to_the_windows_default() {
+        let (output, fake) = output(None);
+        on(&output);
+        *lock(&fake.before) = Some("music".into());
+        output.sync(&[app("spotify.exe", true, &[10])]);
+        calls(&fake);
+        *lock(&fake.answer) = Some(AppOutputError::Failed("no such device".into()));
+        output.sync(&[app("spotify.exe", false, &[10])]);
+        let tried = [Some("music".to_owned()), None];
+        assert_eq!(calls(&fake), tried.map(|device| (vec![10], device)));
+    }
+
+    #[test]
+    fn a_record_from_before_outputs_were_remembered_still_loads() {
+        let saved = r#"{"moved":[{"exe":"spotify.exe","deviceId":"quiet"}]}"#;
+        let settings: OutputSettings = serde_json::from_str(saved).unwrap();
+        assert_eq!(settings.moved[0].before, None);
     }
 
     #[test]
@@ -822,7 +909,15 @@ mod tests {
 
     #[test]
     fn child_exits_are_read_safely() {
-        assert_eq!(child_result(Some(0), "42", ""), Ok(42));
+        let changed = |before: Option<&str>| Changed {
+            pid: 42,
+            before: before.map(str::to_owned),
+        };
+        assert_eq!(child_result(Some(0), "42", ""), Ok(changed(None)));
+        assert_eq!(
+            child_result(Some(0), "42\r\nmusic", ""),
+            Ok(changed(Some("music")))
+        );
         assert!(matches!(
             child_result(Some(0), "", ""),
             Err(AppOutputError::Failed(_))

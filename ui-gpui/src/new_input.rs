@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::app::YapApp;
 use crate::cables;
+use crate::goxlr;
 use crate::icons::icon;
 use crate::ipc::AudioDeviceInfo;
 use crate::scale::px;
@@ -72,10 +73,14 @@ fn short_name<'a>(device: &'a AudioDeviceInfo, other: &AudioDeviceInfo) -> &'a s
     }
 }
 
-/// Whether someone could speak into it: not a cable, nor what the speakers play.
+/// Whether someone could speak into it: not a cable, nor what the speakers
+/// play, nor a mix a GoXLR makes.
 fn is_microphone(device: &AudioDeviceInfo) -> bool {
     let name = device.name.to_lowercase();
-    device.flow == "capture" && !cables::is_silent(device) && !name.contains("stereo mix")
+    device.flow == "capture"
+        && !cables::is_silent(device)
+        && !name.contains("stereo mix")
+        && !goxlr::is_mix(device)
 }
 
 /// The microphones in `devices` that are not in `seen`, which then has them.
@@ -315,6 +320,17 @@ mod tests {
         assert!(note(&mut seen, std::slice::from_ref(&evo)).is_empty());
         let moved = input("3", "Microphone (2- Blue Yeti)");
         assert!(note(&mut seen, &[evo, moved]).is_empty());
+    }
+
+    #[test]
+    fn a_goxlr_is_asked_about_by_its_mic() {
+        let others = || vec![input("1", "Microphone (Blue Yeti)")];
+        let mut seen = None;
+        note(&mut seen, &others());
+        let mut plugged_in = others();
+        plugged_in.extend(goxlr::tests::devices());
+        let asked = one_per_device(note(&mut seen, &plugged_in));
+        assert_eq!(ids(&asked), ["capture:Chat Mic (TC-HELICON GoXLR)"]);
     }
 
     #[test]

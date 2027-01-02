@@ -97,15 +97,16 @@ pub fn state() -> Result<RoutingState, String> {
     })
 }
 
-/// Has Windows play to `to` wherever it plays to `from` by default.
-pub fn move_windows(from: &str, to: &str) -> Result<(), String> {
+/// Has Windows play to `to` wherever it plays to `from` by default, and calls
+/// to `calls`.
+pub fn move_windows(from: &str, to: &str, calls: &str) -> Result<(), String> {
     let defaults = windows_output::render_defaults()?;
     let is = |id: Option<String>| id.is_some_and(|id| id.eq_ignore_ascii_case(from));
     if is(defaults.everything) {
         windows_output::set_render_default(to, RenderRole::Everything)?;
     }
     if is(defaults.communications) {
-        windows_output::set_render_default(to, RenderRole::Communications)?;
+        windows_output::set_render_default(calls, RenderRole::Communications)?;
     }
     Ok(())
 }

@@ -21,6 +21,7 @@ mod effects;
 mod eq_canvas;
 mod eq_editor;
 mod footer;
+mod goxlr;
 mod guide;
 mod headphones;
 mod hotkey_page;

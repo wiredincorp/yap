@@ -10,6 +10,7 @@ use micchain_core::cable::CableDelay;
 use micchain_core::chain::ChainConfig;
 use micchain_core::devices::DataFlow;
 use micchain_core::dsp::{InputChannels, db_to_gain};
+use micchain_core::goxlr;
 use micchain_core::passthrough::{AudioError, Passthrough, PassthroughConfig, PassthroughInfo};
 use micchain_core::windows_output::{self, RenderRole};
 use serde::Serialize;
@@ -459,35 +460,43 @@ impl Controller {
 
 /// Makes `source` the default for both playback roles, remembering where each
 /// role played before. A role already on `previous`'s source keeps the record
-/// made when it was first moved.
+/// made when it was first moved. Calls that have a GoXLR channel of their own
+/// stay on it: moved, they would come out of its System channel, where their
+/// fader does nothing.
 fn move_windows_output(
     source: &str,
     previous: Option<MovedWindowsOutput>,
 ) -> Result<MovedWindowsOutput, String> {
     let current = windows_output::render_defaults()?;
     let previous = previous.unwrap_or_default();
+    let from =
+        |now: &Option<String>, before| moved_from(source, &previous.source, now.as_deref(), before);
     let mut moved = MovedWindowsOutput {
         source: source.to_owned(),
-        everything: None,
-        communications: None,
+        everything: from(&current.everything, previous.everything.clone()),
+        communications: from(&current.communications, previous.communications.clone()),
     };
-    for (role, now, before, slot) in [
+    let name = |id: &Option<String>| id.as_deref().and_then(windows_output::device_name);
+    let apart = goxlr::calls_apart(
+        name(&moved.everything).as_deref(),
+        name(&moved.communications).as_deref(),
+    );
+    // Where calls go: back to their channel, if an older yap moved them.
+    let calls = if apart {
+        moved.communications.take()
+    } else {
+        Some(source.to_owned())
+    };
+    for (role, now, to) in [
         (
             RenderRole::Everything,
             current.everything,
-            previous.everything,
-            &mut moved.everything,
+            Some(source.to_owned()),
         ),
-        (
-            RenderRole::Communications,
-            current.communications,
-            previous.communications,
-            &mut moved.communications,
-        ),
+        (RenderRole::Communications, current.communications, calls),
     ] {
-        *slot = moved_from(source, &previous.source, now.as_deref(), before);
-        if now.as_deref() != Some(source) {
-            windows_output::set_render_default(source, role)?;
+        if let Some(to) = to.filter(|to| now.as_ref() != Some(to)) {
+            windows_output::set_render_default(&to, role)?;
         }
     }
     Ok(moved)

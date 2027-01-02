@@ -220,7 +220,12 @@ impl Server {
                             apps.output().set_context(context);
                         }
                         if look && let Some(state) = &state {
-                            crate::once::look(&channels, &apps, state);
+                            crate::once::look(
+                                &channels,
+                                &apps,
+                                state,
+                                &devices.recent().unwrap_or_default(),
+                            );
                         }
                         crate::app_strips::merge(&channels, &apps);
                         apps.reconcile();
@@ -899,12 +904,15 @@ async fn dispatch(shared: &Shared, text: &[u8]) -> (Outgoing, AfterReply) {
         "routing.state" | "routing.moveWindows" | "routing.moveApp" => {
             let text = |key: &str| request.params[key].as_str().unwrap_or_default().to_owned();
             let (from, to, exe) = (text("from"), text("to"), text("exe"));
+            // Calls go where everything does, unless they have their own.
+            let calls = Some(text("calls")).filter(|calls| !calls.is_empty());
+            let calls = calls.unwrap_or_else(|| to.clone());
             let apps = Arc::clone(&shared.apps);
             let method = request.method.clone();
             // All block on Windows' audio service.
             let result = tokio::task::spawn_blocking(move || {
                 match method.as_str() {
-                    "routing.moveWindows" => crate::routing::move_windows(&from, &to)?,
+                    "routing.moveWindows" => crate::routing::move_windows(&from, &to, &calls)?,
                     "routing.moveApp" => crate::routing::move_app(&apps, &exe, &to)?,
                     _ => {}
                 }
@@ -1150,7 +1158,12 @@ async fn mixer_request(shared: &Shared, method: &str, params: Value, id: u64) ->
             json!({ "playing": sounds.playing(), "volume": bus.volume(), "running": bus.rate().is_some() })
         };
         let look = || match &audio_state {
-            Some(state) => crate::once::look(&channels, &apps, state),
+            Some(state) => crate::once::look(
+                &channels,
+                &apps,
+                state,
+                &devices.recent().unwrap_or_default(),
+            ),
             None => channels.set_places(None),
         };
         match method.as_str() {
@@ -1318,9 +1331,15 @@ async fn channels_request(shared: &Shared, method: &str, params: Value, id: u64)
     } else {
         None
     };
+    let devices = Arc::clone(&shared.devices);
     let work = tokio::task::spawn_blocking(move || -> Result<Value, String> {
         if let Some(state) = &audio_state {
-            crate::once::look(&channels, &apps, state);
+            crate::once::look(
+                &channels,
+                &apps,
+                state,
+                &devices.recent().unwrap_or_default(),
+            );
         }
         let list = |channels: &crate::channels::Channels| {
             json!({
@@ -1436,6 +1455,13 @@ fn output_context(
         .iter()
         .filter(|device| device.flow == DataFlow::Render)
         .inspect(|device| {
+            // Also where nothing plays by default.
+            if micchain_core::goxlr::is_goxlr(&device.name) {
+                block(
+                    Some(&device.id),
+                    "That's a channel of your GoXLR, which you hear in its headphones.",
+                );
+            }
             if device.is_default || device.is_default_communications {
                 block(
                     Some(&device.id),

@@ -19,6 +19,7 @@ pub mod devices;
 pub mod dsp;
 pub mod eq_scope;
 pub mod gain_lock;
+pub mod goxlr;
 pub mod mix;
 pub mod pacing;
 pub mod passthrough;

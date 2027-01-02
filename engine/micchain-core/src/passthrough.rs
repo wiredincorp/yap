@@ -58,6 +58,7 @@ use crate::devices::read_mix_format;
 use crate::dsp::{
     ENGINE_CHANNELS, InputChannels, OutputLimiter, from_stereo, planar_to_stereo, to_stereo,
 };
+use crate::goxlr;
 use crate::mix::{MixOut, Seat};
 use crate::pacing::Pacing;
 use crate::pcm::SampleFormat;
@@ -2885,6 +2886,16 @@ fn find_driver<'a>(drivers: &'a [asio::DriverEntry], name: &str) -> Option<&'a a
 /// Without a matching name, the number alone counts: "Analogue 1 + 2
 /// (Focusrite USB Audio)" starts at input 1, which a Focusrite confirmed.
 fn first_channel(endpoint_name: &str, channels: &[asio::ChannelEntry]) -> usize {
+    let (named, number) = named_channel(endpoint_name, channels);
+    named.unwrap_or_else(|| number.map_or(0, |n| n.saturating_sub(1)))
+}
+
+/// The driver channel called what the endpoint is called, and the number in
+/// the endpoint's label.
+fn named_channel(
+    endpoint_name: &str,
+    channels: &[asio::ChannelEntry],
+) -> (Option<usize>, Option<usize>) {
     let label = endpoint_name.split(" (").next().unwrap_or(endpoint_name);
     // "Mic | Line 3/4" is "Mic | Line" and 3.
     let split = |text: &str| -> (String, Option<usize>) {
@@ -2903,7 +2914,7 @@ fn first_channel(endpoint_name: &str, channels: &[asio::ChannelEntry]) -> usize 
         let (_, channel_number) = split(&channel.name);
         !stem.is_empty() && name.starts_with(&stem) && channel_number == number
     });
-    named.unwrap_or_else(|| number.map_or(0, |n| n.saturating_sub(1)))
+    (named, number)
 }
 
 /// The buffer size to ask the driver for. `Balanced`, the default, is the
@@ -2967,8 +2978,11 @@ fn long_buffer_refusal(
 /// further. All of them are opened, so the channel mode can change while the
 /// stream runs. A driver chosen by name serves whatever it has, so it may give
 /// fewer channels, starting at its first input when the label names none it has.
+/// `driver` is that driver's name: a GoXLR's has its mixes before the mic, so
+/// its first input is never taken for want of a better one.
 fn asio_inputs(
     endpoint_name: &str,
+    driver: &str,
     inputs: &[asio::ChannelEntry],
     endpoint_channels: usize,
     channels: InputChannels,
@@ -2978,10 +2992,20 @@ fn asio_inputs(
     if available == 0 {
         return Err("the ASIO driver has no inputs".into());
     }
-    let mut first = first_channel(endpoint_name, inputs);
-    if chosen && first >= available {
-        first = 0;
-    }
+    let goxlr = goxlr::is_goxlr(endpoint_name) && driver.to_lowercase().contains("goxlr");
+    let first = if goxlr {
+        named_channel(endpoint_name, inputs)
+            .0
+            .or_else(|| goxlr::first_input(endpoint_name))
+            .ok_or("yap can't tell which ASIO input this GoXLR device is")?
+    } else {
+        let first = first_channel(endpoint_name, inputs);
+        if chosen && first >= available {
+            0
+        } else {
+            first
+        }
+    };
     let needed = match channels {
         InputChannels::Single(channel) => usize::from(channel) + 1,
         InputChannels::Mix | InputChannels::Stereo => 1,
@@ -3051,6 +3075,7 @@ fn asio_capture(
     }
     let inputs = asio_inputs(
         &route.endpoint_name,
+        &route.entry.name,
         &info.inputs,
         route.channels,
         channels,
@@ -4364,6 +4389,7 @@ mod tests {
         assert_eq!(
             asio_inputs(
                 "Microphone (Yeti Stereo Microphone)",
+                "Generic ASIO",
                 &one,
                 2,
                 InputChannels::Stereo,
@@ -4375,6 +4401,7 @@ mod tests {
         assert!(
             asio_inputs(
                 "Microphone (Yeti Stereo Microphone)",
+                "Generic ASIO",
                 &one,
                 2,
                 InputChannels::Stereo,
@@ -4387,6 +4414,7 @@ mod tests {
         assert_eq!(
             asio_inputs(
                 "Mic | Line 3/4 (Audient EVO8)",
+                "Generic ASIO",
                 &two,
                 2,
                 InputChannels::Stereo,
@@ -4401,13 +4429,21 @@ mod tests {
             InputChannels::Single(0),
         ] {
             assert_eq!(
-                asio_inputs("Microphone (Realtek(R) Audio)", &two, 2, channels, true),
+                asio_inputs(
+                    "Microphone (Realtek(R) Audio)",
+                    "Generic ASIO",
+                    &two,
+                    2,
+                    channels,
+                    true
+                ),
                 Ok(vec![0, 1])
             );
         }
         assert!(
             asio_inputs(
                 "Microphone (Realtek(R) Audio)",
+                "Generic ASIO",
                 &two,
                 2,
                 InputChannels::Single(2),
@@ -4419,6 +4455,7 @@ mod tests {
         assert!(
             asio_inputs(
                 "Microphone (Yeti Stereo Microphone)",
+                "Generic ASIO",
                 &one,
                 2,
                 InputChannels::Single(1),
@@ -4426,7 +4463,45 @@ mod tests {
             )
             .is_err()
         );
-        assert!(asio_inputs("Microphone", &[], 2, InputChannels::Stereo, true).is_err());
+        assert!(
+            asio_inputs(
+                "Microphone",
+                "Generic ASIO",
+                &[],
+                2,
+                InputChannels::Stereo,
+                true
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_goxlr_records_the_mic_and_not_its_stream_mix() {
+        let named = |names: &[&str]| -> Vec<asio::ChannelEntry> {
+            names
+                .iter()
+                .map(|name| asio::ChannelEntry {
+                    name: (*name).to_owned(),
+                    ..Default::default()
+                })
+                .collect()
+        };
+        const MIC: &str = "Chat Mic (TC-HELICON GoXLR)";
+        const DRIVER: &str = "GoXLR ASIO Driver";
+        let record = |name: &str, driver: &str, inputs: &[&str]| {
+            asio_inputs(name, driver, &named(inputs), 2, InputChannels::Stereo, true)
+        };
+        let plain = ["Channel 1", "Channel 2", "Channel 3", "Channel 4"];
+        assert_eq!(record(MIC, DRIVER, &plain), Ok(vec![2, 3]));
+        // Names that say where it is count first.
+        let telling = ["Chat Mic L", "Chat Mic R", "Mix L", "Mix R"];
+        assert_eq!(record(MIC, DRIVER, &telling), Ok(vec![0, 1]));
+        // Anything else would be the stream mix, so Windows serves the mic.
+        assert!(record(MIC, DRIVER, &plain[..2]).is_err());
+        assert!(record("My voice (TC-HELICON GoXLR)", DRIVER, &plain).is_err());
+        // A general driver that was given only the mic has nothing else.
+        assert_eq!(record(MIC, "FlexASIO", &plain[..2]), Ok(vec![0, 1]));
     }
 
     #[test]

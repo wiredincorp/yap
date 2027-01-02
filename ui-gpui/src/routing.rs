@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::app::{SettingsTab, YapApp};
 use crate::cables::{self, Cable};
+use crate::goxlr;
 use crate::icons::icon;
 use crate::ipc::AudioDeviceInfo;
 use crate::scale::px;
@@ -105,10 +106,15 @@ enum Fix {
     OutOfMic(Vec<String>),
     /// Has apps play to a device.
     MoveApps(Vec<String>, String),
-    /// Has Windows play to the second device where it plays to the first.
-    MoveWindows(String, String),
+    /// Has Windows play to another device where it plays to `from`.
+    MoveWindows {
+        from: String,
+        to: String,
+        calls: String,
+    },
     StopListening,
     PickInput,
+    UseInput(String),
 }
 
 impl Fix {
@@ -117,9 +123,10 @@ impl Fix {
             Self::Unshare(_) => "Stop sharing it",
             Self::Quiet(_) => "Take it out",
             Self::OutOfMic(_) => "Take it out of my mic",
-            Self::MoveApps(..) | Self::MoveWindows(..) => "Fix it",
+            Self::MoveApps(..) | Self::MoveWindows { .. } => "Fix it",
             Self::StopListening => "Turn it off",
             Self::PickInput => "Choose a mic",
+            Self::UseInput(_) => "Use my mic",
         }
     }
 }
@@ -191,8 +198,13 @@ fn issues(setup: &Setup) -> Vec<Issue> {
             .filter(good);
         first
             .or_else(|| setup.devices.iter().filter(good).find(|d| d.is_default))
-            .or_else(|| setup.devices.iter().find(good))
+            .or_else(|| {
+                let any = setup.devices.iter().find(good)?;
+                Some(goxlr::for_everything(setup.devices, any))
+            })
     };
+    // Calls have a channel of their own on a GoXLR.
+    let for_calls = |to| goxlr::for_calls(setup.devices, to);
 
     if let Some(input) = setup.input {
         let own = setup
@@ -220,6 +232,20 @@ fn issues(setup: &Setup) -> Vec<Issue> {
                 by_hand: None,
                 advice: false,
             });
+        } else if goxlr::is_mix(input) {
+            let mic = goxlr::mic(setup.devices, input);
+            found.push(Issue {
+                key: format!("input {}", input.id),
+                title: "Your mic is a mix".into(),
+                detail: format!(
+                    "{} is a mix your GoXLR makes, so people in a call can hear themselves and what you play. Your voice alone is on Chat Mic.",
+                    cables::split_name(&input.name).0
+                ),
+                fix: Some(mic.map_or(Fix::PickInput, |mic| Fix::UseInput(mic.id.clone()))),
+                by_hand: None,
+                // Some send their mic through the sampler.
+                advice: true,
+            });
         }
     }
 
@@ -239,7 +265,11 @@ fn issues(setup: &Setup) -> Vec<Issue> {
                     "Windows' output is {}, your virtual mic. People in a call hear themselves and everything you play.",
                     cable.name
                 ),
-                fix: heard().map(|to| Fix::MoveWindows(cable.playback_id.clone(), to.id.clone())),
+                fix: heard().map(|to| Fix::MoveWindows {
+                    from: cable.playback_id.clone(),
+                    to: to.id.clone(),
+                    calls: for_calls(to).id.clone(),
+                }),
                 by_hand: Some(
                     "Choose your headphones as the output in Windows' sound settings.".into(),
                 ),
@@ -269,7 +299,9 @@ fn issues(setup: &Setup) -> Vec<Issue> {
                             cable.name
                         )
                     },
-                    fix: heard().map(|to| Fix::MoveApps(vec![app.exe.clone()], to.id.clone())),
+                    fix: heard()
+                        .map(|to| if call.is_some() { for_calls(to) } else { to })
+                        .map(|to| Fix::MoveApps(vec![app.exe.clone()], to.id.clone())),
                     by_hand: Some(format!("Choose your headphones as the output in {name}.")),
                     advice: call.is_none(),
                 });
@@ -325,16 +357,27 @@ fn issues(setup: &Setup) -> Vec<Issue> {
                 same(id, carrier) || setup.cable.is_some_and(|c| same(id, &c.playback_id))
             })
         {
+            let output = named(headphones).map(for_calls);
             found.push(Issue {
                 key: format!("effects {name}"),
                 title: "Sharing your screen can echo".into(),
                 detail: format!(
                     "{name} goes through your headphone effects, so yap plays it. When you share your whole screen with sound, people can hear themselves. The fix sends {name} straight to your headphones."
                 ),
-                fix: Some(Fix::MoveApps(call.exes.clone(), headphones.to_owned())),
+                fix: Some(Fix::MoveApps(
+                    call.exes.clone(),
+                    output.map_or(headphones, |d| &d.id).to_owned(),
+                )),
                 by_hand: Some(format!(
                     "In {name}'s voice settings, choose {} as the output.",
-                    named(headphones).map_or("your headphones", |d| short(&d.name))
+                    output.map_or("your headphones", |d| {
+                        // All of a GoXLR's channels have its name.
+                        if goxlr::is_goxlr(d) {
+                            &d.name
+                        } else {
+                            short(&d.name)
+                        }
+                    })
                 )),
                 advice: true,
             });
@@ -639,12 +682,12 @@ impl YapApp {
                     engine.request("routing.fixed", "routing.moveApp", params);
                 }
             }
-            Some(Fix::MoveWindows(from, to)) => {
+            Some(Fix::MoveWindows { from, to, calls }) => {
                 if self.audio.settings.render_device_id.is_none() {
                     // yap must not follow Windows away from its virtual mic.
                     self.configure(json!({ "renderDeviceId": from }));
                 }
-                let params = json!({ "from": from, "to": to });
+                let params = json!({ "from": from, "to": to, "calls": calls });
                 self.engine
                     .request("routing.fixed", "routing.moveWindows", params);
             }
@@ -654,6 +697,7 @@ impl YapApp {
                 }
             }
             Some(Fix::PickInput) => self.show_settings(SettingsTab::Audio),
+            Some(Fix::UseInput(id)) => self.configure(json!({ "captureDeviceId": id })),
             None => {}
         }
     }
@@ -940,7 +984,11 @@ mod tests {
             wrong(&[], &[], &CABLE.to_uppercase(), |_| {}),
             [(
                 "windows".into(),
-                Some(Fix::MoveWindows(CABLE.into(), PHONES.into()))
+                Some(Fix::MoveWindows {
+                    from: CABLE.into(),
+                    to: PHONES.into(),
+                    calls: PHONES.into(),
+                })
             )]
         );
         let apps = [app("game.exe", CABLE, "")];
@@ -981,6 +1029,101 @@ mod tests {
         assert_eq!(
             wrong(&apps, &[], PHONES, |_| {}),
             [("input of Zoom".into(), None)]
+        );
+    }
+
+    /// What is wrong for a GoXLR owner whose mic goes through the cable.
+    fn wrong_on_goxlr(
+        apps: &[AppRoute],
+        default: &str,
+        change: impl FnOnce(&mut Setup),
+    ) -> Vec<(String, Option<Fix>)> {
+        let mut devices = goxlr::tests::devices();
+        devices.extend(super::tests::devices().into_iter().filter(|d| {
+            // Without the other interface.
+            !d.name.contains("EVO8")
+        }));
+        let cable = cables::find(&devices).remove(0);
+        let routing = RoutingState {
+            default_output: Some(default.into()),
+            call_output: Some(CHAT.into()),
+            apps: apps.to_vec(),
+        };
+        let mut setup = Setup {
+            routing: &routing,
+            devices: &devices,
+            input: devices.iter().find(|d| d.id == CHAT_MIC),
+            cable: Some(&cable),
+            shared: &[],
+            listening: false,
+            voice: true,
+            effects: None,
+        };
+        change(&mut setup);
+        let found = issues(&setup);
+        found.into_iter().map(|i| (i.key, i.fix)).collect()
+    }
+
+    const SYSTEM: &str = "render:System (TC-HELICON GoXLR)";
+    const CHAT: &str = "render:Chat (TC-HELICON GoXLR)";
+    const CHAT_MIC: &str = "capture:Chat Mic (TC-HELICON GoXLR)";
+
+    #[test]
+    fn a_goxlr_set_up_by_its_manual_gets_no_warning() {
+        let apps = [app("discord.exe", CHAT, VIRTUAL)];
+        assert_eq!(wrong_on_goxlr(&apps, SYSTEM, |_| {}), []);
+    }
+
+    #[test]
+    fn a_goxlr_mix_as_the_mic_is_found() {
+        for label in ["Broadcast Stream Mix", "VOD", "Sample"] {
+            let id = format!("capture:{label} (TC-HELICON GoXLR)");
+            assert_eq!(
+                wrong_on_goxlr(&[], SYSTEM, |s| {
+                    s.input = s.devices.iter().find(|d| d.id == id);
+                }),
+                [(format!("input {id}"), Some(Fix::UseInput(CHAT_MIC.into())))]
+            );
+        }
+    }
+
+    #[test]
+    fn a_call_on_a_goxlr_goes_to_its_own_channel() {
+        let chat = |exe: &str| Some(Fix::MoveApps(vec![exe.into()], CHAT.into()));
+        // Into the virtual mic, with a game next to it.
+        let apps = [
+            app("discord.exe", CABLE, VIRTUAL),
+            app("game.exe", CABLE, ""),
+        ];
+        assert_eq!(
+            wrong_on_goxlr(&apps, SYSTEM, |_| {}),
+            [
+                ("into mic discord.exe".into(), chat("discord.exe")),
+                (
+                    "into mic game.exe".into(),
+                    Some(Fix::MoveApps(vec!["game.exe".into()], SYSTEM.into()))
+                ),
+            ]
+        );
+        // Windows as a whole.
+        assert_eq!(
+            wrong_on_goxlr(&[], CABLE, |_| {}),
+            [(
+                "windows".into(),
+                Some(Fix::MoveWindows {
+                    from: CABLE.into(),
+                    to: SYSTEM.into(),
+                    calls: CHAT.into(),
+                })
+            )]
+        );
+        // Through the headphone effects.
+        let apps = [app("discord.exe", "render:carrier", VIRTUAL)];
+        assert_eq!(
+            wrong_on_goxlr(&apps, "render:carrier", |s| {
+                s.effects = Some(("render:carrier", SYSTEM));
+            }),
+            [("effects Discord".into(), chat("discord.exe"))]
         );
     }
 

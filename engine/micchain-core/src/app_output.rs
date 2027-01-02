@@ -117,18 +117,32 @@ fn read(factory: &IAudioPolicyConfigFactory, pid: u32) -> Result<Option<String>,
     Ok((!text.is_empty()).then(|| endpoint_id(&text)))
 }
 
+/// An app whose output was changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changed {
+    /// The process that had sound open.
+    pub pid: u32,
+    /// The output it was set to until now; `None` when it followed the
+    /// Windows default.
+    pub before: Option<String>,
+}
+
 /// Sends an app to playback endpoint `device`, or back to the Windows default
 /// when `None`. Windows keeps the choice for the program, not the process,
 /// and only through a process that has sound open, so `pids` are tried in
-/// order until one has. Returns that process. Reads the setting back, so a
-/// Windows that accepts the call and ignores it is caught.
-pub fn set_app_output(pids: &[u32], device: Option<&str>) -> Result<u32, AppOutputError> {
+/// order until one has. Reads the setting back, so a Windows that accepts the
+/// call and ignores it is caught.
+pub fn set_app_output(pids: &[u32], device: Option<&str>) -> Result<Changed, AppOutputError> {
     let _apartment = apartment()?;
     let factory = factory()?;
     let path = device.map(|id| HSTRING::from(interface_path(id)));
     let empty = HSTRING::new();
     let handle = path.as_ref().unwrap_or(&empty);
     for &pid in pids {
+        let before = match read(&factory, pid) {
+            Err(AppOutputError::NoSession) => continue,
+            before => before?,
+        };
         let mut result = Ok(());
         for role in [eMultimedia, eConsole] {
             // SAFETY: the handle is borrowed for the call; Windows copies it.
@@ -158,7 +172,7 @@ pub fn set_app_output(pids: &[u32], device: Option<&str>) -> Result<u32, AppOutp
             _ => false,
         };
         return if kept {
-            Ok(pid)
+            Ok(Changed { pid, before })
         } else {
             Err(AppOutputError::Failed(
                 "Windows accepted the change but didn't keep it".to_owned(),
