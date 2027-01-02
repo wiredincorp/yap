@@ -27,6 +27,17 @@
   type the code it shows. You no longer have to run an address of your own. It works while yap is
   open, and one button turns it off.
 - **The logo opens the page menu**, and **Tune my voice** moved into **Add effect**.
+- **yap works with the GoXLR and GoXLR Mini.** It knows which of their devices is your mic.
+  - yap no longer offers Broadcast Stream Mix, VOD or Sample as a new mic. If yap listens to one of
+    them, it says so and switches to Chat Mic with one click.
+  - Calls stay on the Chat fader when you turn on headphone effects, and when yap fixes where
+    Discord or Windows plays.
+  - Music you already hear on another fader no longer plays twice when you hear yourself.
+  - Apps you hide from your speakers no longer go to another GoXLR fader, where you still heard them.
+  - With the GoXLR's ASIO driver, yap records your mic and not the stream mix.
+  - Setup says what to change in the GoXLR app, so your stream doesn't get your mic without yap.
+- **Apps you hide from your speakers go back where they were.** If you chose an output for one in
+  Windows, it returns to that output and not to the Windows default.
 
 ## 1.10a
 

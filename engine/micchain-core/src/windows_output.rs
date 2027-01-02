@@ -19,7 +19,7 @@ use windows::core::{GUID, PCWSTR};
 
 pub(crate) use policy::IPolicyConfig;
 
-use crate::com::{ComApartment, endpoint_id};
+use crate::com::{ComApartment, endpoint_id, friendly_name};
 
 /// The default playback devices for the two places Windows lets the user
 /// choose one: everything (console and multimedia) and calls.
@@ -55,6 +55,21 @@ pub fn render_defaults() -> Result<RenderDefaults, String> {
         everything: read(eConsole),
         communications: read(eCommunications),
     })
+}
+
+/// What Windows calls the device `id`, such as "Chat (TC-HELICON GoXLR)".
+/// `None` when it is gone.
+pub fn device_name(id: &str) -> Option<String> {
+    let _apartment = ComApartment::enter().ok()?;
+    let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: COM is initialized on this thread for the lifetime of
+    // `_apartment`; `wide` is NUL-terminated and outlives the call.
+    let device = unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        enumerator.GetDevice(PCWSTR(wide.as_ptr())).ok()?
+    };
+    friendly_name(&device)
 }
 
 /// Makes `id` the Windows default playback device for `role`.

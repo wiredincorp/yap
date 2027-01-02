@@ -13,7 +13,9 @@ use serde_json::json;
 
 use crate::app::{Drag, YapApp};
 use crate::cables;
+use crate::goxlr;
 use crate::icons::icon;
+use crate::ipc::AudioDeviceInfo;
 use crate::menu::MenuKind;
 use crate::motion;
 use crate::rows::Spring;
@@ -311,10 +313,15 @@ impl YapApp {
                 device.map_or_else(String::new, |d| d.name.clone()),
             )
         };
+        // A GoXLR's mixes are in the way of its mic. Picked on purpose, one stays.
+        let mix = |d: &AudioDeviceInfo| {
+            let used = settings.capture_device_id.as_deref();
+            goxlr::is_mix(d) && !used.is_some_and(|id| id.eq_ignore_ascii_case(&d.id))
+        };
         let devices = |flow: &'static str| {
             self.devices
                 .iter()
-                .filter(move |d| d.flow == flow && !cables::is_silent(d))
+                .filter(move |d| d.flow == flow && !cables::is_silent(d) && !mix(d))
                 .map(|d| {
                     let (name, detail) = cables::split_name(&d.name);
                     Entry {

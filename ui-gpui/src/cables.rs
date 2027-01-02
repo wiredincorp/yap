@@ -1,6 +1,7 @@
 //! The virtual microphone: a virtual audio cable yap plays into, which other
 //! apps pick as their microphone. Pure logic, from the engine's device list.
 
+use crate::goxlr;
 use crate::ipc::AudioDeviceInfo;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -94,7 +95,7 @@ pub fn headphone_route(
     let headphones = heard()
         .find(|d| same(d, headphones))
         .or_else(|| heard().find(|d| d.is_default))
-        .or_else(|| heard().next())
+        .or_else(|| heard().next().map(|d| goxlr::for_everything(devices, d)))
         .ok_or("Connect your headphones")?;
     let carrier = outputs()
         .filter(|d| d.id != headphones.id)

@@ -9,6 +9,7 @@ use serde_json::json;
 
 use crate::app::{EditTarget, YapApp};
 use crate::cables;
+use crate::goxlr;
 use crate::icons::icon;
 use crate::ipc::{AudioDeviceInfo, MixInfo};
 use crate::menu::{Action, Item, MenuKind, item};
@@ -141,12 +142,14 @@ impl YapApp {
         items
     }
 
-    /// Outputs nobody listens to, the likeliest first.
+    /// Outputs nobody listens to, the likeliest first. All channels of a GoXLR
+    /// come out of its headphones, also those that are not the default.
     fn quiet_outputs(&self) -> Vec<&AudioDeviceInfo> {
         let mut devices: Vec<&AudioDeviceInfo> = self
             .devices
             .iter()
-            .filter(|d| d.flow == "render" && !d.is_default && self.taken_by(d, None).is_none())
+            .filter(|d| d.flow == "render" && !d.is_default && !goxlr::is_goxlr(d))
+            .filter(|d| self.taken_by(d, None).is_none())
             .collect();
         devices.sort_by_key(|d| !cables::is_silent(d));
         devices

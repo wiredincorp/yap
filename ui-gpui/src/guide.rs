@@ -8,7 +8,9 @@ use gpui::{AnyElement, Context, Div, FontWeight, Hsla, MouseButton, Window, div,
 use serde_json::json;
 
 use crate::app::{MainTab, YapApp};
+use crate::cables;
 use crate::controls::render_studio_meter;
+use crate::goxlr;
 use crate::icons::icon;
 use crate::ipc::{LevelReading, SoundCheck};
 use crate::menu::{Action, MenuKind};
@@ -707,6 +709,25 @@ impl YapApp {
 
     fn guide_apps(&mut self, cx: &mut Context<Self>, p: Palette) -> AnyElement {
         let used = self.cable_in_use();
+        // Its own stream mix has the mic in it as well, without yap.
+        let goxlr_step = used
+            .as_ref()
+            .filter(|_| self.used_input().is_some_and(goxlr::is_goxlr))
+            .map(|cable| {
+                let (label, _) = cables::split_name(&cable.recording_name);
+                let say = |words: String| text(words, 12.0, p.text_secondary).pt_1();
+                div()
+                    .p_4()
+                    .rounded(px(12.0))
+                    .bg(p.track_bg)
+                    .child(title("On your GoXLR", 14.0, p))
+                    .child(say(format!(
+                        "Your stream gets your mic without yap through Broadcast Stream Mix. In the GoXLR app's routing table, turn off Mic to Broadcast Stream Mix. Then add {label} in OBS next to it."
+                    )))
+                    .child(say(
+                        "Leave Mic to Chat Mic on, because yap listens to that. Keep Chat as the output in Discord.".into(),
+                    ))
+            });
         let choices = self.cable_choices();
         let explain = if choices.is_empty() {
             "Other apps hear yap through a virtual cable, a small driver. Get one here and yap sets it up."
@@ -768,6 +789,7 @@ impl YapApp {
                     ))
                     .child(title(cable.recording_name, 14.0, p).pt_1())
             }))
+            .children(goxlr_step)
             .children(self.render_cable_offers(cx, p))
             .into_any_element()
     }
