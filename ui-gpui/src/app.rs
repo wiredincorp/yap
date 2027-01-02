@@ -637,7 +637,7 @@ impl YapApp {
         }
         if !launch.ephemeral {
             crate::agent_page::stay_online();
-            app.reopen_agent_page(window, cx);
+            app.reopen_agent_page(window);
         }
         app
     }

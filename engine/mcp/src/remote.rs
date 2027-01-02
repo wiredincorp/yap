@@ -638,7 +638,7 @@ struct Wait {
 enum Looked {
     Over,
     Waiting,
-    Said(SignIn),
+    Said(Box<SignIn>),
 }
 
 /// What became of a sign-in. Once it was answered it is told only once.
@@ -650,7 +650,9 @@ fn look(door: &Door, id: &str) -> Looked {
         .position(|s| s.id == id && s.until > Instant::now());
     match at {
         None => Looked::Over,
-        Some(at) if doors.sign_ins[at].said.is_some() => Looked::Said(doors.sign_ins.remove(at)),
+        Some(at) if doors.sign_ins[at].said.is_some() => {
+            Looked::Said(Box::new(doors.sign_ins.remove(at)))
+        }
         Some(_) => Looked::Waiting,
     }
 }

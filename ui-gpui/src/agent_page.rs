@@ -312,7 +312,7 @@ fn save_access(access: usize) -> Result<(), String> {
 }
 
 impl YapApp {
-    pub fn open_agent_page(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub fn open_agent_page(&mut self, window: &Window) {
         take_keyboard(window);
         self.edit = None;
         // Updates keep only the one beside an installed yap as new as yap is.
@@ -338,10 +338,10 @@ impl YapApp {
     }
 
     /// After the restart that added yap-mcp, goes on where it was.
-    pub fn reopen_agent_page(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub fn reopen_agent_page(&mut self, window: &Window) {
         if self.prefs.flag(REOPEN, false) {
             self.prefs.set(REOPEN, json!(false));
-            self.open_agent_page(window, cx);
+            self.open_agent_page(window);
         }
     }
 
@@ -899,7 +899,7 @@ impl YapApp {
         button("connect-agent", p)
             .child("Connect")
             .on_click(cx.listener(|this, _, window, cx| {
-                this.open_agent_page(window, cx);
+                this.open_agent_page(window);
                 cx.notify();
             }))
     }
