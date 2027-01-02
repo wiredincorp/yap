@@ -69,7 +69,8 @@ Assert (-not $app.HasExited) 'the first yap stays open'
 
 # The part for AI apps is only there when chosen, and an update keeps the choice.
 $mcp = "$folder\yap-mcp.exe"
-Install $Installer '/MERGETASKS=mcp'
+# This is how yap adds it later, from its own dialog (run_installer, update.rs).
+Install $Installer '/RELAUNCH=1', '/MERGETASKS=mcp'
 Assert (Test-Path $mcp) 'yap-mcp is installed when chosen'
 $help = & $mcp help
 Assert ($LASTEXITCODE -eq 0 -and "$help" -like '*yap-mcp setup*') 'yap-mcp starts'

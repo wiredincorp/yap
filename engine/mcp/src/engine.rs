@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 use tokio::time::timeout;
+use windows::Win32::System::Pipes::WaitNamedPipeW;
 
 const PROTOCOL: u64 = 2;
 const PIPE_BUSY: i32 = 231;
@@ -80,6 +81,14 @@ impl Engine {
     /// The engine of the yap this user has open.
     pub fn of_this_user() -> Self {
         Self::new(micchain_engine::pipe::default_pipe_name())
+    }
+
+    /// Whether it runs, without connecting: that could keep it from ending.
+    pub fn is_there(&self) -> bool {
+        let name = windows::core::HSTRING::from(&self.pipe);
+        // SAFETY: the name outlives the call, which waits a millisecond.
+        let free = unsafe { WaitNamedPipeW(&name, 1) }.as_bool();
+        free || std::io::Error::last_os_error().raw_os_error() != Some(NOT_FOUND)
     }
 
     pub async fn connect(&self) -> Result<Session, EngineError> {

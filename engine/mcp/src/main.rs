@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rmcp::ServiceExt;
 use serde_json::json;
@@ -13,9 +13,10 @@ use yap_mcp::chain::from_state;
 use yap_mcp::dialog::Window;
 use yap_mcp::engine::Engine;
 use yap_mcp::notify::{Desk, Https};
+use yap_mcp::online::{Ended, Known, KnownFile, PUBLIC, Relay, only_one};
 use yap_mcp::permission::{Policy, Rule, Tier};
 use yap_mcp::plugins::{self, Plugins};
-use yap_mcp::remote::{self, Grants};
+use yap_mcp::remote::{self, Grants, Relayed};
 use yap_mcp::server::{MOST_FROM_WINDOW, Setup, TOOLS, YapServer, job_from_window, make_job, tier};
 use yap_mcp::setup;
 use yap_mcp::store::Store;
@@ -36,16 +37,20 @@ An MCP client starts it without a command. By hand:
   yap-mcp permissions [NAME RULE]     shows or sets them. NAME is a tool, or edit,
                                       sensitive, preview or read; RULE is allow,
                                       ask or deny
+  yap-mcp web-code                    lets ChatGPT, Claude and Muse on the web in,
+                                      and gives a code for connecting one. Add
+                                      https://mcp.yap.rip/mcp there
+  yap-mcp web-off                     keeps them out again, and signs all out
   yap-mcp serve ADDRESS [--port N] [--events]
-                                      for ChatGPT, Claude and Muse, through a
-                                      tunnel from ADDRESS to this PC. With --events
+                                      the same through a tunnel of your own, from
+                                      ADDRESS to this PC. With --events
                                       they may ask to be told about analyses you
                                       send them; you agree in a window first
   yap-mcp web-apps [forget]           lists the connected ones, or signs all out
   yap-mcp pause | resume              stops every agent at once, and lets them again
 
 Options, for trying it apart from your own yap:
-  --pipe NAME  --data FOLDER  --plugins FILE";
+  --pipe NAME  --data FOLDER  --plugins FILE  --relay ADDRESS";
 
 struct Options {
     pipe: Option<String>,
@@ -54,6 +59,7 @@ struct Options {
     port: u16,
     events: bool,
     to: Option<&'static str>,
+    relay: String,
     rest: Vec<String>,
 }
 
@@ -67,6 +73,7 @@ fn options() -> Result<Options, String> {
         port: remote::PORT,
         events: false,
         to: None,
+        relay: PUBLIC.into(),
         rest: Vec::new(),
     };
     let mut args = std::env::args().skip(1);
@@ -85,6 +92,7 @@ fn options() -> Result<Options, String> {
                     _ => return Err("--to is chatgpt, claude or muse".into()),
                 }
             }
+            "--relay" => out.relay = value()?,
             "--plugins" => out.plugins = value()?.into(),
             _ => out.rest.push(arg),
         }
@@ -166,11 +174,12 @@ async fn run() -> Result<(), String> {
         println!("{HELP}");
         return Ok(());
     }
-    let engine = options.pipe.map_or_else(Engine::of_this_user, Engine::new);
+    let pipe = options.pipe;
+    let engine = pipe.clone().map_or_else(Engine::of_this_user, Engine::new);
     let store = Store::open(options.data).map_err(|e| format!("its folder can't be used: {e}"))?;
     let plugins = Plugins {
         list: options.plugins,
-        worker: program,
+        worker: program.clone(),
     };
     match words[..] {
         [] => {
@@ -189,8 +198,7 @@ async fn run() -> Result<(), String> {
         ["serve", address] => {
             let public = remote::public_address(address)?;
             let ask = Arc::new(Window);
-            let store_root = store.root().to_owned();
-            let grants = Grants::new(&store_root);
+            let grants = Grants::new(store.root());
             let desk = if options.events {
                 let post = Https::new(tokio::runtime::Handle::current())?;
                 Some(Arc::new(Desk::new(
@@ -213,10 +221,6 @@ async fn run() -> Result<(), String> {
             let listener = tokio::net::TcpListener::bind(("127.0.0.1", options.port))
                 .await
                 .map_err(|e| format!("port {} can't be used: {e}", options.port))?;
-            // For yap's window, which shows how to connect.
-            let web = json!({ "address": public, "port": options.port });
-            std::fs::write(store_root.join("web.json"), web.to_string())
-                .map_err(|e| e.to_string())?;
             println!("{public}/mcp, answered on 127.0.0.1:{}", options.port);
             if let Some(desk) = desk.clone() {
                 println!("Web apps may ask to be told about analyses you send them.");
@@ -231,6 +235,68 @@ async fn run() -> Result<(), String> {
             axum::serve(listener, router)
                 .await
                 .map_err(|e| e.to_string())?;
+        }
+        // Started by web-code and by yap, and ends with yap.
+        ["online"] => {
+            let folder = store.root().to_owned();
+            let file = KnownFile::new(&folder);
+            let known = file
+                .read()?
+                .ok_or("web apps are off; yap-mcp web-code lets them in")?;
+            let Some(_only) = only_one(&folder) else {
+                return Ok(());
+            };
+            let relay = Relay::new(&options.relay)?;
+            let ask = Arc::new(Window);
+            let server = YapServer::new(Setup {
+                engine: engine.clone(),
+                plugins,
+                store,
+                ask: ask.clone(),
+            });
+            let grants = Grants::new(&folder);
+            let pc = Relayed::new(PUBLIC.into(), known.pc.clone(), server, ask, grants.clone());
+            tokio::select! {
+                ended = relay.stay(&known, Arc::new(pc)) => match ended {
+                    Ended::Replaced => {}
+                    Ended::Unknown => {
+                        // The tokens carry the old ID, so they are of no use.
+                        file.forget()?;
+                        grants.forget()?;
+                        return Err("the relay doesn't know this PC any more; connect your web apps again".into());
+                    }
+                },
+                () = while_wanted(&file, &known, &engine) => {}
+            }
+        }
+        ["web-code"] => {
+            let folder = store.root().to_owned();
+            let (file, relay) = (KnownFile::new(&folder), Relay::new(&options.relay)?);
+            let known = match file.read()? {
+                Some(known) => known,
+                None => {
+                    let known = relay.join().await?;
+                    file.save(&known)?;
+                    known
+                }
+            };
+            if only_one(&folder).is_some() {
+                go_online(&program, &folder, &options.relay, pipe.as_deref())?;
+            }
+            // It takes a moment to connect.
+            for _ in 0..15 {
+                if let Some(code) = relay.code(&known).await? {
+                    println!("{code}");
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            return Err("this PC can't connect to yap's web address".into());
+        }
+        ["web-off"] => {
+            KnownFile::new(store.root()).forget()?;
+            Grants::new(store.root()).forget()?;
+            println!("Web apps are signed out and can't reach this PC.");
         }
         ["web-apps"] => {
             let all = Grants::new(store.root()).all()?;
@@ -343,6 +409,44 @@ async fn run() -> Result<(), String> {
         _ => return Err(format!("this isn't something it can do\n\n{HELP}")),
     }
     Ok(())
+}
+
+/// Until the user turns it off, or yap has been closed for a minute.
+async fn while_wanted(file: &KnownFile, known: &Known, engine: &Engine) {
+    let mut seen = Instant::now();
+    loop {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        // One that can't be read right now says nothing.
+        if file.read().is_ok_and(|now| now.as_ref() != Some(known)) {
+            return;
+        }
+        if engine.is_there() {
+            seen = Instant::now();
+        } else if seen.elapsed() > Duration::from_secs(60) {
+            return;
+        }
+    }
+}
+
+/// Starts this program once more, on its own.
+fn go_online(program: &Path, folder: &Path, relay: &str, pipe: Option<&str>) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = Command::new(program);
+    command.arg("online").arg("--data").arg(folder);
+    command.args(["--relay", relay]);
+    if let Some(pipe) = pipe {
+        command.args(["--pipe", pipe]);
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
 
 fn show(policy: &Policy) {

@@ -122,6 +122,16 @@ jobs:
       - name: Check
         run: ./build.ps1 -Check -Deny
 
+      # Uses the yap-mcp that was just built.
+      - name: Test the relay for web apps
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm ci --prefix mcp-relay
+          npm run check --prefix mcp-relay
+          npm test --prefix mcp-relay
+          cargo test -p yap-mcp --test online -- --ignored
+
   package:
     name: Build and package (Release)
     needs: changes

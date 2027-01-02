@@ -173,7 +173,7 @@ The screenshots use sample data.
 2. Run it. It installs for your account only, with no admin prompt.
 3. Windows may ask you to confirm, because the installer is not code-signed yet.
 4. Tick **Let AI apps help with your sound** if you want Claude, ChatGPT or another AI app to look at
-   your setup and suggest effects. It asks before it changes anything. Leave it off if you don't use one.
+   your setup and suggest effects. It asks before it changes anything. You can also add it later, in yap's Settings.
 
 You need Windows 11 x64 and the
 [Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist).

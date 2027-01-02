@@ -1,6 +1,7 @@
-//! `yap-mcp serve`: the same tools for an agent in a web app, such as ChatGPT
-//! or Claude, over HTTP. Off unless the user starts it. It listens on this PC
-//! only; what makes it reachable, such as a tunnel, is set up apart from it.
+//! The same tools for an agent in a web app, such as ChatGPT or Claude. Off
+//! unless the user turns it on. There are two ways in: yap's relay, which this
+//! PC connects to ([`online`](crate::online)), and `yap-mcp serve`, which
+//! listens on this PC only for a tunnel that the user set up.
 //!
 //! A web app gets in by OAuth 2.1 with PKCE. Signing in shows a number in the
 //! browser, and the user picks the same number in a window on this PC. Tokens
@@ -150,8 +151,8 @@ impl Grants {
 }
 
 /// New tokens: what to keep, and what to hand out.
-fn mint() -> Result<(Tokens, Value), String> {
-    let (access, refresh, now) = (secret()?, secret()?, unix_seconds());
+fn mint(door: &Door) -> Result<(Tokens, Value), String> {
+    let (access, refresh, now) = (door.secret()?, door.secret()?, unix_seconds());
     let tokens = Tokens {
         access: hash(&access),
         access_until: now + ACCESS,
@@ -197,6 +198,9 @@ struct Doors {
 struct Inner {
     /// The address people type, without a slash at the end.
     public: String,
+    /// This PC's ID at the relay, in front of every secret it hands out: that
+    /// is how the relay knows whom a call is for.
+    pc: Option<String>,
     server: YapServer,
     ask: Arc<dyn Ask>,
     grants: Grants,
@@ -211,6 +215,14 @@ struct Inner {
 struct Door(Arc<Inner>);
 
 impl Door {
+    fn secret(&self) -> Result<String, String> {
+        let secret = secret()?;
+        Ok(match &self.0.pc {
+            Some(pc) => format!("{pc}.{secret}"),
+            None => secret,
+        })
+    }
+
     fn doors(&self) -> MutexGuard<'_, Doors> {
         self.0.doors.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -238,6 +250,7 @@ pub fn router(
 ) -> Router {
     let door = Door(Arc::new(Inner {
         public,
+        pc: None,
         server,
         ask,
         grants,
@@ -257,6 +270,118 @@ pub fn router(
         .route("/token", post(token))
         .layer(axum::middleware::map_response(careful))
         .with_state(door)
+}
+
+/// What the relay can ask of this PC. It draws the pages itself, since it
+/// can't trust those of everyone who connects.
+pub struct Relayed {
+    door: Door,
+    calls: Router,
+}
+
+/// Much more than any tool answers.
+const MOST_ANSWER: usize = 7 * 1024 * 1024;
+
+impl Relayed {
+    pub fn new(
+        public: String,
+        pc: String,
+        server: YapServer,
+        ask: Arc<dyn Ask>,
+        grants: Grants,
+    ) -> Self {
+        let door = Door(Arc::new(Inner {
+            public,
+            pc: Some(pc),
+            server,
+            ask,
+            grants,
+            desk: None,
+            doors: Mutex::default(),
+            writing: Mutex::new(()),
+        }));
+        let calls = Router::new()
+            .route("/mcp", any(mcp))
+            .route("/token", post(token))
+            .with_state(door.clone());
+        Self { door, calls }
+    }
+
+    /// The answer to one question, with its ID.
+    pub async fn answer(&self, question: &Value) -> Value {
+        let mut answer = match question["do"].as_str() {
+            Some("signIn") => self.sign_in(question),
+            Some("signedIn") => self.signed_in(question["ticket"].as_str().unwrap_or_default()),
+            Some("http") => self.call(question).await.unwrap_or_else(|error| {
+                eprintln!("yap-mcp: {error}");
+                json!({ "status": 400, "type": "text/plain", "body": "yap-mcp can't read this" })
+            }),
+            _ => json!({ "refused": "unknown" }),
+        };
+        answer["id"] = question["id"].clone();
+        answer
+    }
+
+    fn sign_in(&self, question: &Value) -> Value {
+        let text = |name: &str| question[name].as_str().unwrap_or_default().to_owned();
+        let asked = Authorize {
+            client_id: text("client"),
+            redirect_uri: text("redirect"),
+            response_type: None,
+            code_challenge: Some(text("challenge")),
+            code_challenge_method: None,
+            // The relay keeps what the web app wants back.
+            state: None,
+            resource: None,
+        };
+        let app = allowed_back(&asked.client_id, &asked.redirect_uri);
+        let Some(app) = app.filter(|_| text("challenge").len() == 43) else {
+            return json!({ "refused": "broken" });
+        };
+        match begin(&self.door, asked, app) {
+            Ok((ticket, number)) => json!({ "ticket": ticket, "number": number }),
+            Err(Refused::Paused) => json!({ "refused": "paused" }),
+            Err(Refused::Busy) => json!({ "refused": "busy" }),
+            Err(Refused::Broken) => json!({ "refused": "broken" }),
+        }
+    }
+
+    fn signed_in(&self, ticket: &str) -> Value {
+        match look(&self.door, ticket) {
+            Looked::Over => json!({ "over": true }),
+            Looked::Waiting => json!({ "waiting": true }),
+            Looked::Said(sign_in) if sign_in.said != Some(true) => json!({ "denied": true }),
+            Looked::Said(sign_in) => match make_code(&self.door, &sign_in) {
+                Ok(code) => json!({ "code": code }),
+                Err(_) => json!({ "over": true }),
+            },
+        }
+    }
+
+    async fn call(&self, question: &Value) -> Result<Value, String> {
+        use tower::ServiceExt;
+        let path = match question["path"].as_str() {
+            Some(path @ ("/mcp" | "/token")) => path,
+            _ => return Err("the relay asked for something else".into()),
+        };
+        let method = question["method"].as_str().unwrap_or_default();
+        let mut request = Request::builder().method(method).uri(path);
+        for (name, value) in question["headers"].as_object().into_iter().flatten() {
+            request = request.header(name, value.as_str().unwrap_or_default());
+        }
+        let body = question["body"].as_str().unwrap_or_default().to_owned();
+        let request = request.body(Body::from(body)).map_err(|e| e.to_string())?;
+        let Ok(response) = self.calls.clone().oneshot(request).await;
+        let status = response.status().as_u16();
+        let kind = response.headers().get(header::CONTENT_TYPE);
+        let kind = kind.and_then(|k| k.to_str().ok()).unwrap_or_default();
+        let kind = kind.to_owned();
+        let body = axum::body::to_bytes(response.into_body(), MOST_ANSWER)
+            .await
+            .map_err(|e| e.to_string())?;
+        let body = String::from_utf8_lossy(&body);
+        Ok(json!({ "status": status, "type": kind, "body": body }))
+    }
 }
 
 /// Nothing here may be kept by a cache or shown inside another page.
@@ -408,6 +533,31 @@ async fn authorize(State(door): State<Door>, Query(asked): Query<Authorize>) -> 
     if !for_us(public, asked.resource.as_deref()) {
         return send_back(public, &asked, ("error", "invalid_target"));
     }
+    match begin(&door, asked.clone(), app) {
+        Ok((id, _)) => waiting(&id, &door),
+        Err(Refused::Broken) => send_back(public, &asked, ("error", "server_error")),
+        Err(refused) => page(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Not now",
+            None,
+            if matches!(refused, Refused::Paused) {
+                "yap-mcp is paused on your PC."
+            } else {
+                "yap was asked too often. Close its window on your PC if one is open, and try again in a few minutes."
+            },
+        ),
+    }
+}
+
+enum Refused {
+    Paused,
+    Busy,
+    Broken,
+}
+
+/// Opens the window on this PC. Gives the sign-in's ID, and the number that
+/// belongs in the browser.
+fn begin(door: &Door, asked: Authorize, app: &'static str) -> Result<(String, String), Refused> {
     let picked = (|| {
         let mut bytes = [0u8; 7];
         getrandom::fill(&mut bytes).ok()?;
@@ -422,34 +572,26 @@ async fn authorize(State(door): State<Door>, Query(asked): Query<Authorize>) -> 
         let right = usize::from(bytes[4]) % 3;
         Some((numbers, right, secret().ok()?))
     })();
-    let Some((numbers, right, id)) = picked else {
-        return send_back(public, &asked, ("error", "server_error"));
-    };
+    let (numbers, right, id) = picked.ok_or(Refused::Broken)?;
+    let number = numbers[right].clone();
     {
         let now = Instant::now();
         let mut doors = door.doors();
         doors
             .questions
             .retain(|at| now.duration_since(*at) < Duration::from_secs(600));
-        let paused = door.0.server.paused();
-        if paused || doors.asking || doors.questions.len() >= MOST_QUESTIONS {
-            return page(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Not now",
-                None,
-                if paused {
-                    "yap-mcp is paused on your PC."
-                } else {
-                    "yap was asked too often. Close its window on your PC if one is open, and try again in a few minutes."
-                },
-            );
+        if door.0.server.paused() {
+            return Err(Refused::Paused);
+        }
+        if doors.asking || doors.questions.len() >= MOST_QUESTIONS {
+            return Err(Refused::Busy);
         }
         doors.asking = true;
         doors.questions.push_back(now);
         doors.sign_ins.retain(|s| s.until > now);
         doors.sign_ins.push(SignIn {
             id: id.clone(),
-            number: numbers[right].clone(),
+            number: number.clone(),
             asked,
             app,
             said: None,
@@ -465,7 +607,7 @@ async fn authorize(State(door): State<Door>, Query(asked): Query<Authorize>) -> 
             s.said = Some(said);
         }
     });
-    waiting(&id, &door)
+    Ok((id, number))
 }
 
 fn waiting(id: &str, door: &Door) -> Response {
@@ -493,38 +635,28 @@ struct Wait {
     id: String,
 }
 
-async fn wait(State(door): State<Door>, Query(Wait { id }): Query<Wait>) -> Response {
-    let done = {
-        let mut doors = door.doors();
-        let at = doors
-            .sign_ins
-            .iter()
-            .position(|s| s.id == id && s.until > Instant::now());
-        match at {
-            None => None,
-            Some(at) if doors.sign_ins[at].said.is_some() => Some(Some(doors.sign_ins.remove(at))),
-            Some(_) => Some(None),
-        }
-    };
-    let sign_in = match done {
-        None => {
-            return page(
-                StatusCode::GONE,
-                "This sign-in is over",
-                None,
-                "Start again from the web app.",
-            );
-        }
-        Some(None) => return waiting(&id, &door),
-        Some(Some(sign_in)) => sign_in,
-    };
-    let public = &door.0.public;
-    if sign_in.said != Some(true) {
-        return send_back(public, &sign_in.asked, ("error", "access_denied"));
+enum Looked {
+    Over,
+    Waiting,
+    Said(SignIn),
+}
+
+/// What became of a sign-in. Once it was answered it is told only once.
+fn look(door: &Door, id: &str) -> Looked {
+    let mut doors = door.doors();
+    let at = doors
+        .sign_ins
+        .iter()
+        .position(|s| s.id == id && s.until > Instant::now());
+    match at {
+        None => Looked::Over,
+        Some(at) if doors.sign_ins[at].said.is_some() => Looked::Said(doors.sign_ins.remove(at)),
+        Some(_) => Looked::Waiting,
     }
-    let Ok(code) = secret() else {
-        return send_back(public, &sign_in.asked, ("error", "server_error"));
-    };
+}
+
+fn make_code(door: &Door, sign_in: &SignIn) -> Result<String, String> {
+    let code = door.secret()?;
     let asked = &sign_in.asked;
     door.doors().codes.push(Code {
         code: code.clone(),
@@ -534,7 +666,30 @@ async fn wait(State(door): State<Door>, Query(Wait { id }): Query<Wait>) -> Resp
         app: sign_in.app,
         until: Instant::now() + CODE_LIFE,
     });
-    send_back(public, asked, ("code", &code))
+    Ok(code)
+}
+
+async fn wait(State(door): State<Door>, Query(Wait { id }): Query<Wait>) -> Response {
+    let sign_in = match look(&door, &id) {
+        Looked::Over => {
+            return page(
+                StatusCode::GONE,
+                "This sign-in is over",
+                None,
+                "Start again from the web app.",
+            );
+        }
+        Looked::Waiting => return waiting(&id, &door),
+        Looked::Said(sign_in) => sign_in,
+    };
+    let public = &door.0.public;
+    if sign_in.said != Some(true) {
+        return send_back(public, &sign_in.asked, ("error", "access_denied"));
+    }
+    match make_code(&door, &sign_in) {
+        Ok(code) => send_back(public, &sign_in.asked, ("code", &code)),
+        Err(_) => send_back(public, &sign_in.asked, ("error", "server_error")),
+    }
 }
 
 fn for_us(public: &str, resource: Option<&str>) -> bool {
@@ -594,7 +749,7 @@ fn first_tokens(door: &Door, asked: &TokenRequest) -> Result<Option<Value>, Stri
     {
         return Ok(None);
     }
-    let (tokens, out) = mint()?;
+    let (tokens, out) = mint(door)?;
     let _one = door.writing();
     let mut all = door.0.grants.all()?;
     // The oldest goes if there are too many.
@@ -626,7 +781,7 @@ fn next_tokens(door: &Door, asked: &TokenRequest) -> Result<Option<Value>, Strin
     }) else {
         return Ok(None);
     };
-    let (tokens, out) = mint()?;
+    let (tokens, out) = mint(door)?;
     let mut old = std::mem::replace(&mut grant.tokens, tokens);
     old.access_until = old.access_until.min(now + GRACE);
     old.refresh_until = old.refresh_until.min(now + GRACE);
@@ -683,40 +838,11 @@ mod tests {
 
     #[test]
     fn only_the_known_web_apps_get_codes() {
-        for (uri, app) in [
-            ("https://chatgpt.com/connector/oauth/abc-1", Some("ChatGPT")),
-            (
-                "https://chatgpt.com/connector_platform_oauth_redirect",
-                Some("ChatGPT"),
-            ),
-            ("https://claude.ai/api/mcp/auth_callback", Some("Claude")),
-            (
-                "https://agent.meta.ai/api/hatch/oauth/callback",
-                Some("Muse"),
-            ),
-            ("https://muse.ai/api/hatch/oauth/callback", Some("Muse")),
-            ("https://muse.ai/hatch", None),
-            ("https://agent.meta.ai/api/hatch/oauth/callback/x", None),
-            (
-                "https://agent.meta.ai/api/hatch/oauth/callback?next=x",
-                None,
-            ),
-            ("https://meta.ai/api/hatch/oauth/callback", None),
-            (
-                "https://agent.meta.ai.evil.example/api/hatch/oauth/callback",
-                None,
-            ),
-            ("http://claude.ai/api/mcp/auth_callback", None),
-            ("https://claude.ai.evil.example/api/mcp/auth_callback", None),
-            ("https://claude.ai@evil.example/api/mcp/auth_callback", None),
-            ("https://claude.ai:444/api/mcp/auth_callback", None),
-            ("https://claude.ai/api/mcp/auth_callback?next=x", None),
-            ("https://chatgpt.com/connector/oauth/", None),
-            ("https://chatgpt.com/connector/oauth/../../g/x", None),
-            ("https://chatgpt.com/share/x", None),
-            ("http://localhost:1/callback", None),
-        ] {
-            assert_eq!(app_of(uri), app, "{uri}");
+        // The relay is tried on the same list.
+        let list: Vec<(String, Option<String>)> =
+            serde_json::from_str(include_str!("../tests/web_apps.json")).unwrap();
+        for (uri, app) in &list {
+            assert_eq!(app_of(uri), app.as_deref(), "{uri}");
         }
     }
 

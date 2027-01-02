@@ -6,15 +6,17 @@ yes. It speaks the [Model Context Protocol](https://modelcontextprotocol.io)
 (MCP) over standard input and output.
 
 It brings no AI of its own and needs no key. It opens no port unless you start
-[`serve`](#chatgpt-claude-and-muse-on-the-web). yap works the same without it.
+[`serve`](#your-own-address), and connects to nothing unless you let
+[web apps](#chatgpt-claude-and-muse-on-the-web) in. yap works the same without it.
 
 **State:** built and tested on a branch, not in a release.
 
 ## Set it up
 
-Tick **Let AI apps help with your sound** in yap's setup. (From source:
-`cargo build --release -p yap-mcp`.) Then open **Settings › Appearance ›
-Features › Use yap in another app**, or press Ctrl+K and type "MCP":
+Open **Settings › Appearance › Features › Use yap in another app**, or press Ctrl+K and
+type "MCP". If yap-mcp isn't there yet, **Add it and restart yap** installs it. Ticking
+**Let AI apps help with your sound** in yap's setup does the same. (From source:
+`cargo build --release -p yap-mcp`.) Then:
 
 1. **App:** pick the one you use.
 2. **Access:** whether it asks before changes, only looks, or changes things by
@@ -42,7 +44,14 @@ polished rap vocal, not too much."*
 
 ## ChatGPT, Claude and Muse on the web
 
-A web app can't start a program on your PC, so it needs an address:
+A web app can't start a program on your PC, so it needs an address. There is one for
+everybody, `https://mcp.yap.rip/mcp`: press **Turn on and get a code** in yap and type the
+code when the app asks. [MCP-RELAY.md](MCP-RELAY.md) says how that works, what passes
+through it and **what is not online yet**.
+
+### Your own address
+
+Without yap's relay in between:
 
 ```
 yap-mcp serve https://mcp.example.com     # answers on 127.0.0.1:7431 only
@@ -71,7 +80,8 @@ developer mode. Claude has it under Settings > Connectors.
   allow a change open on the PC, not in the browser.
 - The numbers, and a spectrogram if asked for, go to that web app's company,
   through the tunnel and the domain's host. The audio stays here.
-- It works while the PC is on and `yap-mcp serve` runs.
+- It works while the PC is on and `yap-mcp serve` runs, or with yap's relay while yap is
+  open.
 
 Signing in is OAuth 2.1 with PKCE, in [remote.rs](../engine/mcp/src/remote.rs).
 Access lasts an hour and is renewed for up to 30 days without use. `remote.json`

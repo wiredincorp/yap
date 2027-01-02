@@ -114,14 +114,33 @@ pub struct Release {
 
 /// The newest release above `current` with an installer that can be checked.
 fn pick(releases: &Value, current: &Version, pre_releases: bool) -> Option<Release> {
+    pick_where(releases, |version, pre| {
+        version > current && (pre_releases || !pre)
+    })
+}
+
+/// The same, or `current` itself again. That one is offered on either channel,
+/// since it is what runs now.
+fn pick_again(releases: &Value, current: &Version, pre_releases: bool) -> Option<Release> {
+    pick_where(releases, |version, pre| {
+        version == current || (version > current && (pre_releases || !pre))
+    })
+}
+
+/// The newest release that is wanted, asked with its version and whether it is
+/// a pre-release.
+fn pick_where(releases: &Value, wanted: impl Fn(&Version, bool) -> bool) -> Option<Release> {
     let flag = |release: &Value, name: &str| release[name].as_bool() == Some(true);
     releases
         .as_array()?
         .iter()
-        .filter(|release| !flag(release, "draft") && (pre_releases || !flag(release, "prerelease")))
+        .filter(|release| !flag(release, "draft"))
         .filter_map(|release| {
             let version = Version::parse(release["tag_name"].as_str()?)?;
-            if version <= *current || (version.is_pre_release() && !pre_releases) {
+            if !wanted(
+                &version,
+                version.is_pre_release() || flag(release, "prerelease"),
+            ) {
                 return None;
             }
             release["assets"].as_array()?.iter().find_map(|asset| {
@@ -316,29 +335,38 @@ impl Updater {
             set(result.unwrap_or_else(Stage::Failed));
         });
     }
+}
 
-    /// Runs the downloaded installer, which waits for yap to close.
-    pub fn install(&self, relaunch: bool) -> Result<(), String> {
-        let Stage::Ready(_, installer) = self.stage() else {
-            return Err("There is no update to install.".into());
-        };
-        let mut command = Command::new(&installer);
-        command.args([
-            "/VERYSILENT",
-            "/SUPPRESSMSGBOXES",
-            "/NORESTART",
-            "/NOCANCEL",
-            "/CLOSEAPPLICATIONS",
-            "/FORCECLOSEAPPLICATIONS",
-        ]);
-        if relaunch {
-            command.arg("/RELAUNCH=1");
-        }
-        command
-            .spawn()
-            .map(drop)
-            .map_err(|error| format!("The update did not start: {error}"))
+/// The installer of this yap, or of a newer one, for adding yap-mcp to an
+/// installed copy. Checked like an update.
+pub fn installer_again(pre_releases: bool) -> Result<PathBuf, String> {
+    let (releases, current) = published()?;
+    let release = pick_again(&releases, &current, pre_releases)
+        .ok_or("This version of yap has no setup to download.")?;
+    let partial = updates_folder()?.join(format!("{}.partial-again", release.asset));
+    download(&release, &partial)
+}
+
+/// Runs a downloaded installer, which waits for yap to close and opens it again.
+/// With `helper` it also installs yap-mcp, and remembers that for updates.
+pub fn run_installer(installer: &Path, helper: bool) -> Result<(), String> {
+    let mut command = Command::new(installer);
+    command.args([
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/NOCANCEL",
+        "/CLOSEAPPLICATIONS",
+        "/FORCECLOSEAPPLICATIONS",
+        "/RELAUNCH=1",
+    ]);
+    if helper {
+        command.arg("/MERGETASKS=mcp");
     }
+    command
+        .spawn()
+        .map(drop)
+        .map_err(|error| format!("The update did not start: {error}"))
 }
 
 /// Windows' own curl: HTTPS with the system's certificates and proxy.
@@ -370,6 +398,12 @@ pub fn curl(arguments: &[&str]) -> Result<Vec<u8>, String> {
 }
 
 fn find(pre_releases: bool) -> Result<Option<Release>, String> {
+    let (releases, current) = published()?;
+    Ok(pick(&releases, &current, pre_releases))
+}
+
+/// What GitHub has, and the version that runs.
+fn published() -> Result<(Value, Version), String> {
     let current = Version::parse(VERSION).ok_or("This build has no version.")?;
     let body = curl(&[
         "--max-time",
@@ -382,7 +416,7 @@ fn find(pre_releases: bool) -> Result<Option<Release>, String> {
     if !releases.is_array() {
         return Err("GitHub gave an unexpected answer.".into());
     }
-    Ok(pick(&releases, &current, pre_releases))
+    Ok((releases, current))
 }
 
 pub fn hash(path: &Path) -> Result<String, String> {
@@ -621,6 +655,21 @@ mod tests {
             .push(release("v1.11.0-a", true));
         assert_eq!(offered(&feed, "1.10.0", true).as_deref(), Some("1.11.0-a"));
         assert_eq!(offered(&feed, "1.10.0", false), None);
+    }
+
+    #[test]
+    fn adding_the_helper_gets_this_version_or_a_newer_one() {
+        let mut feed = json!([release("v1.11.0-a", true), release("v1.10.0", false)]);
+        let found = |feed: &Value, current: &str, pre_releases: bool| {
+            pick_again(feed, &version(current), pre_releases).map(|r| r.version.to_string())
+        };
+        assert_eq!(found(&feed, "1.10.0", false).as_deref(), Some("1.10.0"));
+        assert_eq!(found(&feed, "1.10.0", true).as_deref(), Some("1.11.0-a"));
+        // Never an older one, and a pre-release that runs now is still itself.
+        assert_eq!(found(&feed, "1.11.0-a", false).as_deref(), Some("1.11.0-a"));
+        assert_eq!(found(&feed, "1.12.0", true), None);
+        feed[1]["assets"][1]["digest"] = json!(null);
+        assert_eq!(found(&feed, "1.10.0", false), None);
     }
 
     #[test]
