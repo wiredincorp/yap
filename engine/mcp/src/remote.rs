@@ -365,7 +365,13 @@ impl Relayed {
             _ => return Err("the relay asked for something else".into()),
         };
         let method = question["method"].as_str().unwrap_or_default();
-        let mut request = Request::builder().method(method).uri(path);
+        // The relay leaves the host out, and no request is served without one.
+        let public = &self.door.0.public;
+        let host = public.strip_prefix("https://").unwrap_or(public);
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, host);
         for (name, value) in question["headers"].as_object().into_iter().flatten() {
             request = request.header(name, value.as_str().unwrap_or_default());
         }
