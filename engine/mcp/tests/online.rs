@@ -3,8 +3,7 @@
 //!     npm ci --prefix mcp-relay
 //!     cargo test -p yap-mcp --test online -- --ignored
 
-#[path = "common/web.rs"]
-mod web;
+mod common;
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -12,8 +11,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use common::web::{AtThePc, BACK, FORM, Got, JSON, VERIFIER, http, part};
 use serde_json::{Value, json};
-use web::{AtThePc, BACK, FORM, Got, JSON, VERIFIER, http, part};
 use yap_mcp::engine::Engine;
 use yap_mcp::online::{Ended, PUBLIC, Relay};
 use yap_mcp::plugins::Plugins;
