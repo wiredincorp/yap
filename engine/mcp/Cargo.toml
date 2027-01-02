@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "json", "query", "tokio"] }
 base64 = "0.23.1"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 getrandom = "0.4.4"
 hmac = "0.13.0"
 http-body-util = "0.1.5"
@@ -29,8 +30,10 @@ serde_json = "1.0.154"
 sha2 = "0.11.3"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "io-std", "process", "sync", "macros", "time"] }
 tokio-native-tls = "0.3"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
 url = "2.5.9"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Memory", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Memory", "Win32_System_Pipes", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
 yap-voice = { path = "../voice", version = "1.10.0" }
 
 [dev-dependencies]

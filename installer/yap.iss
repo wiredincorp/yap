@@ -91,7 +91,7 @@ OutputBaseFilename=yap-setup-{#AppVersion}-x64-unsigned
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 ; Setup remembers the choice, so a silent update keeps it.
-Name: "mcp"; Description: "Let AI apps help with your sound (optional)"; GroupDescription: "AI apps like Claude and ChatGPT can look at your yap setup, suggest effects and change them when you say yes. It does nothing until you connect an app in yap's Settings. You can add or remove it later by running setup again."; Flags: unchecked
+Name: "mcp"; Description: "Let AI apps help with your sound (optional)"; GroupDescription: "AI apps like Claude and ChatGPT can look at your yap setup, suggest effects and change them when you say yes. It does nothing until you connect an app in yap's Settings. You can add it later in yap's Settings, and remove it by running setup again."; Flags: unchecked
 
 [Files]
 ; Staged by build-installer.ps1 from the Release cargo build.

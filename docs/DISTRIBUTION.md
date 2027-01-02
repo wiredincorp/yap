@@ -73,8 +73,9 @@ What the installer does:
 - Adds a Start menu shortcut, an optional desktop shortcut, an uninstaller and
   the license texts and third-party notices.
 - Offers `yap-mcp.exe`, which lets AI apps work with yap ([MCP.md](MCP.md)). It is
-  unticked at first. Silent updates keep the choice, and unticking it in a later
-  setup removes the file.
+  unticked at first. yap's own dialog adds it later: it runs the setup of the same or a
+  newer version silently with `/MERGETASKS=mcp`. Silent updates keep the choice, and
+  unticking it in a later setup removes the file.
 - Closes a running app/engine through Restart Manager before replacing files.
 - Removes the files of the WinUI app when it updates 1.5.0-a or earlier. They are
   listed by name in [`winui-files.iss`](../installer/winui-files.iss), so nothing

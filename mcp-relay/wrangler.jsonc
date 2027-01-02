@@ -1,0 +1,51 @@
+// What answers mcp.yap.rip for everyone: one Worker that passes an AI app's
+// calls on to the PC they are for. docs/MCP-RELAY.md says how it works and how
+// to set it up. Without the secret KEY nothing connects.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "yap-mcp-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  // mcp.yap.rip is at Vercel, which hands everything on to this address. PCs
+  // come here directly, since a WebSocket can't be handed on.
+  "workers_dev": true,
+  "preview_urls": false,
+  // No addresses, tokens or bodies are logged; see src/index.ts.
+  "observability": { "enabled": true, "head_sampling_rate": 0.1, "logs": { "invocation_logs": false } },
+  "durable_objects": {
+    "bindings": [
+      { "name": "PCS", "class_name": "Pc" },
+      { "name": "CODES", "class_name": "Code" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Pc", "Code"] }],
+  // Per place of Cloudflare's, and roughly.
+  "ratelimits": [
+    { "name": "NEWCOMERS", "namespace_id": "7201", "simple": { "limit": 10, "period": 60 } },
+    { "name": "SIGN_INS", "namespace_id": "7202", "simple": { "limit": 10, "period": 60 } },
+    { "name": "CALLS", "namespace_id": "7203", "simple": { "limit": 240, "period": 60 } }
+  ],
+  // PUBLIC is the address people type. OFF turns everything away, should costs
+  // or abuse run away. PATIENCE is how many seconds a PC has for an answer;
+  // Vercel gives up after 120.
+  "vars": { "PUBLIC": "https://mcp.yap.rip", "OFF": "", "PATIENCE": "100" },
+  "env": {
+    // Everything on this PC, for the tests.
+    "local": {
+      "name": "yap-mcp-relay-local",
+      "durable_objects": {
+        "bindings": [
+          { "name": "PCS", "class_name": "Pc" },
+          { "name": "CODES", "class_name": "Code" }
+        ]
+      },
+      "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Pc", "Code"] }],
+      "ratelimits": [
+        { "name": "NEWCOMERS", "namespace_id": "7201", "simple": { "limit": 10, "period": 60 } },
+        { "name": "SIGN_INS", "namespace_id": "7202", "simple": { "limit": 10, "period": 60 } },
+        { "name": "CALLS", "namespace_id": "7203", "simple": { "limit": 240, "period": 60 } }
+      ],
+      "vars": { "PUBLIC": "https://mcp.yap.rip", "OFF": "", "PATIENCE": "3" }
+    }
+  }
+}

@@ -1875,7 +1875,7 @@ impl YapApp {
             Action::DeleteSound(id) => self.delete_sound(&id),
             Action::ImportSounds => self.choose_sounds(cx),
             Action::SoundLink => self.open_link_page(window),
-            Action::AgentSetup => self.open_agent_page(window, cx),
+            Action::AgentSetup => self.open_agent_page(window),
             Action::SoundPicture(id) => self.choose_picture(id, cx),
             Action::PlainSound(id) => self.set_picture(&id, None),
             Action::Tuning(action) => {

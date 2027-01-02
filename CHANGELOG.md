@@ -21,6 +21,11 @@
   its icon.
 - **Echo warnings show once.** Warnings about your sound now appear only in the popup at the corner
   of the screen, never in yap at the same time.
+- **Add AI apps whenever you like.** If you didn't tick it in setup, **Settings › Appearance › Use
+  yap in another app** now adds what AI apps need. yap restarts once, and updates keep it.
+- **One web address for ChatGPT, Claude and Muse**: `https://mcp.yap.rip/mcp`. Turn it on in yap and
+  type the code it shows. You no longer have to run an address of your own. It works while yap is
+  open, and one button turns it off.
 - **The logo opens the page menu**, and **Tune my voice** moved into **Add effect**.
 
 ## 1.10a

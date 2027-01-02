@@ -4,8 +4,9 @@
 //!
 //! It is another client of the engine's pipe, like the app, and does no audio
 //! work in the engine. It opens a port on this PC only when the user starts
-//! `yap-mcp serve` (see [`remote`]), and a connection to the internet only
-//! when that is started with `--events` (see [`notify`]).
+//! `yap-mcp serve` (see [`remote`]). It connects to the internet only when the
+//! user lets web apps in (see [`online`]), or starts `serve` with `--events`
+//! (see [`notify`]).
 //! See `docs/MCP.md`.
 
 pub mod apply;
@@ -15,6 +16,7 @@ pub mod engine;
 pub mod events;
 pub mod levels;
 pub mod notify;
+pub mod online;
 pub mod permission;
 pub mod plugins;
 pub mod remote;

@@ -59,7 +59,7 @@ use crate::themes::{OWN, Theme, Themes};
 use crate::tune_editor::TuneView;
 use crate::tunings::Tunings;
 use crate::ui::{Tip, quiet, text};
-use crate::update::{RELEASES, Stage, Updater};
+use crate::update::{RELEASES, Stage, Updater, run_installer};
 use crate::values::{QUICK_EQ, ValueId};
 use crate::voice_page::VoicePage;
 use crate::window_pipe;
@@ -634,6 +634,10 @@ impl YapApp {
             && app.prefs.get("SetupGuideSeen").and_then(Value::as_bool) == Some(false);
         if let Some(step) = launch.guide.or(first_run.then_some(0)) {
             app.open_guide(step);
+        }
+        if !launch.ephemeral {
+            crate::agent_page::stay_online();
+            app.reopen_agent_page(window);
         }
         app
     }
@@ -2416,37 +2420,45 @@ impl YapApp {
     pub fn update_now(&mut self, cx: &mut Context<Self>) {
         match self.updater.stage() {
             Stage::Available(_) => cx.open_url(RELEASES),
-            Stage::Ready(..) if !self.updating => {
-                self.updating = true;
-                self.plugin_host.close(&self.engine);
-                // The installer closes what is still running; an engine cut off
-                // while it plays can leave an audio driver stuck, so it goes first.
-                let gone = self
-                    .engine
-                    .shut_down(self.engine_info.as_ref().map(|i| i.pid));
-                let wait = cx.background_executor().spawn(async move { gone() });
-                cx.spawn(async move |this, cx| {
-                    let gone = wait.await;
-                    let _ = this.update(cx, |this, cx| {
-                        let started = if gone {
-                            this.updater.install(true)
-                        } else {
-                            Err("The audio engine did not close. Restart yap and try again.".into())
-                        };
-                        match started {
-                            Ok(()) => cx.quit(),
-                            Err(error) => {
-                                this.updating = false;
-                                this.say(error);
-                                cx.notify();
-                            }
-                        }
-                    });
-                })
-                .detach();
-            }
+            Stage::Ready(_, installer) => self.restart_into(installer, false, cx),
             _ => {}
         }
+    }
+
+    /// Closes yap and runs its installer, which opens yap again. With `helper`
+    /// yap-mcp is installed too.
+    pub fn restart_into(&mut self, installer: PathBuf, helper: bool, cx: &mut Context<Self>) {
+        if self.updating {
+            return;
+        }
+        self.updating = true;
+        self.plugin_host.close(&self.engine);
+        // The installer closes what is still running; an engine cut off
+        // while it plays can leave an audio driver stuck, so it goes first.
+        let gone = self
+            .engine
+            .shut_down(self.engine_info.as_ref().map(|i| i.pid));
+        let wait = cx.background_executor().spawn(async move { gone() });
+        cx.spawn(async move |this, cx| {
+            let gone = wait.await;
+            let _ = this.update(cx, |this, cx| {
+                let started = if gone {
+                    run_installer(&installer, helper)
+                } else {
+                    Err("The audio engine did not close. Restart yap and try again.".into())
+                };
+                match started {
+                    Ok(()) => cx.quit(),
+                    Err(error) => {
+                        this.updating = false;
+                        this.helper_not_added();
+                        this.say(error);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// Closes the app and the audio engine, as Exit in the tray does.

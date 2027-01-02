@@ -2,15 +2,17 @@
 //! steps: the app, what it may do, and what to open or paste. It changes no
 //! other program.
 
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::io::{BufRead, BufReader, Read};
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::{Command, Stdio};
 
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, FontWeight, MouseButton, Window, div, prelude::*,
     relative,
 };
 use serde_json::{Value, json};
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::agent_setup::{CLIENTS, snippet};
 use crate::app::YapApp;
@@ -19,16 +21,21 @@ use crate::scale::{dp, px};
 use crate::store::{data_folder, write_atomic};
 use crate::theme::{Palette, take_keyboard};
 use crate::ui::{accent_button, button, hover_button, icon_button, id, source_link, text, title};
-use crate::update::RELEASES;
+use crate::update::{RELEASES, installer_again};
 
-const GUIDE: &str = "https://github.com/wiredincorp/yap/blob/main/docs/MCP.md";
+const RELAY_GUIDE: &str = "https://github.com/wiredincorp/yap/blob/main/docs/MCP-RELAY.md";
+/// Where web apps reach every yap. A code tells it which one.
+const ADDRESS: &str = "https://mcp.yap.rip/mcp";
+/// In ui.json while yap restarts to add yap-mcp, so that this dialog is open
+/// again afterwards.
+const REOPEN: &str = "ConnectAppAfterRestart";
 const STEPS: [&str; 3] = ["App", "Access", "Connect"];
 
 /// How an app gets to yap.
 #[derive(Clone, Copy, PartialEq)]
 enum Way {
-    /// A web app, through the address of `yap-mcp serve`. Its page can be
-    /// opened with the address filled in, or the address is copied first.
+    /// A web app, through yap's web address. Its page can be opened with the
+    /// address filled in, or the address is copied first.
     Web { page: &'static str, fills: bool },
     /// A program on this PC, which starts yap-mcp itself. By its name in
     /// `yap-mcp setup`.
@@ -54,7 +61,8 @@ const APPS: [Client; CLIENTS.len() + 3] = [
         steps: &[
             "Open Claude with the button. The name and address are filled in.",
             "Choose Add, then Connect.",
-            "Claude shows a number. Pick the same one in the window that opens on this PC.",
+            "Type the code above on yap's page.",
+            "The page shows a number. Pick the same one in the window that opens on this PC.",
         ],
     },
     Client {
@@ -67,7 +75,8 @@ const APPS: [Client; CLIENTS.len() + 3] = [
         steps: &[
             "Open ChatGPT with the button, then + and Add custom MCP server.",
             "Paste the address and choose OAuth.",
-            "ChatGPT shows a number. Pick the same one in the window that opens on this PC.",
+            "Type the code above on yap's page.",
+            "The page shows a number. Pick the same one in the window that opens on this PC.",
         ],
     },
     Client {
@@ -80,7 +89,8 @@ const APPS: [Client; CLIENTS.len() + 3] = [
         steps: &[
             "Open Muse with the button. The address is copied.",
             "Ask it to add a custom MCP connector, and paste the address.",
-            "Muse shows a number. Pick the same one in the window that opens on this PC.",
+            "Type the code above on yap's page.",
+            "The page shows a number. Pick the same one in the window that opens on this PC.",
             "This is new and was not tried with Muse yet, so it may not connect.",
         ],
     },
@@ -146,38 +156,104 @@ pub struct AgentPage {
     app: Option<usize>,
     access: usize,
     program: Option<PathBuf>,
-    web: Option<Web>,
-    /// Whether the web address is answered here, once that is known.
-    running: Option<bool>,
+    /// yap's setup is being downloaded, to add yap-mcp.
+    adding: bool,
+    web: Web,
     /// What was copied last.
     copied: Option<String>,
     problem: Option<String>,
 }
 
-/// The address `yap-mcp serve` was last started with.
-#[derive(Debug, PartialEq)]
-struct Web {
-    address: String,
-    port: u16,
+/// Whether web apps are let in, and the code for connecting one.
+#[derive(Clone, PartialEq)]
+enum Web {
+    Off,
+    /// yap-mcp is at it.
+    Busy,
+    On(Option<String>),
 }
 
-fn read_web(text: &str) -> Option<Web> {
-    let value: Value = serde_json::from_str(text).ok()?;
-    let address = value["address"].as_str()?;
-    address.starts_with("https://").then(|| Web {
-        address: address.to_owned(),
-        port: value["port"]
-            .as_u64()
-            .and_then(|port| port.try_into().ok())
-            .unwrap_or(0),
-    })
+/// There while web apps are let in.
+fn relay_file() -> PathBuf {
+    data_folder().join("mcp/relay.json")
+}
+
+/// Lets web apps reach this PC again, if they could before.
+pub fn stay_online() {
+    if relay_file().is_file()
+        && let Some(program) = find_program()
+    {
+        // It ends by itself, after yap.
+        let _ = Command::new(program)
+            .arg("online")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn();
+    }
+}
+
+fn is_code(text: &str) -> bool {
+    text.len() == 9
+        && text.bytes().enumerate().all(|(at, byte)| match at {
+            4 => byte == b'-',
+            _ => byte.is_ascii_uppercase() || byte.is_ascii_digit(),
+        })
+}
+
+/// Lets web apps in, and gives a code for connecting one.
+fn web_code(program: &Path) -> Result<String, String> {
+    let failed = || {
+        "yap's web address can't be reached. Check your internet, or run yap's setup again if \
+         yap-mcp is older than yap."
+            .to_owned()
+    };
+    let mut child = Command::new(program)
+        .arg("web-code")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .spawn()
+        .map_err(|_| failed())?;
+    let mut line = String::new();
+    if let Some(output) = child.stdout.take() {
+        // Not to the end: what it starts may hold on to the other side.
+        let _ = BufReader::new(output.take(200)).read_line(&mut line);
+    }
+    let ended = child.wait().is_ok_and(|status| status.success());
+    let code = line.trim();
+    if ended && is_code(code) {
+        Ok(code.to_owned())
+    } else {
+        Err(failed())
+    }
+}
+
+fn web_off(program: &Path) -> Result<(), String> {
+    let done = Command::new(program)
+        .arg("web-off")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status();
+    if done.is_ok_and(|status| status.success()) {
+        Ok(())
+    } else {
+        Err("Web apps couldn't be turned off. Try again.".into())
+    }
+}
+
+fn beside_yap() -> Option<PathBuf> {
+    let yap = std::env::current_exe().ok()?;
+    Some(yap.with_file_name("yap-mcp.exe"))
 }
 
 /// Next to yap, or in a folder of its own.
 pub fn find_program() -> Option<PathBuf> {
-    let beside = std::env::current_exe()
-        .ok()
-        .map(|yap| yap.with_file_name("yap-mcp.exe"));
+    let beside = beside_yap();
     let own = std::env::var_os("LOCALAPPDATA")
         .map(|local| PathBuf::from(local).join("Programs/yap-mcp/yap-mcp.exe"));
     [beside, own]
@@ -186,16 +262,6 @@ pub fn find_program() -> Option<PathBuf> {
         .find(|path| path.is_file())
         // One kind of slash, since it is pasted elsewhere.
         .map(|path| path.components().collect())
-}
-
-/// What starts the web address again, in a terminal.
-fn serve_command(program: &Path, web: &Web) -> String {
-    format!(
-        "& \"{}\" serve {} --port {}",
-        program.display(),
-        web.address,
-        web.port
-    )
 }
 
 /// For the end of a link.
@@ -246,38 +312,130 @@ fn save_access(access: usize) -> Result<(), String> {
 }
 
 impl YapApp {
-    pub fn open_agent_page(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub fn open_agent_page(&mut self, window: &Window) {
         take_keyboard(window);
         self.edit = None;
-        let web = std::fs::read_to_string(data_folder().join("mcp/web.json"))
-            .ok()
-            .and_then(|text| read_web(&text));
-        if let Some(port) = web.as_ref().map(|web| web.port) {
-            let look = cx.background_executor().spawn(async move {
-                let here = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-                TcpStream::connect_timeout(&here, Duration::from_millis(500)).is_ok()
-            });
-            cx.spawn(async move |this, cx| {
-                let running = look.await;
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(page) = &mut this.agent_page {
-                        page.running = Some(running);
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
+        // Updates keep only the one beside an installed yap as new as yap is.
+        let program = if self.updater.installed {
+            beside_yap().filter(|path| path.is_file())
+        } else {
+            find_program()
+        };
         self.agent_page = Some(AgentPage {
             step: 0,
             app: None,
             access: std::fs::read_to_string(policy_file()).map_or(0, |policy| access_in(&policy)),
-            program: find_program(),
-            web,
-            running: None,
+            program,
+            adding: false,
+            web: if relay_file().is_file() {
+                Web::On(None)
+            } else {
+                Web::Off
+            },
             copied: None,
             problem: None,
         });
+    }
+
+    /// After the restart that added yap-mcp, goes on where it was.
+    pub fn reopen_agent_page(&mut self, window: &Window) {
+        if self.prefs.flag(REOPEN, false) {
+            self.prefs.set(REOPEN, json!(false));
+            self.open_agent_page(window);
+        }
+    }
+
+    /// Gets yap's setup again and runs it with yap-mcp ticked. It is the same
+    /// file as for an update, checked the same way, and updates keep the choice.
+    fn add_helper(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = self.agent_page.as_mut().filter(|page| !page.adding) else {
+            return;
+        };
+        page.adding = true;
+        page.problem = None;
+        let pre_releases = self.updater.pre_releases;
+        let setup = cx
+            .background_executor()
+            .spawn(async move { installer_again(pre_releases) });
+        cx.spawn(async move |this, cx| {
+            let setup = setup.await;
+            let _ = this.update(cx, |this, cx| {
+                // Closing the dialog meanwhile means no: yap isn't restarted.
+                let Some(page) = this.agent_page.as_mut().filter(|page| page.adding) else {
+                    return;
+                };
+                match setup {
+                    Ok(installer) => {
+                        this.prefs.set(REOPEN, json!(true));
+                        this.restart_into(installer, true, cx);
+                    }
+                    Err(problem) => {
+                        page.adding = false;
+                        page.problem = Some(format!("It couldn't be added. {problem}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// yap could not restart, so the dialog takes another try.
+    pub fn helper_not_added(&mut self) {
+        self.prefs.set(REOPEN, json!(false));
+        if let Some(page) = &mut self.agent_page {
+            page.adding = false;
+        }
+    }
+
+    /// In place of the steps while yap-mcp isn't on this PC.
+    fn render_add_helper(&self, page: &AgentPage, cx: &mut Context<Self>, p: Palette) -> Div {
+        let column = div().flex().flex_col().gap_3();
+        if !self.updater.installed {
+            return column
+                .child(text(
+                    "This needs a small extra, yap-mcp, which isn't on this PC. Get yap's setup \
+                     and tick \"Let AI apps help with your sound\".",
+                    13.0,
+                    p.text_secondary,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .child(source_link("Get yap's setup", RELEASES.into(), p)),
+                );
+        }
+        if page.adding {
+            return column.child(text(
+                "Downloading. yap restarts by itself when it's done. Close this to stop.",
+                13.0,
+                p.text_secondary,
+            ));
+        }
+        column
+            .child(text(
+                "AI apps can look at your setup, suggest effects and change them when you say \
+                 yes. This needs a small extra that isn't on this PC yet. It does nothing until \
+                 you connect an app.",
+                13.0,
+                p.text_secondary,
+            ))
+            .child(text(
+                "yap downloads its setup again (about 35 MB) and restarts, so your mic is silent \
+                 for a moment. If there is a newer yap, you get that too.",
+                12.0,
+                p.text_tertiary,
+            ))
+            .child(
+                div().flex().child(
+                    accent_button("add-helper", p)
+                        .child("Add it and restart yap")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.add_helper(cx);
+                            cx.notify();
+                        })),
+                ),
+            )
     }
 
     fn next_agent_step(&mut self) {
@@ -294,6 +452,42 @@ impl YapApp {
             2 => self.agent_page = None,
             _ => page.step += 1,
         }
+    }
+
+    /// Runs yap-mcp out of the way, and shows what came of it.
+    fn change_web(
+        &mut self,
+        work: impl FnOnce(&Path) -> Result<Web, String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(page) = &mut self.agent_page else {
+            return;
+        };
+        let Some(program) = page.program.clone().filter(|_| page.web != Web::Busy) else {
+            return;
+        };
+        let before = std::mem::replace(&mut page.web, Web::Busy);
+        page.problem = None;
+        let done = cx
+            .background_executor()
+            .spawn(async move { work(&program) });
+        cx.spawn(async move |this, cx| {
+            let done = done.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(page) = &mut this.agent_page {
+                    match done {
+                        Ok(web) => page.web = web,
+                        Err(problem) => {
+                            page.web = before;
+                            page.problem = Some(problem);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn copy_for_agent(&mut self, content: String, cx: &mut Context<Self>) {
@@ -472,24 +666,50 @@ impl YapApp {
             }
             Way::Web { page, fills } => (page, fills),
         };
-        let Some(web) = &page.web else {
-            return column
-                .child(text(
-                    format!(
-                        "{} runs on the web, so it needs a web address that leads to this PC. You \
-                         set that up once. The apps under \"On this PC\" need none.",
-                        app.name
-                    ),
-                    13.0,
-                    p.text_secondary,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .child(source_link("How to set it up", GUIDE.into(), p)),
-                );
+        let address = ADDRESS.to_owned();
+        let code_button = |label: &'static str, cx: &mut Context<Self>| {
+            accent_button("web-code", p)
+                .child(label)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.change_web(
+                        |program| web_code(program).map(|code| Web::On(Some(code))),
+                        cx,
+                    );
+                }))
         };
-        let address = format!("{}/mcp", web.address);
+        let code =
+            match &page.web {
+                Web::Busy => {
+                    return column.child(text("One moment...", 13.0, p.text_secondary));
+                }
+                Web::On(Some(code)) => code.clone(),
+                web => {
+                    let on = *web != Web::Off;
+                    return column
+                    .child(text(
+                        format!(
+                            "{} reaches yap through mcp.yap.rip, which hands its calls on to this \
+                             PC while yap is open. yap keeps nothing there, and you can turn it \
+                             off here at any time.",
+                            app.name
+                        ),
+                        13.0,
+                        p.text_secondary,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(code_button(
+                                if on { "Get a code" } else { "Turn on and get a code" },
+                                cx,
+                            ))
+                            .when(on, |el| el.child(self.web_off_button(cx, p)))
+                            .child(source_link("How it works", RELAY_GUIDE.into(), p)),
+                    );
+                }
+            };
         let (label, link) = if fills {
             (
                 format!("Open in {}", app.name),
@@ -509,22 +729,13 @@ impl YapApp {
                 .child(text(format!("{}", index + 1), 13.0, p.text_tertiary).w(px(12.0)))
                 .child(text(*step, 13.0, p.text_secondary).flex_1().min_w_0())
         });
-        let stopped = page.running == Some(false);
         column
-            .when(stopped, |el| {
-                el.child(text(
-                    "The address isn't answered right now. First run this in PowerShell and leave \
-                     it open:",
-                    13.0,
-                    p.amber,
-                ))
-                .child(self.render_paste(
-                    "copy-serve",
-                    serve_command(program, web),
-                    cx,
-                    p,
-                ))
-            })
+            .child(text(
+                "Your code. It works once, for ten minutes. Give it to nobody.",
+                13.0,
+                p.text_secondary,
+            ))
+            .child(self.render_paste("copy-code", code, cx, p))
             .child(
                 div().flex().child(
                     accent_button("open-agent", p)
@@ -540,6 +751,15 @@ impl YapApp {
             )
             .child(div().flex().flex_col().gap_1().children(steps))
             .child(self.render_paste("copy-address", address, cx, p))
+            .child(div().flex().child(self.web_off_button(cx, p)))
+    }
+
+    fn web_off_button(&self, cx: &mut Context<Self>, p: Palette) -> impl IntoElement + use<> {
+        button("web-off", p)
+            .child("Turn off and sign out web apps")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.change_web(|program| web_off(program).map(|()| Web::Off), cx);
+            }))
     }
 
     pub fn render_agent_page(
@@ -552,21 +772,7 @@ impl YapApp {
         let there = page.program.is_some();
         let step = page.step;
         let body = match step {
-            _ if !there => div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(text(
-                    "This needs a small extra, yap-mcp, which isn't on this PC. Run yap's setup \
-                     again and tick \"Let AI apps help with your sound\".",
-                    13.0,
-                    p.text_secondary,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .child(source_link("Get yap's setup", RELEASES.into(), p)),
-                ),
+            _ if !there => self.render_add_helper(page, cx, p),
             0 => self.render_agent_apps(page, cx, p),
             1 => self.render_agent_access(page, cx, p),
             _ => self.render_agent_connect(page, cx, p),
@@ -693,7 +899,7 @@ impl YapApp {
         button("connect-agent", p)
             .child("Connect")
             .on_click(cx.listener(|this, _, window, cx| {
-                this.open_agent_page(window, cx);
+                this.open_agent_page(window);
                 cx.notify();
             }))
     }
@@ -704,14 +910,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_web_address_is_read_as_yap_mcp_writes_it() {
-        let web = read_web(r#"{"address":"https://mcp.example.com","port":7431}"#).unwrap();
-        assert_eq!(
-            serve_command(Path::new(r"C:\a b\yap-mcp.exe"), &web),
-            r#"& "C:\a b\yap-mcp.exe" serve https://mcp.example.com --port 7431"#
-        );
-        assert_eq!(read_web(r#"{"address":"javascript:1","port":1}"#), None);
-        assert_eq!(read_web("nonsense"), None);
+    fn only_a_code_is_shown_as_one() {
+        assert!(is_code("ABCD-2345"));
+        for bad in [
+            "",
+            "ABCD2345",
+            "abcd-2345",
+            "ABCD-234",
+            "ABCD-23456",
+            "yap-mcp: no",
+        ] {
+            assert!(!is_code(bad), "{bad}");
+        }
     }
 
     #[test]

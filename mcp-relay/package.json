@@ -1,0 +1,20 @@
+{
+  "name": "yap-mcp-relay",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "types": "wrangler types --env local --strict-vars false src/env.d.ts",
+    "check": "npm run types && tsc",
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2",
+    "wrangler": "^4.151.2"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "8.23.4"
+    }
+  }
+}
